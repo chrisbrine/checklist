@@ -65,3 +65,25 @@ fn streaming_command_payload_rejects_unsafe_integers_identically_to_serde_jcs() 
         reference_command_payload("task_edit", Some("p"), &exact).unwrap()
     );
 }
+
+#[test]
+fn serde_json_map_iterates_ascii_keys_in_sorted_order() {
+    // Guards proof_jcs::write_object's ASCII fast path against accidental
+    // `serde_json/preserve_order` feature unification in the workspace.
+    let mut map = serde_json::Map::new();
+    for key in ["z", "a", "m", "B", "0", "_"] {
+        map.insert(key.to_owned(), json!(1));
+    }
+    let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+    let mut sorted = keys.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        keys, sorted,
+        "serde_json::Map must iterate in sorted order (preserve_order must stay disabled)"
+    );
+    let inserted = Value::Object(map);
+    assert_eq!(
+        Digest::command_payload("order_guard", Some("p"), &inserted).unwrap(),
+        reference_command_payload("order_guard", Some("p"), &inserted).unwrap()
+    );
+}

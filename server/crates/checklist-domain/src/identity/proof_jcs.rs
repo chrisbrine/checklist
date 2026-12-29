@@ -51,6 +51,7 @@ fn write_array(w: &mut HashWriter, items: &[Value]) -> io::Result<()> {
 
 fn write_object(w: &mut HashWriter, map: &Map<String, Value>) -> io::Result<()> {
     w.write_all(b"{")?;
+    // ASCII fast path relies on BTreeMap key order (serde_json/preserve_order off).
     if map.keys().all(|k| k.is_ascii()) {
         write_entries(w, map.iter())?;
     } else {

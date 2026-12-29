@@ -230,4 +230,71 @@ mod tests {
         );
         assert!(def_reply["structuredContent"].get("command_id").is_none());
     }
+
+    #[test]
+    fn attachment_admission_required_without_arg_command_id_keeps_service_info_next_action() {
+        use super::super::mutate::{OriginalFields, restore_fields};
+        use crate::output::decorate_reply;
+        use checklist_api_registry_core::Input;
+        use checklist_store_admission::CommandId;
+
+        let transport: CommandId = "33333333-3333-4333-8333-333333333333".parse().unwrap();
+        let args = json!({
+            "project_id": "proj-1",
+            "attachment_id": "att-42",
+            "representation": "original"
+        });
+        let orig = OriginalFields::capture(&args);
+        let input =
+            Input::from_mcp_value("attachment_read", args, "{}", Some(transport), false).unwrap();
+        let mut recovered = input.args;
+        restore_fields(&mut recovered, input.project, orig);
+        assert!(recovered.get("command_id").is_none());
+
+        let refusal = attachment_failure(
+            AttachmentCommandFailure {
+                status: StatusCode::BAD_REQUEST,
+                code: "COMMAND_ADMISSION_REQUIRED".into(),
+                details: json!({}),
+                command: None,
+            },
+            Some(&input.id),
+            McpResultFormat::LegacyDual,
+            &mut ToolOutput::default(),
+        );
+        let decorated = decorate_reply("attachment_read", false, &recovered, refusal, false);
+        let sc = &decorated["structuredContent"];
+        assert!(sc["reconciliation"].get("command_id").is_none());
+        assert_eq!(sc["recovery"]["next_action"]["tool"], "service_info");
+    }
+
+    #[test]
+    fn storage_missing_list_cursor_reset_preserves_limit_in_next_action() {
+        use crate::output::decorate_reply;
+
+        let args = json!({
+            "project_id": "proj-1",
+            "limit": 25,
+            "after": "stale-opaque-cursor"
+        });
+        let err_hint = super::super::small_error_hint(&args);
+        let refusal = attachment_failure(
+            AttachmentCommandFailure {
+                status: StatusCode::CONFLICT,
+                code: "CURSOR_RESET".into(),
+                details: json!({}),
+                command: None,
+            },
+            None,
+            McpResultFormat::LegacyDual,
+            &mut ToolOutput::default(),
+        );
+        let decorated = decorate_reply("storage_missing_list", true, &err_hint, refusal, false);
+        let next = &decorated["structuredContent"]["recovery"]["next_action"];
+        assert_eq!(next["tool"], "storage_missing_list");
+        assert_eq!(
+            next["arguments"],
+            json!({"project_id": "proj-1", "limit": 25})
+        );
+    }
 }

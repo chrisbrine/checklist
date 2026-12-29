@@ -12,11 +12,12 @@ use checklist_api_base::StrictJson;
 use checklist_api_identity::desktop_observations::{PreDecodedHostBody, read_host_body};
 use checklist_api_identity::t3_host::{LEASE_PATH, OBSERVATIONS_PATH};
 use checklist_api_registry_core::bearer;
+use checklist_domain::json_input::StrCow;
 use checklist_store_agent_service::agents::t3::METHOD;
 use checklist_store_core::{AuthError, Error};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 enum Dispatch {
     Desktop(Option<Bytes>, Option<Value>),
@@ -25,16 +26,22 @@ enum Dispatch {
 
 #[derive(Deserialize)]
 struct PeekHost<'a> {
-    #[serde(default)]
-    kind: Option<&'a str>,
-    #[serde(default)]
+    #[serde(borrow, default, deserialize_with = "de_opt_str")]
+    kind: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
     observation: Option<PeekObs<'a>>,
 }
 
 #[derive(Deserialize)]
 struct PeekObs<'a> {
-    #[serde(default)]
-    kind: Option<&'a str>,
+    #[serde(borrow, default, deserialize_with = "de_opt_str")]
+    kind: Option<Cow<'a, str>>,
+}
+
+fn de_opt_str<'de: 'a, 'a, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Cow<'a, str>>, D::Error> {
+    Option::<StrCow<'de>>::deserialize(d).map(|opt| opt.map(|s| s.0))
 }
 
 pub(super) fn router(registry: Registry) -> Router {
@@ -90,6 +97,7 @@ async fn dispatch_request(
     dispatch_observation(registry, access, path, input, bytes).await
 }
 
+#[derive(Debug, Eq, PartialEq)]
 enum HostRoute {
     T3Lease,
     T3Observe,
@@ -116,6 +124,14 @@ fn classify_host(path: &str, kind: Option<&str>, obs_kind: Option<&str>) -> Host
     }
 }
 
+fn peek_frame_route(path: &str, frame: &JsonFrame) -> Result<HostRoute, Error> {
+    let peek: PeekHost<'_> =
+        serde_json::from_str(frame.as_str()).map_err(|_| Error::InvalidInput)?;
+    let kind = peek.kind.as_deref();
+    let obs_kind = peek.observation.as_ref().and_then(|o| o.kind.as_deref());
+    Ok(classify_host(path, kind, obs_kind))
+}
+
 async fn dispatch_frame(
     registry: &Registry,
     access: &str,
@@ -123,9 +139,7 @@ async fn dispatch_frame(
     frame: &JsonFrame,
 ) -> Result<Dispatch, AuthError> {
     let text = frame.as_str();
-    let peek: PeekHost<'_> = serde_json::from_str(text).map_err(|_| Error::InvalidInput)?;
-    let obs_kind = peek.observation.and_then(|o| o.kind);
-    let data = match classify_host(path, peek.kind, obs_kind) {
+    let data = match peek_frame_route(path, frame)? {
         HostRoute::T3Lease => {
             registry
                 .core
@@ -189,4 +203,69 @@ fn check_t3_len(len: usize) -> Result<(), Error> {
         return Err(Error::InvalidInput);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+    use checklist_api::base::framing::{FrameBudget, FrameKind};
+
+    async fn frame_for(json: &str) -> JsonFrame {
+        FrameBudget::default()
+            .receive(
+                &HeaderMap::new(),
+                Body::from(json.to_owned()),
+                FrameKind::Ordinary,
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn assert_framed_route(path: &str, body: &str, expected: HostRoute) {
+        let frame = frame_for(body).await;
+        assert_eq!(peek_frame_route(path, &frame).unwrap(), expected, "{body}");
+    }
+
+    #[tokio::test]
+    async fn framed_host_peek_accepts_escaped_kind_and_observation_kind() {
+        let lease_escaped = format!(
+            r#"{{"kind":"\u{:04x}{}"}}"#,
+            METHOD.as_bytes()[0],
+            &METHOD[1..]
+        );
+        assert_framed_route(LEASE_PATH, &lease_escaped, HostRoute::T3Lease).await;
+        assert_framed_route(
+            OBSERVATIONS_PATH,
+            r#"{"kind":"\u00743_thread_verified"}"#,
+            HostRoute::T3Observe,
+        )
+        .await;
+        assert_framed_route(
+            OBSERVATIONS_PATH,
+            r#"{"target":{},"observation":{"kind":"codex_handoff\u005fstart"}}"#,
+            HostRoute::Handoff,
+        )
+        .await;
+        assert_framed_route(
+            OBSERVATIONS_PATH,
+            r#"{"target":{},"observation":{"kind":"claude\u005fstatus"}}"#,
+            HostRoute::Desktop,
+        )
+        .await;
+    }
+
+    #[test]
+    fn unescaped_host_peek_borrows_without_allocating() {
+        let unescaped = r#"{"kind":"t3_thread_verified","observation":{"kind":"claude_status"}}"#;
+        let peek: PeekHost<'_> = serde_json::from_str(unescaped).unwrap();
+        assert!(matches!(
+            peek.kind.as_ref(),
+            Some(Cow::Borrowed("t3_thread_verified"))
+        ));
+        assert!(matches!(
+            peek.observation.as_ref().and_then(|o| o.kind.as_ref()),
+            Some(Cow::Borrowed("claude_status"))
+        ));
+    }
 }
