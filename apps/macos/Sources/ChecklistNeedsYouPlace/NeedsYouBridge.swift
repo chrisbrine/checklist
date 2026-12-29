@@ -96,10 +96,10 @@ final class NeedsYouBridge: NeedsYouDesk {
 
     private func connected(_ desk: RequestDesk) -> AnswerSession {
         let session = AnswerSession(desk: desk)
-        session.didSend = { [weak self, weak session] leaves in
+        session.didSend = { [weak self, weak desk] leaves in
             // The reply can be late. The owner may have opened another request since then, or type somewhere: the strip has no field while it sends.
-            guard leaves, let self, let session, session.desk === self.desk else { return }
-            commands.ask(.move, "1", isQuiet: session.isTyping)
+            guard leaves, let self, let desk, let current = self.session, current.desk === desk else { return }
+            commands.ask(.move, "1", isQuiet: current.isTyping)
         }
         session.move = { [weak self] in self?.commands.ask(.move, String($0)) }
         session.showField = { [weak self] in self?.commands.ask(.showField, NeedsYouCall.text($0)) }

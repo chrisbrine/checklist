@@ -127,6 +127,73 @@ final class SecondReadTests: XCTestCase {
             try await opening.view.wait("the file in \(place)") { opening.isOpen }
         }
     }
+
+    /// CL-1023 (W3): opening another already-cached file clears the error banner of a file that failed twice.
+    func testOpeningCachedSecondFileClearsPriorFailureBanner() async throws {
+        let model = MediaFixture([.mixedOriginals])
+        let managedTrouble = FileTrouble([.cut, .cut], size: MediaFixture.original.count)
+        let fixture = try OwnerFixture { request, reply, service in
+            let isManaged = request.path == "/v1/commands/media_original_read"
+                || request.path.contains("/media-originals/")
+                || (request.path.hasPrefix("/checklist-managed/") && !request.path.contains("/attachments/"))
+            if isManaged, managedTrouble.answer(request, reply, service) { return true }
+            return model.route(request, reply, service)
+        }
+        try await fixture.withSession { _ in
+            fixture.device.permit(12)
+            let review = try await MediaReview.read(fixture.client, entry: InboxEntry(wire(mediaEntry())))
+            let targets = review.evidence
+            XCTAssertEqual(targets.count, 2, "Expected two files (attachment + managed original)")
+            let (window, view) = try hostedCloserLook(targets: targets, client: fixture.client)
+            defer { view.close() }
+
+            // 1. Open file 0 (proof.txt) so it is cached in `files[target]`.
+            try await pressInspect(in: window, view: view, index: 0)
+            try await view.wait("cached file preview") { view.previewFile != nil }
+            let cachedURL = try XCTUnwrap(view.previewFile)
+
+            // 2. Open file 1 (managed.txt); it fails twice and shows the error banner + Try again.
+            try await pressInspect(in: window, view: view, index: 1)
+            try await view.wait("second-try failure for file 1") {
+                view.shows("The file did not arrive. Checklist tried twice.") && view.isEnabled("Try again")
+            }
+
+            // 3. Open file 0 (proof.txt) again from cache: the banner for file 1 must clear.
+            try await pressInspect(in: window, view: view, index: 0)
+            try await view.wait("reopened cached file preview") { view.previewFile == cachedURL }
+            XCTAssertFalse(view.shows("The file did not arrive. Checklist tried twice."), "Stale error banner from file 1 stayed over cached file 0")
+            XCTAssertFalse(view.isEnabled("Try again"), "Retry for file 1 must not remain above cached file 0")
+        }
+    }
+
+    private func hostedCloserLook(targets: [MediaOriginal], client: ChecklistClient) throws -> (NSWindow, HostedView) {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: CloserLook(targets: targets, client: client).frame(width: 900, height: 700, alignment: .topLeading))
+        host.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return (window, try HostedView(of: window))
+    }
+
+    private func pressInspect(in window: NSWindow, view: HostedView, index: Int) async throws {
+        try await view.wait("Inspect original button \(index)") { inspectButtons(in: window).count > index }
+        let button = inspectButtons(in: window)[index]
+        _ = button.perform(NSSelectorFromString("accessibilityPerformPress"))
+    }
+
+    private func inspectButtons(in window: NSWindow) -> [NSObject] {
+        guard let root = window.contentView else { return [] }
+        var found: [NSObject] = [], stack: [NSObject] = [root]
+        while let element = stack.popLast() {
+            let role = element.value(forKey: "accessibilityRole") as? String
+            let label = (element.value(forKey: "accessibilityLabel") as? String) ?? (element.value(forKey: "accessibilityTitle") as? String)
+            if role == NSAccessibility.Role.button.rawValue, label == "Inspect original" { found.append(element) }
+            if let children = element.value(forKey: "accessibilityChildren") as? [NSObject] { stack += children.reversed() }
+        }
+        return found
+    }
 }
 
 private struct CloserLook: View {

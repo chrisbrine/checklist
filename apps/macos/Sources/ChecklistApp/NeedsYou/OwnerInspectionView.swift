@@ -104,6 +104,9 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
                 await loadOriginal()
             }
             .onDisappear {
+                selected = nil
+                issue = nil
+                missed = nil
                 shownInline = nil
                 quickLookURL = nil
                 files.values.forEach { $0.discard() }
@@ -137,6 +140,7 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
             Button("Inspect text") {
                 selected = nil
                 issue = nil
+                missed = nil
                 quickLookURL = nil
                 shownInline = target
                 opened(target)
@@ -145,8 +149,16 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
             Button("Inspect original") {
                 shownInline = nil
                 showFrames = false
-                if let file = files[target] { quickLookURL = file.url; opened(target) }
-                else { selected = target }
+                if let file = files[target] {
+                    selected = nil
+                    issue = nil
+                    missed = nil
+                    quickLookURL = file.url
+                    opened(target)
+                } else {
+                    quickLookURL = nil
+                    selected = target
+                }
             }
         }
         if openingInspects, inspected.contains(target) { Label("Inspected", systemImage: "checkmark") }
@@ -210,6 +222,7 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
         isRepeated = false
         guard let target = selected else { return }
         issue = nil
+        missed = nil
         do {
             let file = try await readTwice { try await target.readOriginal(using: client) } before: { isRepeated = true }
             guard !Task.isCancelled, selected == target else { file.discard(); return }
