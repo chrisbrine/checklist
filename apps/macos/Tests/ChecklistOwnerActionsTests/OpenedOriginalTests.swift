@@ -63,22 +63,10 @@ final class OpenedOriginalTests: XCTestCase {
     func testAChangeDoesNotLeaveTheReviewUnopened() async throws {
         try await withHeldRead("/v1/queries/media_item_get", []) { fixture, held in
             let entry = try InboxEntry(wire(mediaEntry()))
-            let read = Task {
-                for namespace in sequence(first: UUID().uuidString, next: { _ in UUID().uuidString }) {
-                    do {
-                        return try await OwnerReadNamespace.$current.withValue(namespace) {
-                            try await MediaReview.read(fixture.client, entry: entry)
-                        }
-                    } catch is CancellationError where !Task.isCancelled { continue }
-                }
-                throw CancellationError()
-            }
+            let read = Task { try await readReviewRetryingInvalidations(fixture.client, entry: entry) }
             defer { read.cancel() }
             for (count, family) in ["media_round", "request", "task"].enumerated() {
-                for _ in 0..<250 where held.values.count != min(count + 1, 3) {
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-                XCTAssertEqual(held.values.count, min(count + 1, 3))
+                try await waitForHeldCount(min(count + 1, 3), in: held)
                 await fixture.client.invalidateProjections(for: [Self.change(family)])
             }
             held.values.last?()
@@ -86,6 +74,28 @@ final class OpenedOriginalTests: XCTestCase {
             XCTAssertFalse(review.evidence.isEmpty)
             XCTAssertEqual(held.values.count, 3, "A task change must not end the read")
         }
+    }
+
+    private func readReviewRetryingInvalidations(_ client: ChecklistClient, entry: InboxEntry) async throws -> MediaReview {
+        for namespace in sequence(first: UUID().uuidString, next: { _ in UUID().uuidString }) {
+            do {
+                return try await readReview(client, entry: entry, namespace: namespace)
+            } catch is CancellationError where !Task.isCancelled { continue }
+        }
+        throw CancellationError()
+    }
+
+    private func readReview(_ client: ChecklistClient, entry: InboxEntry, namespace: String) async throws -> MediaReview {
+        try await OwnerReadNamespace.$current.withValue(namespace) {
+            try await MediaReview.read(client, entry: entry)
+        }
+    }
+
+    private func waitForHeldCount(_ target: Int, in held: Record<@Sendable () -> Void>) async throws {
+        for _ in 0..<250 where held.values.count != target {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(held.values.count, target)
     }
 
     private static func change(_ family: String) -> ResourceInvalidation {

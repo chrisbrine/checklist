@@ -9,37 +9,45 @@ import ChecklistWatchCore
 import SwiftUI
 
 package struct NeedsYouPlace: View {
+    package struct Links {
+        package let storage: (StorageLink) -> Void
+        package let ticket: (WatchID) -> Void
+        package let project: (String) -> Void
+        package let media: ((String, String, String?) -> Void)?
+
+        package init(storage: @escaping (StorageLink) -> Void,
+                     ticket: @escaping (WatchID) -> Void,
+                     project: @escaping (String) -> Void,
+                     media: ((String, String, String?) -> Void)? = nil) {
+            (self.storage, self.ticket, self.project, self.media) = (storage, ticket, project, media)
+        }
+    }
+
     let watcher: WatchModel
     let inbox: OwnerInboxModel
     let client: ChecklistClient
     let visit: NeedsYouVisit
     let events: DesktopEvents?
-    let openStorage: (StorageLink) -> Void
-    let openTicket: (WatchID) -> Void
-    let openProject: (String) -> Void
-    let openMedia: ((String, String) -> Void)?
+    let links: Links
     @State private var backupAttentionReader = UUID()
     @State private var showsReceipts = false
 
     package init(watcher: WatchModel, inbox: OwnerInboxModel, host: (ChecklistClient, NeedsYouVisit, DesktopEvents?),
-                 openStorage: @escaping (StorageLink) -> Void,
-                 links: (ticket: (WatchID) -> Void, project: (String) -> Void),
-                 openMedia: ((String, String) -> Void)? = nil) {
-        (self.watcher, self.inbox, (client, visit, events)) = (watcher, inbox, host)
-        (self.openStorage, self.openTicket, self.openProject, self.openMedia) = (openStorage, links.ticket, links.project, openMedia)
+                 links: Links) {
+        (self.watcher, self.inbox, (client, visit, events), self.links) = (watcher, inbox, host, links)
     }
 
     package var body: some View {
         VStack(spacing: Spacing.none) {
             StorageBackupAttentionView(client: StorageClient(client, namespace: backupAttentionReader),
-                                       refreshID: watcher.storageInvalidationID, open: openStorage)
+                                       refreshID: watcher.storageInvalidationID, open: links.storage)
                 .id(ObjectIdentifier(client))
             if let notice = visit.notice {
                 Text(notice).foregroundStyle(.secondary).padding(.horizontal, Spacing.section)
             }
             if let events, watcher.projects.value?.isEmpty == false {
                 SharedNeedsYou(projects: projects, host: (client, events), visit: visit, refreshID: inbox.refreshID,
-                               links: .init(ticket: openTicket, project: openProject, sheet: { _ in showsReceipts = true }))
+                               links: .init(ticket: links.ticket, project: links.project, sheet: { _ in showsReceipts = true }))
                     .id(ObjectIdentifier(client))
                     .task(id: visit.turn) { await follow() }
             } else {
@@ -51,7 +59,7 @@ package struct NeedsYouPlace: View {
                                                 comparison: EvidenceFramePreview.comparison))
         .environment(\.requestProjectNames, Dictionary(watcher.projects.value?.map { ($0.id.project.opaqueID, $0.title) } ?? []) { first, _ in first })
         .sheet(isPresented: $showsReceipts) {
-            InboxMediaReceipts(model: inbox, client: client, visible: visibleProjects ?? [], openMedia: openMedia)
+            InboxMediaReceipts(model: inbox, client: client, visible: visibleProjects ?? [], openMedia: links.media)
         }
         .sheet(isPresented: Binding(get: { visit.approval != nil }, set: { if !$0 { visit.approval = nil } })) {
             if let approval = visit.approval {

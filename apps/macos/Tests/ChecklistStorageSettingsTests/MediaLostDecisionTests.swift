@@ -111,6 +111,7 @@ final class MediaLostDecisionTests: MediaPageCase {
                 if replace { network.replaced.add(0) }
                 try await sheet.press("Check receipt")
                 try await sheet.wait("the way out") { sheet.shows(gone) && !sheet.shows("Decision pending") }
+                if !replace { try await assertRecheckShowsNoPendingReceipt(sheet) }
                 try await desk.refresh(state)
                 XCTAssertEqual(state.review?.contextToken, "context-2")
                 let review = try XCTUnwrap(state.review)
@@ -119,6 +120,13 @@ final class MediaLostDecisionTests: MediaPageCase {
                 XCTAssertEqual(network.decisions.values.map { $0.fields["disposition"] }, ["accepted"])
                 XCTAssertEqual(fixture.requests(path).count, 2)
             }
+        }
+    }
+
+    private func assertRecheckShowsNoPendingReceipt(_ sheet: HostedView) async throws {
+        try await sheet.press("Check receipt")
+        try await sheet.wait("fallback text after cleared issue") {
+            sheet.shows("No pending receipt remains for this item.")
         }
     }
 

@@ -9,18 +9,26 @@ package struct InboxMediaReceipts: View {
     let model: OwnerInboxModel
     let client: ChecklistClient
     let visible: Set<OpaqueID>
-    let openMedia: ((String, String) -> Void)?
+    let openMedia: ((String, String, String?) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var selected: InboxEntry?
 
     package init(model: OwnerInboxModel, client: ChecklistClient, visible: Set<OpaqueID>,
-                 openMedia: ((String, String) -> Void)? = nil) {
+                 openMedia: ((String, String, String?) -> Void)? = nil) {
         (self.model, self.client, self.visible, self.openMedia) = (model, client, visible, openMedia)
     }
 
     private func allows(_ entry: InboxEntry) -> Bool {
         guard let project = entry.id.project else { return false }
         return model.allows(project, visible: visible)
+    }
+
+    private var openInMedia: ((String, String, String?) -> Void)? {
+        guard let openMedia else { return nil }
+        return { project, item, round in
+            dismiss()
+            openMedia(project, item, round)
+        }
     }
 
     private func receiptRow(_ entry: InboxEntry) -> some View {
@@ -48,10 +56,7 @@ package struct InboxMediaReceipts: View {
     @ViewBuilder private func receiptDetail(empty: Bool) -> some View {
         if let selected, allows(selected) {
             ScrollView {
-                MediaReceiptDetail(entry: selected, client: client, didSend: model.invalidate,
-                                   openMedia: openMedia.map { open in
-                                       { project, item in dismiss(); open(project, item) }
-                                   })
+                MediaReceiptDetail(entry: selected, client: client, didSend: model.invalidate, openMedia: openInMedia)
                     .ownerDetailWidth()
             }.id(selected.id)
         } else if model.loading {
@@ -91,14 +96,14 @@ package struct MediaReceiptDetail: View {
     let entry: InboxEntry
     let client: ChecklistClient
     let didSend: () -> Void
-    let openMedia: ((String, String) -> Void)?
+    let openMedia: ((String, String, String?) -> Void)?
     @StateObject private var deskBox: RetainedState<MediaRoundDesk>
     @State private var busy = false
     @State private var checked = false
     @State private var issue: String?
 
     package init(entry: InboxEntry, client: ChecklistClient, didSend: @escaping () -> Void,
-                 openMedia: ((String, String) -> Void)? = nil) {
+                 openMedia: ((String, String, String?) -> Void)? = nil) {
         (self.entry, self.client, self.didSend, self.openMedia) = (entry, client, didSend, openMedia)
         let round = WatchID(entry.id.project ?? "", entry.record["round_id"].string ?? "")
         _deskBox = StateObject(wrappedValue: RetainedState(.of(client, round)))
@@ -109,6 +114,11 @@ package struct MediaReceiptDetail: View {
     private var isBusy: Bool { busy || state.isBusy }
     private var reasons: [String] { [issue].compactMap { $0 } + state.problems }
     private var roundDeleted: Bool { state.issue == ownerIssue(MediaDecisionIssue.roundDeleted) }
+
+    private var mediaRoundID: String? {
+        guard let round = entry.record["round_id"].string, !round.isEmpty else { return nil }
+        return round
+    }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
@@ -125,33 +135,53 @@ package struct MediaReceiptDetail: View {
 
     @ViewBuilder private var receiptBody: some View {
         if let decision = state.decision.result {
-            OwnerReceiptView(result: decision, title: "Decision", waiting: MediaDecisionIssue.waiting) {
-                press { await checkReceipt() }
-            }
-            if case .committed(_, let data) = decision {
-                facts(data, fields: ["target_id", "disposition"])
-                if state.decision.isReceipt {
-                    Button("Acknowledge receipt") { press { await desk.settle(state) } }.disabled(isBusy)
-                }
-            } else if case .unknown(let sent) = state.decision, let choice = sent.choice {
-                Text(MediaDecisionStep.title(choice.disposition))
-                if !choice.note.isEmpty { Text(choice.note) }
-                if let winner = choice.winner { Text(winner) }
-            }
-        } else if reasons.isEmpty, !checked {
+            OwnerReceiptView(result: decision, title: "Decision", waiting: MediaDecisionIssue.waiting, recover: checkPressed)
+            decisionDetails(decision)
+        } else if isBusy || (reasons.isEmpty && !checked) {
             ProgressView("Checking receipt…")
+        } else if reasons.isEmpty {
+            Text("No pending receipt remains for this item.").foregroundStyle(.secondary)
         }
+    }
+
+    @ViewBuilder private func decisionDetails(_ decision: OwnerResult) -> some View {
+        if case .committed(_, let data) = decision {
+            committedDetails(data)
+        } else if case .unknown(let sent) = state.decision, let choice = sent.choice {
+            unknownDetails(choice)
+        }
+    }
+
+    @ViewBuilder private func committedDetails(_ data: WatchValue) -> some View {
+        facts(data, fields: ["target_id", "disposition"])
+        if state.decision.isReceipt {
+            Button("Acknowledge receipt", action: settlePressed).disabled(isBusy)
+        }
+    }
+
+    @ViewBuilder private func unknownDetails(_ choice: MediaDecisionConfirmation) -> some View {
+        Text(MediaDecisionStep.title(choice.disposition))
+        if !choice.note.isEmpty { Text(choice.note) }
+        if let winner = choice.winner { Text(winner) }
     }
 
     @ViewBuilder private var controls: some View {
         HStack(spacing: Spacing.control) {
             if !state.decision.isUnknown {
-                Button("Check receipt") { press { await checkReceipt() } }.disabled(isBusy)
+                Button("Check receipt", action: checkPressed).disabled(isBusy)
             }
-            if let openMedia, let project = entry.id.project, !roundDeleted {
-                Button("Open in Media review") { openMedia(project, entry.id.id) }.disabled(isBusy)
+            if openMedia != nil, entry.id.project != nil, !roundDeleted {
+                Button("Open in Media review", action: openMediaPressed).disabled(isBusy)
             }
         }
+    }
+
+    private func checkPressed() { press { await checkReceipt() } }
+    private func settlePressed() { press { await desk.settle(state) } }
+
+    private func openMediaPressed() {
+        guard let openMedia, let project = entry.id.project else { return }
+        openMedia(project, entry.id.id, mediaRoundID)
     }
 
     private func press(_ step: @escaping @MainActor () async -> Void) {

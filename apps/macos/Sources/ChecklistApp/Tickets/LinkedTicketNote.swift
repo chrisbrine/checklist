@@ -59,15 +59,21 @@ struct LinkedTicketNote: View {
                 Text("Formatted content is shown in the ticket history behind this sheet.")
                     .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
             }
-            HStack(spacing: Spacing.control) {
-                Button("Open in Ticket", action: openInTicket)
-                if note.canRequestCorrection {
-                    Button("Correct or retract…") { correcting = true }
-                }
-            }
+            noteActions(note)
             deliverySection
         }
     }
+
+    private func noteActions(_ note: DetailHistoryRecord) -> some View {
+        HStack(spacing: Spacing.control) {
+            Button("Open in Ticket", action: openInTicket)
+            if note.canRequestCorrection {
+                Button("Correct or retract…", action: beginCorrection)
+            }
+        }
+    }
+
+    private func beginCorrection() { correcting = true }
 
     private func noteHeader(_ note: DetailHistoryRecord) -> some View {
         let author = note.value.text("author_display", "author_session_id", "origin") ?? "Note"

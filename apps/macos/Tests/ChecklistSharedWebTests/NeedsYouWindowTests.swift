@@ -16,7 +16,7 @@ extension WebPageTests {
         try await paired({ network.respond($0, $1, $2) }, package: package, size: size, content: { state, runtime in
             if state.watcher.available, let client = state.watcher.client {
                 NeedsYouPlace(watcher: state.watcher, inbox: state.inbox, host: (client, state.needsYou, runtime.connection.desktopEvents),
-                              openStorage: { _ in }, links: ({ open("ticket " + $0.id) }, { open("project " + $0) }))
+                              links: .init(storage: { _ in }, ticket: { open("ticket " + $0.id) }, project: { open("project " + $0) }))
                     .modifier(WorkspaceInboxReads(watcher: state.watcher, inbox: state.inbox, visit: state.needsYou, open: true))
             }
         }) { window, fixture in

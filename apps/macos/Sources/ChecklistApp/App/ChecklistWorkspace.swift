@@ -153,10 +153,14 @@ struct ChecklistWorkspace: View {
     @ViewBuilder
     private var needsYouPane: some View {
         if watcher.status == .current, let client = watcher.client, let visit = routes.state?.needsYou {
-            NeedsYouPlace(watcher: watcher, inbox: inbox, host: (client, visit, routes.runtime?.connection.desktopEvents),
-                          openStorage: actions.openStorage,
-                          links: (openTicket, { open(.project(WatchID($0, $0))) }),
-                          openMedia: { project, take in routes.openInbox(project: project, kind: "media", id: take) })
+            NeedsYouPlace(
+                watcher: watcher, inbox: inbox, host: (client, visit, routes.runtime?.connection.desktopEvents),
+                links: .init(
+                    storage: actions.openStorage, ticket: openTicket,
+                    project: { open(.project(WatchID($0, $0))) },
+                    media: { project, take, round in routes.openMedia(project: project, take: take, round: round) }
+                )
+            )
         } else {
             ContentUnavailableView("Needs You unavailable", systemImage: ChecklistSymbol.needsYou,
                                    description: Text(connectionLabel))

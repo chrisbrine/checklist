@@ -79,4 +79,37 @@ final class AdminJournalTests: XCTestCase {
         XCTAssertFalse(AdminFields.validDraft("edit", values: ["title": "ok"], in: drafts))
         XCTAssertFalse(AdminFields.validDraft("missing", values: ["title": "ok"], in: drafts))
     }
+
+    func testOwnsPendingReturnsFalseForForeignNilContentCommand() async throws {
+        let fixture = try OwnerFixture { request, reply, _ in
+            guard request.path.hasPrefix("/v1/commands/") else { return false }
+            reply.send(503, bytes: Data())
+            return true
+        }
+        try await fixture.withSession { _ in
+            fixture.device.permit(2)
+            let target = DraftScope(projectID: "p", form: "project_edit:ticket_cleanup")
+            let journal = AdminJournal<Data>(bytes: fixture.client, scope: target)
+            let intent = OwnerIntent(method: "project_edit", target: target, arguments: Data("{\"project_id\":\"p\"}".utf8))
+            let id = try await sendDroppingReply(intent, feature: CommandFeature(scope: target, content: nil), client: fixture.client)
+            let raw = try await journal.rawPending()
+            XCTAssertEqual(raw?.id, id)
+            XCTAssertNil(raw?.content)
+            let owned = try await journal.ownsPending(id: id, matching: Data("expected".utf8))
+            XCTAssertFalse(owned)
+            let matchesNil = try await journal.ownsPending(id: id, matching: nil)
+            XCTAssertTrue(matchesNil)
+        }
+    }
+
+    private func sendDroppingReply(_ intent: OwnerIntent, feature: CommandFeature,
+                                   client: ChecklistClient) async throws -> String {
+        do {
+            _ = try await client.sendOwnerCommand(intent, feature: feature) {}
+            XCTFail("Expected ClientError.outcomeUnknown")
+            return ""
+        } catch ClientError.outcomeUnknown(let id) {
+            return id
+        }
+    }
 }

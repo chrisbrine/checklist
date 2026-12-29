@@ -27,6 +27,9 @@ struct WorkspaceRoutes: Equatable {
     @MainActor func open(_ link: StorageLink) { runtime?.open(link) }
     @MainActor func reconnect() { runtime?.reconnect() }
     @MainActor func openInbox(project: String, kind: String, id: String) { state?.openInbox(project: project, kind: kind, id: id) }
+    @MainActor func openMedia(project: String, take: String, round: String?) {
+        state?.openMediaReview(project: project, take: take, round: round)
+    }
 }
 
 extension EnvironmentValues {

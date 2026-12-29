@@ -121,11 +121,12 @@ final class WorkspaceWindowState {
     }
 
     /// Media decisions live in the project's Media review.
-    private func openMediaReview(project: String, take: String, round: String? = nil) {
+    func openMediaReview(project: String, take: String, round: String? = nil) {
         if watcher.navigation.current != nil { watcher.close() }
         watcher.selectProject(WatchID(project, project))
         mediaProject = project.opaqueID
-        mediaLink = MediaReviewLink(take: take, round: round)
+        let normalizedRound = round.flatMap { $0.isEmpty ? nil : $0 }
+        mediaLink = MediaReviewLink(take: take, round: normalizedRound)
         sharedMedia.leave()
         destination = .tickets
     }

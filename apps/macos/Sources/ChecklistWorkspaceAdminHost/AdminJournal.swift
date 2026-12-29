@@ -83,6 +83,16 @@ package struct AdminJournal<State: Sendable>: Sendable {
         try await client.featureCommand(for: scope) != nil
     }
 
+    package func rawPending() async throws -> (id: String, arguments: Data, content: Data?)? {
+        guard let saved = try await client.featureCommand(for: scope) else { return nil }
+        return (saved.id, saved.arguments, saved.content)
+    }
+
+    package func ownsPending(id: String, matching expectedContent: Data?) async throws -> Bool {
+        guard let saved = try await client.featureCommand(for: scope) else { return false }
+        return saved.id.opaqueID == id.opaqueID && saved.content == expectedContent
+    }
+
     package func pending() async throws -> AdminPendingCommand<State>? {
         guard let saved = try await client.featureCommand(for: scope) else { return nil }
         guard let content = saved.content else { throw WatchIssue.changed }

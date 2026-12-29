@@ -10,7 +10,7 @@ final class MediaNeedsYouTests: MediaPageCase {
     private struct ReceiptsHost: View {
         let model: OwnerInboxModel
         let client: ChecklistClient
-        let openMedia: (String, String) -> Void
+        let openMedia: (String, String, String?) -> Void
 
         var body: some View {
             InboxMediaReceipts(model: model, client: client, visible: ["p".opaqueID], openMedia: openMedia)
@@ -91,8 +91,8 @@ final class MediaNeedsYouTests: MediaPageCase {
 
             let openedMedia = Record<String>()
             let sheet = HostedView(
-                ReceiptsHost(model: model, client: fixture.client) { project, item in
-                    openedMedia.add("\(project):\(item)")
+                ReceiptsHost(model: model, client: fixture.client) { project, item, round in
+                    openedMedia.add("\(project):\(item):\(round ?? "nil")")
                 },
                 size: CGSize(width: 960, height: 680)
             )
@@ -104,7 +104,7 @@ final class MediaNeedsYouTests: MediaPageCase {
             XCTAssertTrue(sheet.shows("Decision recorded"), "The sheet still says what was recorded")
             XCTAssertFalse(sheet.shows("Acknowledge receipt"))
             try await sheet.press("Open in Media review")
-            XCTAssertEqual(openedMedia.values, ["p:item-0"])
+            XCTAssertEqual(openedMedia.values, ["p:item-0:round"])
         }
     }
 

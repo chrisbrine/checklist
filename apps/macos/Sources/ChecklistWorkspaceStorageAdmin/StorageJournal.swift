@@ -60,9 +60,8 @@ extension StorageVisit {
     }
 
     func owns(_ request: StoragePending) async throws -> Bool {
-        guard includes(request), let expected = try request.expectedFeature(),
-              let actual = try await journal(for: request.target).pending() else { return false }
-        return actual.id.opaqueID == request.id.opaqueID && actual.state == expected.content
+        guard includes(request), let expected = try request.expectedFeature() else { return false }
+        return try await journal(for: request.target).ownsPending(id: request.id, matching: expected.content)
     }
 
     private func includes(_ request: StoragePending) -> Bool {
@@ -101,7 +100,7 @@ extension StorageVisit {
         try await validate(intent.target.projectID)
         let expected = try change.target.feature()
         let entryJournal = journal(for: intent.target)
-        if let prior = try await entryJournal.pending() {
+        if let prior = try await entryJournal.rawPending() {
             let retained = try StoragePending(id: prior.id, target: intent.target, method: intent.method,
                                               arguments: prior.arguments, original: nil)
             guard try await owns(retained) else { throw ClientError.stale }
@@ -129,8 +128,9 @@ extension StorageVisit {
             }
         } catch ClientError.outcomeUnknown(let id) {
             try await validate(intent.target.projectID)
-            guard let saved = try await journal(for: intent.target).pending(), saved.id == id,
-                  saved.state == (try change.target.feature()).content else { throw ClientError.stale }
+            guard try await journal(for: intent.target).ownsPending(id: id, matching: try change.target.feature().content) else {
+                throw ClientError.stale
+            }
             pending = try pendingRecord(change, id: id)
             return try waiting("Reply lost. Check the original operation before trying again.")
         }
