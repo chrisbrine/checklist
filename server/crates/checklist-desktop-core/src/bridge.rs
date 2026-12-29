@@ -3,12 +3,13 @@
 
 use crate::bridge_hooks::handle_host_hook;
 use crate::bridge_protocol::{
-    BridgeCapabilities, BridgeEvent, BridgeOperation, BridgeReply, BridgeRequest, parse_view_cursor,
+    BridgeCapabilities, BridgeEvent, BridgeOperation, BridgeReply, BridgeRequest,
+    fallback_request_number, parse_view_cursor,
 };
 use crate::error::{DesktopError, DesktopResult};
 use crate::hooks::DesktopHostHooks;
 use crate::scope::DesktopScope;
-use crate::transport::{DesktopTransport, OwnerCommandInput};
+use crate::transport::DesktopTransport;
 use reqwest::Request;
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -34,6 +35,14 @@ pub enum BridgeDispatch {
         args: Value,
         request: Request,
     },
+    HttpWrite {
+        number: u64,
+        path: String,
+        command_id: Uuid,
+        project_id: Option<String>,
+        args: Value,
+        request: Request,
+    },
     HttpTransfer {
         number: u64,
         request: Request,
@@ -48,7 +57,7 @@ pub struct DesktopBridge {
     pub(crate) closed: bool,
     pub(crate) subscribed: bool,
     pub(crate) stream_sequence: u64,
-    capabilities: BridgeCapabilities,
+    pub(crate) capabilities: BridgeCapabilities,
     pub(crate) scope: DesktopScope,
     pub(crate) transport: DesktopTransport,
     pub(crate) hooks: Arc<dyn DesktopHostHooks>,
@@ -88,13 +97,26 @@ impl DesktopBridge {
         &self.transport
     }
 
-    /// Parse, validate, and route one protocol v1 IPC message without performing network I/O.
-    pub fn prepare_request(&mut self, raw_json: &str) -> DesktopResult<BridgeDispatch> {
+    /// Parse and route one IPC message while always preserving the parsed request number on error.
+    pub(crate) fn prepare_request_tracked(
+        &mut self,
+        raw_json: &str,
+    ) -> Result<BridgeDispatch, (u64, DesktopError)> {
+        let pre_parse_number = fallback_request_number(raw_json, self.view, self.last_number);
         if self.closed {
-            return Err(DesktopError::InvalidProtocol("desktop view is closed"));
+            return Err((
+                pre_parse_number,
+                DesktopError::InvalidProtocol("desktop view is closed"),
+            ));
         }
-        let req = BridgeRequest::parse(raw_json, self.view, self.last_number)?;
-        self.last_number = req.number;
+        let req = BridgeRequest::parse(raw_json, self.view, self.last_number)
+            .map_err(|error| (pre_parse_number, error))?;
+        let number = req.number;
+        self.last_number = number;
+        self.dispatch_parsed(req).map_err(|error| (number, error))
+    }
+
+    fn dispatch_parsed(&mut self, req: BridgeRequest) -> DesktopResult<BridgeDispatch> {
         if req.operation == BridgeOperation::Failed {
             self.close();
             return Ok(self.empty_ok(req.number));
@@ -130,8 +152,9 @@ impl DesktopBridge {
         match req.operation {
             BridgeOperation::Read => self.prepare_read(req),
             BridgeOperation::Command => self.prepare_command(req),
-            BridgeOperation::UploadTransfer => self.prepare_upload(req),
-            BridgeOperation::DownloadTransfer => self.prepare_download(req),
+            BridgeOperation::HttpWrite => self.prepare_http_write(req),
+            BridgeOperation::UploadBytes => self.prepare_upload_bytes(req),
+            BridgeOperation::DownloadBytes => self.prepare_download_bytes(req),
             BridgeOperation::Subscribe => self.handle_subscribe(req),
             BridgeOperation::Unsubscribe => self.handle_unsubscribe(req.number),
             BridgeOperation::Forgot => self.handle_forgot(req),
@@ -150,74 +173,6 @@ impl DesktopBridge {
                 Err(DesktopError::InvalidProtocol("unexpected lifecycle operation"))
             }
         }
-    }
-
-    fn prepare_read(&self, req: BridgeRequest) -> DesktopResult<BridgeDispatch> {
-        let path = req.field("path").to_owned();
-        let validator = req.field("validator").to_owned();
-        self.scope.allows_read_path(&path)?;
-        let request = self.transport.build_read_request(&path, Some(&validator))?;
-        Ok(BridgeDispatch::HttpRead {
-            number: req.number,
-            path,
-            validator,
-            request,
-        })
-    }
-
-    fn prepare_command(&self, req: BridgeRequest) -> DesktopResult<BridgeDispatch> {
-        let method = req.field("method").to_owned();
-        if !self.capabilities.allows_action(&method) {
-            return Err(DesktopError::ScopeDenied(
-                "command is not enabled on this desktop surface",
-            ));
-        }
-        let project_id =
-            (!req.field("project_id").is_empty()).then(|| req.field("project_id").to_owned());
-        self.scope.allows_owner_command(&method, project_id.as_deref())?;
-        let command_id = parse_canonical_uuid(req.field("command_id"))?;
-        let args: Value = serde_json::from_str(req.field("body"))
-            .map_err(|_| DesktopError::InvalidProtocol("command body must be valid JSON"))?;
-        let input = OwnerCommandInput {
-            method: &method,
-            command_id,
-            project_id: project_id.as_deref(),
-            args: &args,
-            envelope: None,
-        };
-        let request = self.transport.build_command_request(&input)?;
-        Ok(BridgeDispatch::HttpCommand {
-            number: req.number,
-            method,
-            command_id,
-            project_id,
-            args,
-            request,
-        })
-    }
-
-    fn prepare_upload(&self, req: BridgeRequest) -> DesktopResult<BridgeDispatch> {
-        if self.capabilities.actions.is_empty() {
-            return Err(DesktopError::ScopeDenied("uploads require write capability"));
-        }
-        let request = self.transport.build_upload_request(
-            req.field("url"),
-            req.field("body").as_bytes().to_vec(),
-            req.field("content_type"),
-        )?;
-        Ok(BridgeDispatch::HttpTransfer {
-            number: req.number,
-            request,
-        })
-    }
-
-    fn prepare_download(&self, req: BridgeRequest) -> DesktopResult<BridgeDispatch> {
-        let range = (!req.field("range").is_empty()).then(|| req.field("range"));
-        let request = self.transport.build_download_request(req.field("url"), range)?;
-        Ok(BridgeDispatch::HttpTransfer {
-            number: req.number,
-            request,
-        })
     }
 
     fn handle_subscribe(&mut self, req: BridgeRequest) -> DesktopResult<BridgeDispatch> {
@@ -267,13 +222,4 @@ impl DesktopBridge {
             classes: None,
         }
     }
-}
-
-fn parse_canonical_uuid(raw: &str) -> DesktopResult<Uuid> {
-    let parsed = Uuid::parse_str(raw)
-        .map_err(|_| DesktopError::InvalidProtocol("invalid canonical command_id"))?;
-    if parsed.is_nil() || parsed.to_string() != raw {
-        return Err(DesktopError::InvalidProtocol("invalid canonical command_id"));
-    }
-    Ok(parsed)
 }

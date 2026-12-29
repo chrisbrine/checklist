@@ -1,18 +1,19 @@
-//! Platform-generic owner HTTP, signed command, SSE, and object transfer transport over
-//! `checklist-client-transport`, pinned strictly to `AppConfig::server_origin`.
+//! Platform-generic owner HTTP, signed command, and SSE transport over
+//! `checklist-client-transport`, pinned strictly to `AppConfig::origin` and `transfer_origins`.
 
+use crate::api_path::parse_api_path;
 use crate::config::{AppConfig, UpdateStream, WindowGeometry};
 use crate::error::{DesktopError, DesktopResult};
 use crate::key_store::OwnerKeyStore;
 use crate::transport_requests::{
-    build_checked, build_command_body, parse_owner_bearer, parse_signed_transfer_url,
-    split_api_path,
+    SignatureBinding, attach_admission, attach_owner_signature, build_checked,
+    build_flat_command_body, parse_owner_bearer,
 };
 use checklist_client_transport::health::Trust;
 use checklist_client_transport::http::{Clients, origin_request, read_json, send, with_json};
 use checklist_client_transport::sse::Sse;
-use checklist_domain::identity::{Digest, Envelope, encode_secret};
-use checklist_wire::browser_write::{LARGE_COMMAND_BODY_LIMIT, is_owner_command_method};
+use checklist_domain::identity::{Digest, Envelope};
+use checklist_wire::browser_write::{is_owner_command_method, owner_http_write_method};
 use reqwest::header::{self, HeaderValue};
 use reqwest::{Method, Request, RequestBuilder, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -23,13 +24,25 @@ use uuid::Uuid;
 /// Maximum SSE frame size accepted from `/v1/events` by desktop clients.
 pub const DESKTOP_SSE_FRAME_LIMIT: usize = 256 * 1024;
 
-/// Typed inputs for constructing or executing an owner command over `DesktopTransport`.
+/// Typed inputs for constructing or executing a native `POST /v1/commands/{method}` owner command.
 #[derive(Clone)]
 pub struct OwnerCommandInput<'a> {
     pub method: &'a str,
     pub command_id: Uuid,
     pub project_id: Option<&'a str>,
     pub args: &'a Value,
+    pub admission_proof: Option<&'a str>,
+    pub envelope: Option<&'a Envelope>,
+}
+
+/// Typed inputs for constructing or executing an admitted non-`/v1/commands/*` owner POST route.
+#[derive(Clone)]
+pub struct OwnerHttpWriteInput<'a> {
+    pub path: &'a str,
+    pub command_id: Uuid,
+    pub project_id: Option<&'a str>,
+    pub args: &'a Value,
+    pub admission_proof: Option<&'a str>,
     pub envelope: Option<&'a Envelope>,
 }
 
@@ -47,9 +60,9 @@ pub struct TransportReply {
 /// Origin-pinned desktop client wrapping `checklist-client-transport` and an `OwnerKeyStore`.
 #[derive(Clone)]
 pub struct DesktopTransport {
-    config: AppConfig,
-    origin_url: Url,
-    clients: Clients,
+    pub(crate) config: AppConfig,
+    pub(crate) origin_url: Url,
+    pub(crate) clients: Clients,
     key_store: Arc<dyn OwnerKeyStore>,
     access_header: Option<HeaderValue>,
 }
@@ -99,16 +112,26 @@ impl DesktopTransport {
         Ok(())
     }
 
+    pub(crate) fn set_transfer_origins(&mut self, origins: Vec<String>) -> DesktopResult<()> {
+        self.config = self.config.with_transfer_origins(origins)?;
+        Ok(())
+    }
+
     /// Build a pinned-origin HTTP GET request with optional `If-None-Match` ETag revalidation.
     pub fn build_read_request(
         &self,
         path_and_query: &str,
         validator: Option<&str>,
     ) -> DesktopResult<Request> {
-        let (segments, query) = split_api_path(path_and_query)?;
-        let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
-        let mut builder =
-            origin_request(&self.clients.pooled, &self.origin_url, Method::GET, &refs, &query);
+        let parsed = parse_api_path(path_and_query)?;
+        let refs: Vec<&str> = parsed.segments.iter().map(String::as_str).collect();
+        let mut builder = origin_request(
+            &self.clients.pooled,
+            &self.origin_url,
+            Method::GET,
+            &refs,
+            &parsed.query,
+        );
         builder = self.attach_auth(builder);
         if let Some(etag) = validator.filter(|tag| !tag.is_empty()) {
             let value = HeaderValue::from_str(etag)
@@ -118,7 +141,8 @@ impl DesktopTransport {
         build_checked(builder, &self.origin_url)
     }
 
-    /// Build a pinned-origin owner command POST (no 4-command cap), optionally signing a challenge envelope.
+    /// Build a pinned-origin native `POST /v1/commands/{method}` request with flat JSON args,
+    /// optional `checklist-command-admission`, and verified P-256 owner signature headers.
     pub fn build_command_request(&self, input: &OwnerCommandInput<'_>) -> DesktopResult<Request> {
         if !is_owner_command_method(input.method) {
             return Err(DesktopError::ScopeDenied("unsupported owner command method"));
@@ -126,19 +150,48 @@ impl DesktopTransport {
         if input.command_id.is_nil() {
             return Err(DesktopError::InvalidProtocol("command_id cannot be nil"));
         }
-        let body = build_command_body(input)?;
-        let mut builder = origin_request(
-            &self.clients.single_use,
-            &self.origin_url,
-            Method::POST,
+        let body = build_flat_command_body(input.method, input.project_id, input.args)?;
+        let binding = SignatureBinding {
+            method: input.method,
+            command_id: input.command_id,
+            project_id: input.project_id,
+            args: input.args,
+        };
+        self.build_signed_post(
             &["v1", "commands", input.method],
-            &[],
+            &body,
+            &binding,
+            input.admission_proof,
+            input.envelope,
         )
-        .header("checklist-command-id", input.command_id.to_string());
-        builder = self.attach_auth(builder);
-        builder = self.attach_owner_signature(builder, input)?;
-        let builder = with_json(builder, &body)?;
-        build_checked(builder, &self.origin_url)
+    }
+
+    /// Build a pinned-origin POST request for an admitted non-`/v1/commands/*` owner HTTP route.
+    pub fn build_http_write_request(
+        &self,
+        input: &OwnerHttpWriteInput<'_>,
+    ) -> DesktopResult<Request> {
+        let Some((wire_method, _)) = owner_http_write_method(input.path) else {
+            return Err(DesktopError::ScopeDenied("unsupported owner HTTP write route"));
+        };
+        if input.command_id.is_nil() {
+            return Err(DesktopError::InvalidProtocol("command_id cannot be nil"));
+        }
+        let parsed = parse_api_path(input.path)?;
+        if !parsed.query.is_empty() {
+            return Err(DesktopError::ScopeDenied(
+                "owner HTTP write route must not have query",
+            ));
+        }
+        let body = build_flat_command_body(wire_method, input.project_id, input.args)?;
+        let refs: Vec<&str> = parsed.segments.iter().map(String::as_str).collect();
+        let binding = SignatureBinding {
+            method: wire_method,
+            command_id: input.command_id,
+            project_id: input.project_id,
+            args: input.args,
+        };
+        self.build_signed_post(&refs, &body, &binding, input.admission_proof, input.envelope)
     }
 
     /// Build a pinned-origin `/v1/events` SSE request with optional `Last-Event-ID`.
@@ -161,52 +214,6 @@ impl DesktopTransport {
         build_checked(builder, &self.origin_url)
     }
 
-    /// Build a bounded managed-object PUT request against a server-signed HTTPS transfer URL.
-    pub fn build_upload_request(
-        &self,
-        signed_upload_url: &str,
-        bytes: Vec<u8>,
-        content_type: &str,
-    ) -> DesktopResult<Request> {
-        let url = parse_signed_transfer_url(signed_upload_url)?;
-        if bytes.len() > LARGE_COMMAND_BODY_LIMIT {
-            return Err(DesktopError::InvalidProtocol("upload exceeds desktop limit"));
-        }
-        let mime = HeaderValue::from_str(content_type)
-            .map_err(|_| DesktopError::InvalidProtocol("invalid upload content type"))?;
-        self.clients
-            .object
-            .put(url)
-            .header(header::CONTENT_TYPE, mime)
-            .header(header::CACHE_CONTROL, "no-store")
-            .body(bytes)
-            .build()
-            .map_err(|_| DesktopError::InvalidProtocol("failed to construct upload request"))
-    }
-
-    /// Build a managed-object GET request against a server-signed HTTPS transfer URL.
-    pub fn build_download_request(
-        &self,
-        signed_download_url: &str,
-        range: Option<&str>,
-    ) -> DesktopResult<Request> {
-        let url = parse_signed_transfer_url(signed_download_url)?;
-        let mut builder = self
-            .clients
-            .object
-            .get(url)
-            .header(header::ACCEPT_ENCODING, "identity")
-            .header(header::CACHE_CONTROL, "no-store");
-        if let Some(spec) = range.filter(|value| !value.is_empty()) {
-            let value = HeaderValue::from_str(spec)
-                .map_err(|_| DesktopError::InvalidProtocol("invalid byte range header"))?;
-            builder = builder.header(header::RANGE, value);
-        }
-        builder
-            .build()
-            .map_err(|_| DesktopError::InvalidProtocol("failed to construct download request"))
-    }
-
     /// Execute a pinned-origin read and return status, ETag, and JSON body (or empty body on 304).
     pub async fn read(
         &self,
@@ -226,6 +233,15 @@ impl DesktopTransport {
         self.execute_json_request(request, false).await
     }
 
+    /// Execute a pinned-origin non-`/v1/commands/*` owner HTTP write through the single-use client.
+    pub async fn execute_http_write(
+        &self,
+        input: &OwnerHttpWriteInput<'_>,
+    ) -> DesktopResult<TransportReply> {
+        let request = self.build_http_write_request(input)?;
+        self.execute_json_request(request, false).await
+    }
+
     /// Open a pinned-origin `/v1/events` SSE stream wrapped in `checklist-client-transport::sse::Sse`.
     pub async fn connect_events(&self, last_event_id: Option<&str>) -> DesktopResult<Sse> {
         let request = self.build_sse_request(last_event_id)?;
@@ -237,6 +253,34 @@ impl DesktopTransport {
             ));
         }
         Ok(Sse::new(response, DESKTOP_SSE_FRAME_LIMIT)?)
+    }
+
+    fn build_signed_post(
+        &self,
+        segments: &[&str],
+        body: &Value,
+        binding: &SignatureBinding<'_>,
+        admission_proof: Option<&str>,
+        envelope: Option<&Envelope>,
+    ) -> DesktopResult<Request> {
+        let mut builder = origin_request(
+            &self.clients.single_use,
+            &self.origin_url,
+            Method::POST,
+            segments,
+            &[],
+        )
+        .header("checklist-command-id", binding.command_id.to_string());
+        builder = self.attach_auth(builder);
+        builder = attach_admission(builder, admission_proof)?;
+        builder = attach_owner_signature(
+            builder,
+            self.origin(),
+            self.key_store.as_ref(),
+            binding,
+            envelope,
+        )?;
+        build_checked(with_json(builder, body)?, &self.origin_url)
     }
 
     async fn execute_json_request(
@@ -273,37 +317,10 @@ impl DesktopTransport {
         })
     }
 
-    fn attach_auth(&self, builder: RequestBuilder) -> RequestBuilder {
+    pub(crate) fn attach_auth(&self, builder: RequestBuilder) -> RequestBuilder {
         match &self.access_header {
             Some(header) => builder.header(header::AUTHORIZATION, header.clone()),
             None => builder,
         }
-    }
-
-    fn attach_owner_signature(
-        &self,
-        builder: RequestBuilder,
-        input: &OwnerCommandInput<'_>,
-    ) -> DesktopResult<RequestBuilder> {
-        let Some(envelope) = input.envelope else {
-            return Ok(builder);
-        };
-        if envelope.origin != self.origin()
-            || envelope.method != input.method
-            || envelope.command_id != input.command_id
-            || envelope.project_id.as_deref() != input.project_id
-        {
-            return Err(DesktopError::InvalidProtocol(
-                "signing envelope does not match command target",
-            ));
-        }
-        let signature = self.key_store.sign_envelope(envelope)?;
-        let encoded = encode_secret(signature.as_bytes());
-        let mut sig_header = HeaderValue::from_str(&encoded)
-            .map_err(|_| DesktopError::KeyStore("invalid signature header"))?;
-        sig_header.set_sensitive(true);
-        Ok(builder
-            .header("x-checklist-owner-signature", sig_header)
-            .header("x-checklist-owner-challenge", envelope.challenge_id.to_string()))
     }
 }

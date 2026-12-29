@@ -1,26 +1,32 @@
-//! Protocol v1 message parsing, capability validation, and reply/event framing between
+//! Protocol v1 operation registry and strict IPC request parser between
 //! `apps/web/desktop-adapter.js` and `DesktopBridge`.
 
 use crate::error::{DesktopError, DesktopResult};
-use checklist_wire::browser_write::{LARGE_COMMAND_BODY_LIMIT, is_writable_action_token};
-use serde::{Deserialize, Serialize};
+use checklist_wire::browser_write::LARGE_COMMAND_BODY_LIMIT;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: &str = "1";
-pub const MAX_REQUEST_NUMBER: u64 = 9_007_199_254_740_991;
+pub use crate::bridge_types::{
+    BridgeCapabilities, BridgeEvent, BridgeReply, MAX_REQUEST_NUMBER, PROTOCOL_VERSION,
+    parse_view_cursor,
+};
+
 const STANDARD_FIELD_BYTES: usize = 8_192;
 const PATH_FIELD_BYTES: usize = 16_384;
 const PLACE_FIELD_BYTES: usize = 16_384;
 const ADMIN_VALUES_BYTES: usize = 65_536;
+const BASE64_UPLOAD_FIELD_BYTES: usize = LARGE_COMMAND_BODY_LIMIT.div_ceil(3) * 4;
 
-/// Closed protocol v1 operation set understood by `DesktopBridge`.
+/// Closed protocol v1 operation set shared by `apps/web/desktop-adapter.js` and `DesktopBridge`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BridgeOperation {
     Open,
     Read,
     Command,
+    HttpWrite,
+    UploadBytes,
+    DownloadBytes,
     Subscribe,
     Unsubscribe,
     Forgot,
@@ -36,8 +42,6 @@ pub enum BridgeOperation {
     HostUpdateStatus,
     HostUpdateAction,
     HostWindowGeometry,
-    UploadTransfer,
-    DownloadTransfer,
 }
 
 type FieldLimit = (&'static str, usize);
@@ -50,6 +54,19 @@ const COMMAND_FIELDS: &[FieldLimit] = &[
     ("command_id", 64),
     ("body", LARGE_COMMAND_BODY_LIMIT),
 ];
+const HTTP_WRITE_FIELDS: &[FieldLimit] = &[
+    ("path", PATH_FIELD_BYTES),
+    ("project_id", 512),
+    ("command_id", 64),
+    ("body", LARGE_COMMAND_BODY_LIMIT),
+];
+const UPLOAD_BYTES_FIELDS: &[FieldLimit] = &[
+    ("path", PATH_FIELD_BYTES),
+    ("upload_token", 512),
+    ("content_type", 256),
+    ("bytes_base64", BASE64_UPLOAD_FIELD_BYTES),
+];
+const DOWNLOAD_BYTES_FIELDS: &[FieldLimit] = &[("path", PATH_FIELD_BYTES), ("range", 64)];
 const CURSOR_FIELDS: &[FieldLimit] = &[("after", STANDARD_FIELD_BYTES)];
 const ADMIN_READ_FIELDS: &[FieldLimit] = &[("area", 16), ("schema", 4)];
 const ADMIN_DRAFT_FIELDS: &[FieldLimit] = &[
@@ -65,16 +82,14 @@ const ADMIN_PROPOSE_FIELDS: &[FieldLimit] = &[
     ("snapshot", 64),
     ("control", 64),
 ];
-const UPLOAD_FIELDS: &[FieldLimit] = &[
-    ("url", PATH_FIELD_BYTES),
-    ("content_type", 256),
-    ("body", LARGE_COMMAND_BODY_LIMIT),
-];
 
 const OPERATION_SPECS: &[OperationSpec] = &[
     ("open", BridgeOperation::Open, &[]),
     ("read", BridgeOperation::Read, READ_FIELDS),
     ("command", BridgeOperation::Command, COMMAND_FIELDS),
+    ("httpWrite", BridgeOperation::HttpWrite, HTTP_WRITE_FIELDS),
+    ("uploadBytes", BridgeOperation::UploadBytes, UPLOAD_BYTES_FIELDS),
+    ("downloadBytes", BridgeOperation::DownloadBytes, DOWNLOAD_BYTES_FIELDS),
     ("subscribe", BridgeOperation::Subscribe, CURSOR_FIELDS),
     ("unsubscribe", BridgeOperation::Unsubscribe, &[]),
     ("forgot", BridgeOperation::Forgot, CURSOR_FIELDS),
@@ -90,8 +105,6 @@ const OPERATION_SPECS: &[OperationSpec] = &[
     ("host_update_status", BridgeOperation::HostUpdateStatus, &[]),
     ("host_update_action", BridgeOperation::HostUpdateAction, &[("action", STANDARD_FIELD_BYTES)]),
     ("host_window_geometry", BridgeOperation::HostWindowGeometry, &[("geometry", STANDARD_FIELD_BYTES)]),
-    ("upload_transfer", BridgeOperation::UploadTransfer, UPLOAD_FIELDS),
-    ("download_transfer", BridgeOperation::DownloadTransfer, &[("url", PATH_FIELD_BYTES), ("range", 128)]),
 ];
 
 impl BridgeOperation {
@@ -107,46 +120,6 @@ impl BridgeOperation {
             .iter()
             .find_map(|(_, op, limits)| (*op == self).then_some(*limits))
             .unwrap_or(&[])
-    }
-}
-
-/// Capabilities advertised by the native host in response to protocol v1 `open`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BridgeCapabilities {
-    pub chrome: String,
-    pub actions: Vec<String>,
-    pub capabilities: Vec<String>,
-    pub requests: Vec<String>,
-    pub start: BTreeMap<String, String>,
-    pub place: String,
-    pub modifier: String,
-}
-
-impl BridgeCapabilities {
-    pub fn validate(&self) -> DesktopResult<()> {
-        if self.chrome != "host" && self.chrome != "app" {
-            return Err(DesktopError::InvalidConfig("invalid desktop chrome mode"));
-        }
-        if self.modifier != "⌘" && self.modifier != "Ctrl" {
-            return Err(DesktopError::InvalidConfig("modifier must be ⌘ or Ctrl"));
-        }
-        if !self
-            .actions
-            .iter()
-            .all(|token| is_writable_action_token(token))
-        {
-            return Err(DesktopError::ScopeDenied(
-                "invalid owner action advertised by desktop host",
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn allows_action(&self, method: &str) -> bool {
-        self.actions
-            .iter()
-            .any(|token| token == "*" || token == method)
     }
 }
 
@@ -186,67 +159,31 @@ impl BridgeRequest {
     }
 }
 
-/// Protocol v1 reply envelope serialized back to `desktop-adapter.js`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct BridgeReply {
-    pub view: String,
-    pub version: String,
-    pub number: String,
-    pub ok: bool,
-    #[serde(flatten)]
-    pub data: Map<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_code: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl BridgeReply {
-    pub fn success(view: Uuid, number: u64, data: Map<String, Value>) -> Self {
-        Self {
-            view: view.to_string(),
-            version: PROTOCOL_VERSION.to_owned(),
-            number: number.to_string(),
-            ok: true,
-            data,
-            error_code: None,
-            error: None,
+/// Extract a valid correlation number from raw IPC JSON when parsing fails before operation dispatch.
+pub(crate) fn fallback_request_number(raw_json: &str, expected_view: Uuid, last_number: u64) -> u64 {
+    let default = last_number.saturating_add(1);
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(raw_json) else {
+        return default;
+    };
+    let same_view =
+        object.get("view").and_then(Value::as_str) == Some(expected_view.to_string().as_str());
+    let same_ver = object.get("version").and_then(Value::as_str) == Some(PROTOCOL_VERSION);
+    if !same_view || !same_ver {
+        return default;
+    }
+    let Some(raw_num) = object.get("number").and_then(Value::as_str) else {
+        return default;
+    };
+    match raw_num.parse::<u64>() {
+        Ok(number)
+            if number.to_string() == raw_num
+                && number > last_number
+                && number <= MAX_REQUEST_NUMBER =>
+        {
+            number
         }
+        _ => default,
     }
-
-    pub fn failure(view: Uuid, number: u64, error: &DesktopError) -> Self {
-        Self {
-            view: view.to_string(),
-            version: PROTOCOL_VERSION.to_owned(),
-            number: number.to_string(),
-            ok: false,
-            data: Map::new(),
-            error_code: Some(error.code().to_owned()),
-            error: Some(error.to_string()),
-        }
-    }
-
-    pub fn to_json(&self) -> DesktopResult<String> {
-        serde_json::to_string(self)
-            .map_err(|_| DesktopError::InvalidProtocol("reply serialization failed"))
-    }
-}
-
-/// Protocol v1 host-to-page SSE frame delivered to `globalThis.checklistDesktop.event(frame)`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct BridgeEvent {
-    pub view: String,
-    #[serde(rename = "type")]
-    pub event_type: String,
-    pub sequence: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub classes: Option<Vec<String>>,
 }
 
 fn extract_string_fields(object: &Map<String, Value>) -> DesktopResult<BTreeMap<String, String>> {
@@ -298,7 +235,9 @@ fn validate_operation_fields(
         if matches!(key.as_str(), "version" | "view" | "number" | "operation") {
             continue;
         }
-        let Some(&limit) = limits.iter().find_map(|(name, lim)| (*name == key).then_some(lim))
+        let Some(&limit) = limits
+            .iter()
+            .find_map(|(name, lim)| (*name == key).then_some(lim))
         else {
             return Err(DesktopError::InvalidProtocol("unexpected IPC field"));
         };
@@ -311,18 +250,4 @@ fn validate_operation_fields(
         return Err(DesktopError::InvalidProtocol("missing required IPC field"));
     }
     Ok(fields)
-}
-
-/// Extract the numeric view sequence from a `view_<n>` cursor string bounded by `current`.
-pub fn parse_view_cursor(cursor: &str, current: u64) -> DesktopResult<u64> {
-    let suffix = cursor
-        .strip_prefix("view_")
-        .ok_or(DesktopError::InvalidProtocol("invalid view cursor prefix"))?;
-    let position = suffix
-        .parse::<u64>()
-        .map_err(|_| DesktopError::InvalidProtocol("invalid view cursor number"))?;
-    if position.to_string() != suffix || position > current {
-        return Err(DesktopError::InvalidProtocol("view cursor out of bounds"));
-    }
-    Ok(position)
 }

@@ -4,8 +4,9 @@ use crate::bridge::{BridgeDispatch, DesktopBridge};
 use crate::bridge_protocol::{BridgeEvent, BridgeReply};
 use crate::error::{DesktopError, DesktopResult};
 use crate::scope::PageProject;
-use crate::transport::{OwnerCommandInput, TransportReply};
+use crate::transport::{OwnerCommandInput, OwnerHttpWriteInput, TransportReply};
 use checklist_client_transport::sse::Sse;
+use reqwest::Request;
 use serde_json::{Map, Value};
 use std::future::Future;
 use std::pin::Pin;
@@ -16,6 +17,7 @@ pub trait DesktopRuntime {
     fn view(&self) -> Uuid;
     fn is_opened(&self) -> bool;
     fn is_closed(&self) -> bool;
+    fn prepare_request(&mut self, raw_json: &str) -> DesktopResult<BridgeDispatch>;
     fn dispatch_sync(&mut self, raw_json: &str) -> BridgeReply;
     fn dispatch_async<'a>(
         &'a mut self,
@@ -25,6 +27,18 @@ pub trait DesktopRuntime {
         &'a self,
         last_event_id: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = DesktopResult<Sse>> + 'a>>;
+    fn set_transfer_origins(&mut self, origins: Vec<String>) -> DesktopResult<()>;
+    fn prepare_signed_upload(
+        &self,
+        signed_url: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> DesktopResult<Request>;
+    fn prepare_signed_download(
+        &self,
+        signed_url: &str,
+        range: Option<&str>,
+    ) -> DesktopResult<Request>;
     fn emit_change(
         &mut self,
         project: &str,
@@ -51,20 +65,25 @@ impl DesktopRuntime for DesktopBridge {
         self.closed
     }
 
+    fn prepare_request(&mut self, raw_json: &str) -> DesktopResult<BridgeDispatch> {
+        self.prepare_request_tracked(raw_json)
+            .map_err(|(_, error)| error)
+    }
+
     fn dispatch_sync(&mut self, raw_json: &str) -> BridgeReply {
-        let fallback_number = self.last_number.saturating_add(1);
-        match self.prepare_request(raw_json) {
+        match self.prepare_request_tracked(raw_json) {
             Ok(BridgeDispatch::Reply(reply)) => reply,
             Ok(
                 BridgeDispatch::HttpRead { number, .. }
                 | BridgeDispatch::HttpCommand { number, .. }
+                | BridgeDispatch::HttpWrite { number, .. }
                 | BridgeDispatch::HttpTransfer { number, .. },
             ) => BridgeReply::failure(
                 self.view,
                 number,
                 &DesktopError::UnsupportedOperation("HTTP dispatch requires async execution"),
             ),
-            Err(error) => BridgeReply::failure(self.view, fallback_number, &error),
+            Err((number, error)) => BridgeReply::failure(self.view, number, &error),
         }
     }
 
@@ -80,6 +99,28 @@ impl DesktopRuntime for DesktopBridge {
         last_event_id: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = DesktopResult<Sse>> + 'a>> {
         Box::pin(async move { self.transport.connect_events(last_event_id).await })
+    }
+
+    fn set_transfer_origins(&mut self, origins: Vec<String>) -> DesktopResult<()> {
+        self.transport.set_transfer_origins(origins)
+    }
+
+    fn prepare_signed_upload(
+        &self,
+        signed_url: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> DesktopResult<Request> {
+        self.transport
+            .build_upload_request(signed_url, bytes, content_type)
+    }
+
+    fn prepare_signed_download(
+        &self,
+        signed_url: &str,
+        range: Option<&str>,
+    ) -> DesktopResult<Request> {
+        self.transport.build_download_request(signed_url, range)
     }
 
     fn emit_change(
@@ -138,40 +179,47 @@ impl DesktopRuntime for DesktopBridge {
 }
 
 async fn execute_async(bridge: &mut DesktopBridge, raw_json: &str) -> BridgeReply {
-    let fallback_number = bridge.last_number.saturating_add(1);
-    let dispatch = match bridge.prepare_request(raw_json) {
-        Ok(dispatch) => dispatch,
-        Err(error) => return BridgeReply::failure(bridge.view, fallback_number, &error),
-    };
+    match bridge.prepare_request_tracked(raw_json) {
+        Ok(dispatch) => execute_dispatch(bridge, dispatch).await,
+        Err((number, error)) => BridgeReply::failure(bridge.view, number, &error),
+    }
+}
+
+async fn execute_dispatch(bridge: &DesktopBridge, dispatch: BridgeDispatch) -> BridgeReply {
     match dispatch {
         BridgeDispatch::Reply(reply) => reply,
-        BridgeDispatch::HttpRead {
-            number,
-            path,
-            validator,
-            ..
-        } => format_transport_reply(bridge.view, number, bridge.transport.read(&path, Some(&validator)).await),
-        BridgeDispatch::HttpCommand {
-            number,
-            method,
-            command_id,
-            project_id,
-            args,
-            ..
-        } => {
+        BridgeDispatch::HttpRead { number, path, validator, .. } => {
+            let out = bridge.transport.read(&path, Some(&validator)).await;
+            format_transport_reply(bridge.view, number, out)
+        }
+        BridgeDispatch::HttpCommand { number, method, command_id, project_id, args, .. } => {
             let input = OwnerCommandInput {
                 method: &method,
                 command_id,
                 project_id: project_id.as_deref(),
                 args: &args,
+                admission_proof: None,
                 envelope: None,
             };
             format_transport_reply(bridge.view, number, bridge.transport.execute_command(&input).await)
         }
+        BridgeDispatch::HttpWrite { number, path, command_id, project_id, args, .. } => {
+            let input = OwnerHttpWriteInput {
+                path: &path,
+                command_id,
+                project_id: project_id.as_deref(),
+                args: &args,
+                admission_proof: None,
+                envelope: None,
+            };
+            format_transport_reply(bridge.view, number, bridge.transport.execute_http_write(&input).await)
+        }
         BridgeDispatch::HttpTransfer { number, .. } => BridgeReply::failure(
             bridge.view,
             number,
-            &DesktopError::UnsupportedOperation("transfer request must be executed by host object lane"),
+            &DesktopError::UnsupportedOperation(
+                "transfer request must be executed by host object lane",
+            ),
         ),
     }
 }

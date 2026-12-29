@@ -5,17 +5,22 @@
 //! `checklist-client-transport` HTTP/SSE/transfer builders, and the protocol v1 bridge for
 //! `apps/web/desktop-adapter.js` across macOS, Windows (WebView2), and Linux (`wry`).
 
+mod api_path;
 pub mod bridge;
 mod bridge_hooks;
+mod bridge_http;
 pub mod bridge_protocol;
 mod bridge_runtime;
+mod bridge_types;
 pub mod config;
 pub mod error;
 pub mod hooks;
 pub mod key_store;
 pub mod scope;
+mod scope_types;
 pub mod transport;
 mod transport_requests;
+mod transport_transfers;
 
 pub use bridge::{BridgeDispatch, DesktopBridge, DesktopRuntime};
 pub use bridge_protocol::{
@@ -34,5 +39,6 @@ pub use hooks::{
 pub use key_store::{MemoryOwnerKeyStore, OwnerKeyStore, RefreshCredentials};
 pub use scope::{AdminArea, DesktopScope, MAX_SCOPE_PROJECTS, PageProject, SurfaceKind};
 pub use transport::{
-    DESKTOP_SSE_FRAME_LIMIT, DesktopTransport, OwnerCommandInput, TransportReply,
+    DESKTOP_SSE_FRAME_LIMIT, DesktopTransport, OwnerCommandInput, OwnerHttpWriteInput,
+    TransportReply,
 };
