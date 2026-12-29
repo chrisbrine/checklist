@@ -82,7 +82,7 @@ async fn check_attempt_auth(
     if !live { col.code("attempt_id", "STALE_CLAIM")?; }
     col.err("attempt_id", att.policy_current())?;
     let owned = attempt_owned(att, binding, req.actor, req.env.owner);
-    let tok_ok = owned && helpers::verify_claim_token(att.token_verifier.as_deref(), req.payload, col);
+    let tok_ok = owned && helpers::verify_claim_token(att.token_verifier.as_deref(), req.payload, req.env.owner, col);
     if live && !tok_ok {
         let same = !req.env.owner && att.session.as_deref() == Some(&req.actor.issuer) && att.principal.as_deref() == Some(&req.actor.principal);
         col.push_fault("claim_token", if same { Fault::claim_recovery_required(&att.id) } else { Fault::code("STALE_CLAIM") }, None)?;

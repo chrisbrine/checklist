@@ -31,11 +31,14 @@ fn segment_matches(template: &str, value: &str) -> bool {
 fn encoded_segment(raw: &[u8]) -> bool {
     // This is the published ingress segment grammar, in encoded characters.
     // A leading dot needs a path character immediately after it.
-    let raw = raw.strip_prefix(b".").unwrap_or(raw);
+    let (leading_dot, raw) = match raw.strip_prefix(b".") {
+        Some(tail) => (1, tail),
+        None => (0, raw),
+    };
     let Some(mut rest) = path_char(raw) else {
         return false;
     };
-    for _ in 0..510 {
+    for _ in 0..(511 - leading_dot) {
         rest = match rest {
             [] => return true,
             [b'.', tail @ ..] => tail,

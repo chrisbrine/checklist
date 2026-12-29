@@ -1,7 +1,10 @@
 //! Private TLS browser-owner bridge forwarding full owner commands, reads, and
 //! uploads into the native router inside a kernel-verified browser-owner scope (CL-1034).
 
-use super::{BrowserApi, harden};
+use super::{
+    BrowserApi, claim_vault, harden,
+    owner_native_helpers::{normalize_reissue_body, rewrite_project_selector},
+};
 use axum::{
     body::{Body, to_bytes},
     extract::Request,
@@ -15,7 +18,9 @@ use checklist_domain::{
     },
     json_input,
 };
-use checklist_store_core::{AuthError, Error, VerifiedBrowserOwner, with_verified_browser_owner};
+use checklist_store_core::{
+    AuthError, Error, VerifiedBrowserOwner, with_browser_claim_token, with_verified_browser_owner,
+};
 use checklist_store_runtime::identity::BrowserRequest;
 use serde_json::{Map, Value, json};
 use std::future::Future;
@@ -71,8 +76,10 @@ where
     if parts.method == Method::GET {
         let mut parts = parts;
         rewrite_project_selector(&mut parts)?;
-        let response =
-            with_verified_browser_owner(verified, forward(Request::from_parts(parts, body))).await;
+        let token = claim_vault::lookup_validate_query(
+            &api.claim_vault, &reader.session, parts.uri.path(), parts.uri.query(),
+        );
+        let response = run_with_context(verified, token, forward(Request::from_parts(parts, body))).await;
         return Ok(harden(response));
     }
     let mut parts = parts;
@@ -84,7 +91,7 @@ async fn dispatch_post<F, Fut>(
     api: &BrowserApi,
     reader: &BrowserRequest,
     verified: VerifiedBrowserOwner,
-    parts: Parts,
+    mut parts: Parts,
     body: Body,
     forward: F,
 ) -> Result<Response, AuthError>
@@ -114,15 +121,13 @@ where
         .map_err(|_| Error::ResultTooLarge)?;
     let issuer_id = api.verify_browser_owner_issuer(reader).await?;
     if write_method == "upload_reissue" {
-        let forwarded = Request::from_parts(parts, Body::from(bytes));
+        let payload = normalize_reissue_body(&mut parts, &bytes)?;
+        let forwarded = Request::from_parts(parts, Body::from(payload));
         let response = with_verified_browser_owner(verified, forward(forwarded)).await;
         return Ok(harden(response));
     }
     let post = ForwardPost {
-        parts,
-        bytes: &bytes,
-        issuer_id: &issuer_id,
-        is_command,
+        parts, bytes: &bytes, issuer_id: &issuer_id, method: write_method, is_command,
     };
     forward_signed_post(api, verified, post, forward).await
 }
@@ -131,7 +136,23 @@ struct ForwardPost<'a> {
     parts: Parts,
     bytes: &'a [u8],
     issuer_id: &'a str,
+    method: &'a str,
     is_command: bool,
+}
+
+struct VaultCtx<'a> {
+    session: &'a str,
+    method: &'a str,
+    project: Option<&'a str>,
+    attempt: Option<&'a str>,
+}
+
+async fn run_with_context<F: Future<Output = Response>>(
+    verified: VerifiedBrowserOwner,
+    claim_token: Option<String>,
+    fut: F,
+) -> Response {
+    with_verified_browser_owner(verified, with_browser_claim_token(claim_token, fut)).await
 }
 
 async fn forward_signed_post<F, Fut>(
@@ -144,47 +165,42 @@ where
     F: FnOnce(Request) -> Fut,
     Fut: Future<Output = Response>,
 {
-    let wire: WriteInput =
-        json_input::decode_unique(post.bytes).map_err(|_| Error::InvalidInput)?;
-    let command_id = wire
-        .command_id
-        .filter(|id| canonical_command_id(id))
-        .ok_or(Error::InvalidInput)?;
-    let Value::Object(mut args) = wire.args else {
-        return Err(Error::InvalidInput.into());
-    };
-    if post.is_command
-        && let Some(project_id) = wire.project_id
-    {
-        args.entry("project_id")
-            .or_insert(Value::String(project_id));
+    let wire: WriteInput = json_input::decode_unique(post.bytes).map_err(|_| Error::InvalidInput)?;
+    let command_id = wire.command_id.filter(|id| canonical_command_id(id)).ok_or(Error::InvalidInput)?;
+    let Value::Object(mut args) = wire.args else { return Err(Error::InvalidInput.into()); };
+    if post.is_command && let Some(project_id) = wire.project_id.clone() {
+        args.entry("project_id").or_insert(Value::String(project_id));
     }
-    let native_body = serde_json::to_vec(&Value::Object(args)).map_err(|_| Error::InvalidInput)?;
-    post.parts.headers.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from_str(&native_body.len().to_string()).map_err(|_| Error::InvalidInput)?,
-    );
-    post.parts.headers.insert(
-        "checklist-command-id",
-        HeaderValue::from_str(&command_id).map_err(|_| Error::InvalidInput)?,
-    );
-    post.parts.headers.insert(
-        "checklist-device-id",
-        HeaderValue::from_str(post.issuer_id).map_err(|_| Error::Conflict)?,
-    );
-    post.parts
-        .extensions
-        .remove::<std::sync::Arc<crate::base::framing::JsonFrame>>();
+    let vault_project = args.get("project_id").and_then(Value::as_str).map(str::to_owned).or(wire.project_id);
+    let args_value = Value::Object(args);
+    let target_attempt = claim_vault::target_attempt_id(&args_value).map(str::to_owned);
+    let vaulted = target_attempt
+        .as_deref()
+        .and_then(|att| vault_project.as_deref().and_then(|p| api.claim_vault.get(&verified.session, p, att)));
+    let native_body = serde_json::to_vec(&args_value).map_err(|_| Error::InvalidInput)?;
+    set_signed_headers(&mut post.parts, native_body.len(), &command_id, post.issuer_id)?;
     let extensions = post.parts.extensions.clone();
-    let forwarded = Request::from_parts(post.parts, Body::from(native_body));
-    let response = with_verified_browser_owner(verified, forward(forwarded)).await;
-    wrap_receipt(api, &extensions, &command_id, response).await
+    let session = verified.session.clone();
+    let response = run_with_context(verified, vaulted, forward(Request::from_parts(post.parts, Body::from(native_body)))).await;
+    let vault = VaultCtx {
+        session: &session, method: post.method, project: vault_project.as_deref(), attempt: target_attempt.as_deref(),
+    };
+    wrap_receipt(api, &extensions, &command_id, &vault, response).await
+}
+
+fn set_signed_headers(parts: &mut Parts, body_len: usize, command_id: &str, issuer_id: &str) -> Result<(), Error> {
+    parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&body_len.to_string()).map_err(|_| Error::InvalidInput)?);
+    parts.headers.insert("checklist-command-id", HeaderValue::from_str(command_id).map_err(|_| Error::InvalidInput)?);
+    parts.headers.insert("checklist-device-id", HeaderValue::from_str(issuer_id).map_err(|_| Error::Conflict)?);
+    parts.extensions.remove::<std::sync::Arc<crate::base::framing::JsonFrame>>();
+    Ok(())
 }
 
 async fn wrap_receipt(
     api: &BrowserApi,
     extensions: &axum::http::Extensions,
     command_id: &str,
+    vault: &VaultCtx<'_>,
     response: Response,
 ) -> Result<Response, AuthError> {
     let status = response.status();
@@ -209,6 +225,12 @@ async fn wrap_receipt(
         _ => "succeeded",
     };
     let mut data = parsed.get("data").cloned().unwrap_or(parsed);
+    api.claim_vault.capture_from_reply(vault.session, vault.project, &data);
+    if ends_claim(vault.method)
+        && let (Some(project), Some(attempt)) = (vault.project, vault.attempt)
+    {
+        api.claim_vault.remove(vault.session, project, attempt);
+    }
     strip_forbidden(&mut data, 0);
     let result = if data.is_object() {
         data
@@ -224,6 +246,14 @@ async fn wrap_receipt(
         "result": result,
     });
     Ok(api.owner_json(extensions, StatusCode::OK, &receipt))
+}
+
+fn ends_claim(method: &str) -> bool {
+    matches!(
+        method,
+        "work_release" | "work_submit" | "review_record" | "review_draft_submit"
+            | "batch_release" | "batch_submit" | "batch_review_record"
+    )
 }
 
 fn strip_forbidden(value: &mut Value, depth: usize) {
@@ -244,35 +274,4 @@ fn strip_forbidden(value: &mut Value, depth: usize) {
         }
         _ => {}
     }
-}
-
-fn rewrite_project_selector(parts: &mut Parts) -> Result<(), Error> {
-    let path = parts.uri.path();
-    let Some(rest) = path.strip_prefix("/v1/projects/") else {
-        return Ok(());
-    };
-    let (seg, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    if !seg.starts_with("p1_") {
-        return Ok(());
-    }
-    let decoded = checklist_domain::browser_selector::decode(seg).ok_or(Error::InvalidInput)?;
-    let mut encoded = String::with_capacity(decoded.len());
-    for byte in decoded.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(byte as char);
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    let mut next = if tail.is_empty() {
-        format!("/v1/projects/{encoded}")
-    } else {
-        format!("/v1/projects/{encoded}/{tail}")
-    };
-    if let Some(query) = parts.uri.query() {
-        next.push('?');
-        next.push_str(query);
-    }
-    parts.uri = next.parse().map_err(|_| Error::InvalidInput)?;
-    Ok(())
 }

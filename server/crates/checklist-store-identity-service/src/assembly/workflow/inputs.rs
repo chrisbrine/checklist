@@ -138,6 +138,9 @@ const REQUIRED_ARGUMENTS: &[(&[&str], &[&str])] = &[
 ];
 
 pub(super) fn required_arguments(method: &str) -> &'static [&'static str] {
+    if method == "work_submit" && checklist_store_core::current_browser_claim_token().is_some() {
+        return &["attempt_id", "evidence_manifest"];
+    }
     REQUIRED_ARGUMENTS
         .iter()
         .find_map(|(methods, fields)| methods.contains(&method).then_some(*fields))

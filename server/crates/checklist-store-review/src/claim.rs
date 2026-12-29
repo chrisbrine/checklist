@@ -38,7 +38,11 @@ pub async fn authenticate(
     } else {
         Some(verify_binding_for(db, (project, claim.task), claim.ticket, claim.actor, true).await?)
     };
-    let verified = verify_token(args["claim_token"].as_str(), attempt.verifier.as_deref());
+    let token = checklist_store_core::effective_claim_token(
+        args["claim_token"].as_str(),
+        claim.actor.proof.is_some(),
+    );
+    let verified = verify_token(token.as_deref(), attempt.verifier.as_deref());
     if !attempt.owned_by(claim.actor, live.as_ref()) || !verified {
         return Err(auth_failure(db, claim, &attempt, live.as_ref()).await);
     }

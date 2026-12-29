@@ -134,12 +134,14 @@ pub async fn load_caller_binding(db: &mut PgConnection, project: &str, actor: &A
     }
 }
 
-pub fn verify_claim_token(verifier: Option<&[u8]>, payload: &Value, col: &mut Collector) -> bool {
-    let Some(raw) = payload.get("claim_token") else {
+pub fn verify_claim_token(verifier: Option<&[u8]>, payload: &Value, owner: bool, col: &mut Collector) -> bool {
+    let absent = payload.get("claim_token").is_none();
+    let tok = checklist_store_core::effective_claim_token(payload["claim_token"].as_str(), owner && absent);
+    if absent && tok.is_none() {
         col.unavailable("claim_token", "claim_token omitted from preflight payload; real write verifies ephemeral claim token");
         return true;
-    };
-    let ok = match (raw.as_str(), verifier) {
+    }
+    let ok = match (tok.as_deref(), verifier) {
         (Some(s), Some(v)) if s.len() == 64 => hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256, s.as_bytes()), b"checklist.work.claim.v1", v).is_ok(),
         _ => false,
     };

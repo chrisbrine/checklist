@@ -106,10 +106,8 @@ impl CompatibilityWrite {
             return Ok(None);
         }
         let id = projects::id(&args["attempt_id"])?;
-        let token = args["claim_token"]
-            .as_str()
-            .filter(|s| s.len() == 64)
-            .ok_or_else(|| Fault::code("STALE_CLAIM"))?;
+        let tok = checklist_store_core::effective_claim_token(args["claim_token"].as_str(), is_owner);
+        let token = tok.as_deref().filter(|s| s.len() == 64).ok_or_else(|| Fault::code("STALE_CLAIM"))?;
         let pending = self.load_pending_attempt(db, id, is_owner).await?;
         let version = pending.version(token, self.role, args)?;
         Ok(Some(FencedAttempt {

@@ -78,6 +78,17 @@ fn segment(value: &str) -> bool {
         && value.bytes().all(|b| b.is_ascii_graphic() && b != b'?')
 }
 
+/// Project path segments accept canonical `p1_<hex>` selectors (up to 1027 bytes
+/// for 512-byte project IDs) as well as direct ASCII path segments up to 512 bytes.
+fn project_segment(value: &str) -> bool {
+    browser_selector::valid(value)
+        || ((1..=512).contains(&value.len())
+            && !value.contains('/')
+            && !value.contains('\\')
+            && !matches!(value, "." | "..")
+            && value.bytes().all(|b| b.is_ascii_graphic() && b != b'?'))
+}
+
 /// Validate one owner command method name (ASCII lowercase identifier, not host-only).
 pub fn is_owner_command_method(name: &str) -> bool {
     snake_name(name) && !DENIED_BROWSER_COMMANDS.contains(&name)
@@ -110,7 +121,10 @@ pub fn is_writable_action_token(token: &str) -> bool {
 
 /// True for authenticated owner GET routes beyond the core browser projection reads.
 pub fn is_owner_read_path(path: &str) -> bool {
-    if matches!(path, "/v1/service" | "/v1/owner/workspace" | "/v1/orchestrator") {
+    if matches!(
+        path,
+        "/v1/service" | "/v1/owner/workspace" | "/v1/orchestrator"
+    ) {
         return true;
     }
     if let Some(name) = path.strip_prefix(QUERY_PREFIX) {
@@ -120,7 +134,7 @@ pub fn is_owner_read_path(path: &str) -> bool {
     match parts.as_slice() {
         ["", "v1", "commands" | "operations" | "backups", id] => segment(id),
         ["", "v1", "operations", id, "wait"] => segment(id),
-        ["", "v1", "projects", project, "settings"] => segment(project),
+        ["", "v1", "projects", project, "settings"] => project_segment(project),
         _ => false,
     }
 }
@@ -128,10 +142,14 @@ pub fn is_owner_read_path(path: &str) -> bool {
 /// Challenge method name and optional project scope for an owner POST route outside `/v1/commands/*`.
 pub fn owner_http_write_method(path: &str) -> Option<(&'static str, Option<&str>)> {
     match path {
-        "/v1/integrations/credentials/stage" => return Some(("integration_credential_stage", None)),
+        "/v1/integrations/credentials/stage" => {
+            return Some(("integration_credential_stage", None));
+        }
         "/v1/integrations/app-flow/start" => return Some(("integration_app_flow_start", None)),
         "/v1/auth/owner/enrollments" => return Some(("POST /v1/auth/owner/enrollments", None)),
-        "/v1/auth/machines/enrollments" => return Some(("POST /v1/auth/machines/enrollments", None)),
+        "/v1/auth/machines/enrollments" => {
+            return Some(("POST /v1/auth/machines/enrollments", None));
+        }
         _ => {}
     }
     let parts: Vec<_> = path.split('/').collect();
@@ -140,8 +158,10 @@ pub fn owner_http_write_method(path: &str) -> Option<(&'static str, Option<&str>
 
 fn project_http_write<'a>(parts: &[&'a str]) -> Option<(&'static str, Option<&'a str>)> {
     match parts {
-        ["", "v1", "projects", p, "uploads"] if segment(p) => Some(("upload_reserve", Some(p))),
-        ["", "v1", "projects", p, "uploads", u, action] if segment(p) && segment(u) => {
+        ["", "v1", "projects", p, "uploads"] if project_segment(p) => {
+            Some(("upload_reserve", Some(p)))
+        }
+        ["", "v1", "projects", p, "uploads", u, action] if project_segment(p) && segment(u) => {
             match *action {
                 "commit" => Some(("upload_commit", Some(p))),
                 "reissue" => Some(("upload_reissue", Some(p))),
@@ -161,8 +181,13 @@ fn auth_http_write<'a>(parts: &[&'a str]) -> Option<(&'static str, Option<&'a st
         ["", "v1", "auth", "container-workspaces", id, "revoke"] if segment(id) => {
             Some(("POST /v1/auth/container-workspaces/{id}/revoke", None))
         }
-        ["", "v1", "auth", "project-grants", p, id, "revoke"] if segment(p) && segment(id) => {
-            Some(("POST /v1/auth/project-grants/{project_id}/{issuer_id}/revoke", Some(p)))
+        ["", "v1", "auth", "project-grants", p, id, "revoke"]
+            if project_segment(p) && segment(id) =>
+        {
+            Some((
+                "POST /v1/auth/project-grants/{project_id}/{issuer_id}/revoke",
+                Some(p),
+            ))
         }
         _ => None,
     }
@@ -204,6 +229,91 @@ pub fn browser_upload_put(path: &str) -> Option<(&str, &str)> {
         {
             Some((selector, upload_id))
         }
+        _ => None,
+    }
+}
+
+/// Strictly decode one `application/x-www-form-urlencoded` query component once,
+/// rejecting truncated/non-hex `%` escapes, invalid UTF-8, and control characters.
+pub fn decode_form_component(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let (byte, step) = match bytes[i] {
+            b'+' => (b' ', 1),
+            b'%' => (decode_percent(bytes, i)?, 3),
+            b => (b, 1),
+        };
+        out.push(byte);
+        i += step;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    (!decoded.chars().any(char::is_control)).then_some(decoded)
+}
+
+/// Strictly decode an `application/x-www-form-urlencoded` query string into pairs.
+pub fn decode_form_query(query: Option<&str>) -> Option<Vec<(String, String)>> {
+    let Some(raw) = query else {
+        return Some(Vec::new());
+    };
+    if raw.len() > 4096 || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    let mut pairs = Vec::new();
+    for item in raw.split('&') {
+        if item.is_empty() || pairs.len() >= 32 {
+            return None;
+        }
+        let (k, v) = item.split_once('=').unwrap_or((item, ""));
+        let key = decode_form_component(k)?;
+        let value = decode_form_component(v)?;
+        if key.is_empty() || key.len() > 128 {
+            return None;
+        }
+        pairs.push((key, value));
+    }
+    Some(pairs)
+}
+
+/// Encode query key/value pairs using RFC 3986 percent-encoding (`%20` for spaces).
+pub fn encode_query_rfc3986(pairs: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (idx, (k, v)) in pairs.iter().enumerate() {
+        if idx > 0 {
+            out.push('&');
+        }
+        push_rfc3986(&mut out, k);
+        out.push('=');
+        push_rfc3986(&mut out, v);
+    }
+    out
+}
+
+fn push_rfc3986(out: &mut String, text: &str) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &b in text.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+}
+
+fn decode_percent(bytes: &[u8], i: usize) -> Option<u8> {
+    let hi = hex_nibble(*bytes.get(i + 1)?)?;
+    let lo = hex_nibble(*bytes.get(i + 2)?)?;
+    Some((hi << 4) | lo)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
 }

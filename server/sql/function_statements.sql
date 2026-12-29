@@ -336,8 +336,8 @@ SELECT * FROM checklist.epic_refs_to($1::text);
 -- @migration_hash: 4b77ff5b3a07f7ee
 -- @prosrc_hash: 5d653a9bd7c006f7
 -- @function: fence_object_copy/0
--- @migration_hash: f67b5b5b2fd9c406
--- @prosrc_hash: 2af49308bad98e64
+-- @migration_hash: 6be6b2edb23a0d06
+-- @prosrc_hash: bc7d5efd56673771
 -- @function: fence_retention_reference/0
 -- @migration_hash: 1bdf17da900ec0c5
 -- @prosrc_hash: cdf01df76b1125d3
@@ -419,8 +419,8 @@ SELECT 1 FROM checklist.retired_epic_targets WHERE target=ANY($1::text[]);
 -- @migration_hash: 653d631a81706c32
 -- @prosrc_hash: 389ddf8096ba715d
 -- @function: object_authority/6
--- @migration_hash: 1be88e10b0caf8ea
--- @prosrc_hash: d3ae8ce6e681479f
+-- @migration_hash: 5bbd1732d2e64db3
+-- @prosrc_hash: 17ccdf5a3473c0fb
 -- @function: object_authority/7
 -- @migration_hash: 8db149728adc402d
 -- @prosrc_hash: 5c27580078923a62

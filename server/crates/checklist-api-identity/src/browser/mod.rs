@@ -1,9 +1,11 @@
+mod claim_vault;
 mod credentials;
 mod diagnostics;
 pub use diagnostics::Observation;
 mod owner;
 pub use owner::owner_route;
 mod owner_native;
+mod owner_native_helpers;
 pub use owner_native::{delegates_to_native, dispatch_owner_native};
 mod owner_web;
 pub use owner_web::{owner_web_route_allowed, owner_web_router};
@@ -37,6 +39,7 @@ pub struct BrowserApi {
     draft_readiness: DraftReadiness,
     origin: Option<String>,
     owner_writes: bool,
+    claim_vault: Arc<claim_vault::BrowserClaimVault>,
 }
 
 impl BrowserApi {
@@ -53,6 +56,7 @@ impl BrowserApi {
             draft_readiness,
             origin: None,
             owner_writes: false,
+            claim_vault: Arc::default(),
         }
     }
 

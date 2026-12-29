@@ -81,7 +81,8 @@ impl Upstream {
         let mut url = self.origin.clone();
         url.set_path(path);
         if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(query);
+            let encoded = checklist_domain::browser_write::encode_query_rfc3986(query);
+            url.set_query(Some(&encoded));
         }
         self.client
             .request(method, url)

@@ -18,6 +18,11 @@ mod owner_web;
 mod parity;
 #[path = "browser_owner/recovery.rs"]
 mod recovery;
+#[path = "browser_owner/round2_work.rs"]
+mod round2_work;
+#[cfg(feature = "browser-gateway-fixture")]
+#[path = "browser_owner/upload_edge.rs"]
+mod upload_edge;
 use fixture_http::Browser;
 
 use checklist_domain::{

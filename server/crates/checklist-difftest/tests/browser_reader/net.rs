@@ -181,6 +181,11 @@ fn registry_with_wakes(
         transfer_origin: None,
         objects,
     };
+    use std::sync::{Arc, LazyLock};
+    use tokio::sync::Semaphore;
+    static RESERVE: LazyLock<Arc<Semaphore>> =
+        LazyLock::new(|| Arc::new(Semaphore::new(checklist_api::base::limits::TRANSIENT_BYTES)));
+
     Registry::new(
         config,
         wakes,
@@ -192,6 +197,10 @@ fn registry_with_wakes(
             response
         },
         |_, _| StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        |_, _| None,
+        |_, bytes| {
+            u32::try_from(bytes)
+                .ok()
+                .and_then(|n| RESERVE.clone().try_acquire_many_owned(n).ok())
+        },
     )
 }

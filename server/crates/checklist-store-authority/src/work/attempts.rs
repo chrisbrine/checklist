@@ -155,10 +155,9 @@ pub(super) async fn authenticate(
             attempt.session.is_none() && attempt.principal.as_deref() == Some(&work.actor.principal)
         }
     };
-    let verified = match (args["claim_token"].as_str(), &attempt.token_verifier) {
-        (Some(raw), Some(verifier)) if raw.len() == 64 => {
-            hmac::verify(&verifier_key(raw), TOKEN_CONTEXT, verifier).is_ok()
-        }
+    let tok = checklist_store_core::effective_claim_token(args["claim_token"].as_str(), work.binding.is_none());
+    let verified = match (tok.as_deref(), &attempt.token_verifier) {
+        (Some(raw), Some(v)) if raw.len() == 64 => hmac::verify(&verifier_key(raw), TOKEN_CONTEXT, v).is_ok(),
         _ => false,
     };
     if !caller || !verified || attempt.state != "active" || !attempt.same_store(work.generation) {

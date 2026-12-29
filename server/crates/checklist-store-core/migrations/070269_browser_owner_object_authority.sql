@@ -43,8 +43,8 @@ BEGIN
         IF NOT FOUND THEN RETURN; END IF;
         SELECT pr.archived INTO v_archived FROM checklist.projects pr WHERE pr.id = project FOR SHARE OF pr;
         IF NOT FOUND OR v_archived THEN RETURN; END IF;
-        SELECT os.principal::text INTO principal FROM checklist.identity_owner_state os WHERE os.initialized FOR SHARE OF os;
-        IF NOT FOUND THEN RETURN; END IF;
+        SELECT ob.principal::text INTO principal FROM checklist.issuer_bindings ob WHERE ob.kind = 'owner_device' ORDER BY ob.id LIMIT 1;
+        IF NOT FOUND OR principal IS NULL THEN RETURN; END IF;
         grant_generation := 1;
         RETURN NEXT;
         RETURN;
@@ -123,5 +123,32 @@ BEGIN
       )
     FOR SHARE OF sess, home_wg, mach, imach, mach_home, sess_home, eff_wg, wg_cap, mach_proj;
     IF FOUND THEN RETURN NEXT; END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION checklist.fence_object_copy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, checklist AS $$
+DECLARE
+    target record;
+    required_role text;
+BEGIN
+    SELECT o.project_id, o.ticket_id, o.object_series_id, i.kind INTO STRICT target
+    FROM checklist.objects o JOIN checklist.issuer_bindings i ON i.id = NEW.issuer_id
+    WHERE o.id = NEW.object_id;
+    required_role := checklist.effective_object_role(NEW.issuer_id, target.project_id, NEW.capability);
+    PERFORM 1 FROM checklist.object_authority(
+        NEW.issuer_id, target.project_id, target.kind IN ('owner_device', 'browser_reader'), required_role, NEW.capability, true
+    ) a
+    WHERE a.principal = NEW.principal AND a.issuer_generation = NEW.issuer_generation
+      AND a.grant_generation = NEW.grant_generation AND a.epoch = NEW.authority_epoch
+      AND a.incarnation = NEW.incarnation;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'object copy authority changed'; END IF;
+    IF checklist.effective_object_role(NEW.issuer_id, target.project_id, NEW.capability) <> required_role THEN
+        RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'object copy authority changed';
+    END IF;
+    PERFORM checklist.enforce_object_copy_target(
+        target.project_id, target.ticket_id, target.object_series_id, NEW.ticket_revision, NEW.previous_object_id
+    );
+    RETURN NEW;
 END
 $$;

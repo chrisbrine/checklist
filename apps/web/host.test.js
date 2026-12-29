@@ -42,6 +42,16 @@ test("WebHost posts owner commands with the exact gateway fetch contract", async
   assert.equal(calls[2].body ?? calls[2].init.body, JSON.stringify({args: {name: "P"}, command_id: command}));
   await new WebHost().ownerQuery("integration_providers", null, signal);
   assert.equal(calls[3].path, "/v1/queries/integration_providers");
+  await new WebHost().ownerQuery("task_list", {q: "hello world+1", path: "a/b", label: "é"}, signal);
+  assert.equal(calls[4].path, "/v1/queries/task_list?q=hello+world%2B1&path=a%2Fb&label=%C3%A9");
+  const uid = "11111111-1111-4111-8111-111111111111";
+  const reissueArgs = {reservation_command_id: command, object_version: 1, sha256: "a".repeat(64)};
+  await new WebHost().httpWrite({
+    path: `/v1/projects/${projectSelector("p")}/uploads/${uid}/reissue`,
+    projectId: "p", args: reissueArgs, commandId: undefined, csrf, signal,
+  });
+  assert.equal(calls[5].path, `/v1/projects/${projectSelector("p")}/uploads/${uid}/reissue`);
+  assert.equal(calls[5].init.body, JSON.stringify({project_id: "p", args: reissueArgs}));
   assert.throws(() => new WebHost().write({method: "codex_thread_start", projectId: "p", args, commandId: command, csrf}), /Unsupported/);
   assert.throws(() => new WebHost().write({method: "agent_message_send", projectId: "p", args, commandId: command, csrf}), /Unsupported/);
   assert.throws(() => new WebHost().write({method: "message_send", projectId: "p", args, commandId: command, csrf: null}), /not ready/);

@@ -66,5 +66,33 @@ mod tests {
         assert!(decode(&install_body.to_string(), &install_scope.to_string()).is_ok());
         let denied = json!({"method":"codex_thread_start","project_id":"p","command_id":id});
         assert!(decode(&create_body.to_string(), &denied.to_string()).is_err());
+
+        for (method, project_id, result) in [
+            (
+                "POST /v1/auth/machines/enrollments",
+                None,
+                json!({"approval_id": id, "code": "abc"}),
+            ),
+            (
+                "POST /v1/auth/issuers/{id}/revoke",
+                None,
+                json!({"issuer_id": "dev-1"}),
+            ),
+            (
+                "POST /v1/auth/project-grants/{project_id}/{issuer_id}/revoke",
+                Some("p"),
+                json!({"project_id": "p", "issuer_id": "dev-1"}),
+            ),
+        ] {
+            let auth_scope = json!({"method": method, "project_id": project_id, "command_id": id});
+            let auth_body = json!({
+                "command_id": id, "status": "succeeded",
+                "proof_kind": "browser_authelia_session", "result": result
+            });
+            assert!(
+                decode(&auth_body.to_string(), &auth_scope.to_string()).is_ok(),
+                "{method}"
+            );
+        }
     }
 }

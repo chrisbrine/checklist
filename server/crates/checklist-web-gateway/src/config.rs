@@ -115,12 +115,22 @@ impl Config {
         ) {
             (None, None, None, None) => Ok(None),
             (Some(address), Some(OBJECT_AUTHORITY), Some(ca), Some(spool))
-                if bridge_ip(address.ip()) && address.port() == 9443 && spool.is_absolute() =>
+                if self.valid_object_ip(address.ip())
+                    && address.port() == 9443
+                    && spool.is_absolute() =>
             {
                 Ok(Some((address, ca, spool)))
             }
             _ => Err(Failure("invalid object transfer configuration")),
         }
+    }
+
+    fn valid_object_ip(&self, ip: IpAddr) -> bool {
+        #[cfg(feature = "difftest-fixture")]
+        if self.fixture_api_origin.is_some() {
+            return matches!(ip, IpAddr::V4(v4) if v4.is_loopback());
+        }
+        bridge_ip(ip)
     }
 
     fn validate_bridge(&self) -> Result<()> {
@@ -155,7 +165,11 @@ impl Config {
             || addresses[1] == addresses[2]
             || self.listen_addr.port() == 0
             || self.api_dial_addr.port() == 0
-            || self.object_server_addr.is_some()
+            || self.object_server_addr.is_some_and(|a| {
+                !matches!(a.ip(), IpAddr::V4(ip) if ip.is_loopback())
+                    || a.port() != 9443
+                    || addresses.contains(&a.ip())
+            })
         {
             return Err(Failure("invalid loopback fixture bridge"));
         }

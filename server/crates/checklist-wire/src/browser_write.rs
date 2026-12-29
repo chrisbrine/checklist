@@ -4,19 +4,17 @@
 //! may invoke any owner command exposed by the server registry while keeping disabled
 //! assistant/host-broker commands and non-owner endpoints fenced.
 
+mod intent;
 mod routes;
+pub use intent::*;
 pub use routes::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Private server proof/session fields that must never appear in a browser receipt.
-const FORBIDDEN_RECEIPT_FIELDS: &[&str] = &[
-    "claim_token",
-    "owner_proof",
-    "signature",
-    "signed_envelope",
-];
+const FORBIDDEN_RECEIPT_FIELDS: &[&str] =
+    &["claim_token", "owner_proof", "signature", "signed_envelope"];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -184,7 +182,7 @@ impl CommandReceipt {
         use crate::browser_selector::identifier_valid;
         if self.proof_kind != ProofKind::BrowserAutheliaSession
             || !canonical_command_id(&self.command_id)
-            || !is_owner_command_method(method)
+            || !is_owner_challenge_method(method)
             || project.is_some_and(|id| !identifier_valid(id))
         {
             return false;
@@ -194,12 +192,8 @@ impl CommandReceipt {
         }
         match &self.result {
             CommandResult::Owner(value) => owner_result_valid(value, project),
-            CommandResult::Request(row) => {
-                project.is_none_or(|id| row.project_id == id)
-            }
-            CommandResult::Message(row) => {
-                project.is_none_or(|id| row.project_id == id)
-            }
+            CommandResult::Request(row) => project.is_none_or(|id| row.project_id == id),
+            CommandResult::Message(row) => project.is_none_or(|id| row.project_id == id),
         }
     }
 

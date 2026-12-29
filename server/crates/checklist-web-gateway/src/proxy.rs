@@ -1,6 +1,7 @@
 mod dispatch;
 mod media;
 mod owner;
+mod owner_intent;
 mod page;
 #[cfg(test)]
 mod stream_tests;

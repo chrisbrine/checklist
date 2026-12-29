@@ -117,11 +117,11 @@ async fn check_gateway_records(f: &Fixture, issuer: &str) {
     assert_eq!(f.count_responses().await, 1);
 }
 
-struct Gateway {
+pub(super) struct Gateway {
     uri: String,
     client: reqwest::Client,
     session: std::sync::OnceLock<String>,
-    issuer: String,
+    pub(super) issuer: String,
 }
 
 struct Launch {
@@ -132,7 +132,7 @@ struct Launch {
 }
 
 impl Launch {
-    fn new(api: &Http) -> Self {
+    fn new(api: &Http, objects: Option<(SocketAddr, &str)>) -> Self {
         let root = PathBuf::from(
             env::var_os("CHECKLIST_GATEWAY_TEST_ROOT").expect("owned fixture artifact directory"),
         )
@@ -157,6 +157,19 @@ impl Launch {
             .unwrap()
             .write_all(EDGE_KEY.as_bytes())
             .unwrap();
+        let mut extra = String::new();
+        if let Some((obj_addr, obj_pem)) = objects {
+            let obj_ca = root.join("object-ca.pem");
+            let spool = root.join("spool");
+            std::fs::write(&obj_ca, obj_pem).unwrap();
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&spool).unwrap();
+            extra = format!(
+                "object_server_addr={:?}\nobject_authority=\"checklist-objects.nalgrove.home.arpa:9443\"\n\
+                 object_ca_path={obj_ca:?}\nspool_dir={spool:?}\n",
+                obj_addr.to_string(),
+            );
+        }
         let config = root.join("gateway.toml");
         let authority = format!("{API_HOST}:{}", api.endpoint.port());
         let volume = root.join("state");
@@ -164,7 +177,7 @@ impl Launch {
             "listen_addr={:?}\ncaddy_peer_ip=\"{EDGE}\"\nedge_token_file={edge:?}\n\
              expected_browser_host=\"{BROWSER_HOST}\"\nexpected_browser_origin=\"{ORIGIN}\"\nexpected_login=\"{LOGIN}\"\n\
              api_dial_addr={:?}\napi_sni_host=\"{API_HOST}\"\napi_authority={authority:?}\napi_ca_file={ca:?}\n\
-             state_dir={volume:?}\nissuer_id={issuer:?}\nallow_owner_writes=true\nfixture_api_origin=\"https://identity.example\"\n",
+             state_dir={volume:?}\nissuer_id={issuer:?}\nallow_owner_writes=true\nfixture_api_origin=\"https://identity.example\"\n{extra}",
             address.to_string(), api.endpoint.to_string(),
         )).unwrap();
         Self {
@@ -224,8 +237,16 @@ impl Launch {
 }
 
 impl Gateway {
-    async fn start(f: &Fixture, api: &Http) -> (Self, Child) {
-        let launch = Launch::new(api);
+    pub(super) async fn start(f: &Fixture, api: &Http) -> (Self, Child) {
+        Self::start_with_objects(f, api, None).await
+    }
+
+    pub(super) async fn start_with_objects(
+        f: &Fixture,
+        api: &Http,
+        objects: Option<(SocketAddr, &str)>,
+    ) -> (Self, Child) {
+        let launch = Launch::new(api, objects);
         launch.pair(f).await;
         let process = launch.command().stdout(Stdio::null()).spawn().unwrap();
         let client = reqwest::Client::builder()
@@ -251,7 +272,7 @@ impl Gateway {
         panic!("gateway did not become ready");
     }
 
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+    pub(super) fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let request = self
             .client
             .request(method, format!("{}{path}", self.uri))
@@ -269,7 +290,7 @@ impl Gateway {
         }
     }
 
-    async fn establish(&self) -> String {
+    pub(super) async fn establish(&self) -> String {
         let open = self
             .request(Method::GET, "/v1/web/session")
             .send()
@@ -310,9 +331,21 @@ impl Gateway {
         result
     }
 
-    async fn submit_method(
+    pub(super) async fn submit_method(
         &self,
         method: &str,
+        project: Option<&str>,
+        args: &Value,
+        csrf: &str,
+    ) -> Value {
+        let result = self.post_owner_json(&format!("/v1/commands/{method}"), project, args, csrf).await;
+        assert_eq!(result["proof_kind"], "browser_authelia_session");
+        result
+    }
+
+    pub(super) async fn post_owner_json(
+        &self,
+        path: &str,
         project: Option<&str>,
         args: &Value,
         csrf: &str,
@@ -322,11 +355,27 @@ impl Gateway {
             payload["project_id"] = json!(p);
         }
         let req = self
-            .request(Method::POST, &format!("/v1/commands/{method}"))
+            .request(Method::POST, path)
             .header(header::ORIGIN, ORIGIN)
             .header("x-checklist-web-csrf", csrf);
-        let result = body(json_post(req, payload)).await;
-        assert_eq!(result["proof_kind"], "browser_authelia_session");
-        result
+        body(json_post(req, payload)).await
+    }
+
+    pub(super) async fn put_upload(
+        &self,
+        path: &str,
+        upload_token: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        csrf: &str,
+    ) -> Value {
+        let req = self
+            .request(Method::PUT, path)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, content_type)
+            .header("x-checklist-web-csrf", csrf)
+            .header("x-checklist-upload-token", upload_token)
+            .body(bytes);
+        body(req).await
     }
 }

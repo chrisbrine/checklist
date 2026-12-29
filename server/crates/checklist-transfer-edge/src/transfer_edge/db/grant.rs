@@ -35,31 +35,33 @@ pub(in crate::transfer_edge) struct Grant {
     pub(in crate::transfer_edge) put: bool,
 }
 
-pub(super) async fn lock_grant(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-    epoch: i64,
-    incarnation: Uuid,
-) -> Result<Grant, Error> {
-    // Take the same issuer and project-grant row locks as identity revocation. Keep
-    // these before the hold/upload locks so revocation cannot interleave with a handoff.
-    let (issuer, principal, issuer_kind, issuer_generation): (String, String, String, i64) = sqlx::query_as(
-        "SELECT i.id::text, i.principal::text, i.kind::text, i.generation::bigint
+async fn lock_issuer(
+    tx: &mut Transaction<'_, Postgres>, id: Uuid,
+) -> Result<(String, String, i64, IssuerKind), Error> {
+    let (issuer, principal, issuer_kind, issuer_generation): (String, Option<String>, String, i64) = sqlx::query_as(
+        "SELECT i.id::text, CASE WHEN i.kind='browser_reader' AND g.method='PUT'
+         THEN (SELECT ob.principal::text FROM checklist.issuer_bindings ob WHERE ob.kind='owner_device' ORDER BY ob.id LIMIT 1)
+         ELSE i.principal::text END, i.kind::text, i.generation::bigint
          FROM checklist.issuer_bindings i JOIN checklist.transfer_grants g ON g.issuer_id=i.id
          WHERE g.id=$1 AND i.revoked_at IS NULL AND i.generation=g.issuer_generation FOR SHARE OF i",
     ).bind(id).fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
-    let kind = IssuerKind::parse(&issuer_kind)?;
-    let issuer = (issuer, principal, issuer_generation, kind);
+    Ok((issuer, principal.ok_or(Error::Forbidden)?, issuer_generation, IssuerKind::parse(&issuer_kind)?))
+}
+
+pub(super) async fn lock_grant(
+    tx: &mut Transaction<'_, Postgres>, id: Uuid, epoch: i64, incarnation: Uuid,
+) -> Result<Grant, Error> {
+    // Take the same issuer and project-grant row locks as identity revocation. Keep
+    // these before the hold/upload locks so revocation cannot interleave with a handoff.
+    let issuer = lock_issuer(tx, id).await?;
+    let kind = issuer.3;
     let (grant, discovered_bucket, discovered_key) = read_grant(tx, id, &issuer, false).await?;
-    if grant.binding.authority_epoch != epoch || grant.binding.locator.bucket() != discovered_bucket
-    {
+    if grant.binding.authority_epoch != epoch || grant.binding.locator.bucket() != discovered_bucket {
         return Err(Error::Forbidden);
     }
     match &grant.project {
         Some(project) if grant.bucket_role == "managed" => {
-            grant
-                .lock_managed_authority(tx, project, kind, (epoch, incarnation))
-                .await?;
+            grant.lock_managed_authority(tx, project, kind, (epoch, incarnation)).await?;
         }
         None if grant.bucket_role == "portable_export"
             && kind == IssuerKind::Owner
@@ -68,18 +70,10 @@ pub(super) async fn lock_grant(
             && grant.generation == epoch
             && !grant.put =>
         {
-            let live = sqlx::query_scalar::<_, bool>(
-                "SELECT checklist.lock_portable_transfer($1,$2,$3,$4)",
-            )
-            .bind(id)
-            .bind(incarnation)
-            .bind(&grant.principal)
-            .bind(epoch)
-            .fetch_one(&mut **tx)
-            .await?;
-            if !live {
-                return Err(Error::Forbidden);
-            }
+            let live = sqlx::query_scalar::<_, bool>("SELECT checklist.lock_portable_transfer($1,$2,$3,$4)")
+                .bind(id).bind(incarnation).bind(&grant.principal).bind(epoch)
+                .fetch_one(&mut **tx).await?;
+            if !live { return Err(Error::Forbidden); }
         }
         _ => return Err(Error::Forbidden),
     }
@@ -89,9 +83,7 @@ pub(super) async fn lock_grant(
     if !current.same_transfer(&grant) || bucket != discovered_bucket || key != discovered_key {
         return Err(Error::Forbidden);
     }
-    grant
-        .check_object(tx, &key, kind == IssuerKind::Owner)
-        .await?;
+    grant.check_object(tx, &key, kind == IssuerKind::Owner).await?;
     Ok(grant)
 }
 
@@ -271,12 +263,12 @@ impl Grant {
             self.check_read_hold(tx, hold, deadline).await?;
         } else if let Some(upload) = self.upload {
             sqlx::query_scalar::<_, i32>(
-                "SELECT 1 FROM checklist.uploads u JOIN checklist.issuer_bindings i ON i.principal=u.principal
-                 WHERE u.id=$1 AND u.object_id=$2 AND i.id=$3 AND u.grant_generation=$4
-                   AND u.staging_key=$5 AND u.expires_at >= $6 AND u.state='reserved'
-                   AND u.staging_version IS NULL FOR SHARE OF u",
-            ).bind(upload).bind(self.object_id).bind(&self.issuer).bind(self.generation)
-                .bind(self.binding.locator.key()).bind(deadline)
+                "SELECT 1 FROM checklist.uploads u
+                 WHERE u.id=$1 AND u.object_id=$2 AND u.principal=$3 AND (u.issuer_id IS NULL OR u.issuer_id=$4)
+                   AND u.grant_generation=$5 AND u.staging_key=$6 AND u.expires_at >= $7
+                   AND u.state='reserved' AND u.staging_version IS NULL FOR SHARE OF u",
+            ).bind(upload).bind(self.object_id).bind(&self.principal).bind(&self.issuer)
+                .bind(self.generation).bind(self.binding.locator.key()).bind(deadline)
                 .fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
         } else {
             return Err(Error::Forbidden);

@@ -8,7 +8,8 @@ mod installation;
 pub mod postgres;
 
 pub use browser_owner::{
-    VerifiedBrowserOwner, current_browser_owner, is_browser_owner_token, is_owner_token,
+    VerifiedBrowserOwner, current_browser_claim_token, current_browser_owner,
+    effective_claim_token, is_browser_owner_token, is_owner_token, with_browser_claim_token,
     with_verified_browser_owner,
 };
 pub use browser_validator::validator_tag;
