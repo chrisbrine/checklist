@@ -8,6 +8,7 @@ import {dirname, join} from "node:path";
 import {after, describe, test} from "node:test";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
+import {isOwnerCommandMethod} from "./host.js";
 import {passesEdge} from "./testing/edge.js";
 
 const here = dirname(fileURLToPath(import.meta.url)), program = join(here, "testing/requests/list.js"), run = promisify(execFile);
@@ -27,7 +28,7 @@ async function list(changes = {}) {
 function isTaken({path, method, mode, headers, body}) {
   if (path.startsWith("/v1/web/projects/")) return method === "GET" && ["cors", "no-cors", "navigate"].includes(mode);
   if (path.startsWith("/v1/commands/")) {
-    return ["human_request_answer", "human_request_snooze", "human_request_cancel", "message_send"].includes(path.slice("/v1/commands/".length)) && method === "POST" && mode === "cors"
+    return isOwnerCommandMethod(path.slice("/v1/commands/".length)) && method === "POST" && mode === "cors"
       && headers["content-type"] === "application/json" && /^[\w-]{43}$/.test(headers["x-checklist-csrf"] ?? "");
   }
   return method === "GET" && mode === "cors" && body === undefined && passesEdge(path);
@@ -102,7 +103,7 @@ const risky = {
   "a new part of the project information without a rule": [() => ({...changed("workspace-info.js", 'policy: "decodePolicy",', 'policy: "decodePolicy", board: "decodeBoard",'),
     ...changed("routes.js", "  policy: project =>", "  board: (project, kind = \"all\") => projectPath(project, `/board/${kind}`),\n  policy: project =>")}), /refuses GET \/v1\/projects\/PROJECT\/board\/all \(Info\)/],
   "a builder by a name from elsewhere": [() => newPage("export const load = (read, name, p) => read(paths[name](p));"), /calls paths\[ with the name of a builder of its own/],
-  "a new owner write": [() => changed("host.js", '"message_send"]', '"message_send", "task_edit"]'), /refuses POST \/v1\/commands\/task_edit/],
+  "a denied host-only command": [() => changed("host.js", '"message_send"]', '"message_send", "codex_thread_start"]'), /refuses POST \/v1\/commands\/codex_thread_start/],
   "a write with PUT": [() => changed("host.js", 'method: "POST"', 'method: "PUT"'), /refuses PUT/],
   "a write with another Content-Type": [() => changed("host.js", '"application/json"', '"application/json; charset=utf-8"'), /refuses POST/],
   "a new name for the CSRF header": [() => changed("host.js", '"X-Checklist-CSRF": csrf', '"X-Checklist-Token": csrf'), /refuses POST/],

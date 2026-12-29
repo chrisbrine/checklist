@@ -122,11 +122,20 @@ pub(super) fn owner_spec<'a>(
     }
 }
 
-pub(super) async fn project_generation(
+pub async fn project_generation(
     db: &mut PgConnection,
     subject: &CredentialIdentity,
     project: &str,
 ) -> Result<i64, Error> {
+    if subject.is_browser_owner() {
+        return sqlx::query_scalar(
+            "SELECT 1::bigint FROM checklist.projects WHERE id=$1 FOR SHARE",
+        )
+        .bind(project)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::Unauthorized);
+    }
     sqlx::query_scalar!(
         r#"SELECT generation::bigint AS "generation!" FROM checklist.project_grants
            WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL FOR SHARE"#,

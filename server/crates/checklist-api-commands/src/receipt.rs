@@ -83,7 +83,7 @@ impl Commands {
         project_hint: Option<&str>,
         protection: &ReceiptWaitProtection<'_>,
     ) -> Result<BoundReceipt, AuthError> {
-        let owner = access.starts_with("owner.access.");
+        let owner = checklist_store_core::is_owner_token(access);
         let query = BoundReceiptQuery {
             access,
             locator,

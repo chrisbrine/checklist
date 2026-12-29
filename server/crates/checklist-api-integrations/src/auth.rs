@@ -38,14 +38,14 @@ pub(crate) fn setup_authority_required(msg: &str) -> ApiError {
     ApiError::refusal(R::IntegrationOwnerOrOrchestratorRequired, msg, json!({}))
 }
 pub fn reject_browser_token(access: &str) -> ApiRes<()> {
-    if access.starts_with("browser.") {
+    if access.starts_with("browser.") && !checklist_store_core::is_browser_owner_token(access) {
         return Err(ApiError::browser_forbidden());
     }
     Ok(())
 }
 pub fn parse_client_audience(access: &str) -> ApiRes<A> {
     reject_browser_token(access)?;
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         Ok(A::Owner)
     } else if access.starts_with("agent.access.") {
         Ok(A::Agent)

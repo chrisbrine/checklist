@@ -50,9 +50,9 @@ impl Policy<'_> {
         };
         if access
             != (Access::Command {
-                method: intent.action.method(),
+                method: intent.method,
             })
-            || scope.project() != Some(intent.project)
+            || scope.project() != intent.project
         {
             return Err(Error::Unauthorized);
         }
@@ -64,7 +64,7 @@ impl Policy<'_> {
             authority.reader.id.as_str(),
             authority.principal.as_str(),
             authority.reader.generation,
-            Some(authority.grant_generation),
+            authority.grant_generation,
         ) != (id, principal, generation, scope.grant_generation())
         {
             return Err(Error::Unauthorized);
@@ -124,28 +124,26 @@ impl Policy<'_> {
         key: &PublicKey,
     ) -> Result<(), Error> {
         let base = &envelope.base;
-        sqlx::query(
-            "INSERT INTO checklist.owner_proofs
-                 (challenge_id,device_id,device_generation,principal,command_id,action,project_id,
-                  incarnation,payload_digest,key_fingerprint,signature,signed_envelope,admitted_at,proof_kind)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp(),$13)",
+        let fingerprint = key.fingerprint();
+        crate::owner::insert_owner_proof_row(
+            db,
+            crate::owner::OwnerProofRow {
+                challenge_id: base.challenge_id,
+                device_id: &authority.reader.id,
+                device_generation: authority.reader.generation,
+                principal: &authority.principal,
+                command_id: base.command_id,
+                action: &base.method,
+                project_id: base.project_id.as_deref(),
+                incarnation: base.incarnation,
+                payload_digest: self.digest.bytes(),
+                key_fingerprint: fingerprint.as_bytes(),
+                signature: self.submission.signature.as_bytes(),
+                signed_envelope: crate::json(envelope)?,
+                proof_kind: ProofKind::BrowserAutheliaSession.as_str(),
+            },
         )
-        .bind(base.challenge_id)
-        .bind(&authority.reader.id)
-        .bind(authority.reader.generation)
-        .bind(&authority.principal)
-        .bind(base.command_id)
-        .bind(&base.method)
-        .bind(&base.project_id)
-        .bind(base.incarnation)
-        .bind(self.digest.bytes())
-        .bind(key.fingerprint().as_bytes())
-        .bind(self.submission.signature.as_bytes())
-        .bind(crate::json(envelope)?)
-        .bind(ProofKind::BrowserAutheliaSession.as_str())
-        .execute(db)
-        .await?;
-        Ok(())
+        .await
     }
 }
 

@@ -1,11 +1,16 @@
 //! PostgreSQL transactions, installation identity and migration ledger.
 
+mod browser_owner;
 mod browser_validator;
 mod error;
 mod fence;
 mod installation;
 pub mod postgres;
 
+pub use browser_owner::{
+    VerifiedBrowserOwner, current_browser_owner, is_browser_owner_token, is_owner_token,
+    with_verified_browser_owner,
+};
 pub use browser_validator::validator_tag;
 pub use error::{AuthError, Error, SqlState};
 pub use fence::{

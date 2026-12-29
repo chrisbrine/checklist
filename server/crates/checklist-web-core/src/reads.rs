@@ -1,5 +1,5 @@
 use checklist_domain::{
-    browser_write::BrowserAction,
+    browser_write::is_writable_action_token,
     json_input::decode,
     protocol::{MAX_PROJECTS, cursor_valid},
 };
@@ -47,7 +47,7 @@ struct Project {
     )]
     archived: Option<bool>,
     #[serde(default)]
-    writable_actions: Vec<BrowserAction>,
+    writable_actions: Vec<String>,
 }
 
 // Earlier project lists omit this flag. A supplied value must be a boolean.
@@ -93,10 +93,14 @@ fn validate_projects(list: &ProjectList) -> Result<()> {
         return Err("Invalid Checklist project list");
     }
     for project in &list.projects {
-        if project
+        if !project
             .writable_actions
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
+            .iter()
+            .all(|action| is_writable_action_token(action))
+            || project
+                .writable_actions
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
         {
             return Err("Invalid Checklist owner actions");
         }
@@ -195,11 +199,11 @@ mod tests {
     }
 
     #[test]
-    fn writable_actions_are_closed_and_preserved_in_both_projections() {
+    fn writable_actions_accept_owner_commands_and_wildcard_and_reject_denied() {
         let project = serde_json::json!({
             "id":"proj-a","selector":checklist_domain::browser_selector::encode("proj-a").unwrap(),
             "name":"Checklist","tickets_readable":true,
-            "writable_actions":["human_request_answer","message_send"]
+            "writable_actions":["*","human_request_answer","message_send","task_create"]
         });
         let mut body = serde_json::json!({
             "data":{"projects":[project]},"events_covered":false,"event_cursor":null
@@ -212,7 +216,7 @@ mod tests {
                 body["data"]["projects"][0]["writable_actions"]
             );
         }
-        body["data"]["projects"][0]["writable_actions"] = serde_json::json!(["task_create"]);
+        body["data"]["projects"][0]["writable_actions"] = serde_json::json!(["codex_thread_start"]);
         assert!(projects(&body.to_string()).is_err());
         assert!(bootstrap(&body.to_string()).is_err());
     }

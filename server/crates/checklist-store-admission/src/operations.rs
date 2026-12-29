@@ -178,7 +178,7 @@ fn verify_readmit_proof(
     {
         return Ok(true);
     }
-    store.admission_key.verify(store.identity, &canonical.principal, id, command.proof)?;
+    store.verify_command(command, id, command.proof)?;
     Ok(false)
 }
 

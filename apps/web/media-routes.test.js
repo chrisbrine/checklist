@@ -91,14 +91,16 @@ test("a link names the round, the item and the view, and other places never have
   assert.deepEqual([back.round, back.item, back.view], [null, null, "cards"], "an item without its round is no place");
 });
 
-/* What a browser can send at all. The list is written down here and not taken from the page, so a fifth command fails this test. */
-test("a browser has four commands, and every decision about media is refused before it is sent", async t => {
+/* CL-1034: authenticated owner browsers share Desktop command authority while host-broker commands stay fenced. */
+test("a browser admits owner media commands and refuses host-only broker commands before fetch", async t => {
   assert.deepEqual([...writeMethods].sort(), ["human_request_answer", "human_request_cancel", "human_request_snooze", "message_send"]);
   const sent = t.mock.method(globalThis, "fetch", async () => new Response("{}")), host = createHost({}), csrf = `${"A".repeat(42)}A`;
-  const decisions = ["media_decide", "media_adopt_suggestion", "media_suggestion_dismiss", "media_decision_withdraw", "media_bulk_decide", "media_round_publish", "media_round_finish", "media_round_archive", "media_round_delete",
-    "media_context_approve", "media_rework_create", "media_round_successor"];
-  for (const method of decisions) assert.throws(() => host.write({method, projectId: "p", args: {}, commandId: "c", csrf, signal: null}), /Unsupported/, method);
-  assert.equal(sent.mock.callCount(), 0);
+  await host.write({method: "media_decide", projectId: "p", args: {}, commandId: "c", csrf, signal: null});
+  assert.equal(sent.mock.callCount(), 1);
+  for (const method of ["codex_thread_start", "agent_message_send", "t3_thread_start", "session_attach_task", "source_capture_register", "task_handoff_prepare"]) {
+    assert.throws(() => host.write({method, projectId: "p", args: {}, commandId: "c", csrf, signal: null}), /Unsupported/, method);
+  }
+  assert.equal(sent.mock.callCount(), 1);
 });
 
 test("without a desktop app nothing can be asked, and another version of it counts as none", async () => {

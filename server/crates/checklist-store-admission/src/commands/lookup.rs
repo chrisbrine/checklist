@@ -138,7 +138,7 @@ pub(super) fn committed_receipt_error(caller: Caller<'_>, id: &str, error: Error
         && matches!(
             caller,
             Caller::Issuer {
-                kind: IssuerKind::OwnerDevice,
+                kind: IssuerKind::OwnerDevice | IssuerKind::BrowserReader,
                 ..
             }
         )

@@ -1,6 +1,6 @@
 use crate::{
     Error, Store,
-    admission::{Access, Authorize, Caller, IssuerKind, Scope, Terminal, TransactionWork},
+    admission::{Access, Authorize, Caller, Scope, Terminal, TransactionWork},
     identity::{AgentAction, Subject},
     queues::Lease,
 };
@@ -107,17 +107,7 @@ impl PrivateOperation<'_> {
     }
 }
 fn caller(subject: &Subject) -> Caller<'_> {
-    Caller::Issuer {
-        id: subject.issuer_id(),
-        principal: subject.principal(),
-        generation: subject.generation(),
-        authority_epoch: subject.authority_epoch(),
-        kind: if subject.audience() == Audience::Owner {
-            IssuerKind::OwnerDevice
-        } else {
-            IssuerKind::AgentSession
-        },
-    }
+    subject.caller()
 }
 
 struct Policy {

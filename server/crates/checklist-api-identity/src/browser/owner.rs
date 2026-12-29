@@ -13,7 +13,9 @@ use axum::{
 };
 use checklist_domain::{
     browser_write::{
-        BrowserAction, CHALLENGE_PATH, COMMAND_PREFIX, WriteInput, optional_command_id,
+        BrowserAction, CHALLENGE_PATH, COMMAND_PREFIX, WriteInput, command_body_limit,
+        command_method, is_owner_challenge_method, is_owner_read_path, optional_command_id,
+        owner_http_write_method,
     },
     identity::Signature,
     json_input,
@@ -32,7 +34,11 @@ use uuid::Uuid;
 const PRIVATE_OVERHEAD: usize = 4096;
 
 pub fn owner_route(method: &Method, path: &str) -> bool {
-    *method == Method::POST && (path == CHALLENGE_PATH || BrowserAction::path(path).is_some())
+    (*method == Method::POST
+        && (path == CHALLENGE_PATH
+            || command_method(path).is_some()
+            || owner_http_write_method(path).is_some()))
+        || (*method == Method::GET && is_owner_read_path(path))
 }
 
 pub(super) fn router() -> Router<BrowserApi> {
@@ -63,25 +69,21 @@ async fn handle(
         .transpose()
         .map_err(|_| Error::OwnerProofRefused)?;
     let bytes = read_body(parts, body, path_action).await?;
-    let (action, wire) = input(path_action, &bytes)?;
+    let (method, wire) = input(path_action, &bytes)?;
     let chosen = command_id(wire.command_id.as_deref(), path_action.is_none())?;
-    let args = serde_json::to_vec(&wire.args).map_err(|_| Error::InvalidInput)?;
-    let args = decode_command_args(action.method(), &args)?;
-    let intent = BrowserOwnerIntent {
-        action,
-        project: &wire.project_id,
-        command_id: chosen,
-        args: args.normalized(),
+    let normalized = if BrowserAction::from_method(&method).is_some() {
+        let raw = serde_json::to_vec(&wire.args).map_err(|_| Error::InvalidInput)?;
+        decode_command_args(&method, &raw)?.normalized().clone()
+    } else {
+        wire.args.clone()
     };
-    submit_owner_intent(
-        api,
-        &parts.extensions,
-        &reader,
-        proof,
-        intent,
-        args.normalized(),
-    )
-    .await
+    let intent = BrowserOwnerIntent {
+        method: &method,
+        project: wire.project_id.as_deref(),
+        command_id: chosen,
+        args: &normalized,
+    };
+    submit_owner_intent(api, &parts.extensions, &reader, proof, intent, &normalized).await
 }
 
 async fn submit_owner_intent(
@@ -98,8 +100,8 @@ async fn submit_owner_intent(
         let data = serde_json::to_value(challenge).map_err(|_| Error::Conflict)?;
         return Ok(api.json_status(extensions, StatusCode::OK, &data));
     };
-    let action = intent.action;
-    let project = intent.project.to_owned();
+    let action = BrowserAction::from_method(intent.method).ok_or(Error::InvalidInput)?;
+    let project = intent.project.ok_or(Error::InvalidInput)?.to_owned();
     let result_project = project.clone();
     let args = normalized.clone();
     let submission = BrowserOwnerSubmission {
@@ -140,7 +142,10 @@ async fn read_body(
     {
         return Err(Error::InvalidInput);
     }
-    let limit = path.unwrap_or(BrowserAction::MessageSend).body_limit();
+    let limit = path.map_or(
+        checklist_domain::browser_write::LARGE_COMMAND_BODY_LIMIT,
+        BrowserAction::body_limit,
+    );
     to_bytes(body, limit + PRIVATE_OVERHEAD)
         .await
         .map_err(|_| Error::ResultTooLarge)
@@ -149,17 +154,18 @@ async fn read_body(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChallengeInput {
-    method: BrowserAction,
-    project_id: String,
+    method: String,
+    #[serde(default)]
+    project_id: Option<String>,
     args: Value,
     #[serde(default, deserialize_with = "optional_command_id")]
     command_id: Option<String>,
 }
 
-fn input(path: Option<BrowserAction>, bytes: &[u8]) -> Result<(BrowserAction, WriteInput), Error> {
-    let (action, input) = match path {
+fn input(path: Option<BrowserAction>, bytes: &[u8]) -> Result<(String, WriteInput), Error> {
+    let (method, input) = match path {
         Some(action) => (
-            action,
+            action.method().to_owned(),
             json_input::decode_unique(bytes).map_err(|_| Error::InvalidInput)?,
         ),
         None => {
@@ -169,6 +175,9 @@ fn input(path: Option<BrowserAction>, bytes: &[u8]) -> Result<(BrowserAction, Wr
                 args,
                 command_id,
             } = json_input::decode_unique(bytes).map_err(|_| Error::InvalidInput)?;
+            if !is_owner_challenge_method(&method) {
+                return Err(Error::CapabilityForbidden);
+            }
             (
                 method,
                 WriteInput {
@@ -179,10 +188,10 @@ fn input(path: Option<BrowserAction>, bytes: &[u8]) -> Result<(BrowserAction, Wr
             )
         }
     };
-    if bytes.len() > action.body_limit() + PRIVATE_OVERHEAD {
+    if bytes.len() > command_body_limit(&method) + PRIVATE_OVERHEAD {
         return Err(Error::ResultTooLarge);
     }
-    Ok((action, input))
+    Ok((method, input))
 }
 
 fn command_id(value: Option<&str>, mint: bool) -> Result<CommandId, Error> {

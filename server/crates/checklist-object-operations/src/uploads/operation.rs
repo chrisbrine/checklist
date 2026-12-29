@@ -131,11 +131,20 @@ async fn pending(
 ) -> Result<Option<PendingOperation>, Error> {
     lock_commit_scope(db, project).await?;
     let current = issuer.lock(db, project).await?;
+    let issuer_kind: String = if issuer.owner {
+        sqlx::query_scalar("SELECT kind FROM checklist.issuer_bindings WHERE id=$1")
+            .bind(issuer.id)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(Error::Forbidden)?
+    } else {
+        "agent_session".to_owned()
+    };
     let pending = sqlx::query_as::<_, (String, bool, bool, Option<String>)>(include_str!("pending_commit.sql"))
         .bind(operation.id).bind(operation.command.to_string()).bind(&current.principal).bind(project)
         .bind(current.incarnation).bind(operation.upload.to_string()).bind(current.grant_generation)
         .bind(issuer.id).bind(current.issuer_generation).bind(current.epoch)
-        .bind(if issuer.owner { "owner_device" } else { "agent_session" }).bind(issuer.capability)
+        .bind(issuer_kind).bind(issuer.capability)
         .fetch_optional(db).await?;
     Ok(pending.map(|(proof_digest, running, attachment_add, description)| PendingOperation {
         principal: current.principal, issuer_generation: current.issuer_generation,

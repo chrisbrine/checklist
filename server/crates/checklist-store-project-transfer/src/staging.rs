@@ -75,6 +75,45 @@ impl ObjectStageReader {
     }
 }
 
+pub(super) struct StagedCaller<'a> {
+    pub principal: &'a str,
+    pub id: &'a str,
+    pub generation: i64,
+    pub authority_epoch: i64,
+    pub project: &'a str,
+    pub grant_generation: i64,
+}
+
+pub(super) fn staged_project_caller<'a>(
+    caller: Caller<'a>,
+    scope: Scope<'a>,
+) -> Result<StagedCaller<'a>, Error> {
+    let (
+        Caller::Issuer {
+            principal,
+            id,
+            kind: IssuerKind::OwnerDevice | IssuerKind::BrowserReader | IssuerKind::AgentSession,
+            generation,
+            authority_epoch,
+        },
+        Scope::Project {
+            id: project,
+            grant_generation,
+        },
+    ) = (caller, scope)
+    else {
+        return Err(Error::Unauthorized);
+    };
+    Ok(StagedCaller {
+        principal,
+        id,
+        generation,
+        authority_epoch,
+        project,
+        grant_generation,
+    })
+}
+
 impl StageReader for ObjectStageReader {
     async fn load(
         &self,
@@ -82,22 +121,14 @@ impl StageReader for ObjectStageReader {
         scope: Scope<'_>,
         upload: &str,
     ) -> Result<Stage, Error> {
-        let (
-            Caller::Issuer {
-                principal,
-                id,
-                kind: IssuerKind::OwnerDevice | IssuerKind::AgentSession,
-                generation,
-                authority_epoch,
-            },
-            Scope::Project {
-                id: project,
-                grant_generation,
-            },
-        ) = (caller, scope)
-        else {
-            return Err(Error::Unauthorized);
-        };
+        let StagedCaller {
+            principal,
+            id,
+            generation,
+            authority_epoch,
+            project,
+            grant_generation,
+        } = staged_project_caller(caller, scope)?;
         let upload = Uuid::parse_str(upload).map_err(|_| Error::InvalidInput)?;
         let (mut db, current) = self.store.begin(Lane::Snapshot).await?;
         check_caller(&mut db, current.authority_epoch, caller, scope).await?;

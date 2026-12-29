@@ -15,7 +15,7 @@ use checklist_domain::{
     project_transfer::Method,
 };
 use checklist_store_admission::{
-    AdmissionStore, Authorize, Caller, IssuerKind, Receipt, RemovalScope, Scope,
+    AdmissionStore, Authorize, Receipt, RemovalScope, Scope,
     authority::check_caller,
 };
 use checklist_store_core::{Error, Lane, Primary};
@@ -100,26 +100,16 @@ impl ProjectTransfer {
             .identity
             .check_access(&mut db, access, Audience::Owner, current.authority_epoch)
             .await?;
-        let generation: i64 = sqlx::query_scalar(
-            "SELECT generation::bigint FROM checklist.project_grants
-             WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL",
+        let generation = checklist_store_identity_access::owner::snapshot_owner_grant_generation(
+            &mut db,
+            project,
+            subject.issuer_id(),
         )
-        .bind(project)
-        .bind(subject.issuer_id())
-        .fetch_optional(&mut *db)
-        .await
-        .map_err(Error::from)?
-        .ok_or(Error::Unauthorized)?;
+        .await?;
         check_caller(
             &mut db,
             current.authority_epoch,
-            Caller::Issuer {
-                principal: subject.principal(),
-                id: subject.issuer_id(),
-                kind: IssuerKind::OwnerDevice,
-                generation: subject.generation(),
-                authority_epoch: subject.authority_epoch(),
-            },
+            subject.caller(),
             Scope::Project {
                 id: project,
                 grant_generation: generation,
@@ -162,7 +152,7 @@ pub fn action(method: Method) -> AgentAction {
 }
 
 fn audience(access: &str) -> Result<Audience, AuthError> {
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         Ok(Audience::Owner)
     } else if access.starts_with("agent.access.") {
         Ok(Audience::Agent)

@@ -14,7 +14,7 @@ export const about = {
   notAddresses: ['"/v1/owner/web".length'],
   /** These leave no `/`, `?` or `&` of a value in the address. The scripts below put other parts into one, so many times. */
   escapes: /^(?:encodeURIComponent|segment|projectSelector|query|ticketQuery|deltaQuery)\(/,
-  openParts: {"routes.js": 4, "host.js": 1, "write-view.js": 1},
+  openParts: {"routes.js": 4, "host.js": 4, "write-view.js": 1},
   /** The history can be asked for one kind of entry, and no page does it. */
   unusedNames: ["ticket-routes.js kind"],
   /** These send files, or are the host itself. `ways` asks each of them how it sends. */
@@ -191,7 +191,11 @@ export const questions = {
     ];
   },
 
-  writes: ({app}) => [...app["host.js"].writeMethods].map(method => ({page: "owner answers and notes", path: `/v1/commands/${method}`, way: "write"})),
+  writes: ({app}) => [
+    ...[...app["host.js"].writeMethods, "task_create"].map(method => ({page: "owner commands", path: `/v1/commands/${method}`, way: "write"})),
+    {page: "owner queries", path: "/v1/queries/integration_providers", way: "read"},
+    {page: "owner queries", path: "/v1/queries/integration_providers?project_id=p1_61", way: "read"},
+  ],
 };
 
 /** What the app asks for among its own files after it was loaded. The browser asks for all others itself. */

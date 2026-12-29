@@ -74,7 +74,7 @@ async fn check_projects(native: &Native<'_>) {
             *item,
             json!({
                 "id":id,"selector":selector,"name":id,"tickets_readable":true,
-                "writable_actions":BrowserAction::ALL.map(BrowserAction::method)
+                "writable_actions":ALL_WRITABLE_ACTIONS
             })
         );
     }

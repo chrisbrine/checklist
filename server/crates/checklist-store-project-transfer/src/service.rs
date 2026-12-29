@@ -106,7 +106,7 @@ fn owner(caller: Caller<'_>) -> bool {
     matches!(
         caller,
         Caller::Issuer {
-            kind: IssuerKind::OwnerDevice,
+            kind: IssuerKind::OwnerDevice | IssuerKind::BrowserReader,
             ..
         }
     )

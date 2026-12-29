@@ -33,9 +33,14 @@ pub struct CredentialIdentity {
 }
 
 impl CredentialIdentity {
+    pub fn is_browser_owner(&self) -> bool {
+        self.audience == Audience::Owner && checklist_store_core::current_browser_owner().is_some()
+    }
+
     pub fn native_issuer_kind(&self) -> Result<checklist_store_admission::IssuerKind, Error> {
         use checklist_store_admission::IssuerKind;
         match self.audience {
+            Audience::Owner if self.is_browser_owner() => Ok(IssuerKind::BrowserReader),
             Audience::Owner => Ok(IssuerKind::OwnerDevice),
             Audience::Agent => Ok(IssuerKind::AgentSession),
             Audience::Machine => Ok(IssuerKind::Machine),

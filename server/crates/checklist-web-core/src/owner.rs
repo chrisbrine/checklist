@@ -1,5 +1,5 @@
 use checklist_domain::{
-    browser_write::{BrowserAction, CommandReceipt},
+    browser_write::{CommandReceipt, is_owner_challenge_method},
     json_input,
 };
 use serde::Deserialize;
@@ -9,18 +9,22 @@ const INVALID: &str = "Invalid or out-of-scope Checklist owner receipt";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Scope {
-    project_id: String,
-    method: BrowserAction,
+    #[serde(default)]
+    project_id: Option<String>,
+    method: String,
     command_id: Option<String>,
 }
 
 pub(super) fn decode(body: &str, scope: &str) -> Result<String, &'static str> {
-    if body.len() > 256 * 1024 || scope.len() > 4096 {
+    if body.len() > 2 * 1024 * 1024 || scope.len() > 4096 {
         return Err(INVALID);
     }
     let scope: Scope = json_input::decode_unique(scope.as_bytes()).map_err(|_| INVALID)?;
+    if !is_owner_challenge_method(&scope.method) {
+        return Err(INVALID);
+    }
     let result: CommandReceipt = json_input::decode_unique(body.as_bytes()).map_err(|_| INVALID)?;
-    if !result.matches(&scope.project_id, scope.method)
+    if !result.matches_method(scope.project_id.as_deref(), &scope.method)
         || scope.command_id.is_some_and(|id| id != result.command_id)
     {
         return Err(INVALID);
@@ -47,5 +51,20 @@ mod tests {
         body["result"]["project_id"] = json!("p");
         body["result"]["signed_envelope"] = json!("private");
         assert!(decode(&body.to_string(), &scope.to_string()).is_err());
+
+        let create_scope = json!({"method":"task_create","project_id":"p","command_id":id});
+        let create_body = json!({
+            "command_id":id,"status":"succeeded","proof_kind":"browser_authelia_session",
+            "result":{"id":"t1","project_id":"p","key":"CL-1","title":"Created"}
+        });
+        assert!(decode(&create_body.to_string(), &create_scope.to_string()).is_ok());
+        let install_scope = json!({"method":"project_create","command_id":id});
+        let install_body = json!({
+            "command_id":id,"status":"succeeded","proof_kind":"browser_authelia_session",
+            "result":{"id":"proj-new","name":"New"}
+        });
+        assert!(decode(&install_body.to_string(), &install_scope.to_string()).is_ok());
+        let denied = json!({"method":"codex_thread_start","project_id":"p","command_id":id});
+        assert!(decode(&create_body.to_string(), &denied.to_string()).is_err());
     }
 }

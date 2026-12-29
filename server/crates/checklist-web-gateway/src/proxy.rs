@@ -64,7 +64,7 @@ impl Gateway {
     async fn handle(
         &self,
         request: &Parts,
-        body: Body,
+        mut body: Body,
         receipt: &mut Receipt,
     ) -> Result<Response, StatusCode> {
         admission::edge(&request.headers, &self.config, &self.edge)?;
@@ -78,16 +78,12 @@ impl Gateway {
             receipt.route = "ready";
             return self.ready(request).await;
         }
+        if let Some(response) = self.try_owner_mutation(request, &mut body, receipt).await {
+            return response;
+        }
         if request.uri.path().starts_with(media::PREFIX) {
             receipt.route = "media";
             return self.serve_media(request, receipt).await;
-        }
-        if request.method == Method::POST
-            && let Some(action) =
-                checklist_domain::browser_write::BrowserAction::path(request.uri.path())
-        {
-            receipt.route = "owner-write";
-            return Ok(self.owner_write(request, body, action, receipt).await);
         }
         let read = admission::read(
             &request.method,

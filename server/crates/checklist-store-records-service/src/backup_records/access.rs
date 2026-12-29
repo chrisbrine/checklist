@@ -1,4 +1,4 @@
-use checklist_store_admission::{Caller, IssuerKind, Scope, check_caller};
+use checklist_store_admission::{Caller, Scope, check_caller};
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_identity::CredentialIdentity;
 use sqlx::PgConnection;
@@ -16,7 +16,7 @@ pub async fn owner_read<T>(
             principal: subject.principal.as_str(),
             generation: subject.generation,
             authority_epoch: subject.epoch,
-            kind: IssuerKind::OwnerDevice,
+            kind: subject.native_issuer_kind()?,
         },
         Scope::Installation,
     )

@@ -166,7 +166,7 @@ async fn submit_external(
     intake: IntegrationIntakeService,
     payload: ExternalPayload,
 ) -> Result<Receipt, ReadError> {
-    if command.access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(command.access) {
         return submit_owner_external(core, command, method, project, intake, payload).await;
     }
     if !command.access.starts_with("agent.access.") {

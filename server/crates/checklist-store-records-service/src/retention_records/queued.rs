@@ -61,7 +61,7 @@ impl Queued<'_> {
                 let owner = matches!(
                     caller,
                     Caller::Issuer {
-                        kind: IssuerKind::OwnerDevice,
+                        kind: IssuerKind::OwnerDevice | IssuerKind::BrowserReader,
                         ..
                     }
                 );

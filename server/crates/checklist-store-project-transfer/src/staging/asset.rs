@@ -80,22 +80,14 @@ async fn load_icon(
     incarnation: Uuid,
     upload: Uuid,
 ) -> Result<StagedIcon, Error> {
-    let (
-        Caller::Issuer {
-            principal,
-            id,
-            kind: IssuerKind::OwnerDevice | IssuerKind::AgentSession,
-            generation,
-            authority_epoch,
-        },
-        Scope::Project {
-            id: project,
-            grant_generation,
-        },
-    ) = authority
-    else {
-        return Err(Error::Unauthorized);
-    };
+    let super::StagedCaller {
+        principal,
+        id,
+        generation,
+        authority_epoch,
+        project,
+        grant_generation,
+    } = super::staged_project_caller(authority.0, authority.1)?;
     sqlx::query_as(
         "SELECT o.id,o.object_version::bigint AS version,o.revision::bigint,
                 u.revision::bigint AS upload_revision,encode(o.sha256,'hex') AS sha256,

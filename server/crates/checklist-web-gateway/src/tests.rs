@@ -111,7 +111,7 @@ fn closes_native_families_and_admits_only_exact_read_pairs() {
             StatusCode::FORBIDDEN,
         ),
         (Method::GET, "/v1/workspace", StatusCode::BAD_REQUEST),
-        (Method::GET, "/v1/backups/state", StatusCode::NOT_FOUND),
+        (Method::GET, "/v1/backups/state", StatusCode::FORBIDDEN),
         (Method::POST, "/v1/projects", StatusCode::FORBIDDEN),
         (Method::GET, "/v1/Projects", StatusCode::NOT_FOUND),
         (
@@ -324,7 +324,7 @@ fn admits_exact_integrations_read_and_refuses_setup_check_and_app_flow_routes() 
             (Method::POST, "/v1/integrations/webhooks/gitea/link-1", forb),
             (Method::GET, "/v1/integrations/credentials/stage", nf),
             (Method::GET, "/v1/integrations/app-flow/start", nf),
-            (Method::GET, "/v1/queries/integration_list", nf),
+            (Method::GET, "/v1/queries/integration_list", forb),
         ],
     );
 }

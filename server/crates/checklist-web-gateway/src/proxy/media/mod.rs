@@ -5,13 +5,16 @@ mod signed;
 mod stage;
 #[cfg(test)]
 mod tests;
+pub(in crate::proxy) mod upload;
+#[cfg(test)]
+use upload::response_bytes;
 mod watch;
 
 use super::{BAD_GATEWAY, Gateway, Receipt, UNAVAILABLE, failure, page};
 use crate::{admission, config::Config, sessions::Session, transport::Peer, upstream};
 use axum::{
     extract::ConnectInfo,
-    http::{StatusCode, header, request::Parts},
+    http::{StatusCode, request::Parts},
     response::Response,
 };
 use checklist_domain::browser_media::{
@@ -42,6 +45,7 @@ pub(super) struct Proxy {
     spool_bytes: Arc<Semaphore>,
     range_bytes: Arc<Semaphore>,
     closing: Arc<Semaphore>,
+    pub(in crate::proxy) uploads: upload::PendingUploads,
 }
 
 impl Proxy {
@@ -59,6 +63,7 @@ impl Proxy {
             spool_bytes: Arc::new(Semaphore::new(1024 * 1024 * 1024)),
             range_bytes: Arc::new(Semaphore::new((MAX_RANGE * 2) as usize)),
             closing: Arc::new(Semaphore::new(8)),
+            uploads: upload::PendingUploads::default(),
         }))
     }
 
@@ -111,7 +116,7 @@ impl Gateway {
         };
         match result {
             Ok(response) => {
-                receipt.bytes = response_bytes(&response);
+                receipt.bytes = upload::response_bytes(&response);
                 Ok(response)
             }
             Err(StatusCode::FORBIDDEN) => {
@@ -122,15 +127,6 @@ impl Gateway {
             Err(status) => Err(status),
         }
     }
-}
-
-fn response_bytes(response: &Response) -> usize {
-    response
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|text| text.parse::<usize>().ok())
-        .unwrap_or(0)
 }
 
 struct Attempt<'a> {

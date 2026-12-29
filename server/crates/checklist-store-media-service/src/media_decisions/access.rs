@@ -2,7 +2,7 @@ use super::{live_scope, scans::ReceiptScans};
 use crate::media_authoring as media;
 use checklist_domain::identity::{Audience, Permission, identifier_valid};
 use checklist_store_admission::{
-    AdmissionStore, Caller, CommandId, CommandOutcome, IssuerKind, Receipt, RemovalScope, Scope,
+    AdmissionStore, Caller, CommandId, CommandOutcome, Receipt, RemovalScope, Scope,
     Terminal, TransactionWork,
 };
 use checklist_store_core::{Error, Lane, Primary};
@@ -270,21 +270,11 @@ impl Work {
 }
 
 fn caller(subject: &Subject) -> Caller<'_> {
-    Caller::Issuer {
-        principal: subject.principal(),
-        id: subject.issuer_id(),
-        generation: subject.generation(),
-        authority_epoch: subject.authority_epoch(),
-        kind: if subject.audience() == Audience::Owner {
-            IssuerKind::OwnerDevice
-        } else {
-            IssuerKind::AgentSession
-        },
-    }
+    subject.caller()
 }
 
 fn audience(access: &str, method: Method) -> Result<Audience, Fault> {
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         method
             .owner()
             .then_some(Audience::Owner)

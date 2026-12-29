@@ -62,44 +62,43 @@ pub async fn owner_view(db: &mut PgConnection, project: &str, issuer: &str) -> R
     scoped_view(db, project, issuer, true).await
 }
 
-async fn scoped_view(
-    db: &mut PgConnection,
-    project: &str,
-    issuer: &str,
-    owner: bool,
-) -> Result<View, Error> {
-    let row = sqlx::query!(
-        r#"SELECT p.revision::bigint AS "revision!", p.settings_revision::bigint AS "settings_revision!",
-                  p.policy_revision::bigint AS "policy_revision!", p.agent_rule_changes,
-                  jsonb_build_array(i.server_id, i.incarnation, i.authority_epoch,
-                                    g.issuer_id, b.generation, g.generation) AS "binding!"
-           FROM checklist.projects p
-           JOIN checklist.project_grants g ON g.project_id = p.id AND g.issuer_id = $2
-           JOIN checklist.issuer_bindings b ON b.id = g.issuer_id
-           CROSS JOIN checklist.installation i
-           WHERE p.id = $1 AND g.revoked_at IS NULL"#,
-        project,
-        issuer,
-    )
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(Error::NotFound)?;
+async fn scoped_view(db: &mut PgConnection, project: &str, issuer: &str, owner: bool) -> Result<View, Error> {
+    let browser_owner = owner && checklist_store_core::current_browser_owner().is_some();
+    let (revision, settings_revision, policy_revision, agent_rule_changes, binding): (i64, i64, i64, String, Value) =
+        sqlx::query_as(
+            "SELECT p.revision::bigint, p.settings_revision::bigint, p.policy_revision::bigint,
+                    p.agent_rule_changes,
+                    jsonb_build_array(i.server_id, i.incarnation, i.authority_epoch,
+                                      b.id, b.generation, COALESCE(g.generation, 1::bigint))
+             FROM checklist.projects p
+             JOIN checklist.issuer_bindings b ON b.id = $2 AND b.revoked_at IS NULL
+             LEFT JOIN checklist.project_grants g
+               ON g.project_id = p.id AND g.issuer_id = b.id AND g.revoked_at IS NULL
+             CROSS JOIN checklist.installation i
+             WHERE p.id = $1 AND (g.issuer_id IS NOT NULL OR ($3 AND b.kind = 'browser_reader'))",
+        )
+        .bind(project)
+        .bind(issuer)
+        .bind(browser_owner)
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or(Error::NotFound)?;
     let data = Settings {
         id: project.to_owned(),
-        revision: row.revision,
-        settings_revision: row.settings_revision,
-        policy_revision: row.policy_revision,
+        revision,
+        settings_revision,
+        policy_revision,
         policy: Policy {
-            agent_rule_changes: AgentRuleChanges::parse(&row.agent_rule_changes)
+            agent_rule_changes: AgentRuleChanges::parse(&agent_rule_changes)
                 .ok_or(Error::Conflict)?,
         },
     };
     let extended = extended_view(db, project, owner).await?;
     // Archive policy writes increment both revisions in the signed ETag basis.
-    let digest = if let Some(binding) = extended.get("workspace_binding") {
-        Digest::canonical(&(GET, row.binding, &data, binding))?
+    let digest = if let Some(workspace) = extended.get("workspace_binding") {
+        Digest::canonical(&(GET, binding, &data, workspace))?
     } else {
-        Digest::canonical(&(GET, row.binding, &data))?
+        Digest::canonical(&(GET, binding, &data))?
     };
     Ok(View {
         etag: format!("\"{}-{digest}\"", data.revision),

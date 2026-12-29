@@ -108,13 +108,17 @@ test("tickets place note never stores search text and trims long open-triage lis
   assert.ok(readTicketsPlace(trimmed).openTriages.length < huge.length);
 });
 
-test("browser authority stays closed to the four literal owner commands", t => {
+test("browser owner authority admits ticket mutations and refuses host-only broker commands (CL-1034)", async t => {
   assert.deepEqual([...writeMethods].sort(), ["human_request_answer", "human_request_cancel", "human_request_snooze", "message_send"]);
   const sent = t.mock.method(globalThis, "fetch", async () => new Response("{}"));
   const host = createHost({});
-  const csrf = "A".repeat(43);
-  for (const method of ["task_transition", "task_edit", "task_bulk_edit", "task_archive", "task_create", "work_claim"]) {
+  const csrf = `${"A".repeat(42)}A`;
+  for (const method of ["task_transition", "task_edit", "task_bulk_edit", "task_archive", "task_create"]) {
+    await host.write({method, projectId: project, args: {}, commandId: "c1", csrf, signal: null});
+  }
+  assert.equal(sent.mock.callCount(), 5);
+  for (const method of ["codex_thread_start", "agent_message_send", "t3_thread_start", "session_attach_task"]) {
     assert.throws(() => host.write({method, projectId: project, args: {}, commandId: "c1", csrf, signal: null}), /Unsupported/, method);
   }
-  assert.equal(sent.mock.callCount(), 0);
+  assert.equal(sent.mock.callCount(), 5);
 });

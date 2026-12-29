@@ -79,13 +79,16 @@ const capability = () => new Response('{"error":{"code":"CAPABILITY_FORBIDDEN"}}
 test("the rebuilt core keeps sorted writable actions and decodes only this command's scoped receipt", () => {
   const row = {id: project, selector: projectSelector(project), name: "A", tickets_readable: true};
   const other = {...row, id: "project-b", selector: projectSelector("project-b"), name: "B"};
-  const decoded = JSON.parse(core.decodeProjects(JSON.stringify({data: {projects: [{...row, writable_actions: allActions}, other]}})));
-  assert.deepEqual(decoded.projects.map(item => item.writable_actions), [allActions, []]);
+  const wildcard = ["*", ...allActions];
+  const decoded = JSON.parse(core.decodeProjects(JSON.stringify({data: {projects: [{...row, writable_actions: wildcard}, other]}})));
+  assert.deepEqual(decoded.projects.map(item => item.writable_actions), [wildcard, []]);
   assert.throws(() => core.decodeProjects(JSON.stringify({data: {projects: [row, {...row}]}})), "duplicate project ids are refused");
-  assert.throws(() => core.decodeProjects(JSON.stringify({data: {projects: [{...row, writable_actions: ["task_create"]}]}})));
+  assert.throws(() => core.decodeProjects(JSON.stringify({data: {projects: [{...row, writable_actions: ["codex_thread_start"]}]}})));
   const id = commandId();
   const scope = method => JSON.stringify({project_id: project, method, command_id: id});
   assert.equal(JSON.parse(core.decodeCommandReceipt(JSON.stringify(requestReceipt(id)), scope("human_request_snooze"))).command_id, id);
+  const created = {command_id: id, status: "succeeded", proof_kind: "browser_authelia_session", result: {id: "t1", project_id: project, title: "New"}};
+  assert.equal(JSON.parse(core.decodeCommandReceipt(JSON.stringify(created), scope("task_create"))).command_id, id);
   assert.throws(() => core.decodeCommandReceipt(JSON.stringify(requestReceipt(id)), scope("message_send")));
   assert.throws(() => core.decodeCommandReceipt(JSON.stringify(requestReceipt(commandId())), scope("human_request_snooze")));
 });

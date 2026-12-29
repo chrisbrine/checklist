@@ -48,15 +48,7 @@ pub async fn project_generation(
     subject: &CredentialIdentity,
     project: &str,
 ) -> Result<i64, Error> {
-    sqlx::query_scalar!(
-        r#"SELECT generation::bigint AS "generation!" FROM checklist.project_grants
-           WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL FOR SHARE"#,
-        project,
-        &subject.id,
-    )
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Unauthorized)
+    checklist_store_identity::owner::project_generation(db, subject, project).await
 }
 
 pub async fn agent_scope(
@@ -179,12 +171,26 @@ pub async fn verified_agent_role_grants(
     Ok((permitted, selected))
 }
 
+async fn browser_owner_grants(db: &mut PgConnection, project: Option<&str>) -> Result<Vec<(String, i64)>, Error> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT id::text, 1::bigint FROM checklist.projects
+         WHERE ($1::text IS NULL OR id=$1) ORDER BY id LIMIT $2",
+    )
+    .bind(project).bind(MAX_PROJECTS + 1).fetch_all(&mut *db).await?;
+    if rows.len() > MAX_PROJECTS as usize { return Err(Error::Conflict); }
+    if project.is_some() && rows.is_empty() { return Err(Error::Unauthorized); }
+    Ok(rows)
+}
+
 pub async fn grants(
     db: &mut PgConnection,
     subject: &CredentialIdentity,
     project: Option<&str>,
     action: Option<AgentAction>,
 ) -> Result<Vec<(String, i64)>, Error> {
+    if subject.is_browser_owner() {
+        return browser_owner_grants(db, project).await;
+    }
     let candidates: Vec<(String, i64)> = sqlx::query_as(
         "SELECT project_id::text,generation::bigint FROM checklist.project_grants
          WHERE issuer_id=$1 AND revoked_at IS NULL AND ($2::text IS NULL OR project_id=$2)

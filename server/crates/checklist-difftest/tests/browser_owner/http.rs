@@ -22,7 +22,20 @@ impl Browser<'_> {
         args: &Value,
         id: Option<&str>,
     ) -> RequestBuilder {
-        let mut input = json!({"method":action,"project_id":PROJECT,"args":args});
+        self.challenge_method(action.method(), Some(PROJECT), args, id)
+    }
+
+    pub(super) fn challenge_method(
+        &self,
+        method: &str,
+        project: Option<&str>,
+        args: &Value,
+        id: Option<&str>,
+    ) -> RequestBuilder {
+        let mut input = json!({"method": method, "args": args});
+        if let Some(project) = project {
+            input["project_id"] = json!(project);
+        }
         if let Some(id) = id {
             input["command_id"] = json!(id);
         }
@@ -72,6 +85,24 @@ impl Browser<'_> {
         assert_eq!(receipt["proof_kind"], "browser_authelia_session");
         assert_eq!(receipt["status"], "succeeded");
         assert_eq!(receipt["result"]["project_id"], PROJECT);
+        receipt
+    }
+
+    pub(super) async fn submit_owner(
+        &self,
+        path: &str,
+        method: &str,
+        project: Option<&str>,
+        args: &Value,
+    ) -> Value {
+        let challenge = body(self.challenge_method(method, project, args, None)).await;
+        let mut payload = json!({"args": args, "command_id": challenge["command_id"]});
+        if let Some(project) = project {
+            payload["project_id"] = json!(project);
+        }
+        let receipt = body(self.signed(self.post(path, payload), &challenge)).await;
+        assert_eq!(receipt["proof_kind"], "browser_authelia_session");
+        assert_eq!(receipt["status"], "succeeded");
         receipt
     }
 

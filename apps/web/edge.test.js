@@ -70,21 +70,19 @@ test("the web edge allows Needs You detail more=1 and paged answer, file and rec
   }
 });
 
-test("the web edge allows GET /v1/integrations with limit and cursor only and refuses setup, check, webhook and mutation routes", () => {
+test("the web edge allows GET /v1/integrations and owner queries while refusing webhooks and invalid queries", () => {
   for (const ok of ["/v1/integrations", "/v1/integrations?limit=25", "/v1/integrations?limit=50",
-    `/v1/integrations?cursor=${cursor}`, "/v1/integrations?limit=50&cursor=cHJvai0xfGxpbmstMQ"]) {
+    `/v1/integrations?cursor=${cursor}`, "/v1/integrations?limit=50&cursor=cHJvai0xfGxpbmstMQ",
+    "/v1/queries/integration_providers", "/v1/queries/integration_list", "/v1/queries/integration_status",
+    "/v1/queries/integration_scopes_list", "/v1/queries/integration_link_preview"]) {
     assert.ok(passesEdge(ok), ok);
   }
   for (const no of [
     "/v1/integrations?limit=0", "/v1/integrations?limit=51", "/v1/integrations?limit=50&cursor=proj-1%7Clink-1",
     "/v1/integrations?project_id=p1_61",
     "/v1/integrations?provider_id=github", "/v1/integrations?limit=10&limit=20",
-    "/v1/integrations/credentials/stage", "/v1/integrations/webhooks/gitea/link-1",
-    "/v1/queries/integration_providers", "/v1/queries/integration_list", "/v1/queries/integration_status",
-    "/v1/queries/integration_scopes_list", "/v1/queries/integration_link_preview",
-    "/v1/commands/integration_connect", "/v1/commands/integration_disconnect",
-    "/v1/commands/integration_link_create", "/v1/commands/integration_links_resume",
-    "/v1/commands/integration_check_start", "/v1/commands/integration_settings_save",
+    "/v1/integrations/webhooks/gitea/link-1",
+    "/v1/queries/InvalidUpper", "/v1/auth/owner/challenges", "/mcp",
   ]) {
     assert.equal(passesEdge(no), false, no);
   }
@@ -120,7 +118,7 @@ test("the web edge allows the seven Media review read routes and enforces filter
   const no = [
     `${p}`, `${p}/types?project=1`, `${p}/rounds?state=all`, `${p}/rounds?offset=100`,
     `${p}/rounds/${rid}/items?list=x`, `${p}/rounds/${rid}/items/${rid}/decide`, `${p}/rounds/${rid}/items/${rid}?limit=5`,
-    "/v1/projects/lan/media/types", "/v1/queries/media_item_page", `/v1/owner/web${p}/types`,
+    "/v1/projects/lan/media/types", `/v1/owner/web${p}/types`,
     `${p}/rounds//items`, `${p}/rounds/a%2Fb`, `${p}/rounds/${rid}/items/${rid}/examples?match=a,b`,
     `${p}/rounds/${rid}?limit=5`, `${p}/rounds/${rid}?cursor=x`,
     `${p}/rounds/${rid}?directions=a&tickets=b`, `${p}/rounds/${rid}?tickets=a&tickets=b`,

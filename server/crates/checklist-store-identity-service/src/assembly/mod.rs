@@ -45,11 +45,9 @@ fn caller(subject: &CredentialIdentity) -> Caller<'_> {
         id: &subject.id,
         generation: subject.generation,
         authority_epoch: subject.epoch,
-        kind: if subject.audience == Audience::Owner {
-            checklist_store_admission::IssuerKind::OwnerDevice
-        } else {
-            checklist_store_admission::IssuerKind::AgentSession
-        },
+        kind: subject
+            .native_issuer_kind()
+            .unwrap_or(checklist_store_admission::IssuerKind::AgentSession),
     }
 }
 
@@ -77,7 +75,7 @@ impl ReadContext<'_> {
     }
 }
 pub fn audience(access: &str) -> Result<Audience, AuthError> {
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         Ok(Audience::Owner)
     } else if access.starts_with("agent.access.") {
         Ok(Audience::Agent)

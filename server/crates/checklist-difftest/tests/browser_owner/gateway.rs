@@ -18,96 +18,89 @@ const GATEWAY: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 78);
 const EDGE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 79);
 const EDGE_KEY: &str = "synthetic-loopback-fixture-edge-token";
 
-async fn check_media(gateway: &Gateway, csrf: &str, f: &Fixture) {
+async fn check_denied_host_commands(gateway: &Gateway, csrf: &str, f: &Fixture) {
     let before = counts(f).await;
-    for method in media_methods() {
-        for desktop in ["macos", "windows"] {
-            let path = format!("/v1/commands/{method}");
-            let request = gateway
-                .request(Method::POST, &path)
-                .header(header::ORIGIN, ORIGIN)
-                .header("x-checklist-web-csrf", csrf)
-                .header("x-checklist-desktop", desktop);
-            let input = json!({"project_id":PROJECT,"args":{}});
-            refused(json_post(request, input), StatusCode::FORBIDDEN, None).await;
-        }
+    for method in DENIED_HOST_COMMANDS {
+        let path = format!("/v1/commands/{method}");
+        let request = gateway
+            .request(Method::POST, &path)
+            .header(header::ORIGIN, ORIGIN)
+            .header("x-checklist-web-csrf", csrf);
+        let input = json!({"project_id":PROJECT,"args":{}});
+        refused(json_post(request, input), StatusCode::FORBIDDEN, None).await;
     }
     assert_eq!(counts(f).await, before);
 }
 
 #[tokio::test]
-async fn real_gateway_through_private_tls_executes_the_four_actions() {
+async fn real_gateway_through_private_tls_executes_owner_commands() {
     let (f, agent) = seed_write_fixture().await;
     let (api, _tls) = Http::with_options(&f, None, true).await;
     let (gateway, _process) = Gateway::start(&f, &api).await;
     let csrf = gateway.establish().await;
-    check_media(&gateway, &csrf, &f).await;
+    check_denied_host_commands(&gateway, &csrf, &f).await;
+    check_invalid_write_headers(&gateway, &csrf).await;
+    check_general_owner_commands(&gateway, &csrf).await;
+    check_gateway_requests_and_messages(&gateway, &agent, &csrf).await;
+    check_gateway_records(&f, &gateway.issuer).await;
+}
+
+async fn check_invalid_write_headers(gateway: &Gateway, csrf: &str) {
     let plain = request_args("answer");
     for invalid in [None, Some("wrong-csrf")] {
-        refused(
-            gateway.write(ANSWER, &plain, ORIGIN, invalid),
-            StatusCode::FORBIDDEN,
-            None,
-        )
-        .await;
+        refused(gateway.write(ANSWER, &plain, ORIGIN, invalid), StatusCode::FORBIDDEN, None).await;
     }
     refused(
-        gateway.write(ANSWER, &plain, "https://wrong.example", Some(&csrf)),
+        gateway.write(ANSWER, &plain, "https://wrong.example", Some(csrf)),
         StatusCode::FORBIDDEN,
         None,
     )
     .await;
-    assert_scoped_write_refusal(&gateway, &csrf).await;
+}
+
+async fn check_general_owner_commands(gateway: &Gateway, csrf: &str) {
+    let created = gateway
+        .submit_method(
+            "task_create",
+            Some(PROJECT),
+            &json!({"title": "Gateway Ticket", "brief": "Created via gateway", "epic_id": "epic"}),
+            csrf,
+        )
+        .await;
+    assert_eq!(created["result"]["title"], "Gateway Ticket");
+    let service = body(gateway.request(Method::GET, "/v1/service")).await;
+    assert!(service["data"].is_object());
+}
+
+async fn check_gateway_requests_and_messages(gateway: &Gateway, agent: &str, csrf: &str) {
     for (action, id, state) in [
         (ANSWER, "answer", "answered"),
         (SNOOZE, "snooze", "pending"),
         (CANCEL, "cancel", "canceled"),
     ] {
-        let response = gateway.submit(action, &request_args(id), &csrf).await;
+        let response = gateway.submit(action, &request_args(id), csrf).await;
         assert_eq!(response["result"]["state"], state);
     }
     let ticket = json!({
         "task_id":"ticket-one",
         "body":"Gateway owner note",
+        "requires_action":true,
         "content":{"schema_version":1,"blocks":[
             {"block_id":"note","type":"markdown","fallback":"Gateway owner note"}
         ]}
     });
-    let note = gateway.submit(MESSAGE, &ticket, &csrf).await;
+    let note = gateway.submit(MESSAGE, &ticket, csrf).await;
     let path = format!(
         "/v1/projects/{}/history?task_id=ticket-one",
         browser_selector::encode(PROJECT).unwrap()
     );
     let history = body(gateway.request(Method::GET, &path)).await;
-    assert!(
-        history
-            .to_string()
-            .contains(note["result"]["message_id"].as_str().unwrap())
-    );
+    assert!(history.to_string().contains(note["result"]["message_id"].as_str().unwrap()));
     let direct =
         json!({"body":"Gateway direct message","recipient":{"kind":"session","session_id":agent}});
-    let delivery = gateway.submit(MESSAGE, &direct, &csrf).await;
-    assert_eq!(
-        delivery["result"]["deliveries"][0]["recipient_session_id"],
-        agent
-    );
+    let delivery = gateway.submit(MESSAGE, &direct, csrf).await;
+    assert_eq!(delivery["result"]["deliveries"][0]["recipient_session_id"], agent);
     assert_eq!(delivery["result"]["deliveries"][0]["state"], "queued");
-    check_gateway_records(&f, &gateway.issuer).await;
-}
-
-async fn assert_scoped_write_refusal(gateway: &Gateway, csrf: &str) {
-    let args = json!({"task_id":"ticket-one","body":"Protected direction","requires_action":true});
-    let reply = gateway
-        .write(MESSAGE, &args, ORIGIN, Some(csrf))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.headers()[header::CONTENT_TYPE], "application/json");
-    assert_eq!(
-        reply.bytes().await.unwrap().as_ref(),
-        br#"{"error":{"code":"CAPABILITY_FORBIDDEN"}}"#
-    );
 }
 
 async fn check_gateway_records(f: &Fixture, issuer: &str) {
@@ -120,7 +113,7 @@ async fn check_gateway_records(f: &Fixture, issuer: &str) {
     .fetch_one(&f.pool)
     .await
     .unwrap();
-    assert_eq!(proofs, 5);
+    assert_eq!(proofs, 6);
     assert_eq!(f.count_responses().await, 1);
 }
 
@@ -313,6 +306,26 @@ impl Gateway {
 
     async fn submit(&self, action: BrowserAction, args: &Value, csrf: &str) -> Value {
         let result = body(self.write(action, args, ORIGIN, Some(csrf))).await;
+        assert_eq!(result["proof_kind"], "browser_authelia_session");
+        result
+    }
+
+    async fn submit_method(
+        &self,
+        method: &str,
+        project: Option<&str>,
+        args: &Value,
+        csrf: &str,
+    ) -> Value {
+        let mut payload = json!({"args": args});
+        if let Some(p) = project {
+            payload["project_id"] = json!(p);
+        }
+        let req = self
+            .request(Method::POST, &format!("/v1/commands/{method}"))
+            .header(header::ORIGIN, ORIGIN)
+            .header("x-checklist-web-csrf", csrf);
+        let result = body(json_post(req, payload)).await;
         assert_eq!(result["proof_kind"], "browser_authelia_session");
         result
     }

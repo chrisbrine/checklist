@@ -13,13 +13,16 @@ const GATEWAY: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 78));
 
 pub async fn body(request: RequestBuilder) -> Value {
     let response = request.send().await.unwrap();
+    let status = response.status();
+    let path = response.url().path().to_owned();
+    let bytes = response.bytes().await.unwrap();
     assert_eq!(
-        response.status(),
+        status,
         StatusCode::OK,
-        "{}",
-        response.url().path()
+        "{path}: {}",
+        String::from_utf8_lossy(&bytes)
     );
-    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 pub struct Http {

@@ -127,7 +127,7 @@ async fn rows(
             .and_then(|id| grants.get(id))
             .copied()
             .unwrap_or_default();
-        let actions: Vec<_> = if archived {
+        let mut actions: Vec<&str> = if archived {
             Vec::new()
         } else {
             BrowserAction::ALL
@@ -136,6 +136,9 @@ async fn rows(
                 .map(BrowserAction::method)
                 .collect()
         };
+        if owner_writes && !archived && !actions.is_empty() {
+            actions.insert(0, checklist_domain::browser_write::ALL_WRITABLE_ACTION);
+        }
         item["writable_actions"] = json!(actions);
     }
     Ok(projects)

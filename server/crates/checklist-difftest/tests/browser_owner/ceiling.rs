@@ -1,11 +1,27 @@
 use super::*;
 
-// An independent ceiling, deliberately not generated from the routing table.
 pub(super) const BROWSER_WRITES: [&str; 4] = [
     "human_request_answer",
     "human_request_cancel",
     "human_request_snooze",
     "message_send",
+];
+
+pub(super) const ALL_WRITABLE_ACTIONS: [&str; 5] = [
+    "*",
+    "human_request_answer",
+    "human_request_cancel",
+    "human_request_snooze",
+    "message_send",
+];
+
+pub(super) const DENIED_HOST_COMMANDS: [&str; 6] = [
+    "agent_message_send",
+    "codex_thread_start",
+    "session_attach_task",
+    "source_capture_register",
+    "t3_thread_start",
+    "task_handoff_prepare",
 ];
 
 pub(super) fn media_methods() -> impl Iterator<Item = &'static str> {
@@ -19,44 +35,40 @@ pub(super) fn media_methods() -> impl Iterator<Item = &'static str> {
 }
 
 #[test]
-fn browser_write_ceiling_is_independent_of_the_enum_and_router() {
+fn browser_owner_routes_admit_all_owner_commands_and_refuse_host_only_commands() {
     use checklist_api_identity::browser::owner_route;
     use std::collections::BTreeSet;
     let expected = BROWSER_WRITES.into_iter().collect::<BTreeSet<_>>();
     let listed = BrowserAction::ALL.map(BrowserAction::method);
-    assert_eq!(listed.len(), expected.len());
     assert_eq!(BTreeSet::from(listed), expected);
-    let permitted = BrowserAction::ALL
-        .into_iter()
-        .filter(|action| BrowserCapability::allows_write(&BrowserCapability::ALL, *action))
-        .map(BrowserAction::method)
-        .collect::<BTreeSet<_>>();
-    assert_eq!(permitted, expected);
-    for method in media_methods().chain(BROWSER_WRITES) {
+    for method in media_methods()
+        .chain(BROWSER_WRITES)
+        .chain(["task_create", "task_edit", "project_create", "epic_create", "triage_create"])
+    {
         let path = format!("/v1/commands/{method}");
-        assert_eq!(
-            BrowserAction::path(&path).is_some(),
-            expected.contains(method)
-        );
-        assert_eq!(owner_route(&Method::POST, &path), expected.contains(method));
+        assert!(owner_route(&Method::POST, &path), "owner route must admit {path}");
     }
-}
-
-pub(super) async fn check_media_ingress(browser: &Browser<'_>) {
-    for method in media_methods() {
-        let path = format!("/v1/commands/{method}");
-        let backend = browser
-            .0
-            .browser_request(&browser.0.gateway, Method::POST, &path, browser.1);
-        refused(backend, StatusCode::FORBIDDEN, None).await;
-        // The identity fixture may omit an entire native domain route.
-        let public = browser
-            .0
-            .browser_request(&browser.0.native, Method::POST, &path, browser.1);
-        let status = public.send().await.unwrap().status();
-        assert!(
-            matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
-            "{path} {status}"
-        );
+    for denied in DENIED_HOST_COMMANDS {
+        let path = format!("/v1/commands/{denied}");
+        assert!(!owner_route(&Method::POST, &path), "host-only route must be refused: {path}");
+    }
+    for ok_get in ["/v1/queries/integration_providers", "/v1/service", "/v1/owner/workspace", "/v1/backups/b1"] {
+        assert!(owner_route(&Method::GET, ok_get), "owner GET route must be admitted: {ok_get}");
+    }
+    for ok_post in [
+        "/v1/projects/p1/uploads",
+        "/v1/projects/p1/uploads/00000000-0000-4000-8000-000000000001/commit",
+        "/v1/integrations/credentials/stage",
+        "/v1/auth/owner/enrollments",
+    ] {
+        assert!(owner_route(&Method::POST, ok_post), "owner HTTP POST must be admitted: {ok_post}");
+    }
+    for blocked in [
+        "/mcp",
+        "/v1/auth/owner/challenges",
+        "/v1/auth/agents/challenge",
+        "/v1/integrations/webhooks/gitea/link-1",
+    ] {
+        assert!(!owner_route(&Method::POST, blocked), "must remain fenced: {blocked}");
     }
 }

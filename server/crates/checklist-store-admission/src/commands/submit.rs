@@ -91,8 +91,7 @@ impl AdmissionStore {
         if !(policy.prepares_new() || input.designated)
             || !input.writable
             || self
-                .admission_key
-                .verify(self.identity, principal, input.id, command.proof)
+                .verify_command(command, input.id, command.proof)
                 .is_err()
         {
             return Ok(None);

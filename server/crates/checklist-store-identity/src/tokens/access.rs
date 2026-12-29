@@ -33,7 +33,34 @@ impl CredentialsStore {
         if audience == Audience::Browser {
             return Box::pin(std::future::ready(Err(Error::Unauthorized.into())));
         }
+        if audience == Audience::Owner && checklist_store_core::is_browser_owner_token(access) {
+            return Box::pin(self.check_browser_as_owner(db, access, epoch));
+        }
         Box::pin(async move { Ok(self.verify_access(db, access, audience, epoch, None).await?.0) })
+    }
+
+    async fn check_browser_as_owner(
+        &self,
+        db: &mut PgConnection,
+        access: &str,
+        epoch: i64,
+    ) -> Result<CredentialIdentity, AuthError> {
+        let verified = checklist_store_core::current_browser_owner().ok_or(Error::Unauthorized)?;
+        let peer = BrowserPeer::from_verified(&verified);
+        let reader = self.check_browser_owner_session(db, access, &peer, epoch).await?;
+        let principal: String = sqlx::query_scalar(
+            "SELECT principal::text FROM checklist.identity_owner_state WHERE initialized FOR SHARE",
+        )
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::Unauthorized)?;
+        Ok(CredentialIdentity {
+            audience: Audience::Owner,
+            id: reader.id,
+            principal,
+            generation: reader.generation,
+            epoch: reader.epoch,
+        })
     }
 
     pub async fn check_browser_session(
@@ -160,9 +187,18 @@ pub(super) async fn verify_browser_reader(
     .await?;
     let (key, matched) = row.ok_or(AuthError::Unauthenticated)?;
     PublicKey::from_sec1(&key).map_err(|_| AuthError::Store(Error::Conflict))?;
-    let peer_err = |e: Error| if as_unauthenticated { AuthError::credential(e) } else { e.into() };
-    peer.validate().map_err(peer_err)?;
-    matched.then_some(()).ok_or_else(|| peer_err(Error::Unauthorized))
+    peer.validate().map_err(|e| browser_peer_error(as_unauthenticated, e))?;
+    matched
+        .then_some(())
+        .ok_or_else(|| browser_peer_error(as_unauthenticated, Error::Unauthorized))
+}
+
+fn browser_peer_error(as_unauthenticated: bool, error: Error) -> AuthError {
+    if as_unauthenticated {
+        AuthError::credential(error)
+    } else {
+        error.into()
+    }
 }
 
 async fn browser_key(db: &mut PgConnection, id: &str, generation: i64) -> Result<(), AuthError> {

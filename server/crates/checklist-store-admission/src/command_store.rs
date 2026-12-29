@@ -46,13 +46,20 @@ impl AdmissionStore {
             .map_err(|_| Error::OwnerProofRefused)
     }
 
-    pub fn verify_principal_admission(
+    pub fn verify_caller_admission(
         &self,
-        principal: &str,
+        caller: Caller<'_>,
         id: CommandId,
         proof: Option<&str>,
     ) -> Result<(), Error> {
-        self.admission_key.verify(self.identity, principal, id, proof)
+        if let Some(basis) = browser_basis(caller) {
+            return self
+                .admission_key
+                .verify(self.identity, &basis, id, proof)
+                .map_err(|_| Error::OwnerProofRefused);
+        }
+        self.admission_key
+            .verify(self.identity, caller.principal(), id, proof)
     }
 
     pub(crate) fn verify_command(
@@ -61,14 +68,7 @@ impl AdmissionStore {
         id: CommandId,
         proof: Option<&str>,
     ) -> Result<(), Error> {
-        if let Some(basis) = browser_basis(command.caller) {
-            return self
-                .admission_key
-                .verify(self.identity, &basis, id, proof)
-                .map_err(|_| Error::OwnerProofRefused);
-        }
-        self.admission_key
-            .verify(self.identity, command.caller.principal(), id, proof)
+        self.verify_caller_admission(command.caller, id, proof)
     }
 
     pub async fn begin(

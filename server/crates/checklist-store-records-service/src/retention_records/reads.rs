@@ -85,13 +85,6 @@ pub async fn grant_generation(
     project: &str,
     issuer: &str,
 ) -> Result<i64, Error> {
-    sqlx::query_scalar(
-        "SELECT generation::bigint FROM checklist.project_grants
-         WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL",
-    )
-    .bind(project)
-    .bind(issuer)
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Unauthorized)
+    checklist_store_identity_access::owner::snapshot_owner_grant_generation(db, project, issuer)
+        .await
 }

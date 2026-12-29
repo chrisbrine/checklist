@@ -14,6 +14,8 @@ mod fixture_http;
 mod gateway;
 #[path = "browser_owner/owner_web.rs"]
 mod owner_web;
+#[path = "browser_owner/parity.rs"]
+mod parity;
 #[path = "browser_owner/recovery.rs"]
 mod recovery;
 use fixture_http::Browser;
@@ -21,7 +23,7 @@ use fixture_http::Browser;
 use checklist_domain::{
     browser_selector,
     browser_write::{BrowserAction, CHALLENGE_PATH},
-    identity::{BrowserCapability, Permission, encode_secret},
+    identity::{Permission, encode_secret},
 };
 use checklist_store_runtime::identity::Credentials;
 use fixtures::{Fixture, Key, OWNER_PRINCIPAL, PROJECT};
@@ -60,7 +62,7 @@ async fn disabled_switch_and_archived_project_leave_no_mutations() {
 
     let (enabled, _server) = Http::with_options(&f, None, true).await;
     let enabled = Browser(&enabled, &reader);
-    enabled.actions(&BROWSER_WRITES).await;
+    enabled.actions(&ALL_WRITABLE_ACTIONS).await;
     sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
         .bind(PROJECT)
         .execute(&f.pool)
@@ -118,7 +120,7 @@ async fn private_tls_writes_record_owner_proofs_and_return_scoped_receipts() {
     let reader = writer(&f).await;
     let (http, _server) = Http::with_options(&f, None, true).await;
     let browser = Browser(&http, &reader);
-    browser.actions(&BROWSER_WRITES).await;
+    browser.actions(&ALL_WRITABLE_ACTIONS).await;
     check_signed_scope(&f, &browser).await;
 
     for (action, request, state) in [
@@ -277,13 +279,17 @@ async fn check_records(f: &Fixture, reader: &Reader) {
 }
 
 async fn check_forbidden_routes(browser: &Browser<'_>) {
-    check_media_ingress(browser).await;
+    for denied in DENIED_HOST_COMMANDS {
+        let path = format!("/v1/commands/{denied}");
+        let private = browser
+            .0
+            .browser_request(&browser.0.gateway, Method::POST, &path, browser.1);
+        refused(private, StatusCode::FORBIDDEN, None).await;
+    }
     for path in [
-        "/v1/commands/task_create",
-        "/v1/commands/backup_create",
-        "/v1/commands/project_settings_save",
-        "/v1/commands/media_decide",
         "/v1/auth/owner/challenges",
+        "/v1/auth/agents/challenge",
+        "/v1/integrations/webhooks/gitea/link-1",
         "/mcp",
     ] {
         let private = browser
@@ -291,12 +297,15 @@ async fn check_forbidden_routes(browser: &Browser<'_>) {
             .browser_request(&browser.0.gateway, Method::POST, path, browser.1);
         refused(private, StatusCode::FORBIDDEN, None).await;
     }
-    for action in BrowserAction::ALL {
-        let path = format!("/v1/commands/{}", action.method());
-        let published =
-            browser
-                .0
-                .browser_request(&browser.0.native, Method::POST, &path, browser.1);
+    for path in [
+        "/v1/commands/human_request_answer",
+        "/v1/commands/message_send",
+        "/v1/commands/task_create",
+        "/v1/commands/project_create",
+    ] {
+        let published = browser
+            .0
+            .browser_request(&browser.0.native, Method::POST, path, browser.1);
         refused(published, StatusCode::FORBIDDEN, None).await;
     }
 }

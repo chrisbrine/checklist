@@ -14,7 +14,7 @@ async fn receipt_retry_requires_the_original_reader_issuer() {
     let other_reader = reader::enroll_all(&f).await;
     let other_browser = Browser(&http, &other_reader);
     other_browser
-        .actions(&BrowserAction::ALL.map(BrowserAction::method))
+        .actions(&ALL_WRITABLE_ACTIONS)
         .await;
     let before = counts(&f).await;
     refused(

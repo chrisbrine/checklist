@@ -35,7 +35,15 @@ test("WebHost posts owner commands with the exact gateway fetch contract", async
   });
   assert.equal(init.signal, signal);
   assert.equal(init.body, JSON.stringify({project_id: "p", args, command_id: command}));
-  assert.throws(() => new WebHost().write({method: "task_create", projectId: "p", args, commandId: command, csrf}), /Unsupported/);
+  await new WebHost().write({method: "task_create", projectId: "p", args: {title: "New"}, commandId: command, csrf, signal});
+  assert.equal(calls[1].path, "/v1/commands/task_create");
+  await new WebHost().write({method: "project_create", projectId: null, args: {name: "P"}, commandId: command, csrf, signal});
+  assert.equal(calls[2].path, "/v1/commands/project_create");
+  assert.equal(calls[2].body ?? calls[2].init.body, JSON.stringify({args: {name: "P"}, command_id: command}));
+  await new WebHost().ownerQuery("integration_providers", null, signal);
+  assert.equal(calls[3].path, "/v1/queries/integration_providers");
+  assert.throws(() => new WebHost().write({method: "codex_thread_start", projectId: "p", args, commandId: command, csrf}), /Unsupported/);
+  assert.throws(() => new WebHost().write({method: "agent_message_send", projectId: "p", args, commandId: command, csrf}), /Unsupported/);
   assert.throws(() => new WebHost().write({method: "message_send", projectId: "p", args, commandId: command, csrf: null}), /not ready/);
 });
 

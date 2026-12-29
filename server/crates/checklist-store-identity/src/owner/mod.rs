@@ -1,8 +1,8 @@
 mod challenge;
-pub use challenge::OwnerChallenge;
+pub use challenge::{OwnerChallenge, project_generation};
 mod policy;
 mod proof;
-pub(crate) use proof::lock_owner_intent;
+pub(crate) use proof::{OwnerProofRow, insert_owner_proof_row, lock_owner_intent};
 mod recovery;
 
 use crate::challenges::{ChallengeSpec, OWNER_COMMAND, consume, envelope_json};

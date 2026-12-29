@@ -65,6 +65,39 @@ fn owner_write_requires_the_exact_origin_csrf_and_enabled_gateway() {
     );
 }
 
+#[test]
+fn owner_reads_commands_and_uploads_gate_on_enabled_owner_and_refuse_probe_or_host_only() {
+    use checklist_domain::browser_write::{command_method, owner_http_write_method};
+    let mut cfg = config();
+    cfg.probe_login = Some("Probe".into());
+    let owner_h = headers();
+    let mut probe_h = headers();
+    probe_h.insert("x-checklist-verified-user", HeaderValue::from_static("Probe"));
+    for path in ["/v1/queries/integration_list", "/v1/service", "/v1/owner/workspace", "/v1/backups/b1"] {
+        let uri: Uri = path.parse().unwrap();
+        assert_eq!(admission::read(&Method::GET, &uri, &owner_h, &cfg).err(), Some(StatusCode::FORBIDDEN));
+    }
+    cfg.allow_owner_writes = true;
+    for path in ["/v1/queries/integration_list", "/v1/service", "/v1/owner/workspace", "/v1/backups/b1"] {
+        let uri: Uri = path.parse().unwrap();
+        assert!(admission::read(&Method::GET, &uri, &owner_h, &cfg).is_ok(), "{path}");
+        assert_eq!(admission::read(&Method::GET, &uri, &probe_h, &cfg).err(), Some(StatusCode::FORBIDDEN), "{path}");
+    }
+    for ok in ["/v1/commands/task_create", "/v1/commands/project_create", "/v1/commands/media_decide"] {
+        assert!(command_method(ok).is_some(), "{ok}");
+    }
+    for denied in ["/v1/commands/codex_thread_start", "/v1/commands/agent_message_send", "/v1/commands/t3_thread_start"] {
+        assert!(command_method(denied).is_none(), "{denied}");
+    }
+    assert_eq!(owner_http_write_method("/v1/projects/p1/uploads"), Some(("upload_reserve", Some("p1"))));
+    let mut up_h = headers();
+    up_h.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+    up_h.insert("x-checklist-upload-token", HeaderValue::from_static("tok_valid_1234"));
+    assert!(admission::owner_upload_put(&up_h, &cfg).is_ok());
+    up_h.insert("x-checklist-verified-user", HeaderValue::from_static("Probe"));
+    assert_eq!(admission::owner_upload_put(&up_h, &cfg), Err(StatusCode::FORBIDDEN));
+}
+
 #[tokio::test]
 async fn gateway_signs_exact_private_challenge_and_returns_only_scoped_receipt() {
     let (gateway, state, run) = test_gateway().await;

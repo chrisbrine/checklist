@@ -262,7 +262,7 @@ pub async fn check_caller(
     if epoch != authority_epoch {
         return Err(Error::Unauthorized);
     }
-    let issuer_principal = issuer_principal(kind, scope, id, caller.principal())?;
+    let issuer_principal = if kind == IssuerKind::BrowserReader { id } else { caller.principal() };
     let issuer = sqlx::query!(
         "SELECT 1 AS allowed FROM checklist.issuer_bindings
          WHERE id = $1 AND principal = $2 AND kind = $3 AND generation = $4 AND revoked_at IS NULL
@@ -277,21 +277,16 @@ pub async fn check_caller(
     if issuer.is_none() {
         return Err(Error::Unauthorized);
     }
-    check_project_grant(db, kind, id, scope).await?;
-    Ok(())
-}
-
-fn issuer_principal<'a>(kind: IssuerKind, scope: Scope<'_>, id: &'a str, principal: &'a str) -> Result<&'a str, Error> {
-    if kind == IssuerKind::BrowserReader && scope.project().is_none() {
-        return Err(Error::Unauthorized);
-    }
-    Ok(if kind == IssuerKind::BrowserReader { id } else { principal })
+    check_project_grant(db, kind, id, scope).await
 }
 
 async fn check_project_grant(db: &mut PgConnection, kind: IssuerKind, id: &str, scope: Scope<'_>) -> Result<(), Error> {
     let Scope::Project { id: project, grant_generation } = scope else { return Ok(()); };
     if kind == IssuerKind::BrowserReader {
-        return check_browser_project(db, project, grant_generation).await;
+        if grant_generation != 1 { return Err(Error::Unauthorized); }
+        let live: Option<i32> = sqlx::query_scalar("SELECT 1 FROM checklist.projects WHERE id = $1 FOR SHARE")
+            .bind(project).fetch_optional(db).await?;
+        return live.map(|_| ()).ok_or(Error::Unauthorized);
     }
     let grant = sqlx::query!(
         "SELECT 1 AS allowed FROM checklist.project_grants
@@ -300,12 +295,4 @@ async fn check_project_grant(db: &mut PgConnection, kind: IssuerKind, id: &str, 
         project, id, grant_generation
     ).fetch_optional(db).await?;
     grant.map(|_| ()).ok_or(Error::Unauthorized)
-}
-
-async fn check_browser_project(db: &mut PgConnection, project: &str, grant_generation: i64) -> Result<(), Error> {
-    if grant_generation != 1 { return Err(Error::Unauthorized); }
-    let live: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM checklist.projects WHERE id = $1 AND NOT archived FOR SHARE",
-    ).bind(project).fetch_optional(db).await?;
-    live.map(|_| ()).ok_or(Error::Unauthorized)
 }

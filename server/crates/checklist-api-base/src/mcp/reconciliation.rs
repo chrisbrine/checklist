@@ -39,7 +39,7 @@ pub fn lock_contention_details() -> Value {
 
 /// Map a raw bearer token prefix to a credential-free audience label.
 pub fn audience_of(access: &str) -> Option<&'static str> {
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         Some("owner")
     } else if access.starts_with("agent.access.") {
         Some("agent")

@@ -150,7 +150,7 @@ impl<'a> Caller<'a> {
 }
 
 fn audience(access: &str) -> Audience {
-    if access.starts_with("owner.access.") { Audience::Owner } else { Audience::Agent }
+    if checklist_store_core::is_owner_token(access) { Audience::Owner } else { Audience::Agent }
 }
 
 impl ObjectCommands {

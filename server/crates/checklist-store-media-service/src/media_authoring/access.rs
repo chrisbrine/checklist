@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 fn audience(access: &str, method: Method) -> Result<Audience, Fault> {
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         return if method.owner() {
             Ok(Audience::Owner)
         } else {

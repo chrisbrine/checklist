@@ -49,14 +49,22 @@ pub(super) async fn submit(
     }
     // Admission rechecks authorization in this same transaction. Bind the token
     // to that grant generation, including a concurrent valid re-enrollment.
-    let grant: i64 = sqlx::query_scalar(
-        "SELECT generation::bigint FROM checklist.project_grants
-         WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL FOR SHARE",
-    )
-    .bind(&input.project)
-    .bind(&input.auth.issuer)
-    .fetch_one(&mut *db)
-    .await?;
+    let grant: i64 = if input.auth.owner && checklist_store_core::current_browser_owner().is_some()
+    {
+        sqlx::query_scalar("SELECT 1::bigint FROM checklist.projects WHERE id=$1 FOR SHARE")
+            .bind(&input.project)
+            .fetch_one(&mut *db)
+            .await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT generation::bigint FROM checklist.project_grants
+             WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL FOR SHARE",
+        )
+        .bind(&input.project)
+        .bind(&input.auth.issuer)
+        .fetch_one(&mut *db)
+        .await?
+    };
     input.auth.binding["grant"] = json!(grant);
     let work = apply(
         db,

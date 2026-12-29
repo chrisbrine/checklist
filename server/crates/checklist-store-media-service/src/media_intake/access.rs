@@ -3,7 +3,7 @@ mod examples;
 use super::{MediaObjects, OriginalRead};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_admission::{
-    Caller, CommandId, CommandOutcome, IssuerKind, Receipt, ReceiptBody, ReceiptOutcome,
+    Caller, CommandId, CommandOutcome, Receipt, ReceiptBody, ReceiptOutcome,
     RemovalScope, Scope, Terminal, TransactionWork,
 };
 use checklist_store_core::{Error, Lane, Primary};
@@ -367,7 +367,7 @@ fn action(method: Method, permission: Permission) -> AgentAction {
 }
 
 fn audience(access: &str, method: Method) -> Result<Audience, Fault> {
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         Ok(Audience::Owner)
     } else if access.starts_with("agent.access.") {
         if method.worker() {
@@ -381,15 +381,5 @@ fn audience(access: &str, method: Method) -> Result<Audience, Fault> {
 }
 
 fn caller(subject: &Subject) -> Caller<'_> {
-    Caller::Issuer {
-        principal: subject.principal(),
-        id: subject.issuer_id(),
-        generation: subject.generation(),
-        authority_epoch: subject.authority_epoch(),
-        kind: if subject.audience() == Audience::Owner {
-            IssuerKind::OwnerDevice
-        } else {
-            IssuerKind::AgentSession
-        },
-    }
+    subject.caller()
 }

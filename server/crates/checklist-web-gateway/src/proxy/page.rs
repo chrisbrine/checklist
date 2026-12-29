@@ -107,7 +107,7 @@ fn admit_status(
     status: StatusCode,
 ) -> Result<Option<Response>, StatusCode> {
     match (status, route) {
-        (StatusCode::FORBIDDEN, Route::Read(_)) => Ok(Some(capability_forbidden())),
+        (StatusCode::FORBIDDEN, Route::Read(_) | Route::OwnerRead) => Ok(Some(capability_forbidden())),
         (status, _) if matches!(status.as_u16(), 200 | 400 | 404 | 409 | 413) => Ok(None),
         _ => Err(failure(session, status)),
     }

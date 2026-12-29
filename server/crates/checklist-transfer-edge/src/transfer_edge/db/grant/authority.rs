@@ -31,22 +31,24 @@ impl Grant {
         installation: (i64, Uuid),
     ) -> Result<(), Error> {
         let (role, capability) = self.managed_role(kind, project)?;
-        let statement = match kind {
-            IssuerKind::Browser => {
-                "SELECT 1 FROM checklist.object_authority($1,$2,$3,$4,$5,$6,$12) a
-                 WHERE a.principal=$7 AND a.issuer_generation=$8 AND a.grant_generation=$9
-                   AND a.epoch=$10 AND a.incarnation=$11"
-            }
-            IssuerKind::Owner | IssuerKind::Agent => {
-                "SELECT 1 FROM checklist.object_authority($1,$2,$3,$4,$5,$6) a
-                 WHERE a.principal=$7 AND a.issuer_generation=$8 AND a.grant_generation=$9
-                   AND a.epoch=$10 AND a.incarnation=$11"
-            }
+        let owner_put = kind == IssuerKind::Browser
+            && self.put
+            && self.binding.agent_scope.is_none()
+            && self.binding.browser_scope.is_none();
+        let use_browser_read = kind == IssuerKind::Browser && !owner_put;
+        let statement = if use_browser_read {
+            "SELECT 1 FROM checklist.object_authority($1,$2,$3,$4,$5,$6,$12) a
+             WHERE a.principal=$7 AND a.issuer_generation=$8 AND a.grant_generation=$9
+               AND a.epoch=$10 AND a.incarnation=$11"
+        } else {
+            "SELECT 1 FROM checklist.object_authority($1,$2,$3,$4,$5,$6) a
+             WHERE a.principal=$7 AND a.issuer_generation=$8 AND a.grant_generation=$9
+               AND a.epoch=$10 AND a.incarnation=$11"
         };
         let mut query = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(statement))
             .bind(&self.issuer)
             .bind(project)
-            .bind(kind == IssuerKind::Owner)
+            .bind(kind == IssuerKind::Owner || owner_put)
             .bind(role)
             .bind(capability)
             .bind(self.put)
@@ -55,7 +57,7 @@ impl Grant {
             .bind(self.generation)
             .bind(installation.0)
             .bind(installation.1);
-        if kind == IssuerKind::Browser {
+        if use_browser_read {
             query = query.bind(self.id);
         }
         query
@@ -96,6 +98,7 @@ impl Grant {
     ) -> Result<(&str, &str), Error> {
         match (kind, &self.binding.agent_scope, &self.binding.browser_scope) {
             (IssuerKind::Owner, None, None) => Ok(("worker", "owner")),
+            (IssuerKind::Browser, None, None) if self.put => Ok(("worker", "owner")),
             (IssuerKind::Agent, Some(action), None)
                 if [&action.role, &action.capability]
                     .iter()

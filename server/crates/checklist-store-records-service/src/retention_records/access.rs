@@ -4,7 +4,7 @@ use checklist_domain::{
     retention_records::Method,
 };
 use checklist_store_admission::{
-    AdmissionStore, Authorize, Caller, CommandId, IssuerKind, OperationRun, Receipt, RemovalScope,
+    AdmissionStore, Authorize, Caller, CommandId, OperationRun, Receipt, RemovalScope,
     Scope, authority::check_caller, queues::Lease,
 };
 use checklist_store_core::{Error, Lane, Primary};
@@ -261,7 +261,7 @@ impl Retention {
 }
 
 fn audience(access: &str, method: Method) -> Result<Audience, RetentionError> {
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         Ok(Audience::Owner)
     } else if access.starts_with("agent.access.") && !method.owner_only() {
         Ok(Audience::Agent)
@@ -286,13 +286,7 @@ fn action(method: Method) -> AgentAction {
 }
 
 fn caller(subject: &Subject) -> Caller<'_> {
-    Caller::Issuer {
-        principal: subject.principal(),
-        id: subject.issuer_id(),
-        kind: IssuerKind::OwnerDevice,
-        generation: subject.generation(),
-        authority_epoch: subject.authority_epoch(),
-    }
+    subject.caller()
 }
 
 fn owner_request<'a>(

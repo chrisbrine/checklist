@@ -314,28 +314,26 @@ async fn object(
     auth: &Admission,
     foreign: bool,
 ) -> Result<Option<Object>, Fault> {
-    // Owner inspection across projects checks the actual grant on the source project.
-    // Workers can select only a committed upload from their own current broker binding.
-    let object = sqlx::query_as::<_, Object>(
+    let browser_owner = auth.owner && checklist_store_core::current_browser_owner().is_some();
+    let inc = serde_json::from_value::<Uuid>(auth.binding["incarnation"].clone()).map_err(|_| rule("CANONICAL_RECORD_INVALID"))?;
+    Ok(sqlx::query_as::<_, Object>(
         "SELECT o.id, o.project_id::text, o.ticket_id::text, o.object_version::bigint AS version,
                 o.display_name AS name, o.size::bigint, encode(o.sha256,'hex') AS digest, o.bucket, o.object_key AS key
          FROM checklist.objects o JOIN checklist.uploads u ON u.object_id=o.id
-         JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=$3
+         LEFT JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=$3
          WHERE o.id=$1 AND (o.project_id=$2 OR $4) AND o.kind='media' AND o.bucket_role='managed'
-           AND o.state='available' AND u.state='published' AND g.revoked_at IS NULL
-           AND o.provider_version IS NULL AND (NOT $5 OR g.workspace_id IS NULL)
+           AND o.state='available' AND u.state='published'
+           AND ($10 OR (g.issuer_id IS NOT NULL AND g.revoked_at IS NULL AND (NOT $5 OR g.workspace_id IS NULL)))
+           AND o.provider_version IS NULL
            AND EXISTS (SELECT 1 FROM checklist.issuer_bindings i WHERE i.id=$3 AND i.revoked_at IS NULL)
            AND ($5 OR (u.principal=$6 AND u.issuer_id=$3 AND u.grant_generation=g.generation
                  AND u.issuer_generation=$7 AND u.authority_epoch=$8 AND u.incarnation=$9))
            AND NOT EXISTS (SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id=o.id AND d.state='admitted')
            AND (o.ticket_id IS NULL OR EXISTS (SELECT 1 FROM checklist.tickets t
                  WHERE t.project_id=o.project_id AND t.id=o.ticket_id AND NOT t.purged AND NOT t.trashed))
-         FOR SHARE OF o,u,g",
+         FOR SHARE OF o,u",
     ).bind(id).bind(project).bind(&auth.issuer).bind(foreign).bind(auth.owner).bind(&auth.principal)
-        .bind(auth.binding["generation"].as_i64()).bind(auth.binding["epoch"].as_i64())
-        .bind(serde_json::from_value::<Uuid>(auth.binding["incarnation"].clone()).map_err(|_| rule("CANONICAL_RECORD_INVALID"))?)
-        .fetch_optional(db).await?;
-    Ok(object)
+        .bind(auth.binding["generation"].as_i64()).bind(auth.binding["epoch"].as_i64()).bind(inc).bind(browser_owner).fetch_optional(db).await?)
 }
 
 pub(super) async fn validate_capture(

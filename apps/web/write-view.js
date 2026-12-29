@@ -4,7 +4,7 @@
  * so an explicit retry after a temporary or ambiguous failure resends the exact same command.
  */
 import {button, el, note} from "./dom.js";
-import {host, writeMethods} from "./host.js";
+import {host, isOwnerCommandMethod} from "./host.js";
 import {Lane} from "./loader.js";
 import {AccessRequired, CapabilityRefused, ReadRefused, TemporaryReadFailure, writeText} from "./read.js";
 
@@ -55,7 +55,10 @@ export function receiptText(method, result, args) {
   if (method === "message_send") return args.task_id ? "Note saved to the ticket history." : deliveryText(result);
   if (method === "human_request_cancel") return "Request canceled.";
   if (method === "human_request_snooze") return result.owner_snoozed ? "Request snoozed." : "Request is back in Needs You.";
-  return result.state === "answered" ? "Answer sent." : "Response recorded. The request is still pending.";
+  if (method === "human_request_answer") {
+    return result.state === "answered" ? "Answer sent." : "Response recorded. The request is still pending.";
+  }
+  return "Change saved.";
 }
 
 /** Plain browser ticket-note arguments only: never includes audience, mentions, files, correction or triage. */
@@ -89,10 +92,10 @@ export class OwnerWrites {
     return this.forms.get(key);
   }
 
-  /** True when the project's primary snapshot grants this browser action. */
+  /** True when the project's primary snapshot grants this owner action (or `"*"` full owner parity). */
   allowed(projectId, action) {
-    const project = this.app.state.projects.find(item => item.id === projectId);
-    return Boolean(project?.writable_actions?.includes(action));
+    const actions = this.app.state.projects.find(item => item.id === projectId)?.writable_actions;
+    return Boolean(actions?.includes("*") || actions?.includes(action));
   }
 
   /** The retained intent for `key` when it is the same command; otherwise a new intent with a new ID. */
@@ -112,7 +115,8 @@ export class OwnerWrites {
       const response = await host().write({method, projectId, args, commandId: id, csrf: this.app.session.csrfToken, signal});
       const text = await writeText(response, path, signal);
       try {
-        return host().decodeReceipt(this.app.core, text, {project_id: projectId, method, command_id: id});
+        const scope = projectId == null ? {method, command_id: id} : {project_id: projectId, method, command_id: id};
+        return host().decodeReceipt(this.app.core, text, scope);
       } catch {
         throw new TemporaryReadFailure("Unconfirmed Checklist receipt");
       }
@@ -124,7 +128,7 @@ export class OwnerWrites {
    * `render()` repaints the form after each state change. An access refusal wipes the page instead.
    */
   async submit(key, method, projectId, args, render) {
-    if (this.form(key).busy || !writeMethods.has(method)) return null;
+    if (this.form(key).busy || !isOwnerCommandMethod(method)) return null;
     return this.#run(key, this.#intent(key, method, projectId, args), render);
   }
 

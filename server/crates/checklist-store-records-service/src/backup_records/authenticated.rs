@@ -93,7 +93,7 @@ impl BackupRecords {
         mutation: Mutation<'a>,
     ) -> Result<Receipt, AuthError> {
         validate(method, args)?;
-        let audience = if access.starts_with("owner.access.") {
+        let audience = if checklist_store_core::is_owner_token(access) {
             Audience::Owner
         } else if access.starts_with("agent.access.") {
             Audience::Agent

@@ -23,7 +23,7 @@ pub(super) async fn read(
         }
         let access = bearer(&parts.headers)?;
         let conditional = field(&parts.headers, "if-none-match")?;
-        let view = if routes.extended && access.starts_with("owner.access.") {
+        let view = if routes.extended && checklist_store_core::is_owner_token(access) {
             read_owner_settings(&routes.identity, access, &project).await?
         } else {
             settings::read(&routes.identity, access, &project).await?

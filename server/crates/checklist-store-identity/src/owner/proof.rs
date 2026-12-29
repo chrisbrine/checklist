@@ -72,7 +72,7 @@ impl CredentialsStore {
         if recoverable != Some(true) {
             return Ok(());
         }
-        let (envelope, _) = self
+        let (envelope, _, _) = self
             .verify_owner(db, subject, attempt, grant_generation)
             .await
             .map_err(unavailable)?;
@@ -89,14 +89,38 @@ impl CredentialsStore {
         grant_generation: Option<i64>,
     ) -> Result<(), Error> {
         let headers = attempt.signature.ok_or(Error::OwnerProofRefused)?;
-        let (envelope, key) = self
+        let (envelope, key, stored) = self
             .verify_owner(db, subject, attempt, grant_generation)
             .await
             .map_err(fresh_proof_error)?;
         consume(db, envelope.challenge_id)
             .await
             .map_err(fresh_proof_error)?;
-        insert_owner_proof(db, subject, attempt, &envelope, &key, headers).await
+        let kind = if subject.is_browser_owner() {
+            checklist_domain::browser_write::ProofKind::BrowserAutheliaSession
+        } else {
+            checklist_domain::browser_write::ProofKind::OwnerDevice
+        };
+        let fingerprint = key.fingerprint();
+        insert_owner_proof_row(
+            db,
+            OwnerProofRow {
+                challenge_id: envelope.challenge_id,
+                device_id: &subject.id,
+                device_generation: subject.generation,
+                principal: &subject.principal,
+                command_id: attempt.id.as_uuid(),
+                action: attempt.method,
+                project_id: attempt.project,
+                incarnation: envelope.incarnation,
+                payload_digest: attempt.digest.as_bytes(),
+                key_fingerprint: fingerprint.as_bytes(),
+                signature: headers.signature.as_bytes(),
+                signed_envelope: stored,
+                proof_kind: kind.as_str(),
+            },
+        )
+        .await
     }
 
     pub async fn verify_owner_readonly(
@@ -121,9 +145,15 @@ impl CredentialsStore {
         (
             checklist_domain::identity::Envelope,
             checklist_domain::identity::PublicKey,
+            Value,
         ),
         Error,
     > {
+        if subject.is_browser_owner() {
+            return self
+                .verify_browser_owner_attempt(db, subject, attempt, grant_generation)
+                .await;
+        }
         let headers = attempt.signature.ok_or(Error::Unauthorized)?;
         if headers.device_id != subject.id {
             return Err(Error::Unauthorized);
@@ -153,7 +183,8 @@ impl CredentialsStore {
         .await?;
         key.verify(&envelope, &headers.signature)
             .map_err(|_| Error::Unauthorized)?;
-        Ok((envelope, key))
+        let stored = envelope_json(&envelope)?;
+        Ok((envelope, key, stored))
     }
 
     pub async fn check_original_device(
@@ -186,33 +217,45 @@ fn fresh_proof_error(error: Error) -> Error {
     }
 }
 
-async fn insert_owner_proof(
+pub(crate) struct OwnerProofRow<'a> {
+    pub challenge_id: Uuid,
+    pub device_id: &'a str,
+    pub device_generation: i64,
+    pub principal: &'a str,
+    pub command_id: Uuid,
+    pub action: &'a str,
+    pub project_id: Option<&'a str>,
+    pub incarnation: Uuid,
+    pub payload_digest: &'a [u8],
+    pub key_fingerprint: &'a [u8],
+    pub signature: &'a [u8],
+    pub signed_envelope: Value,
+    pub proof_kind: &'a str,
+}
+
+pub(crate) async fn insert_owner_proof_row(
     db: &mut PgConnection,
-    subject: &CredentialIdentity,
-    attempt: &OwnerAttempt<'_>,
-    envelope: &checklist_domain::identity::Envelope,
-    key: &checklist_domain::identity::PublicKey,
-    headers: &OwnerHeaders,
+    row: OwnerProofRow<'_>,
 ) -> Result<(), Error> {
-    let fingerprint = key.fingerprint();
-    sqlx::query!(
+    sqlx::query(
         "INSERT INTO checklist.owner_proofs
              (challenge_id,device_id,device_generation,principal,command_id,action,project_id,
-              incarnation,payload_digest,key_fingerprint,signature,signed_envelope,admitted_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())",
-        envelope.challenge_id,
-        &subject.id,
-        subject.generation,
-        &subject.principal,
-        attempt.id.as_uuid(),
-        attempt.method,
-        attempt.project,
-        envelope.incarnation,
-        &attempt.digest.as_bytes()[..],
-        &fingerprint.as_bytes()[..],
-        &headers.signature.as_bytes()[..],
-        envelope_json(&envelope)?,
+              incarnation,payload_digest,key_fingerprint,signature,signed_envelope,admitted_at,proof_kind)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp(),$13)",
     )
+    .bind(row.challenge_id)
+    .bind(row.device_id)
+    .bind(row.device_generation)
+    .bind(row.principal)
+    .bind(row.command_id)
+    .bind(row.action)
+    .bind(row.project_id)
+    .bind(row.incarnation)
+    .bind(row.payload_digest)
+    .bind(row.key_fingerprint)
+    .bind(row.signature)
+    .bind(row.signed_envelope)
+    .bind(row.proof_kind)
     .execute(db)
     .await?;
     Ok(())

@@ -10,7 +10,7 @@ mod workspace;
 pub use access::{check_agent_project, check_verified_agent_project};
 #[cfg(test)]
 use access::designated_action_capability;
-pub use access::{agent_scope, project_generation};
+pub use access::{agent_scope, project_generation, snapshot_owner_grant_generation};
 
 use super::pairing::{live_issuer, revoke_keys_and_families};
 use super::{ApprovedEnrollment, AuthError, Challenge, IdentityService, Subject};
@@ -171,11 +171,12 @@ impl IdentityService {
     ) -> Result<bool, AuthError> {
         let Some((cmd_id, digest, attempt)) = parse_stalled_intent(project, (method, args, mutation), owner) else { return Ok(false); };
         let audience = if owner { Audience::Owner } else { Audience::Agent };
-        let cred = credential_identity(&self.authenticate_on(db, access, audience).await?);
+        let subject = self.authenticate_on(db, access, audience).await?;
+        let cred = credential_identity(&subject);
         let existing = self.reconcilable_command_row(db, (&cred.principal, &cmd_id.to_string()), (method, project, digest.bytes())).await?;
         if existing == Some(false) { return Ok(false); }
         let check_proof = existing.is_none() || method != "attachment_add" || mutation.admission.is_some();
-        if check_proof && self.admission.verify_principal_admission(&cred.principal, cmd_id, mutation.admission).is_err() { return Ok(false); }
+        if check_proof && self.admission.verify_caller_admission(subject.caller(), cmd_id, mutation.admission).is_err() { return Ok(false); }
         self.verify_stalled_owner(db, &cred, &attempt, owner, (existing.is_some(), grant_generation)).await
     }
 

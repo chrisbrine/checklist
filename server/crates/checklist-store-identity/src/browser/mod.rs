@@ -21,7 +21,15 @@ pub struct BrowserPeer<'a> {
     pub session: &'a str,
 }
 
-impl BrowserPeer<'_> {
+impl<'a> BrowserPeer<'a> {
+    pub(crate) fn from_verified(verified: &'a checklist_store_core::VerifiedBrowserOwner) -> Self {
+        Self {
+            login: &verified.login,
+            origin: &verified.origin,
+            session: &verified.session,
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if !browser_login_valid(self.login) || decode_secret::<16>(self.session).is_err() {
             return Err(Error::Unauthorized);

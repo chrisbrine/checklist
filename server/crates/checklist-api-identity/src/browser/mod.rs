@@ -3,6 +3,8 @@ mod diagnostics;
 pub use diagnostics::Observation;
 mod owner;
 pub use owner::owner_route;
+mod owner_native;
+pub use owner_native::{delegates_to_native, dispatch_owner_native};
 mod owner_web;
 pub use owner_web::{owner_web_route_allowed, owner_web_router};
 mod reads;
@@ -156,6 +158,32 @@ impl BrowserApi {
             *response.status_mut() = status;
         }
         harden(response)
+    }
+
+    pub fn reject_error(&self, extensions: &Extensions, error: AuthError) -> Response {
+        self.reject_in(extensions, error)
+    }
+
+    pub fn owner_json(&self, extensions: &Extensions, status: StatusCode, data: &Value) -> Response {
+        self.json_status(extensions, status, data)
+    }
+
+    pub async fn verify_browser_owner_issuer(
+        &self,
+        req: &BrowserRequest,
+    ) -> Result<String, AuthError> {
+        let verified = checklist_store_core::VerifiedBrowserOwner {
+            login: req.login.clone(),
+            origin: req.origin.clone(),
+            session: req.session.clone(),
+        };
+        let subject = checklist_store_core::with_verified_browser_owner(
+            verified,
+            self.identity
+                .authenticate(&req.access, checklist_domain::identity::Audience::Owner),
+        )
+        .await?;
+        Ok(subject.issuer_id().to_owned())
     }
 
     pub(crate) fn reject_in(&self, extensions: &Extensions, error: AuthError) -> Response {

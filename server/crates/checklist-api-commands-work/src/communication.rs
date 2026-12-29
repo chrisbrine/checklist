@@ -31,7 +31,7 @@ async fn dispatch_communication(
         method,
         input.communication.as_deref().ok_or(Error::InvalidInput)?,
     )?;
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         let inspection = inspect_answer(core, command, project).await?;
         return Ok(checklist_api::communication::owner_write_composed(
             identity,

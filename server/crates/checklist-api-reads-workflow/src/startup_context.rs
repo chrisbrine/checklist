@@ -17,7 +17,7 @@ pub(crate) async fn read_project_resolve(
 ) -> Result<Value, ReadError> {
     let (explicit, full, known) = parse_resolve_args(args)?;
     let handle = core.config().identity.access_handle();
-    if access.starts_with("owner.access.") {
+    if checklist_store_core::is_owner_token(access) {
         let (tx, _) = handle.scoped_snapshot(access, Audience::Owner).await?;
         tx.commit().await.map_err(Error::from)?;
         return Err(Error::InvalidInput.into());

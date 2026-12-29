@@ -12,17 +12,30 @@ impl CredentialsStore {
         let reader = self
             .check_browser_owner_session(db, access, peer, epoch)
             .await?;
-        let grant_generation: i64 = sqlx::query_scalar(
-            "SELECT 1::bigint FROM checklist.projects p
-             WHERE p.id=$1 AND NOT p.archived FOR SHARE OF p",
-        )
-        .bind(intent.project)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Error::CapabilityForbidden)?;
-        if intent.action == BrowserAction::MessageSend {
-            message_scope(intent.args)?;
-        }
+        let legacy = BrowserAction::from_method(intent.method);
+        let grant_generation = match (intent.project, legacy) {
+            (Some(project), Some(_)) => Some(
+                sqlx::query_scalar(
+                    "SELECT 1::bigint FROM checklist.projects p
+                     WHERE p.id=$1 AND NOT p.archived FOR SHARE OF p",
+                )
+                .bind(project)
+                .fetch_optional(&mut *db)
+                .await?
+                .ok_or(Error::CapabilityForbidden)?,
+            ),
+            (None, Some(_)) => return Err(Error::InvalidInput.into()),
+            (Some(project), None) => Some(
+                sqlx::query_scalar(
+                    "SELECT 1::bigint FROM checklist.projects p WHERE p.id=$1 FOR SHARE OF p",
+                )
+                .bind(project)
+                .fetch_optional(&mut *db)
+                .await?
+                .ok_or(Error::NotFound)?,
+            ),
+            (None, None) => None,
+        };
         let principal = sqlx::query_scalar(
             "SELECT principal::text FROM checklist.identity_owner_state WHERE initialized FOR SHARE",
         )
@@ -37,34 +50,6 @@ impl CredentialsStore {
     }
 }
 
-fn message_scope(args: &Value) -> Result<(), Error> {
-    let ticket = match args.get("task_id").filter(|value| !value.is_null()) {
-        Some(value) if value.as_str().is_some_and(identifier_valid) => true,
-        Some(_) => return Err(Error::InvalidInput),
-        None => false,
-    };
-    let explicit = args.get("recipient").is_some();
-    if !ticket && !explicit {
-        return Err(Error::InvalidInput);
-    }
-    if [
-        "triage_id",
-        "epic_id",
-        "correction_of",
-        "mention_target",
-        "owner_request_ref",
-    ]
-    .iter()
-    .any(|field| args.get(*field).is_some_and(|value| !value.is_null()))
-        || args
-            .get("requires_action")
-            .is_some_and(|value| value != false)
-    {
-        return Err(Error::CapabilityForbidden);
-    }
-    Ok(())
-}
-
 pub(super) async fn existing_command(
     db: &mut PgConnection,
     authority: &Authority,
@@ -72,20 +57,21 @@ pub(super) async fn existing_command(
     digest: CommandDigest,
 ) -> Result<bool, Error> {
     let existing: Option<(bool, bool)> = sqlx::query_as(
-        "SELECT COALESCE(c.project_id=$3 AND c.method=$4 AND c.digest=$5
+        "SELECT COALESCE(c.project_id IS NOT DISTINCT FROM $3 AND c.method=$4 AND c.digest=$5
                          AND c.incarnation=i.incarnation,false),
                 EXISTS (SELECT FROM checklist.owner_proofs p
                     WHERE p.principal=c.principal AND p.command_id=$6 AND p.incarnation=c.incarnation
                       AND p.device_id=$7 AND p.proof_kind='browser_authelia_session'
-                      AND p.project_id=c.project_id AND p.action=c.method AND p.payload_digest=c.digest
-                      AND p.signed_envelope->>'grant_generation'=$8::bigint::text)
+                      AND p.project_id IS NOT DISTINCT FROM c.project_id AND p.action=c.method
+                      AND p.payload_digest=c.digest
+                      AND p.signed_envelope->>'grant_generation' IS NOT DISTINCT FROM $8::bigint::text)
          FROM checklist.commands c CROSS JOIN checklist.installation i
          WHERE c.principal=$1 AND c.command_id=$2",
     )
     .bind(&authority.principal)
     .bind(intent.command_id.to_string())
     .bind(intent.project)
-    .bind(intent.action.method())
+    .bind(intent.method)
     .bind(digest.bytes())
     .bind(intent.command_id.as_uuid())
     .bind(&authority.reader.id)
@@ -109,9 +95,10 @@ pub(super) async fn check_targets(
     if existing_command(db, authority, intent, digest).await? {
         return Ok(true);
     }
-    match intent.action {
-        BrowserAction::MessageSend => check_message(db, intent).await?,
-        _ => check_request(db, intent).await?,
+    match BrowserAction::from_method(intent.method) {
+        Some(BrowserAction::MessageSend) => check_message(db, intent).await?,
+        Some(_) => check_request(db, intent).await?,
+        None => {}
     }
     Ok(false)
 }
@@ -120,6 +107,7 @@ async fn check_message(
     db: &mut PgConnection,
     intent: &BrowserOwnerIntent<'_>,
 ) -> Result<(), Error> {
+    let project = intent.project.ok_or(Error::InvalidInput)?;
     let ticket = intent.args["task_id"].as_str();
     let agent = intent.args["recipient"]["session_id"].as_str();
     let found: bool = sqlx::query_scalar(
@@ -129,7 +117,7 @@ async fn check_message(
                    SELECT FROM checklist.session_projects sp JOIN checklist.sessions s ON s.id=sp.session_id
                    WHERE sp.project_id=$1 AND s.id=$3 AND sp.status='active'
                      AND sp.generation=s.authorization_generation AND s.ended_at IS NULL))",
-    ).bind(intent.project).bind(ticket).bind(agent).fetch_one(db).await?;
+    ).bind(project).bind(ticket).bind(agent).fetch_one(db).await?;
     found.then_some(()).ok_or(Error::NotFound)
 }
 
@@ -137,6 +125,7 @@ async fn check_request(
     db: &mut PgConnection,
     intent: &BrowserOwnerIntent<'_>,
 ) -> Result<(), Error> {
+    let project = intent.project.ok_or(Error::InvalidInput)?;
     let request = intent.args["request_id"]
         .as_str()
         .filter(|id| identifier_valid(id))
@@ -145,25 +134,15 @@ async fn check_request(
         .as_i64()
         .filter(|revision| *revision > 0)
         .ok_or(Error::InvalidInput)?;
-    let (revision, form_revision, state, form, protected): (i64, i64, String, Value, bool) =
-        sqlx::query_as(concat!(
-            "SELECT revision::bigint,form_revision::bigint,state,form::jsonb,",
-            include_str!("../../../../checklist-store-core/src/protected_request.sql"),
-            " FROM checklist.human_requests WHERE project_id=$1 AND id=$2"
-        ))
-        .bind(intent.project)
-        .bind(request)
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::NotFound)?;
-    if protected
-        || intent
-            .args
-            .get("files")
-            .is_some_and(|files| !files.as_array().is_some_and(Vec::is_empty))
-    {
-        return Err(Error::CapabilityForbidden);
-    }
+    let (revision, form_revision, state, form): (i64, i64, String, Value) = sqlx::query_as(
+        "SELECT revision::bigint,form_revision::bigint,state,form::jsonb
+         FROM checklist.human_requests WHERE project_id=$1 AND id=$2",
+    )
+    .bind(project)
+    .bind(request)
+    .fetch_optional(db)
+    .await?
+    .ok_or(Error::NotFound)?;
     if revision != expected
         || state != "pending"
         || !form_matches(intent.args, &form, form_revision)?

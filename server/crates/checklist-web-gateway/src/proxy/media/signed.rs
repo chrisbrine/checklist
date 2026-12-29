@@ -176,7 +176,7 @@ fn encode_segment(value: &str) -> String {
     encoded
 }
 
-fn valid_segment(segment: &str) -> bool {
+pub(super) fn valid_segment(segment: &str) -> bool {
     if segment.is_empty() || matches!(segment, "." | "..") {
         return false;
     }

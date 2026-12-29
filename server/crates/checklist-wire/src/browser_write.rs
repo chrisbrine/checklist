@@ -1,11 +1,22 @@
-//! Closed vocabulary shared by the browser gateway and both frontend targets.
+//! Owner command vocabulary shared by the browser gateway and both frontend targets.
+//!
+//! CL-1034 removes the 4-command Web write cap: authenticated owner browser sessions
+//! may invoke any owner command exposed by the server registry while keeping disabled
+//! assistant/host-broker commands and non-owner endpoints fenced.
+
+mod routes;
+pub use routes::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const CHALLENGE_PATH: &str = "/v1/auth/browser/owner/challenge";
-pub const PROOF_PURPOSE: &str = "browser_session_owner";
-pub const COMMAND_PREFIX: &str = "/v1/commands/";
+/// Private server proof/session fields that must never appear in a browser receipt.
+const FORBIDDEN_RECEIPT_FIELDS: &[&str] = &[
+    "claim_token",
+    "owner_proof",
+    "signature",
+    "signed_envelope",
+];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,23 +44,25 @@ impl BrowserAction {
         }
     }
 
-    pub fn path(path: &str) -> Option<Self> {
-        let name = path.strip_prefix(COMMAND_PREFIX)?;
+    pub fn from_method(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|action| action.method() == name)
     }
 
+    pub fn path(path: &str) -> Option<Self> {
+        let name = path.strip_prefix(COMMAND_PREFIX)?;
+        Self::from_method(name)
+    }
+
     pub fn body_limit(self) -> usize {
-        match self {
-            Self::MessageSend => 2 * 1024 * 1024,
-            _ => 256 * 1024,
-        }
+        command_body_limit(self.method())
     }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WriteInput {
-    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub args: Value,
     #[serde(
         default,
@@ -94,6 +107,8 @@ pub struct CommandReceipt {
 #[serde(rename_all = "snake_case")]
 enum ReceiptStatus {
     Succeeded,
+    Queued,
+    Running,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -101,6 +116,7 @@ enum ReceiptStatus {
 enum CommandResult {
     Request(RequestResult),
     Message(MessageResult),
+    Owner(Value),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -153,12 +169,45 @@ enum DeliveryState {
 }
 
 impl CommandReceipt {
+    pub fn result_mut(&mut self) -> Option<&mut Value> {
+        match &mut self.result {
+            CommandResult::Owner(value) => Some(value),
+            CommandResult::Request(_) | CommandResult::Message(_) => None,
+        }
+    }
+
     pub fn matches(&self, project: &str, action: BrowserAction) -> bool {
+        self.matches_method(Some(project), action.method())
+    }
+
+    pub fn matches_method(&self, project: Option<&str>, method: &str) -> bool {
         use crate::browser_selector::identifier_valid;
         if self.proof_kind != ProofKind::BrowserAutheliaSession
             || !canonical_command_id(&self.command_id)
-            || !identifier_valid(project)
+            || !is_owner_command_method(method)
+            || project.is_some_and(|id| !identifier_valid(id))
         {
+            return false;
+        }
+        if let Some(action) = BrowserAction::from_method(method) {
+            return self.matches_legacy_action(project, action);
+        }
+        match &self.result {
+            CommandResult::Owner(value) => owner_result_valid(value, project),
+            CommandResult::Request(row) => {
+                project.is_none_or(|id| row.project_id == id)
+            }
+            CommandResult::Message(row) => {
+                project.is_none_or(|id| row.project_id == id)
+            }
+        }
+    }
+
+    fn matches_legacy_action(&self, project: Option<&str>, action: BrowserAction) -> bool {
+        let Some(project) = project else {
+            return false;
+        };
+        if !matches!(self.status, ReceiptStatus::Succeeded) {
             return false;
         }
         match &self.result {
@@ -166,7 +215,36 @@ impl CommandReceipt {
             CommandResult::Message(row) => {
                 action == BrowserAction::MessageSend && row.matches(project)
             }
+            CommandResult::Owner(_) => false,
         }
+    }
+}
+
+fn owner_result_valid(value: &Value, project: Option<&str>) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    if let (Some(expected), Some(actual)) = (project, obj.get("project_id").and_then(Value::as_str))
+        && actual != expected
+    {
+        return false;
+    }
+    !contains_forbidden_field(value, 0)
+}
+
+fn contains_forbidden_field(value: &Value, depth: usize) -> bool {
+    if depth > 16 {
+        return true;
+    }
+    match value {
+        Value::Object(map) => map.iter().any(|(key, val)| {
+            FORBIDDEN_RECEIPT_FIELDS.contains(&key.as_str())
+                || contains_forbidden_field(val, depth + 1)
+        }),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| contains_forbidden_field(item, depth + 1)),
+        _ => false,
     }
 }
 
@@ -199,7 +277,7 @@ impl RequestResult {
                 (action, &self.state),
                 (
                     BrowserAction::HumanRequestAnswer,
-                    RequestState::Answered | RequestState::Pending
+                    RequestState::Pending | RequestState::Answered
                 ) | (BrowserAction::HumanRequestSnooze, RequestState::Pending)
                     | (BrowserAction::HumanRequestCancel, RequestState::Canceled)
             )

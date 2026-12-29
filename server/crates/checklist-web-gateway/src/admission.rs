@@ -1,7 +1,9 @@
-use crate::browser_protocol::{
-    ReadKind, ReadPath, ReadQuery, TARGET_BYTES, cursor_valid, strong_etag,
-};
+mod owner;
+pub(crate) use owner::{owner_upload_put, owner_write, target_valid};
+
+use crate::browser_protocol::{ReadKind, ReadPath, ReadQuery, cursor_valid, strong_etag};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use checklist_domain::browser_write::is_owner_read_path;
 use subtle::ConstantTimeEq;
 
 use crate::{Failure, Result, config::Config, private, wire};
@@ -17,16 +19,18 @@ pub(crate) enum Route {
     Projects,
     Bootstrap,
     Read(ReadKind),
+    OwnerRead,
     Events,
 }
 
 impl Route {
-    fn kind(self) -> ReadKind {
+    fn kind(self) -> Option<ReadKind> {
         match self {
-            Self::Session | Self::Bootstrap => ReadKind::Bootstrap,
-            Self::Projects => ReadKind::Projects,
-            Self::Events => ReadKind::Events,
-            Self::Read(kind) => kind,
+            Self::Session | Self::Bootstrap => Some(ReadKind::Bootstrap),
+            Self::Projects => Some(ReadKind::Projects),
+            Self::Events => Some(ReadKind::Events),
+            Self::Read(kind) => Some(kind),
+            Self::OwnerRead => None,
         }
     }
 
@@ -36,6 +40,7 @@ impl Route {
             Self::Projects => "projects",
             Self::Bootstrap => "bootstrap",
             Self::Read(_) => "scoped-read",
+            Self::OwnerRead => "owner-read",
             Self::Events => "events",
         }
     }
@@ -162,25 +167,11 @@ fn verified_caller<'a>(
     if singleton(headers, "x-checklist-verified-origin")?
         != Some(config.expected_browser_origin.as_str())
         || singleton(headers, "sec-fetch-site")? != Some("same-origin")
-        || has_override(headers)
+        || owner::has_override(headers)
     {
         return Err(FORBIDDEN);
     }
     Ok((caller, user))
-}
-
-pub(crate) fn owner_write(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
-    if !config.allow_owner_writes {
-        return Err(FORBIDDEN);
-    }
-    verified_peer(headers, config)?;
-    fetch_json(headers)?;
-    if singleton(headers, "origin")? != Some(config.expected_browser_origin.as_str())
-        || singleton(headers, "content-type")? != Some("application/json")
-    {
-        return Err(FORBIDDEN);
-    }
-    Ok(())
 }
 
 pub(crate) fn require_csrf(headers: &HeaderMap, expected: &str) -> Result<(), StatusCode> {
@@ -198,23 +189,6 @@ pub(crate) fn session_cookie(headers: &HeaderMap) -> Result<Option<&str>, Status
         .transpose()
 }
 
-pub(crate) fn target_valid(uri: &Uri) -> bool {
-    let path = uri.path();
-    uri.path_and_query()
-        .is_some_and(|target| target.as_str().len() <= TARGET_BYTES)
-        && uri.scheme().is_none()
-        && uri.authority().is_none()
-        && (!path.contains('%')
-            || ReadPath::recognize(path).is_some()
-            || path.starts_with("/v1/web/projects/"))
-        && !path.contains('\\')
-        && (path == "/"
-            || path
-                .split('/')
-                .skip(1)
-                .all(|segment| !matches!(segment, "" | "." | "..")))
-}
-
 pub(crate) fn read<'a>(
     method: &Method,
     uri: &'a Uri,
@@ -224,32 +198,23 @@ pub(crate) fn read<'a>(
     let (caller, login) = browser(headers, config)?;
     let path = uri.path();
     let route = route(method, path)?;
+    if matches!(route, Route::OwnerRead) {
+        return owner::owner_read_request(route, caller, login, uri, headers, config);
+    }
     if caller == Caller::Probe && !route.probe_allowed() {
         return Err(FORBIDDEN);
     }
-    let input = ReadQuery::parse(route.kind(), uri.query()).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let query: Vec<_> = input
-        .pairs()
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
-    let validator = route
-        .kind()
+    let kind = route.kind().ok_or(FORBIDDEN)?;
+    let input = ReadQuery::parse(kind, uri.query()).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let query: Vec<_> = input.pairs().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let validator = kind
         .cacheable(&input)
-        .then(|| {
-            singleton(headers, header::IF_NONE_MATCH.as_str())
-                .ok()
-                .flatten()
-        })
+        .then(|| singleton(headers, header::IF_NONE_MATCH.as_str()).ok().flatten())
         .flatten()
         .filter(|tag| strong_etag(tag))
         .filter(|_| !matches!(route, Route::Session));
     let cookie = session_cookie(headers)?;
-    let last_event_id = singleton(headers, "last-event-id")?;
-    if last_event_id.is_some_and(|cursor| {
-        !matches!(route, Route::Events) || !query.is_empty() || !cursor_valid(cursor)
-    }) {
-        return Err(FORBIDDEN);
-    }
+    let last_event_id = read_last_event_id(headers, route, &query)?;
     Ok(ReadRequest {
         route,
         caller,
@@ -259,22 +224,23 @@ pub(crate) fn read<'a>(
         cookie,
         last_event_id,
         validator,
-        byte_limit: route.kind().byte_limit(&input),
+        byte_limit: kind.byte_limit(&input),
         received_text: input.has("message_id"),
     })
 }
 
-fn has_override(headers: &HeaderMap) -> bool {
-    [
-        "x-http-method-override",
-        "x-http-method",
-        "x-method-override",
-        "method-override",
-        "transfer-encoding",
-        "upgrade",
-    ]
-    .iter()
-    .any(|name| headers.contains_key(*name))
+fn read_last_event_id<'a>(
+    headers: &'a HeaderMap,
+    route: Route,
+    query: &[(String, String)],
+) -> Result<Option<&'a str>, StatusCode> {
+    let last_event_id = singleton(headers, "last-event-id")?;
+    if last_event_id.is_some_and(|cursor| {
+        !matches!(route, Route::Events) || !query.is_empty() || !cursor_valid(cursor)
+    }) {
+        return Err(FORBIDDEN);
+    }
+    Ok(last_event_id)
 }
 
 fn route(method: &Method, path: &str) -> Result<Route, StatusCode> {
@@ -286,6 +252,7 @@ fn route(method: &Method, path: &str) -> Result<Route, StatusCode> {
         "/v1/projects" => Ok(Route::Projects),
         "/v1/workspace/bootstrap" => Ok(Route::Bootstrap),
         "/v1/events" => Ok(Route::Events),
+        _ if is_owner_read_path(path) => Ok(Route::OwnerRead),
         _ => ReadPath::recognize(path)
             .map(|read| Route::Read(read.kind))
             .ok_or(NOT_FOUND),

@@ -37,6 +37,7 @@ impl Bridge {
 struct Ingress {
     api: BrowserApi,
     owner_writes: bool,
+    native: Router,
     private: Option<(Bridge, String, Router)>,
 }
 pub(super) fn layer(
@@ -78,6 +79,7 @@ pub(super) fn layer(
         });
     let ingress = Ingress {
         api,
+        native: native.clone(),
         private,
         owner_writes: config.browser_m4_enabled,
     };
@@ -96,8 +98,15 @@ impl Ingress {
             && bridge.verified(&request)
         {
             let observation = Observation::start(request.method(), request.uri().path());
-            let response =
-                private_request(&self.api, &authority, router, request, self.owner_writes).await;
+            let response = private_request(
+                &self.api,
+                &authority,
+                router,
+                self.native,
+                request,
+                self.owner_writes,
+            )
+            .await;
             observation.record(&response);
             return response;
         }
@@ -114,6 +123,7 @@ async fn private_request(
     api: &BrowserApi,
     authority: &str,
     router: Router,
+    native: Router,
     request: Request,
     owner_writes: bool,
 ) -> Response {
@@ -126,20 +136,28 @@ async fn private_request(
     }
     let method = request.method();
     let path = request.uri().path();
-    let owner_route = checklist_api_identity::browser::owner_route(method, path);
+    let browser_allowed = Registry::browser_route_allowed(method, path);
+    let owner_route = !browser_allowed && checklist_api_identity::browser::owner_route(method, path);
     if owner_route && !owner_writes {
         return api.reject_private_route();
     }
-    if Registry::browser_route_allowed(method, path) || owner_route {
-        if let Some(denied) = api.reject_private_native_bearer(request.headers()).await {
-            return denied;
-        }
-        return router.oneshot(request).await.expect("router is infallible");
+    if !(browser_allowed || owner_route) {
+        return if Registry::browser_route_forbidden(method, path) {
+            api.reject_private_route()
+        } else {
+            StatusCode::NOT_FOUND.into_response()
+        };
     }
-    if Registry::browser_route_forbidden(method, path) {
-        return api.reject_private_route();
+    if let Some(denied) = api.reject_private_native_bearer(request.headers()).await {
+        return denied;
     }
-    StatusCode::NOT_FOUND.into_response()
+    if owner_route && checklist_api_identity::browser::delegates_to_native(method, path) {
+        return checklist_api_identity::browser::dispatch_owner_native(api, request, |req| async move {
+            native.oneshot(req).await.expect("router is infallible")
+        })
+        .await;
+    }
+    router.oneshot(request).await.expect("router is infallible")
 }
 pub(super) struct BrowserWakes {
     generation: u64,
