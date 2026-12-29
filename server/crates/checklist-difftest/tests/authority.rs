@@ -69,6 +69,16 @@ async fn takeover_and_handoff_notices_use_the_protected_writer() {
 }
 
 #[tokio::test]
+async fn same_holder_recovery_deduplicates_and_informs_orchestrator() {
+    scenarios::same_holder_recovery_deduplicates_and_informs_orchestrator().await;
+}
+
+#[tokio::test]
+async fn takeover_displacing_orchestrator_or_child_uses_exact_role_notices() {
+    scenarios::takeover_displacing_orchestrator_or_child_uses_exact_role_notices().await;
+}
+
+#[tokio::test]
 async fn exact_generation_and_recovery() {
     check("recovery", scenarios::recovery().await);
 }

@@ -374,7 +374,7 @@
         {
           "crate": "checklist-store-communication-service",
           "file": "server/crates/checklist-store-communication-service/src/communication/reads/pointer.rs",
-          "function": "load_exact_rows",
+          "function": "query_exact_rows",
           "kind": "query_as"
         }
       ]
@@ -544,6 +544,18 @@
           "file": "server/crates/checklist-object-recovery/src/cleanup/upload_quota.rs",
           "function": "eligible",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "06ab06753960",
+      "sql": "SELECT statement_timestamp() - interval '7 days'",
+      "sites": [
+        {
+          "crate": "checklist-store-production-service",
+          "file": "server/crates/checklist-store-production-service/src/production/auth_tokens.rs",
+          "function": "prune_expired_auth_tokens",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -3362,6 +3374,18 @@
       ]
     },
     {
+      "id": "1da6d652c0f9",
+      "sql": "SELECT a.project_id::text AS project_id, jsonb_build_object( 'tool', 'work_resume', 'kind', 'read', 'arguments', jsonb_build_object( 'project_id', a.project_id, 'task_id', a.task_id, 'attempt_id', a.id ), 'reason', 'Inspect resume state for ' || t.key || ' after authorization generation changed before recovering the claim or acknowledging prior-generation deliveries.' ) AS work_resume_action FROM checklist.attempts a JOIN checklist.tickets t ON t.project_id = a.project_id AND t.id = a.task_id WHERE a.session_id = $2 AND a.authorization_generation < $3 AND a.state = 'active' AND a.project_id = ANY($1::text[]) AND NOT t.purged AND NOT t.archived AND ($4::text IS NULL OR a.task_id = $4) AND ($5::text IS NULL OR a.id = $5) ORDER BY a.project_id COLLATE \"C\", a.task_id COLLATE \"C\" LIMIT 20",
+      "sites": [
+        {
+          "crate": "checklist-store-communication-service",
+          "file": "server/crates/checklist-store-communication-service/src/communication/reads/resume_guidance.rs",
+          "function": "load_guidance",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "1dab5ae78cb9",
       "sql": "SELECT EXISTS(SELECT FROM checklist.media_records WHERE project_id=$1 AND ((family=$2 AND details->>'decision_id'=$3) OR (family=$4 AND details->>'carried_from_decision_id'=$3) OR (family='media_item' AND details->>'stale_predecessor_decision_id'=$3)))",
       "sites": [
@@ -4664,7 +4688,7 @@
         },
         {
           "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
+          "file": "server/crates/checklist-store-backup-records/src/generation_plan.rs",
           "function": "new",
           "kind": "query_scalar"
         }
@@ -6558,6 +6582,18 @@
       ]
     },
     {
+      "id": "389ead0ddaad",
+      "sql": "SELECT id::text FROM checklist.backup_generations WHERE state = 'retired' ORDER BY created_at, id",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/retired_locators.rs",
+          "function": "prune_retired_capture_locators",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "38b3eca2de70",
       "sql": "UPDATE checklist.issuer_bindings SET revoked_at = clock_timestamp() WHERE revoked_at IS NULL",
       "sites": [
@@ -7068,6 +7104,18 @@
       ]
     },
     {
+      "id": "3d5e7263aae6",
+      "sql": "SELECT o.project_id::text AS project_id, (o.authorization_generation = $3) AS can_resume_gen, jsonb_build_object( 'tool', 'work_resume', 'kind', 'read', 'arguments', jsonb_build_object('project_id', o.project_id, 'triage_id', o.triage_id), 'reason', 'Inspect resume state for Triage ' || t.key || ' (' || t.name || ') after authorization generation changed.' ) AS work_resume_action, jsonb_build_object( 'tool', 'triage_orchestrate', 'kind', 'command', 'arguments', jsonb_build_object( 'project_id', o.project_id, 'triage_id', o.triage_id, 'expected_revision', t.revision, 'action', 'resume', 'reason', 'Resume the same verified native conversation' ), 'reason', 'Resume Triage ' || t.key || ' (' || t.name || ') at the current authorization generation before acknowledging carried-over deliveries.' ) AS triage_resume_action, jsonb_build_object( 'triage_id', o.triage_id, 'key', t.key, 'name', t.name, 'orchestration_id', o.id, 'expected_revision', t.revision, 'orchestration_connection', 'recovery_required' ) AS recovery_triage FROM checklist.triage_orchestrations o JOIN checklist.triages t ON t.project_id = o.project_id AND t.id = o.triage_id WHERE o.project_id = ANY($1::text[]) AND o.session_id = $2 AND o.ended_at IS NULL AND o.state = 'active' AND NOT t.archived AND ($5::text IS NULL OR o.triage_id = $5) AND (o.authorization_generation < $3 OR COALESCE(o.details->'binding_generation', to_jsonb(o.authorization_generation)) IS DISTINCT FROM to_jsonb($3::bigint)) AND ($4::text IS NULL OR EXISTS ( SELECT 1 FROM checklist.triage_memberships tm WHERE tm.project_id = o.project_id AND tm.triage_id = o.triage_id AND tm.task_id = $4 AND tm.exited_at IS NULL ) OR EXISTS ( SELECT 1 FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id = d.project_id AND m.id = d.message_id WHERE d.recipient_session_id = $2 AND d.recipient_generation < $3 AND d.project_id = o.project_id AND d.state = 'queued' AND m.task_id = $4 AND COALESCE(d.details->>'triage_id', m.triage_id) = o.triage_id )) ORDER BY o.project_id COLLATE \"C\", o.triage_id COLLATE \"C\" LIMIT 20",
+      "sites": [
+        {
+          "crate": "checklist-store-communication-service",
+          "file": "server/crates/checklist-store-communication-service/src/communication/reads/resume_guidance.rs",
+          "function": "load_guidance",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "3d60e793b582",
       "sql": "SELECT EXISTS(SELECT FROM checklist.commands WHERE principal=$1 AND command_id=$2 AND project_id=$3 AND method=$4 AND state IN ('succeeded','failed','expired'))",
       "sites": [
@@ -7076,18 +7124,6 @@
           "file": "server/crates/checklist-store-identity-service/src/assembly/source_archives.rs",
           "function": "hold_selections",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "3d73d3816db5",
-      "sql": "WITH selected AS MATERIALIZED ( SELECT candidate.* FROM unnest($1::text[]) AS scope(project) CROSS JOIN LATERAL ( SELECT d.storage_order, d.id, d.project_id, d.message_id, d.created_at, COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false) OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.project_id=scope.project AND d.recipient_session_id=$2 AND d.recipient_generation=$3 AND d.state=ANY($12::text[]) AND d.storage_order>$7 AND ($9::text IS NULL OR d.recipient_attempt_id=$9) AND ($10::text IS NULL OR m.task_id=$10) AND ($11::text IS NULL OR COALESCE(m.triage_id, m.details->>'triage_id', d.details->>'triage_id')=$11) AND (m.id IS NOT NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['native_closure_ref','owner_disconnect_ref','restore_incarnation','quarantined']) AND ((scope.project=ANY($4) AND NOT (d.details ? 'recipient_designation_id')) OR d.details->>'recipient_designation_id'=$5::uuid::text) AND (NOT (d.details ? 'recipient_grant') OR d.details->'recipient_grant'->>'project_grant_generation'= CASE WHEN d.details ? 'recipient_designation_id' THEN $6::bigint::text ELSE (SELECT g.generation::text FROM checklist.project_grants g WHERE g.project_id=d.project_id AND g.issuer_id=$2 AND g.revoked_at IS NULL) END) AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$2 AND cp.generation=$3)) ) ORDER BY d.storage_order ASC LIMIT $8 ) AS candidate ORDER BY candidate.storage_order ASC LIMIT $8 ) SELECT selected.storage_order, selected.project_id::text, selected.message_id::text, selected.id::text AS delivery_id, selected.malformed, CASE WHEN NOT selected.malformed THEN jsonb_strip_nulls(jsonb_build_object( 'id',d.id,'project_id',d.project_id,'revision',d.revision,'message_id',d.message_id, 'recipient_session_id',d.recipient_session_id,'recipient_authorization_generation',d.recipient_generation::text, 'recipient_attempt_id',d.recipient_attempt_id,'recipient_role',d.recipient_role, 'state',d.state,'push_state',d.push_state,'hook_state',d.hook_state,'created_at',d.created_at, 'updated_at',d.updated_at,'acknowledged_at',d.acknowledged_at,'external_outcome',d.external_outcome, 'push_reason',CASE WHEN d.push_state='unavailable' THEN 'Available through authenticated MCP pickup; no native acknowledgment yet.' END, 'label',d.details->'label','triage_id',d.details->'triage_id','host_status',d.details->'host_status', 'delivered_at',d.details->'delivered_at','addressed_at',d.details->'addressed_at', 'host_status_at',d.details->'host_status_at','native_closure_ref',d.details->'native_closure_ref', 'owner_disconnect_ref',d.details->'owner_disconnect_ref','fenced_at',d.details->'fenced_at', 'resumed_from_delivery_id',d.details->'resumed_from_delivery_id', 'relay_skipped_for_delivery_id',d.details->'relay_skipped_for_delivery_id', 'resumed_native_closure_ref',d.details->'resumed_native_closure_ref', 'hook_route',d.details->'hook_route','hook_written_at',d.details->'hook_written_at', 'hook_reason',d.details->'hook_reason')) || jsonb_strip_nulls(jsonb_build_object( 'reaction',d.details->'reaction','reaction_at',d.details->'reaction_at','disposition_id',d.details->'disposition_id')) END AS delivery, CASE WHEN NOT selected.malformed THEN (m.details - 'live_copy' - 'reply_sender_grant' - 'reply_recipient_grant') || jsonb_strip_nulls(jsonb_build_object( 'id',m.id,'project_id',m.project_id,'revision',m.revision,'body',m.body,'kind',m.kind, 'author',m.author,'author_session_id',COALESCE(m.author_session_id::text,CASE WHEN m.author_kind='owner' THEN 'human' ELSE m.author END), 'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist' ELSE COALESCE(s.details->>'label','Worker') END, 'task_id',m.task_id,'triage_id',m.triage_id,'epic_id',m.epic_id,'reply_to',m.reply_to, 'conversation_id',m.conversation_id,'audience',m.audience,'requires_action',m.requires_action, 'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END, 'created_at',m.created_at,'pickup_pending',CASE WHEN m.pickup_pending THEN true END, 'addressed',COALESCE(m.details->'addressed','false'::jsonb))) || jsonb_build_object('subject',jsonb_build_object( 'kind',CASE WHEN subject.triage IS NOT NULL THEN 'triage' WHEN subject.epic IS NOT NULL THEN 'epic' WHEN m.task_id IS NOT NULL THEN 'ticket' ELSE 'project' END, 'id',COALESCE(subject.triage,subject.epic,m.task_id,p.id), 'key',CASE WHEN subject.triage IS NOT NULL THEN g.key WHEN subject.epic IS NOT NULL THEN e.key ELSE t.key END, 'title',CASE WHEN subject.triage IS NOT NULL THEN COALESCE(g.name,'') WHEN subject.epic IS NOT NULL THEN COALESCE(e.name,'') WHEN m.task_id IS NOT NULL THEN COALESCE(t.title,'') ELSE p.name END, 'project_id',p.id,'project_name',p.name)) END AS message, CASE WHEN NOT selected.malformed THEN m.content_source END AS content_source FROM selected JOIN checklist.deliveries d ON d.project_id=selected.project_id AND d.id=selected.id JOIN checklist.messages m ON m.project_id=selected.project_id AND m.id=selected.message_id JOIN checklist.projects p ON p.id=m.project_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id CROSS JOIN LATERAL ( SELECT COALESCE(m.triage_id::text,m.details->>'triage_id') AS triage, COALESCE(m.epic_id::text,m.details->>'epic_id') AS epic ) AS subject LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=subject.triage LEFT JOIN checklist.epics e ON e.project_id=m.project_id AND e.id=subject.epic LEFT JOIN checklist.sessions s ON s.id=m.author_session_id ORDER BY selected.storage_order ASC",
-      "sites": [
-        {
-          "crate": "checklist-store-communication-service",
-          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable.rs",
-          "function": "run_query",
-          "kind": "query_as"
         }
       ]
     },
@@ -7913,7 +7949,7 @@
       "sites": [
         {
           "crate": "checklist-store-communication",
-          "file": "server/crates/checklist-store-communication/src/messages/disposition.rs",
+          "file": "server/crates/checklist-store-communication/src/messages/disposition/pickup.rs",
           "function": "pickup",
           "kind": "query_as"
         }
@@ -8502,7 +8538,7 @@
       "sites": [
         {
           "crate": "checklist-store-communication-service",
-          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable.rs",
+          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable/query.rs",
           "function": "cursor_binding",
           "kind": "query_as"
         }
@@ -8538,14 +8574,14 @@
       "sites": [
         {
           "crate": "checklist-store-communication-service",
-          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable.rs",
+          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable/query.rs",
           "function": "cursor_binding",
           "kind": "query_as"
         },
         {
           "crate": "checklist-store-communication-service",
           "file": "server/crates/checklist-store-communication-service/src/communication/reads/pending_notes.rs",
-          "function": "pending_notes",
+          "function": "load_seal",
           "kind": "query_as"
         },
         {
@@ -11414,18 +11450,6 @@
       ]
     },
     {
-      "id": "661704e14c18",
-      "sql": "WITH selected AS MATERIALIZED ( SELECT candidate.* FROM unnest($1::text[]) AS scope(project) CROSS JOIN LATERAL ( SELECT d.storage_order, d.id, d.project_id, d.message_id, d.created_at, COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false) OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.recipient_session_id=$2 AND d.recipient_generation=$3 AND d.project_id=scope.project AND d.state='queued' AND d.storage_order>$7 AND ($9::text IS NULL OR d.recipient_attempt_id=$9) AND ($10::text IS NULL OR m.task_id=$10) AND ($11::text IS NULL OR COALESCE(m.triage_id, m.details->>'triage_id', d.details->>'triage_id')=$11) AND (m.id IS NOT NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['native_closure_ref','owner_disconnect_ref','restore_incarnation','quarantined']) AND ((scope.project=ANY($4) AND NOT (d.details ? 'recipient_designation_id')) OR d.details->>'recipient_designation_id'=$5::uuid::text) AND (NOT (d.details ? 'recipient_grant') OR d.details->'recipient_grant'->>'project_grant_generation'= CASE WHEN d.details ? 'recipient_designation_id' THEN $6::bigint::text ELSE (SELECT g.generation::text FROM checklist.project_grants g WHERE g.project_id=d.project_id AND g.issuer_id=$2 AND g.revoked_at IS NULL) END) AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$2 AND cp.generation=$3)) ) ORDER BY d.storage_order ASC LIMIT $8 ) AS candidate ORDER BY candidate.storage_order ASC LIMIT $8 ) SELECT selected.storage_order, selected.project_id::text, selected.message_id::text, selected.id::text AS delivery_id, selected.malformed, CASE WHEN NOT selected.malformed THEN jsonb_strip_nulls(jsonb_build_object( 'id',d.id,'project_id',d.project_id,'revision',d.revision,'message_id',d.message_id, 'recipient_session_id',d.recipient_session_id,'recipient_authorization_generation',d.recipient_generation::text, 'recipient_attempt_id',d.recipient_attempt_id,'recipient_role',d.recipient_role, 'state',d.state,'push_state',d.push_state,'hook_state',d.hook_state,'created_at',d.created_at, 'updated_at',d.updated_at,'acknowledged_at',d.acknowledged_at,'external_outcome',d.external_outcome, 'push_reason',CASE WHEN d.push_state='unavailable' THEN 'Available through authenticated MCP pickup; no native acknowledgment yet.' END, 'label',d.details->'label','triage_id',d.details->'triage_id','host_status',d.details->'host_status', 'delivered_at',d.details->'delivered_at','addressed_at',d.details->'addressed_at', 'host_status_at',d.details->'host_status_at','native_closure_ref',d.details->'native_closure_ref', 'owner_disconnect_ref',d.details->'owner_disconnect_ref','fenced_at',d.details->'fenced_at', 'resumed_from_delivery_id',d.details->'resumed_from_delivery_id', 'relay_skipped_for_delivery_id',d.details->'relay_skipped_for_delivery_id', 'resumed_native_closure_ref',d.details->'resumed_native_closure_ref', 'hook_route',d.details->'hook_route','hook_written_at',d.details->'hook_written_at', 'hook_reason',d.details->'hook_reason')) || jsonb_strip_nulls(jsonb_build_object( 'reaction',d.details->'reaction','reaction_at',d.details->'reaction_at','disposition_id',d.details->'disposition_id')) END AS delivery, CASE WHEN NOT selected.malformed THEN (m.details - 'live_copy' - 'reply_sender_grant' - 'reply_recipient_grant') || jsonb_strip_nulls(jsonb_build_object( 'id',m.id,'project_id',m.project_id,'revision',m.revision,'body',m.body,'kind',m.kind, 'author',m.author,'author_session_id',COALESCE(m.author_session_id::text,CASE WHEN m.author_kind='owner' THEN 'human' ELSE m.author END), 'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist' ELSE COALESCE(s.details->>'label','Worker') END, 'task_id',m.task_id,'triage_id',m.triage_id,'epic_id',m.epic_id,'reply_to',m.reply_to, 'conversation_id',m.conversation_id,'audience',m.audience,'requires_action',m.requires_action, 'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END, 'created_at',m.created_at,'pickup_pending',CASE WHEN m.pickup_pending THEN true END, 'addressed',COALESCE(m.details->'addressed','false'::jsonb))) || jsonb_build_object('subject',jsonb_build_object( 'kind',CASE WHEN subject.triage IS NOT NULL THEN 'triage' WHEN subject.epic IS NOT NULL THEN 'epic' WHEN m.task_id IS NOT NULL THEN 'ticket' ELSE 'project' END, 'id',COALESCE(subject.triage,subject.epic,m.task_id,p.id), 'key',CASE WHEN subject.triage IS NOT NULL THEN g.key WHEN subject.epic IS NOT NULL THEN e.key ELSE t.key END, 'title',CASE WHEN subject.triage IS NOT NULL THEN COALESCE(g.name,'') WHEN subject.epic IS NOT NULL THEN COALESCE(e.name,'') WHEN m.task_id IS NOT NULL THEN COALESCE(t.title,'') ELSE p.name END, 'project_id',p.id,'project_name',p.name)) END AS message, CASE WHEN NOT selected.malformed THEN m.content_source END AS content_source FROM selected JOIN checklist.deliveries d ON d.project_id=selected.project_id AND d.id=selected.id JOIN checklist.messages m ON m.project_id=selected.project_id AND m.id=selected.message_id JOIN checklist.projects p ON p.id=m.project_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id CROSS JOIN LATERAL ( SELECT COALESCE(m.triage_id::text,m.details->>'triage_id') AS triage, COALESCE(m.epic_id::text,m.details->>'epic_id') AS epic ) AS subject LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=subject.triage LEFT JOIN checklist.epics e ON e.project_id=m.project_id AND e.id=subject.epic LEFT JOIN checklist.sessions s ON s.id=m.author_session_id ORDER BY selected.storage_order ASC",
-      "sites": [
-        {
-          "crate": "checklist-store-communication-service",
-          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable.rs",
-          "function": "run_query",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "662d9aa7aa8c",
       "sql": "SELECT w.project_id::text,w.revision::bigint,w.machine_id::text,w.machine_generation::bigint, w.machine_grant_generation::bigint,w.root_ref,w.root_fingerprint::bytea,w.label FROM checklist.owner_workspaces w JOIN checklist.issuer_bindings m ON m.id=w.machine_id AND m.generation=w.machine_generation JOIN checklist.project_grants g ON g.project_id=w.project_id AND g.issuer_id=m.id AND g.generation=w.machine_grant_generation JOIN checklist.issuer_keys k ON k.issuer_id=m.id AND k.generation=m.generation AND k.purpose='machine_attestation' AND k.revoked_at IS NULL CROSS JOIN checklist.installation i WHERE w.project_id=ANY($1::text[]) AND m.kind='machine' AND m.revoked_at IS NULL AND g.revoked_at IS NULL AND (w.incarnation,w.authority_epoch)=(i.incarnation,i.authority_epoch) FOR SHARE OF w,m,g,k",
       "sites": [
@@ -11912,7 +11936,7 @@
       "sites": [
         {
           "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
+          "file": "server/crates/checklist-store-backup-records/src/generation_plan.rs",
           "function": "next_page",
           "kind": "query_as"
         }
@@ -12155,6 +12179,18 @@
           "file": "server/crates/checklist-store-integrations/src/items.rs",
           "function": "unlink_external_item",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "6db51b2ac46c",
+      "sql": "SELECT count(*)::bigint FROM ( SELECT 1 FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id = d.project_id AND m.id = d.message_id JOIN LATERAL checklist.broker_project_access($2, d.project_id) a ON a.session_generation = $3 LEFT JOIN checklist.tickets t ON t.project_id = m.project_id AND t.id = m.task_id WHERE d.recipient_session_id = $2 AND d.recipient_generation < $3 AND d.project_id = ANY($1::text[]) AND d.state = 'queued' AND d.acknowledged_at IS NULL AND NOT COALESCE(t.purged, false) AND NOT (d.details ?| array['owner_disconnect_ref','restore_incarnation','quarantined','carried_to_delivery_id']) AND NOT (d.details ? 'recipient_designation_id') AND d.details->'recipient_grant'->'designation' IS NULL AND d.details->'recipient_grant'->'project_grant_generation' = to_jsonb(a.generation::numeric - ($3::bigint::numeric - d.recipient_generation)) AND d.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'addressed' IS DISTINCT FROM 'true'::jsonb AND m.details->>'protected_notice' IS DISTINCT FROM 'work_health' AND ($4::text IS NULL OR d.recipient_attempt_id = $4) AND ($5::text IS NULL OR m.task_id = $5) AND ($6::text IS NULL OR COALESCE(m.triage_id, m.details->>'triage_id', d.details->>'triage_id') = $6) AND ( (d.recipient_role = 'triage_orchestrator' AND EXISTS ( SELECT 1 FROM checklist.triage_orchestrations o WHERE o.project_id = d.project_id AND o.session_id = $2 AND o.ended_at IS NULL AND o.state = 'active' AND (COALESCE(d.details->>'triage_id', m.triage_id) IS NULL OR o.triage_id = COALESCE(d.details->>'triage_id', m.triage_id)) AND (o.authorization_generation < $3 OR COALESCE(o.details->'binding_generation', to_jsonb(o.authorization_generation)) IS DISTINCT FROM to_jsonb($3::bigint)) )) OR (d.recipient_attempt_id IS NOT NULL AND EXISTS ( SELECT 1 FROM checklist.attempts att WHERE att.project_id = d.project_id AND att.id = d.recipient_attempt_id AND att.session_id = $2 AND att.state = 'active' AND att.authorization_generation < $3 )) ) LIMIT 201 ) pending",
+      "sites": [
+        {
+          "crate": "checklist-store-communication-service",
+          "file": "server/crates/checklist-store-communication-service/src/communication/reads/resume_guidance.rs",
+          "function": "load_guidance",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -12693,6 +12729,18 @@
       ]
     },
     {
+      "id": "71e84998089e",
+      "sql": "SELECT a.project_id::text AS project_id, a.generation::bigint AS grant_generation, a.permission, a.roles, a.attested, a.owner_capabilities, a.agent, a.workspace, a.machine, p.archived, EXISTS ( SELECT 1 FROM checklist.session_projects sp WHERE sp.project_id = a.project_id AND sp.session_id = a.session_id AND sp.workspace_id IS NOT DISTINCT FROM a.workspace_id AND sp.status = 'active' AND sp.generation = $2 ) AS session_project_current FROM checklist.broker_project_access($1, NULL) a JOIN checklist.projects p ON p.id = a.project_id WHERE a.session_generation = $2 AND a.project_id = ANY($3::text[]) ORDER BY a.project_id COLLATE \"C\"",
+      "sites": [
+        {
+          "crate": "checklist-store-communication-service",
+          "file": "server/crates/checklist-store-communication-service/src/communication/reads/resume_guidance.rs",
+          "function": "load_access",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "71ec1fc07007",
       "sql": "SELECT id::text, connection_id::text, provider_id, host, external_scope, scope_display, visibility, project_id::text, epic_mode, epic_id::text, epic_name_template, triage_id::text, filters, start_mode, start_mode_locked, initial_cutoff_at, write_back_config, activity_notes_enabled, per_run_cap, (webhook_secret_ciphertext IS NOT NULL) AS has_webhook_secret, state, health_state, last_error_code, cursor_state, last_run_summary, revision::bigint, created_at, created_by, updated_at, removed_at FROM checklist.integration_links WHERE removed_at IS NULL ORDER BY project_id, id",
       "sites": [
@@ -13144,7 +13192,7 @@
         {
           "crate": "checklist-store-communication-service",
           "file": "server/crates/checklist-store-communication-service/src/communication/reads/pointer.rs",
-          "function": "load_exact_rows",
+          "function": "query_exact_rows",
           "kind": "query_as"
         }
       ]
@@ -13936,7 +13984,7 @@
         {
           "crate": "checklist-store-communication-service",
           "file": "server/crates/checklist-store-communication-service/src/communication/reads/pointer.rs",
-          "function": "load_exact_rows",
+          "function": "query_exact_rows",
           "kind": "query_as"
         }
       ]
@@ -14022,18 +14070,6 @@
           "file": "server/crates/checklist-store-retention/src/retention_records/lifecycle/previews.rs",
           "function": "preview_candidates",
           "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "7cc4c3e8083b",
-      "sql": "SELECT d.project_id::text FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id JOIN checklist.sessions s ON s.id=d.recipient_session_id JOIN LATERAL checklist.broker_project_access(s.id,d.project_id) a ON a.session_generation=$2 JOIN checklist.session_projects sp ON sp.project_id=a.project_id AND sp.session_id=s.id AND sp.workspace_id IS NOT DISTINCT FROM a.workspace_id AND sp.status='active' AND sp.generation=$2 CROSS JOIN LATERAL (SELECT a.roles ? 'worker' AS worker) roles LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.recipient_session_id=$1 AND d.recipient_generation<$2 AND a.roles ?| ARRAY['worker','reviewer','orchestrator'] AND checklist.capability_allows(a.agent,'session_inbox',roles.worker) AND checklist.capability_allows(a.workspace,'session_inbox',roles.worker) AND checklist.broker_capability_allows(a.attested,a.owner_capabilities,'session_inbox',roles.worker) AND checklist.capability_allows(a.machine,'session_inbox',true) AND s.authorization_generation=$2 AND s.state='active' AND s.ended_at IS NULL AND d.state='queued' AND d.acknowledged_at IS NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['owner_disconnect_ref','restore_incarnation','quarantined','carried_to_delivery_id'])    AND NOT (d.details ? 'recipient_designation_id') AND d.details->'recipient_grant'->'designation' IS NULL AND d.details->'recipient_grant'->'project_grant_generation' = to_jsonb(a.generation::numeric - ($2::bigint::numeric - d.recipient_generation)) AND d.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'addressed' IS DISTINCT FROM 'true'::jsonb AND m.details->>'protected_notice' IS DISTINCT FROM 'work_health' AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$1 AND cp.generation IN ($2,d.recipient_generation) HAVING count(DISTINCT cp.generation)=2)) AND ($3::text IS NULL OR d.project_id=$3) ORDER BY d.created_at,d.storage_order LIMIT 1",
-      "sites": [
-        {
-          "crate": "checklist-store-communication",
-          "file": "server/crates/checklist-store-communication/src/messages/carry_over.rs",
-          "function": "carry_pending",
-          "kind": "query_scalar"
         }
       ]
     },
@@ -14496,18 +14532,6 @@
           "file": "server/crates/checklist-store-retention/src/retention_records/purge/removal.rs",
           "function": "remove_records",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "802da6fdb8c7",
-      "sql": "SELECT d.project_id::text AS project, d.id::text AS id, d.message_id::text AS message_id, d.recipient_generation::bigint AS source_generation, d.recipient_attempt_id::text AS attempt, d.details->>'label' AS label, d.details->>'triage_id' AS triage, CASE WHEN s.details->>'native_closure_old_generation'=d.recipient_generation::text THEN s.details->>'native_closure_ref' END AS closure_ref, (SELECT e.id::text FROM checklist.deliveries e WHERE e.project_id=d.project_id AND e.message_id=d.message_id AND e.recipient_session_id=d.recipient_session_id AND (e.acknowledged_at IS NOT NULL OR e.state IN ('acknowledged','addressed') OR (e.external_outcome='delivered' AND NOT (e.details ? 'native_sender_notice') AND (e.recipient_generation::text IS DISTINCT FROM s.details->>'native_closure_old_generation' OR e.updated_at < s.ended_at - interval '30 seconds'))) ORDER BY e.storage_order DESC LIMIT 1) AS relay_skip_for FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id JOIN checklist.sessions s ON s.id=d.recipient_session_id JOIN LATERAL checklist.broker_project_access(s.id,d.project_id) a ON a.session_generation=$2 JOIN checklist.session_projects sp ON sp.project_id=a.project_id AND sp.session_id=s.id AND sp.workspace_id IS NOT DISTINCT FROM a.workspace_id AND sp.status='active' AND sp.generation=$2 CROSS JOIN LATERAL (SELECT a.roles ? 'worker' AS worker) roles LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.recipient_session_id=$1 AND d.recipient_generation<$2 AND a.roles ?| ARRAY['worker','reviewer','orchestrator'] AND checklist.capability_allows(a.agent,'session_inbox',roles.worker) AND checklist.capability_allows(a.workspace,'session_inbox',roles.worker) AND checklist.broker_capability_allows(a.attested,a.owner_capabilities,'session_inbox',roles.worker) AND checklist.capability_allows(a.machine,'session_inbox',true) AND s.authorization_generation=$2 AND s.state='active' AND s.ended_at IS NULL AND d.state='queued' AND d.acknowledged_at IS NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['owner_disconnect_ref','restore_incarnation','quarantined','carried_to_delivery_id'])    AND NOT (d.details ? 'recipient_designation_id') AND d.details->'recipient_grant'->'designation' IS NULL AND d.details->'recipient_grant'->'project_grant_generation' = to_jsonb(a.generation::numeric - ($2::bigint::numeric - d.recipient_generation)) AND d.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'addressed' IS DISTINCT FROM 'true'::jsonb AND m.details->>'protected_notice' IS DISTINCT FROM 'work_health' AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$1 AND cp.generation IN ($2,d.recipient_generation) HAVING count(DISTINCT cp.generation)=2)) AND ($4::text IS NULL OR d.project_id=$4) ORDER BY d.created_at,d.storage_order LIMIT $3 FOR UPDATE OF d",
-      "sites": [
-        {
-          "crate": "checklist-store-communication",
-          "file": "server/crates/checklist-store-communication/src/messages/carry_over.rs",
-          "function": "carry",
-          "kind": "query_as"
         }
       ]
     },
@@ -15094,7 +15118,7 @@
       "sites": [
         {
           "crate": "checklist-store-communication",
-          "file": "server/crates/checklist-store-communication/src/messages/disposition.rs",
+          "file": "server/crates/checklist-store-communication/src/messages/disposition/pickup.rs",
           "function": "materialize_pickup",
           "kind": "query_scalar"
         }
@@ -15199,6 +15223,18 @@
           "file": "server/crates/checklist-store-media-decisions/src/engine/examples.rs",
           "function": "candidates",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "871a68c3967f",
+      "sql": "DELETE FROM checklist.auth_tokens WHERE id = ANY($1)",
+      "sites": [
+        {
+          "crate": "checklist-store-production-service",
+          "file": "server/crates/checklist-store-production-service/src/production/auth_tokens.rs",
+          "function": "prune_expired_auth_tokens",
+          "kind": "query"
         }
       ]
     },
@@ -15611,18 +15647,6 @@
       ]
     },
     {
-      "id": "8af71816bc8c",
-      "sql": "WITH selected AS MATERIALIZED ( SELECT candidate.* FROM unnest($1::text[]) AS scope(project) CROSS JOIN LATERAL ( SELECT d.storage_order, d.id, d.project_id, d.message_id, d.created_at, COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false) OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.recipient_session_id=$2 AND d.recipient_generation=$3 AND d.project_id=scope.project AND d.state='acknowledged' AND ((m.requires_action AND m.origin='owner_verified' AND COALESCE(m.details->>'addressed','false')<>'true') OR (m.details->'expected_response'->>'state') IN ('pending','partially_answered')) AND d.storage_order>$7 AND ($9::text IS NULL OR d.recipient_attempt_id=$9) AND ($10::text IS NULL OR m.task_id=$10) AND ($11::text IS NULL OR COALESCE(m.triage_id, m.details->>'triage_id', d.details->>'triage_id')=$11) AND (m.id IS NOT NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['native_closure_ref','owner_disconnect_ref','restore_incarnation','quarantined']) AND ((scope.project=ANY($4) AND NOT (d.details ? 'recipient_designation_id')) OR d.details->>'recipient_designation_id'=$5::uuid::text) AND (NOT (d.details ? 'recipient_grant') OR d.details->'recipient_grant'->>'project_grant_generation'= CASE WHEN d.details ? 'recipient_designation_id' THEN $6::bigint::text ELSE (SELECT g.generation::text FROM checklist.project_grants g WHERE g.project_id=d.project_id AND g.issuer_id=$2 AND g.revoked_at IS NULL) END) AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$2 AND cp.generation=$3)) ) ORDER BY d.storage_order ASC LIMIT $8 ) AS candidate ORDER BY candidate.storage_order ASC LIMIT $8 ) SELECT selected.storage_order, selected.project_id::text, selected.message_id::text, selected.id::text AS delivery_id, selected.malformed, CASE WHEN NOT selected.malformed THEN jsonb_strip_nulls(jsonb_build_object( 'id',d.id,'project_id',d.project_id,'revision',d.revision,'message_id',d.message_id, 'recipient_session_id',d.recipient_session_id,'recipient_authorization_generation',d.recipient_generation::text, 'recipient_attempt_id',d.recipient_attempt_id,'recipient_role',d.recipient_role, 'state',d.state,'push_state',d.push_state,'hook_state',d.hook_state,'created_at',d.created_at, 'updated_at',d.updated_at,'acknowledged_at',d.acknowledged_at,'external_outcome',d.external_outcome, 'push_reason',CASE WHEN d.push_state='unavailable' THEN 'Available through authenticated MCP pickup; no native acknowledgment yet.' END, 'label',d.details->'label','triage_id',d.details->'triage_id','host_status',d.details->'host_status', 'delivered_at',d.details->'delivered_at','addressed_at',d.details->'addressed_at', 'host_status_at',d.details->'host_status_at','native_closure_ref',d.details->'native_closure_ref', 'owner_disconnect_ref',d.details->'owner_disconnect_ref','fenced_at',d.details->'fenced_at', 'resumed_from_delivery_id',d.details->'resumed_from_delivery_id', 'relay_skipped_for_delivery_id',d.details->'relay_skipped_for_delivery_id', 'resumed_native_closure_ref',d.details->'resumed_native_closure_ref', 'hook_route',d.details->'hook_route','hook_written_at',d.details->'hook_written_at', 'hook_reason',d.details->'hook_reason')) || jsonb_strip_nulls(jsonb_build_object( 'reaction',d.details->'reaction','reaction_at',d.details->'reaction_at','disposition_id',d.details->'disposition_id')) END AS delivery, CASE WHEN NOT selected.malformed THEN (m.details - 'live_copy' - 'reply_sender_grant' - 'reply_recipient_grant') || jsonb_strip_nulls(jsonb_build_object( 'id',m.id,'project_id',m.project_id,'revision',m.revision,'body',m.body,'kind',m.kind, 'author',m.author,'author_session_id',COALESCE(m.author_session_id::text,CASE WHEN m.author_kind='owner' THEN 'human' ELSE m.author END), 'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist' ELSE COALESCE(s.details->>'label','Worker') END, 'task_id',m.task_id,'triage_id',m.triage_id,'epic_id',m.epic_id,'reply_to',m.reply_to, 'conversation_id',m.conversation_id,'audience',m.audience,'requires_action',m.requires_action, 'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END, 'created_at',m.created_at,'pickup_pending',CASE WHEN m.pickup_pending THEN true END, 'addressed',COALESCE(m.details->'addressed','false'::jsonb))) || jsonb_build_object('subject',jsonb_build_object( 'kind',CASE WHEN subject.triage IS NOT NULL THEN 'triage' WHEN subject.epic IS NOT NULL THEN 'epic' WHEN m.task_id IS NOT NULL THEN 'ticket' ELSE 'project' END, 'id',COALESCE(subject.triage,subject.epic,m.task_id,p.id), 'key',CASE WHEN subject.triage IS NOT NULL THEN g.key WHEN subject.epic IS NOT NULL THEN e.key ELSE t.key END, 'title',CASE WHEN subject.triage IS NOT NULL THEN COALESCE(g.name,'') WHEN subject.epic IS NOT NULL THEN COALESCE(e.name,'') WHEN m.task_id IS NOT NULL THEN COALESCE(t.title,'') ELSE p.name END, 'project_id',p.id,'project_name',p.name)) END AS message, CASE WHEN NOT selected.malformed THEN m.content_source END AS content_source FROM selected JOIN checklist.deliveries d ON d.project_id=selected.project_id AND d.id=selected.id JOIN checklist.messages m ON m.project_id=selected.project_id AND m.id=selected.message_id JOIN checklist.projects p ON p.id=m.project_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id CROSS JOIN LATERAL ( SELECT COALESCE(m.triage_id::text,m.details->>'triage_id') AS triage, COALESCE(m.epic_id::text,m.details->>'epic_id') AS epic ) AS subject LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=subject.triage LEFT JOIN checklist.epics e ON e.project_id=m.project_id AND e.id=subject.epic LEFT JOIN checklist.sessions s ON s.id=m.author_session_id ORDER BY selected.storage_order ASC",
-      "sites": [
-        {
-          "crate": "checklist-store-communication-service",
-          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable.rs",
-          "function": "run_query",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "8b332838f290",
       "sql": "UPDATE checklist.promotion_boundary SET promoted_at=clock_timestamp() WHERE source_snapshot_id=$1 AND source_fence_id=$2 AND target_incarnation=$3 AND promoted_at IS NULL AND NOT semantic_write_seen AND NOT external_effect_admitted AND NOT EXISTS (SELECT FROM checklist.events_default) RETURNING promoted_at",
       "sites": [
@@ -15809,7 +15833,7 @@
       "sites": [
         {
           "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
+          "file": "server/crates/checklist-store-backup-records/src/generation_plan.rs",
           "function": "keep_count",
           "kind": "query_scalar"
         }
@@ -16629,6 +16653,18 @@
           "file": "server/crates/checklist-object-operations/src/uploads/mod.rs",
           "function": "next_version",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "941367895ef6",
+      "sql": "SELECT d.project_id::text AS project, d.id::text AS id, d.message_id::text AS message_id, d.recipient_generation::bigint AS source_generation, d.recipient_attempt_id::text AS attempt, d.details->>'label' AS label, d.details->>'triage_id' AS triage, CASE WHEN s.details->>'native_closure_old_generation'=d.recipient_generation::text THEN s.details->>'native_closure_ref' END AS closure_ref, (SELECT e.id::text FROM checklist.deliveries e WHERE e.project_id=d.project_id AND e.message_id=d.message_id AND e.recipient_session_id=d.recipient_session_id AND (e.acknowledged_at IS NOT NULL OR e.state IN ('acknowledged','addressed') OR (e.external_outcome='delivered' AND NOT (e.details ? 'native_sender_notice') AND (e.recipient_generation::text IS DISTINCT FROM s.details->>'native_closure_old_generation' OR e.updated_at < s.ended_at - interval '30 seconds'))) ORDER BY e.storage_order DESC LIMIT 1) AS relay_skip_for FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id JOIN checklist.sessions s ON s.id=d.recipient_session_id JOIN LATERAL checklist.broker_project_access(s.id,d.project_id) a ON a.session_generation=$2 JOIN checklist.session_projects sp ON sp.project_id=a.project_id AND sp.session_id=s.id AND sp.workspace_id IS NOT DISTINCT FROM a.workspace_id AND sp.status='active' AND sp.generation=$2 CROSS JOIN LATERAL (SELECT a.roles ? 'worker' AS worker) roles LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.recipient_session_id=$1 AND d.recipient_generation<$2 AND a.roles ?| ARRAY['worker','reviewer','orchestrator'] AND checklist.capability_allows(a.agent,'session_inbox',roles.worker) AND checklist.capability_allows(a.workspace,'session_inbox',roles.worker) AND checklist.broker_capability_allows(a.attested,a.owner_capabilities,'session_inbox',roles.worker) AND checklist.capability_allows(a.machine,'session_inbox',true) AND s.authorization_generation=$2 AND s.state='active' AND s.ended_at IS NULL AND d.state='queued' AND d.acknowledged_at IS NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['owner_disconnect_ref','restore_incarnation','quarantined','carried_to_delivery_id'])    AND NOT (d.details ? 'recipient_designation_id') AND d.details->'recipient_grant'->'designation' IS NULL AND d.details->'recipient_grant'->'project_grant_generation' = to_jsonb(a.generation::numeric - ($2::bigint::numeric - d.recipient_generation)) AND d.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'addressed' IS DISTINCT FROM 'true'::jsonb AND m.details->>'protected_notice' IS DISTINCT FROM 'work_health' AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$1 AND cp.generation IN ($2,d.recipient_generation) HAVING count(DISTINCT cp.generation)=2)) AND (d.recipient_role IS DISTINCT FROM 'triage_orchestrator' OR NOT EXISTS ( SELECT 1 FROM checklist.triage_orchestrations o WHERE o.project_id=d.project_id AND o.session_id=$1 AND o.ended_at IS NULL AND o.state='active' AND (COALESCE(d.details->>'triage_id',m.triage_id) IS NULL OR o.triage_id=COALESCE(d.details->>'triage_id',m.triage_id)) AND (o.authorization_generation<$2 OR COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation)) IS DISTINCT FROM to_jsonb($2::bigint)))) AND (d.recipient_attempt_id IS NULL OR NOT EXISTS ( SELECT 1 FROM checklist.attempts att WHERE att.project_id=d.project_id AND att.id=d.recipient_attempt_id AND att.session_id=$1 AND att.state='active' AND att.authorization_generation<$2)) AND ($4::text IS NULL OR d.project_id=$4) ORDER BY d.created_at,d.storage_order LIMIT $3 FOR UPDATE OF d",
+      "sites": [
+        {
+          "crate": "checklist-store-communication",
+          "file": "server/crates/checklist-store-communication/src/messages/carry_over.rs",
+          "function": "carry",
+          "kind": "query_as"
         }
       ]
     },
@@ -17625,6 +17661,18 @@
       ]
     },
     {
+      "id": "9cbf22019043",
+      "sql": "SELECT max(m.id::text) FROM checklist.messages m JOIN checklist.deliveries d ON d.project_id=m.project_id AND d.message_id=m.id WHERE m.project_id=$1 AND m.task_id=$2 AND m.author_session_id=$3 AND m.details->>'takeover_kind'='same_holder_recovery' AND d.recipient_session_id=$4 AND d.recipient_generation=$5 AND d.state='queued'",
+      "sites": [
+        {
+          "crate": "checklist-store-communication",
+          "file": "server/crates/checklist-store-communication/src/messages/transfer.rs",
+          "function": "unread_recovery",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "9cc34f8906e4",
       "sql": "WITH task_groups AS ( SELECT project_id, array_agg(task_id) AS task_ids FROM unnest($1::text[], $2::text[]) AS t(project_id, task_id) GROUP BY project_id ) SELECT g.project_id, m.id::text FROM task_groups g CROSS JOIN LATERAL ( SELECT id FROM checklist.messages WHERE project_id = g.project_id AND task_id = ANY(g.task_ids) AND conversation_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 400 ) m",
       "sites": [
@@ -18448,6 +18496,18 @@
           "crate": "checklist-store-review",
           "file": "server/crates/checklist-store-review/src/preparation.rs",
           "function": "open_requests",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "a36518557eff",
+      "sql": "SELECT d.project_id::text FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id JOIN checklist.sessions s ON s.id=d.recipient_session_id JOIN LATERAL checklist.broker_project_access(s.id,d.project_id) a ON a.session_generation=$2 JOIN checklist.session_projects sp ON sp.project_id=a.project_id AND sp.session_id=s.id AND sp.workspace_id IS NOT DISTINCT FROM a.workspace_id AND sp.status='active' AND sp.generation=$2 CROSS JOIN LATERAL (SELECT a.roles ? 'worker' AS worker) roles LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.recipient_session_id=$1 AND d.recipient_generation<$2 AND a.roles ?| ARRAY['worker','reviewer','orchestrator'] AND checklist.capability_allows(a.agent,'session_inbox',roles.worker) AND checklist.capability_allows(a.workspace,'session_inbox',roles.worker) AND checklist.broker_capability_allows(a.attested,a.owner_capabilities,'session_inbox',roles.worker) AND checklist.capability_allows(a.machine,'session_inbox',true) AND s.authorization_generation=$2 AND s.state='active' AND s.ended_at IS NULL AND d.state='queued' AND d.acknowledged_at IS NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['owner_disconnect_ref','restore_incarnation','quarantined','carried_to_delivery_id'])    AND NOT (d.details ? 'recipient_designation_id') AND d.details->'recipient_grant'->'designation' IS NULL AND d.details->'recipient_grant'->'project_grant_generation' = to_jsonb(a.generation::numeric - ($2::bigint::numeric - d.recipient_generation)) AND d.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'canonical_record_invalid' IS DISTINCT FROM 'true'::jsonb AND m.details->'addressed' IS DISTINCT FROM 'true'::jsonb AND m.details->>'protected_notice' IS DISTINCT FROM 'work_health' AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$1 AND cp.generation IN ($2,d.recipient_generation) HAVING count(DISTINCT cp.generation)=2)) AND (d.recipient_role IS DISTINCT FROM 'triage_orchestrator' OR NOT EXISTS ( SELECT 1 FROM checklist.triage_orchestrations o WHERE o.project_id=d.project_id AND o.session_id=$1 AND o.ended_at IS NULL AND o.state='active' AND (COALESCE(d.details->>'triage_id',m.triage_id) IS NULL OR o.triage_id=COALESCE(d.details->>'triage_id',m.triage_id)) AND (o.authorization_generation<$2 OR COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation)) IS DISTINCT FROM to_jsonb($2::bigint)))) AND (d.recipient_attempt_id IS NULL OR NOT EXISTS ( SELECT 1 FROM checklist.attempts att WHERE att.project_id=d.project_id AND att.id=d.recipient_attempt_id AND att.session_id=$1 AND att.state='active' AND att.authorization_generation<$2)) AND ($3::text IS NULL OR d.project_id=$3) ORDER BY d.created_at,d.storage_order LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-communication",
+          "file": "server/crates/checklist-store-communication/src/messages/carry_over.rs",
+          "function": "carry_pending",
           "kind": "query_scalar"
         }
       ]
@@ -20982,6 +21042,18 @@
       ]
     },
     {
+      "id": "baaa0acaa4e8",
+      "sql": "WITH selected AS MATERIALIZED ( SELECT candidate.* FROM unnest($1::text[]) AS scope(project) CROSS JOIN LATERAL ( SELECT d.storage_order,d.id,d.project_id,d.message_id,d.created_at,COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false) OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.recipient_session_id=$2 AND d.recipient_generation=$3 AND d.project_id=scope.project AND d.state='queued' AND d.storage_order>$7 AND ($9::text IS NULL OR d.recipient_attempt_id=$9) AND ($10::text IS NULL OR m.task_id=$10) AND ($11::text IS NULL OR COALESCE(m.triage_id,m.details->>'triage_id',d.details->>'triage_id')=$11) AND (m.id IS NOT NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['native_closure_ref','owner_disconnect_ref','restore_incarnation','quarantined']) AND ((scope.project=ANY($4) AND NOT (d.details ? 'recipient_designation_id')) OR d.details->>'recipient_designation_id'=$5::uuid::text) AND (NOT (d.details ? 'recipient_grant') OR d.details->'recipient_grant'->>'project_grant_generation'= CASE WHEN d.details ? 'recipient_designation_id' THEN $6::bigint::text ELSE (SELECT g.generation::text FROM checklist.project_grants g WHERE g.project_id=d.project_id AND g.issuer_id=$2 AND g.revoked_at IS NULL) END) AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$2 AND cp.generation=$3)) ) ORDER BY d.storage_order ASC LIMIT $8) AS candidate ORDER BY candidate.storage_order ASC LIMIT $8) SELECT selected.storage_order,selected.project_id::text,selected.message_id::text,selected.id::text AS delivery_id,selected.malformed,CASE WHEN NOT selected.malformed THEN jsonb_strip_nulls(jsonb_build_object( 'id',d.id,'project_id',d.project_id,'revision',d.revision,'message_id',d.message_id, 'recipient_session_id',d.recipient_session_id,'recipient_authorization_generation',d.recipient_generation::text, 'recipient_attempt_id',d.recipient_attempt_id,'recipient_role',d.recipient_role, 'state',d.state,'push_state',d.push_state,'hook_state',d.hook_state,'created_at',d.created_at, 'updated_at',d.updated_at,'acknowledged_at',d.acknowledged_at,'external_outcome',d.external_outcome, 'push_reason',CASE WHEN d.push_state='unavailable' THEN 'Available through authenticated MCP pickup; no native acknowledgment yet.' END, 'label',d.details->'label','triage_id',d.details->'triage_id','host_status',d.details->'host_status', 'delivered_at',d.details->'delivered_at','addressed_at',d.details->'addressed_at', 'host_status_at',d.details->'host_status_at','native_closure_ref',d.details->'native_closure_ref', 'owner_disconnect_ref',d.details->'owner_disconnect_ref','fenced_at',d.details->'fenced_at', 'resumed_from_delivery_id',d.details->'resumed_from_delivery_id', 'relay_skipped_for_delivery_id',d.details->'relay_skipped_for_delivery_id', 'resumed_native_closure_ref',d.details->'resumed_native_closure_ref', 'hook_route',d.details->'hook_route','hook_written_at',d.details->'hook_written_at', 'hook_reason',d.details->'hook_reason'))||jsonb_strip_nulls(jsonb_build_object( 'reaction',d.details->'reaction','reaction_at',d.details->'reaction_at','disposition_id',d.details->'disposition_id')) END AS delivery,CASE WHEN NOT selected.malformed THEN (m.details - 'live_copy' - 'reply_sender_grant' - 'reply_recipient_grant') || jsonb_strip_nulls(jsonb_build_object( 'id',m.id,'project_id',m.project_id,'revision',m.revision,'body',m.body,'kind',m.kind, 'author',m.author,'author_session_id',COALESCE(m.author_session_id::text,CASE WHEN m.author_kind='owner' THEN 'human' ELSE m.author END), 'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist' ELSE COALESCE(s.details->>'label','Worker') END, 'task_id',m.task_id,'triage_id',m.triage_id,'epic_id',m.epic_id,'reply_to',m.reply_to, 'conversation_id',m.conversation_id,'audience',m.audience,'requires_action',m.requires_action, 'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END, 'created_at',m.created_at,'pickup_pending',CASE WHEN m.pickup_pending THEN true END, 'addressed',COALESCE(m.details->'addressed','false'::jsonb)))||jsonb_build_object('subject',jsonb_build_object( 'kind',CASE WHEN subject.triage IS NOT NULL THEN 'triage' WHEN subject.epic IS NOT NULL THEN 'epic' WHEN m.task_id IS NOT NULL THEN 'ticket' ELSE 'project' END, 'id',COALESCE(subject.triage,subject.epic,m.task_id,p.id), 'key',CASE WHEN subject.triage IS NOT NULL THEN g.key WHEN subject.epic IS NOT NULL THEN e.key ELSE t.key END, 'title',CASE WHEN subject.triage IS NOT NULL THEN COALESCE(g.name,'') WHEN subject.epic IS NOT NULL THEN COALESCE(e.name,'') WHEN m.task_id IS NOT NULL THEN COALESCE(t.title,'') ELSE p.name END, 'project_id',p.id,'project_name',p.name)) END AS message,CASE WHEN NOT selected.malformed THEN m.content_source END AS content_source FROM selected JOIN checklist.deliveries d ON d.project_id=selected.project_id AND d.id=selected.id JOIN checklist.messages m ON m.project_id=selected.project_id AND m.id=selected.message_id JOIN checklist.projects p ON p.id=m.project_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id CROSS JOIN LATERAL ( SELECT COALESCE(m.triage_id::text,m.details->>'triage_id') AS triage, COALESCE(m.epic_id::text,m.details->>'epic_id') AS epic ) AS subject LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=subject.triage LEFT JOIN checklist.epics e ON e.project_id=m.project_id AND e.id=subject.epic LEFT JOIN checklist.sessions s ON s.id=m.author_session_id ORDER BY selected.storage_order ASC",
+      "sites": [
+        {
+          "crate": "checklist-store-communication-service",
+          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable/query.rs",
+          "function": "run_query",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "baeaf2d31589",
       "sql": "SELECT m.details->>'purpose', m.details->>'action_requested', m.details->'expected_response' FROM checklist.messages m WHERE m.project_id=$1 AND m.id=$2",
       "sites": [
@@ -21356,6 +21428,18 @@
           "file": "server/crates/checklist-store-projects/src/epics/delete.rs",
           "function": "delete_history_events",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "bf28a7695218",
+      "sql": "WITH selected AS MATERIALIZED ( SELECT candidate.* FROM unnest($1::text[]) AS scope(project) CROSS JOIN LATERAL ( SELECT d.storage_order,d.id,d.project_id,d.message_id,d.created_at,COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false) OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.project_id=scope.project AND d.recipient_session_id=$2 AND d.storage_order>$7 AND ($9::text IS NULL OR d.recipient_attempt_id=$9) AND ($10::text IS NULL OR m.task_id=$10) AND ($11::text IS NULL OR COALESCE(m.triage_id,m.details->>'triage_id',d.details->>'triage_id')=$11) AND ((d.recipient_generation=$3 AND d.state=ANY($12::text[]) AND ( m.id IS NOT NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['native_closure_ref','owner_disconnect_ref','restore_incarnation','quarantined']) AND ((scope.project=ANY($4) AND NOT (d.details ? 'recipient_designation_id')) OR d.details->>'recipient_designation_id'=$5::uuid::text) AND (NOT (d.details ? 'recipient_grant') OR d.details->'recipient_grant'->>'project_grant_generation'= CASE WHEN d.details ? 'recipient_designation_id' THEN $6::bigint::text ELSE (SELECT g.generation::text FROM checklist.project_grants g WHERE g.project_id=d.project_id AND g.issuer_id=$2 AND g.revoked_at IS NULL) END) AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$2 AND cp.generation=$3)) )) OR (d.recipient_generation<$3 AND d.state IN ('queued','fenced','acknowledged','addressed') AND ( m.id IS NOT NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['owner_disconnect_ref','restore_incarnation','quarantined']) AND ((scope.project=ANY($4) AND NOT (d.details ? 'recipient_designation_id')) OR d.details->>'recipient_designation_id'=$5::uuid::text) AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$2 AND cp.generation=$3)) )) ) ORDER BY d.storage_order ASC LIMIT $8) AS candidate ORDER BY candidate.storage_order ASC LIMIT $8) SELECT selected.storage_order,selected.project_id::text,selected.message_id::text,selected.id::text AS delivery_id,selected.malformed,CASE WHEN NOT selected.malformed THEN jsonb_strip_nulls(jsonb_build_object( 'id',d.id,'project_id',d.project_id,'revision',d.revision,'message_id',d.message_id, 'recipient_session_id',d.recipient_session_id,'recipient_authorization_generation',d.recipient_generation::text, 'recipient_attempt_id',d.recipient_attempt_id,'recipient_role',d.recipient_role, 'state',d.state,'push_state',d.push_state,'hook_state',d.hook_state,'created_at',d.created_at, 'updated_at',d.updated_at,'acknowledged_at',d.acknowledged_at,'external_outcome',d.external_outcome, 'push_reason',CASE WHEN d.push_state='unavailable' THEN 'Available through authenticated MCP pickup; no native acknowledgment yet.' END, 'label',d.details->'label','triage_id',d.details->'triage_id','host_status',d.details->'host_status', 'delivered_at',d.details->'delivered_at','addressed_at',d.details->'addressed_at', 'host_status_at',d.details->'host_status_at','native_closure_ref',d.details->'native_closure_ref', 'owner_disconnect_ref',d.details->'owner_disconnect_ref','fenced_at',d.details->'fenced_at', 'resumed_from_delivery_id',d.details->'resumed_from_delivery_id', 'relay_skipped_for_delivery_id',d.details->'relay_skipped_for_delivery_id', 'resumed_native_closure_ref',d.details->'resumed_native_closure_ref', 'hook_route',d.details->'hook_route','hook_written_at',d.details->'hook_written_at', 'hook_reason',d.details->'hook_reason'))||jsonb_strip_nulls(jsonb_build_object( 'reaction',d.details->'reaction','reaction_at',d.details->'reaction_at','disposition_id',d.details->'disposition_id')) END AS delivery,CASE WHEN NOT selected.malformed THEN (m.details - 'live_copy' - 'reply_sender_grant' - 'reply_recipient_grant') || jsonb_strip_nulls(jsonb_build_object( 'id',m.id,'project_id',m.project_id,'revision',m.revision,'body',m.body,'kind',m.kind, 'author',m.author,'author_session_id',COALESCE(m.author_session_id::text,CASE WHEN m.author_kind='owner' THEN 'human' ELSE m.author END), 'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist' ELSE COALESCE(s.details->>'label','Worker') END, 'task_id',m.task_id,'triage_id',m.triage_id,'epic_id',m.epic_id,'reply_to',m.reply_to, 'conversation_id',m.conversation_id,'audience',m.audience,'requires_action',m.requires_action, 'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END, 'created_at',m.created_at,'pickup_pending',CASE WHEN m.pickup_pending THEN true END, 'addressed',COALESCE(m.details->'addressed','false'::jsonb)))||jsonb_build_object('subject',jsonb_build_object( 'kind',CASE WHEN subject.triage IS NOT NULL THEN 'triage' WHEN subject.epic IS NOT NULL THEN 'epic' WHEN m.task_id IS NOT NULL THEN 'ticket' ELSE 'project' END, 'id',COALESCE(subject.triage,subject.epic,m.task_id,p.id), 'key',CASE WHEN subject.triage IS NOT NULL THEN g.key WHEN subject.epic IS NOT NULL THEN e.key ELSE t.key END, 'title',CASE WHEN subject.triage IS NOT NULL THEN COALESCE(g.name,'') WHEN subject.epic IS NOT NULL THEN COALESCE(e.name,'') WHEN m.task_id IS NOT NULL THEN COALESCE(t.title,'') ELSE p.name END, 'project_id',p.id,'project_name',p.name)) END AS message,CASE WHEN NOT selected.malformed THEN m.content_source END AS content_source FROM selected JOIN checklist.deliveries d ON d.project_id=selected.project_id AND d.id=selected.id JOIN checklist.messages m ON m.project_id=selected.project_id AND m.id=selected.message_id JOIN checklist.projects p ON p.id=m.project_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id CROSS JOIN LATERAL ( SELECT COALESCE(m.triage_id::text,m.details->>'triage_id') AS triage, COALESCE(m.epic_id::text,m.details->>'epic_id') AS epic ) AS subject LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=subject.triage LEFT JOIN checklist.epics e ON e.project_id=m.project_id AND e.id=subject.epic LEFT JOIN checklist.sessions s ON s.id=m.author_session_id ORDER BY selected.storage_order ASC",
+      "sites": [
+        {
+          "crate": "checklist-store-communication-service",
+          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable/query.rs",
+          "function": "run_query",
+          "kind": "query_as"
         }
       ]
     },
@@ -23331,6 +23415,12 @@
           "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
           "function": "lock_and_clear_draining",
           "kind": "query"
+        },
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
+          "function": "finish_retirement",
+          "kind": "query"
         }
       ]
     },
@@ -23553,6 +23643,18 @@
           "file": "server/crates/checklist-store-triage/src/work/membership/changes.rs",
           "function": "apply_membership_change",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "d0d6814341de",
+      "sql": "SELECT d.recipient_generation::bigint, d.details->>'carried_to_delivery_id' FROM checklist.deliveries d WHERE d.project_id=$1 AND d.id=$2 AND d.recipient_session_id=$3 AND d.recipient_generation<$4 AND NOT (d.details ?| array['owner_disconnect_ref','restore_incarnation','quarantined'])",
+      "sites": [
+        {
+          "crate": "checklist-store-communication",
+          "file": "server/crates/checklist-store-communication/src/messages/carry_over.rs",
+          "function": "stale_ack_refusal",
+          "kind": "query_as"
         }
       ]
     },
@@ -24867,6 +24969,18 @@
           "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
           "function": "existing_or_next_order",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "dd5fcae8da57",
+      "sql": "WITH doomed AS ( SELECT backup_id, object_id FROM checklist.backup_capture_locators WHERE backup_id = $1::checklist.entity_id AND object_id >= $2 AND object_id <= $3 ORDER BY object_id LIMIT $4 FOR UPDATE SKIP LOCKED ) DELETE FROM checklist.backup_capture_locators l USING doomed d WHERE l.backup_id = d.backup_id AND l.object_id = d.object_id",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/retired_locators.rs",
+          "function": "delete_locator_batch",
+          "kind": "query"
         }
       ]
     },
@@ -26794,6 +26908,18 @@
       ]
     },
     {
+      "id": "efa276e4694a",
+      "sql": "SELECT id FROM checklist.auth_tokens WHERE expires_at < $1 AND absolute_expires_at < $1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED",
+      "sites": [
+        {
+          "crate": "checklist-store-production-service",
+          "file": "server/crates/checklist-store-production-service/src/production/auth_tokens.rs",
+          "function": "prune_expired_auth_tokens",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "efd80a220f1d",
       "sql": "WITH terminal AS (SELECT clock_timestamp() AS now) UPDATE checklist.operations o SET state = 'failed', revision = o.revision + 1, recoverable = ($1 = 'OPERATION_INTERRUPTED' AND NOT first_terminal AND o.incarnation = i.incarnation AND o.method <> 't3_thread_start'), outcome_unknown = (o.outcome_unknown OR o.state = 'running'), interruption_code = $1, terminal_at = terminal.now, interruption_replay_until = terminal.now + interval '30 days' FROM checklist.installation i, terminal WHERE o.state IN ('queued','running') AND NOT (o.method=ANY($2::text[]))",
       "sites": [
@@ -28612,6 +28738,18 @@
       ]
     },
     {
+      "id": "fece5f7cb633",
+      "sql": "WITH selected AS MATERIALIZED ( SELECT candidate.* FROM unnest($1::text[]) AS scope(project) CROSS JOIN LATERAL ( SELECT d.storage_order,d.id,d.project_id,d.message_id,d.created_at,COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false) OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id WHERE d.recipient_session_id=$2 AND d.recipient_generation=$3 AND d.project_id=scope.project AND d.state='acknowledged' AND ((m.requires_action AND m.origin='owner_verified' AND COALESCE(m.details->>'addressed','false')<>'true') OR (m.details->'expected_response'->>'state') IN ('pending','partially_answered')) AND d.storage_order>$7 AND ($9::text IS NULL OR d.recipient_attempt_id=$9) AND ($10::text IS NULL OR m.task_id=$10) AND ($11::text IS NULL OR COALESCE(m.triage_id,m.details->>'triage_id',d.details->>'triage_id')=$11) AND (m.id IS NOT NULL AND NOT COALESCE(t.purged,false) AND NOT (d.details ?| array['native_closure_ref','owner_disconnect_ref','restore_incarnation','quarantined']) AND ((scope.project=ANY($4) AND NOT (d.details ? 'recipient_designation_id')) OR d.details->>'recipient_designation_id'=$5::uuid::text) AND (NOT (d.details ? 'recipient_grant') OR d.details->'recipient_grant'->>'project_grant_generation'= CASE WHEN d.details ? 'recipient_designation_id' THEN $6::bigint::text ELSE (SELECT g.generation::text FROM checklist.project_grants g WHERE g.project_id=d.project_id AND g.issuer_id=$2 AND g.revoked_at IS NULL) END) AND (m.conversation_id IS NULL OR EXISTS ( SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id AND cp.conversation_id=m.conversation_id AND cp.session_id=$2 AND cp.generation=$3)) ) ORDER BY d.storage_order ASC LIMIT $8) AS candidate ORDER BY candidate.storage_order ASC LIMIT $8) SELECT selected.storage_order,selected.project_id::text,selected.message_id::text,selected.id::text AS delivery_id,selected.malformed,CASE WHEN NOT selected.malformed THEN jsonb_strip_nulls(jsonb_build_object( 'id',d.id,'project_id',d.project_id,'revision',d.revision,'message_id',d.message_id, 'recipient_session_id',d.recipient_session_id,'recipient_authorization_generation',d.recipient_generation::text, 'recipient_attempt_id',d.recipient_attempt_id,'recipient_role',d.recipient_role, 'state',d.state,'push_state',d.push_state,'hook_state',d.hook_state,'created_at',d.created_at, 'updated_at',d.updated_at,'acknowledged_at',d.acknowledged_at,'external_outcome',d.external_outcome, 'push_reason',CASE WHEN d.push_state='unavailable' THEN 'Available through authenticated MCP pickup; no native acknowledgment yet.' END, 'label',d.details->'label','triage_id',d.details->'triage_id','host_status',d.details->'host_status', 'delivered_at',d.details->'delivered_at','addressed_at',d.details->'addressed_at', 'host_status_at',d.details->'host_status_at','native_closure_ref',d.details->'native_closure_ref', 'owner_disconnect_ref',d.details->'owner_disconnect_ref','fenced_at',d.details->'fenced_at', 'resumed_from_delivery_id',d.details->'resumed_from_delivery_id', 'relay_skipped_for_delivery_id',d.details->'relay_skipped_for_delivery_id', 'resumed_native_closure_ref',d.details->'resumed_native_closure_ref', 'hook_route',d.details->'hook_route','hook_written_at',d.details->'hook_written_at', 'hook_reason',d.details->'hook_reason'))||jsonb_strip_nulls(jsonb_build_object( 'reaction',d.details->'reaction','reaction_at',d.details->'reaction_at','disposition_id',d.details->'disposition_id')) END AS delivery,CASE WHEN NOT selected.malformed THEN (m.details - 'live_copy' - 'reply_sender_grant' - 'reply_recipient_grant') || jsonb_strip_nulls(jsonb_build_object( 'id',m.id,'project_id',m.project_id,'revision',m.revision,'body',m.body,'kind',m.kind, 'author',m.author,'author_session_id',COALESCE(m.author_session_id::text,CASE WHEN m.author_kind='owner' THEN 'human' ELSE m.author END), 'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist' ELSE COALESCE(s.details->>'label','Worker') END, 'task_id',m.task_id,'triage_id',m.triage_id,'epic_id',m.epic_id,'reply_to',m.reply_to, 'conversation_id',m.conversation_id,'audience',m.audience,'requires_action',m.requires_action, 'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END, 'created_at',m.created_at,'pickup_pending',CASE WHEN m.pickup_pending THEN true END, 'addressed',COALESCE(m.details->'addressed','false'::jsonb)))||jsonb_build_object('subject',jsonb_build_object( 'kind',CASE WHEN subject.triage IS NOT NULL THEN 'triage' WHEN subject.epic IS NOT NULL THEN 'epic' WHEN m.task_id IS NOT NULL THEN 'ticket' ELSE 'project' END, 'id',COALESCE(subject.triage,subject.epic,m.task_id,p.id), 'key',CASE WHEN subject.triage IS NOT NULL THEN g.key WHEN subject.epic IS NOT NULL THEN e.key ELSE t.key END, 'title',CASE WHEN subject.triage IS NOT NULL THEN COALESCE(g.name,'') WHEN subject.epic IS NOT NULL THEN COALESCE(e.name,'') WHEN m.task_id IS NOT NULL THEN COALESCE(t.title,'') ELSE p.name END, 'project_id',p.id,'project_name',p.name)) END AS message,CASE WHEN NOT selected.malformed THEN m.content_source END AS content_source FROM selected JOIN checklist.deliveries d ON d.project_id=selected.project_id AND d.id=selected.id JOIN checklist.messages m ON m.project_id=selected.project_id AND m.id=selected.message_id JOIN checklist.projects p ON p.id=m.project_id LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id CROSS JOIN LATERAL ( SELECT COALESCE(m.triage_id::text,m.details->>'triage_id') AS triage, COALESCE(m.epic_id::text,m.details->>'epic_id') AS epic ) AS subject LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=subject.triage LEFT JOIN checklist.epics e ON e.project_id=m.project_id AND e.id=subject.epic LEFT JOIN checklist.sessions s ON s.id=m.author_session_id ORDER BY selected.storage_order ASC",
+      "sites": [
+        {
+          "crate": "checklist-store-communication-service",
+          "file": "server/crates/checklist-store-communication-service/src/communication/reads/actionable/query.rs",
+          "function": "run_query",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "fed3ff93552f",
       "sql": "SELECT line FROM checklist.move_import_rows WHERE part='records/records--session.ndjson' AND identity=$1",
       "sites": [
@@ -28714,7 +28852,7 @@
         {
           "crate": "checklist-store-communication-service",
           "file": "server/crates/checklist-store-communication-service/src/communication/reads/pointer.rs",
-          "function": "load_exact_rows",
+          "function": "query_exact_rows",
           "kind": "query_as"
         }
       ]

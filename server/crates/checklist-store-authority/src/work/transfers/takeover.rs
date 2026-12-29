@@ -1,18 +1,15 @@
 use super::*;
 pub(super) async fn previous(
     db: &mut PgConnection,
-    work: &Work<'_>,
+    w: &Work<'_>,
     id: &str,
-    args: &Value,
+    a: &Value,
     target: &Binding,
 ) -> Result<Attempt> {
-    let old = attempts::load(db, work.project, id).await?;
-    if old.state != "active"
-        || old.task != work.task
-        || old.parent.is_some()
-        || !old.same_store(work.generation)
-    {
-        return Err(claims::stale_for_attempt(db, work, &old).await?);
+    let old = attempts::load(db, w.project, id).await?;
+    let stale = old.state != "active" || old.task != w.task || old.parent.is_some();
+    if stale || !old.same_store(w.generation) {
+        return Err(claims::stale_for_attempt(db, w, &old).await?);
     }
     if old.session.as_deref() == Some(&target.session) {
         if !target.holds(&old) {
@@ -22,73 +19,64 @@ pub(super) async fn previous(
             return Err(Fault::code("POLICY_DENIED"));
         }
     }
-    claims::validate_selection(work, args, &old.phase)?;
-    claims::review_target(db, work, &old, "active").await?;
-
+    claims::validate_selection(w, a, &old.phase)?;
+    claims::review_target(db, w, &old, "active").await?;
     Ok(old)
 }
 pub(super) async fn scopes(
     db: &mut PgConnection,
-    work: &Work<'_>,
+    w: &Work<'_>,
     old: &Attempt,
-    args: &Value,
-    proof: Option<&VerifiedFiles>,
-    target: &Binding,
+    a: &Value,
+    pf: Option<&VerifiedFiles>,
+    t: &Binding,
 ) -> Result<Scopes> {
-    if target.holds(old) {
-        let mut inherited = attempts::scopes(db, work.project, &old.id, false).await?;
-        inherited_files(target, old, &mut inherited, proof)?;
-        let selected = scope_input(args, proof, inherited.clone())?;
-        if selected != inherited {
+    if t.holds(old) {
+        let mut inherited = attempts::scopes(db, w.project, &old.id, false).await?;
+        inherited_files(t, old, &mut inherited, pf)?;
+        if scope_input(a, pf, inherited.clone())? != inherited {
             return Err(Fault::code("SCOPE_CONFLICT"));
         }
         return Ok(inherited);
     }
-    let scopes = if args.get("file_scopes").is_some() || args.get("lane_scopes").is_some() {
-        scope_input(args, proof, Scopes::default())?
-    } else {
-        let mut scopes = attempts::scopes(db, work.project, &old.id, false).await?;
-        inherited_files(target, old, &mut scopes, proof)?;
-        scopes
-    };
-
+    if a.get("file_scopes").is_some() || a.get("lane_scopes").is_some() {
+        return scope_input(a, pf, Scopes::default());
+    }
+    let mut scopes = attempts::scopes(db, w.project, &old.id, false).await?;
+    inherited_files(t, old, &mut scopes, pf)?;
     Ok(scopes)
 }
-pub(super) fn attempt(work: &Work<'_>, old: &Attempt, reason: &str) -> Attempt {
-    let mut next = attempts::fresh(
-        work,
-        &old.phase,
-        None,
-        json!({
-            "policy_snapshot":if old.phase == "review" { &old.details["policy_snapshot"] } else { &work.settings["policy"] },
-            "takeover_from_attempt_id":old.id,"takeover_reason":reason,"takeover_context":old.details["progress"]
-        }),
-    );
-    next.request = old.request.clone();
-    next.manifest = old.manifest.clone();
-    next.gate = old.gate.clone();
+pub(super) fn attempt(w: &Work<'_>, old: &Attempt, reason: &str) -> Attempt {
+    let pol = if old.phase == "review" {
+        &old.details["policy_snapshot"]
+    } else {
+        &w.settings["policy"]
+    };
+    let d = json!({"policy_snapshot":pol,"takeover_from_attempt_id":old.id,"takeover_reason":reason,"takeover_context":old.details["progress"]});
+    let mut next = attempts::fresh(w, &old.phase, None, d);
+    (next.request, next.manifest, next.gate) =
+        (old.request.clone(), old.manifest.clone(), old.gate.clone());
     if next.phase == "review" {
         next.policy_revision = old.policy_revision;
-        if let Some(requirements) = old
+        if let Some(req) = old
             .details
             .get("review_requirement_snapshot")
-            .filter(|value| !value.is_null())
+            .filter(|v| !v.is_null())
         {
-            next.details["review_requirement_snapshot"] = requirements.clone();
+            next.details["review_requirement_snapshot"] = req.clone();
         }
     }
     if old.session == next.session && !old.details["pending_policy_revision"].is_null() {
         next.policy_revision = old.policy_revision;
-        for key in [
+        for k in [
             "policy_snapshot",
             "pending_policy_revision",
             "pending_policy_snapshot",
         ] {
-            next.details[key] = old.details[key].clone();
+            next.details[k] = old.details[k].clone();
         }
         next.details["pending_policy_checkpoint_revision"] = json!(next.revision);
     }
-
     next
 }
 pub(super) struct Replacement<'a> {
@@ -96,50 +84,79 @@ pub(super) struct Replacement<'a> {
     pub details: &'a Value,
     pub reason: &'a str,
 }
+pub(super) fn bodies(
+    (l, p, r): (&str, &str, &str),
+    same: bool,
+    disp: bool,
+) -> (String, Option<String>, bool) {
+    let f = |h, t| format!("{l} {h} {p} claim{t}. Reason: {r}");
+    const STOP: &str =
+        "Your claim ended. Stop changing its files and leave useful context on the ticket.";
+    if !disp {
+        let (h, t) = if same {
+            ("recovered its own", " (same holder session; new attempt)")
+        } else {
+            (
+                "took over this ticket's",
+                " (reassigned to a new holder session)",
+            )
+        };
+        return (f(h, t), None, same);
+    }
+    let (h, bt, oh, ot) = if same {
+        (
+            "recovered this ticket's",
+            ", ending delegated child claims",
+            "recovered its own",
+            " (same holder session; displaced child holders were notified separately)",
+        )
+    } else {
+        (
+            "took over this ticket's",
+            "",
+            "took over this ticket's",
+            " (reassigned to a new holder session; prior holder was notified separately)",
+        )
+    };
+    (format!("{}\n{STOP}", f(h, bt)), Some(f(oh, ot)), false)
+}
 pub(super) async fn publish(
     db: &mut PgConnection,
-    work: &mut Work<'_>,
+    w: &mut Work<'_>,
     old: &Attempt,
     next: &Attempt,
-    scopes: &Scopes,
-    replacement: Replacement<'_>,
+    sc: &Scopes,
+    rep: Replacement<'_>,
 ) -> Result<Value> {
     let Replacement {
         prior,
         details,
         reason,
-    } = replacement;
+    } = rep;
     for a in prior {
-        attempts::finish(db, work.project, a, "taken_over", details).await?;
+        attempts::finish(db, w.project, a, "taken_over", details).await?;
     }
-    reservations::validate(db, work, next, scopes, &BTreeSet::new()).await?;
-    let token = attempts::insert(db, work.project, next).await?;
-    reservations::replace(db, work, next, scopes).await?;
-    let rev = work
+    reservations::validate(db, w, next, sc, &BTreeSet::new()).await?;
+    let token = attempts::insert(db, w.project, next).await?;
+    reservations::replace(db, w, next, sc).await?;
+    let rev = w
         .point_ticket(db, Some(&old.id), Some(&next.id), None)
         .await?;
-    let review = next.phase == "review";
-    let event = if old.session == next.session {
+    let (review, same) = (next.phase == "review", old.session == next.session);
+    let event = if same {
         WorkEvent::ClaimRecovery { review }
     } else {
-        set_agent_preference(db, work, "takeover", &json!(reason), &next.id).await?;
+        set_agent_preference(db, w, "takeover", &json!(reason), &next.id).await?;
         WorkEvent::Claim { review }
     };
-    work.reconcile(db, event).await?;
-    work.event(
-        "work_taken_over",
-        rev,
-        json!({"attempt_id":next.id,"from_attempt_id":old.id,
-        "from_session_id":old.session,"phase":old.phase,"reason":reason}),
-    );
-    let label = work.actor.display(db, work.project).await?;
-    let body = format!(
-        "{label} took over this ticket's {} claim. Reason: {reason}\nYour claim ended. Stop changing its files and leave useful context on the ticket.",
-        old.phase
-    );
-    let mut value = claims::claim_view(work, next, scopes, token);
+    w.reconcile(db, event).await?;
+    let ev = json!({"attempt_id":next.id,"from_attempt_id":old.id,"from_session_id":old.session,"phase":old.phase,"reason":reason});
+    w.event("work_taken_over", rev, ev);
+    let label = w.actor.display(db, w.project).await?;
+    let mut value = claims::claim_view(w, next, sc, token);
     value["transfer_kind"] = json!("takeover");
-    let recipients = holders(work, prior);
-    value[TRANSFER_NOTICE_KEY] = notice(work, TransferKind::Takeover, recipients, body)?;
+    let rec = holders(w, prior);
+    let m = bodies((&label, &old.phase, reason), same, !rec.is_empty());
+    value[TRANSFER_NOTICE_KEY] = transfer_notice(w, TransferKind::Takeover, rec, m)?;
     Ok(value)
 }
