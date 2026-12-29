@@ -1,28 +1,26 @@
 //! CRUD, health and revocation transactions for `checklist.integration_connections` (§2.1 #1).
-
 mod queries;
 mod row;
-
+use crate::{
+    codec::{enum_to_wire, normalize_host, require_non_empty},
+    error::IntegrationStoreError,
+    pending::record_integration_work_mutation,
+    types::{ConnectionRecord, ConnectionState, CredentialStorage},
+};
+use checklist_integration_core::{CredentialKind, IntegrationReasonCode, SetupMethodKind};
+use checklist_store_projects::new_id;
 pub(crate) use queries::decode_credential_storage;
 pub use queries::{
     get_connection, get_connections_by_ids, has_eligible_active_link, list_all_connections,
     list_connections, load_connection_credential,
 };
 pub(crate) use row::conn_columns;
-
-use checklist_integration_core::{CredentialKind, IntegrationReasonCode, SetupMethodKind};
-use checklist_store_projects::new_id;
-use serde_json::Value;
-use sqlx::PgConnection;
-use time::OffsetDateTime;
-
-use crate::codec::{enum_to_wire, normalize_host, require_non_empty};
-use crate::error::IntegrationStoreError;
-use crate::types::{ConnectionRecord, ConnectionState, CredentialStorage};
 use row::{
     CredentialColumns, validate_account_health, validate_create_connection, validate_credential,
 };
-
+use serde_json::Value;
+use sqlx::PgConnection;
+use time::OffsetDateTime;
 #[derive(Clone, Debug)]
 pub struct CreateConnectionInput {
     pub provider_id: String,
@@ -39,7 +37,6 @@ pub struct CreateConnectionInput {
     pub expires_at: Option<OffsetDateTime>,
     pub created_by: String,
 }
-
 #[derive(Clone, Debug)]
 pub struct EditConnectionInput {
     pub id: String,
@@ -52,21 +49,18 @@ pub struct EditConnectionInput {
     pub expires_at: Option<Option<OffsetDateTime>>,
     pub last_checked_at: Option<OffsetDateTime>,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RevokeConnectionOutcome {
     pub connection: ConnectionRecord,
     pub links_marked_no_account: u64,
     pub actions_canceled: u64,
 }
-
 pub async fn create_connection(
     db: &mut PgConnection,
     input: &CreateConnectionInput,
 ) -> Result<ConnectionRecord, IntegrationStoreError> {
     create_connection_with_id(db, &new_id(), input).await
 }
-
 pub async fn create_connection_with_id(
     db: &mut PgConnection,
     id: &str,
@@ -74,7 +68,7 @@ pub async fn create_connection_with_id(
 ) -> Result<ConnectionRecord, IntegrationStoreError> {
     require_non_empty(id, "connection_id", 128)?;
     let prepared = validate_create_connection(input)?;
-    Ok(sqlx::query_as::<_, ConnectionRecord>(concat!(
+    let conn = sqlx::query_as::<_, ConnectionRecord>(concat!(
         "INSERT INTO checklist.integration_connections (
              id, provider_id, host, account_display, setup_method, credential_kind,
              credential_ciphertext, credential_key_version, vault_secret_name,
@@ -103,9 +97,10 @@ pub async fn create_connection_with_id(
     .bind(input.expires_at)
     .bind(&input.created_by)
     .fetch_one(db)
-    .await?)
+    .await?;
+    record_integration_work_mutation();
+    Ok(conn)
 }
-
 struct PreparedEdit<'a> {
     account_display: &'a str,
     granted: Value,
@@ -114,7 +109,6 @@ struct PreparedEdit<'a> {
     expires_at: Option<OffsetDateTime>,
     last_checked_at: Option<OffsetDateTime>,
 }
-
 pub async fn edit_connection(
     db: &mut PgConnection,
     input: &EditConnectionInput,
@@ -133,19 +127,17 @@ pub async fn edit_connection(
     let prepared = prepare_connection_edit(&current, input)?;
     let creds = match &input.credential {
         Some((_, cred)) => validate_credential(cred)?,
-        None => CredentialColumns {
-            ciphertext: None,
-            key_version: None,
-            vault_secret_name: None,
-        },
+        None => CredentialColumns::default(),
     };
-    apply_connection_edit(db, input, &prepared, creds)
+    let rev_err = IntegrationStoreError::RevisionConflict {
+        current_revision: current.revision,
+    };
+    let updated = apply_connection_edit(db, input, &prepared, creds)
         .await?
-        .ok_or(IntegrationStoreError::RevisionConflict {
-            current_revision: current.revision,
-        })
+        .ok_or(rev_err)?;
+    record_integration_work_mutation();
+    Ok(updated)
 }
-
 fn prepare_connection_edit<'a>(
     current: &'a ConnectionRecord,
     input: &'a EditConnectionInput,
@@ -175,7 +167,6 @@ fn prepare_connection_edit<'a>(
         last_checked_at: input.last_checked_at.or(current.last_checked_at),
     })
 }
-
 async fn apply_connection_edit(
     db: &mut PgConnection,
     input: &EditConnectionInput,
@@ -202,24 +193,15 @@ async fn apply_connection_edit(
          RETURNING ",
         conn_columns!()
     ))
-    .bind(&input.id)
-    .bind(input.expected_revision)
-    .bind(prepared.account_display)
-    .bind(kind.is_some())
-    .bind(creds.ciphertext)
-    .bind(creds.key_version)
-    .bind(creds.vault_secret_name)
-    .bind(&prepared.granted)
-    .bind(&prepared.missing)
-    .bind(prepared.summary)
-    .bind(prepared.expires_at)
-    .bind(prepared.last_checked_at)
+    .bind(&input.id).bind(input.expected_revision).bind(prepared.account_display)
+    .bind(kind.is_some()).bind(creds.ciphertext).bind(creds.key_version)
+    .bind(creds.vault_secret_name).bind(&prepared.granted).bind(&prepared.missing)
+    .bind(prepared.summary).bind(prepared.expires_at).bind(prepared.last_checked_at)
     .bind(kind.as_ref().map(enum_to_wire).transpose()?)
     .bind(method.as_ref().map(enum_to_wire).transpose()?)
     .fetch_optional(db)
     .await?)
 }
-
 pub async fn set_connection_health(
     db: &mut PgConnection,
     id: &str,
@@ -230,7 +212,7 @@ pub async fn set_connection_health(
     validate_account_health(state, reason_code)?;
     let missing = serde_json::to_value(missing_permissions)
         .map_err(|_| IntegrationStoreError::invalid("invalid missing_permissions"))?;
-    sqlx::query_as::<_, ConnectionRecord>(concat!(
+    let updated = sqlx::query_as::<_, ConnectionRecord>(concat!(
         "UPDATE checklist.integration_connections
          SET state = $2, reason_code = $3, missing_permissions = $4,
              last_checked_at = clock_timestamp(), revision = revision + 1, updated_at = clock_timestamp()
@@ -243,9 +225,12 @@ pub async fn set_connection_health(
     .bind(missing)
     .fetch_optional(db)
     .await?
-    .ok_or(IntegrationStoreError::NotFound)
+    .ok_or(IntegrationStoreError::NotFound)?;
+    if state == ConnectionState::Active {
+        record_integration_work_mutation();
+    }
+    Ok(updated)
 }
-
 pub async fn revoke_connection(
     db: &mut PgConnection,
     id: &str,

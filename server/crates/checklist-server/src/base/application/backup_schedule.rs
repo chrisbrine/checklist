@@ -4,14 +4,12 @@ use checklist_store_runtime::production::{BackupSchedule, Started};
 use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
-
 /// The schedule check of the maintenance turn. A refusal pauses checks in
 /// memory for `plan.retry_wait()` (15 min hourly, 1 h otherwise).
 pub(super) struct ScheduleTurns {
     plan: Option<BackupSchedule>,
     pause: Pause,
 }
-
 impl ScheduleTurns {
     pub(super) fn new(plan: Option<BackupSchedule>) -> Self {
         Self {
@@ -19,7 +17,6 @@ impl ScheduleTurns {
             pause: Pause::default(),
         }
     }
-
     pub(super) async fn run(&mut self, store: &Store) {
         let Some(plan) = self.plan else { return };
         if !self.pause.ready(Instant::now()) {
@@ -31,22 +28,18 @@ impl ScheduleTurns {
         report(result, wait);
     }
 }
-
 #[derive(Default)]
 struct Pause {
     until: Option<Instant>,
 }
-
 impl Pause {
     fn ready(&self, now: Instant) -> bool {
         self.until.is_none_or(|until| now >= until)
     }
-
     fn record(&mut self, refused: bool, now: Instant, wait: Duration) {
         self.until = refused.then(|| now + wait);
     }
 }
-
 /// Started attempts and refusals go to the service log; Kuma alerts past the
 /// schedule threshold (2 h hourly, 26 h legacy 24 h).
 fn report(result: Result<Option<Started>, Error>, wait: Duration) {
@@ -60,15 +53,12 @@ fn report(result: Result<Option<Started>, Error>, wait: Duration) {
         Err(error) => refused(error, wait),
     }
 }
-
 fn admitted(operation: Uuid) {
     tracing::info!(%operation, "scheduled verified backup admitted");
 }
-
 fn admitted_after_failure(operation: Uuid, failed: Uuid, code: &str) {
     tracing::warn!(%operation, %failed, code, "scheduled verified backup admitted after a failed attempt");
 }
-
 fn refused(error: Error, wait: Duration) {
     tracing::warn!(
         code = error.code(),
@@ -76,11 +66,9 @@ fn refused(error: Error, wait: Duration) {
         "scheduled verified backup refused; pausing schedule checks"
     );
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn refusal_pause_uses_schedule_retry_wait() {
         let now = Instant::now();

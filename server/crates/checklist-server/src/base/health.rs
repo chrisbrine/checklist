@@ -17,13 +17,10 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::Semaphore, time::timeout};
-
 #[cfg(test)]
 #[path = "health_tests.rs"]
 mod tests;
-
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
-
 #[derive(Clone)]
 pub(super) struct Probes {
     postgres: PgPool,
@@ -34,14 +31,12 @@ pub(super) struct Probes {
     metrics: Arc<Metrics>,
     store: Option<Arc<checklist_store_runtime::Store>>,
 }
-
 #[derive(Default)]
 struct Metrics {
     live_ok: AtomicU64,
     ready_ok: AtomicU64,
     ready_unavailable: AtomicU64,
 }
-
 impl Probes {
     pub(super) fn new(postgres: PgPool, objects: AmazonS3, starting: bool) -> Self {
         Self {
@@ -54,26 +49,21 @@ impl Probes {
             store: None,
         }
     }
-
     pub(super) fn attach_store(&mut self, store: Arc<checklist_store_runtime::Store>) {
         self.store = Some(store);
     }
-
     pub(super) fn start_quiescing(&self) {
         self.quiescing.store(true, Ordering::Release);
     }
-
     pub(super) fn finish_starting(&self) {
         self.starting.store(false, Ordering::Release);
     }
-
     pub(super) fn client_routes(&self) -> Router {
         Router::new()
             .route("/health/live", get(liveness).head(unsupported))
             .route("/healthz", get(liveness).head(unsupported))
             .with_state(self.clone())
     }
-
     pub(super) fn operator_routes(&self) -> Router {
         Router::new()
             .route("/health/ready", get(readiness).head(unsupported))
@@ -81,7 +71,6 @@ impl Probes {
             .route("/metrics", get(metrics).head(unsupported))
             .with_state(self.clone())
     }
-
     async fn check_readiness(&self) -> Health {
         if self.quiescing.load(Ordering::Acquire) {
             return Health::Unavailable {
@@ -145,16 +134,13 @@ impl Probes {
         }
     }
 }
-
 async fn unsupported() -> StatusCode {
     StatusCode::METHOD_NOT_ALLOWED
 }
-
 async fn liveness(State(probes): State<Probes>) -> impl IntoResponse {
     probes.metrics.live_ok.fetch_add(1, Ordering::Relaxed);
     ([(header::CACHE_CONTROL, "no-store")], Json(Health::Ok))
 }
-
 async fn readiness(State(probes): State<Probes>) -> impl IntoResponse {
     let result = probes.check_readiness().await;
     let (status, counter) = if result.is_ok() {
@@ -168,7 +154,6 @@ async fn readiness(State(probes): State<Probes>) -> impl IntoResponse {
     counter.fetch_add(1, Ordering::Relaxed);
     (status, [(header::CACHE_CONTROL, "no-store")], Json(result))
 }
-
 async fn metrics(State(probes): State<Probes>) -> impl IntoResponse {
     let mut body = format!(
         "# TYPE checklist_health_requests_total counter\n\

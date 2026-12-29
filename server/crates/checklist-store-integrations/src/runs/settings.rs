@@ -1,16 +1,16 @@
 //! Row decoding, read queries and installation schedule settings for check runs (§2.1 #5–#6).
-
+use crate::{
+    codec::{col_enum, col_json, col_opt_enum},
+    error::IntegrationStoreError,
+    pending::record_integration_work_mutation,
+    types::{
+        CheckRunCounts, CheckRunLinkResult, CheckRunRecord, CheckRunScopeKind,
+        InstallationIntegrationSettings,
+    },
+};
 use checklist_integration_core::IntegrationRefusalCode;
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, postgres::PgRow};
-
-use crate::codec::{col_enum, col_json, col_opt_enum};
-use crate::error::IntegrationStoreError;
-use crate::types::{
-    CheckRunCounts, CheckRunLinkResult, CheckRunRecord, CheckRunScopeKind,
-    InstallationIntegrationSettings,
-};
-
 macro_rules! run_columns {
     () => {
         "id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason,
@@ -19,7 +19,6 @@ macro_rules! run_columns {
     };
 }
 pub(super) use run_columns;
-
 #[derive(FromRow)]
 struct RunCore {
     id: String,
@@ -32,7 +31,6 @@ struct RunCore {
     finished_at: Option<time::OffsetDateTime>,
     created_at: time::OffsetDateTime,
 }
-
 impl<'r> FromRow<'r, PgRow> for CheckRunRecord {
     fn from_row(r: &'r PgRow) -> Result<Self, sqlx::Error> {
         let c = RunCore::from_row(r)?;
@@ -55,7 +53,6 @@ impl<'r> FromRow<'r, PgRow> for CheckRunRecord {
         })
     }
 }
-
 pub(super) fn serialize_run_payload(
     counts: CheckRunCounts,
     per_link_results: &[CheckRunLinkResult],
@@ -66,7 +63,6 @@ pub(super) fn serialize_run_payload(
         .map_err(|_| IntegrationStoreError::invalid("per_link_results"))?;
     Ok((counts_json, results_json))
 }
-
 pub(super) fn validate_scope(
     scope_kind: CheckRunScopeKind,
     project_id: Option<&str>,
@@ -77,7 +73,6 @@ pub(super) fn validate_scope(
         _ => Err(IntegrationStoreError::invalid("invalid check run scope")),
     }
 }
-
 pub async fn get_check_run(
     db: &mut PgConnection,
     run_id: &str,
@@ -92,7 +87,6 @@ pub async fn get_check_run(
     .await?
     .ok_or(IntegrationStoreError::NotFound)
 }
-
 pub async fn latest_check_run(
     db: &mut PgConnection,
     scope_kind: CheckRunScopeKind,
@@ -100,7 +94,6 @@ pub async fn latest_check_run(
 ) -> Result<Option<CheckRunRecord>, IntegrationStoreError> {
     query_latest_check_run(db, scope_kind, project_id, false).await
 }
-
 pub async fn latest_finished_check_run(
     db: &mut PgConnection,
     scope_kind: CheckRunScopeKind,
@@ -108,7 +101,6 @@ pub async fn latest_finished_check_run(
 ) -> Result<Option<CheckRunRecord>, IntegrationStoreError> {
     query_latest_check_run(db, scope_kind, project_id, true).await
 }
-
 const LATEST_GLOBAL_SQL: &str = concat!(
     "SELECT ",
     run_columns!(),
@@ -129,7 +121,6 @@ const LATEST_PROJECT_FINISHED_SQL: &str = concat!(
     run_columns!(),
     " FROM checklist.integration_check_runs WHERE scope_kind = 'project' AND project_id = $1 AND state IN ('succeeded', 'failed') ORDER BY created_at DESC, id LIMIT 1"
 );
-
 async fn query_latest_check_run(
     db: &mut PgConnection,
     scope_kind: CheckRunScopeKind,
@@ -150,7 +141,6 @@ async fn query_latest_check_run(
     };
     Ok(query.fetch_optional(db).await?)
 }
-
 pub async fn get_installation_settings(
     db: &mut PgConnection,
 ) -> Result<InstallationIntegrationSettings, IntegrationStoreError> {
@@ -161,7 +151,6 @@ pub async fn get_installation_settings(
     .fetch_one(db)
     .await?)
 }
-
 pub async fn save_installation_settings(
     db: &mut PgConnection,
     check_interval_hours: Option<f64>,
@@ -187,6 +176,7 @@ pub async fn save_installation_settings(
     .fetch_optional(&mut *db)
     .await?;
     if let Some(settings) = updated {
+        record_integration_work_mutation();
         return Ok(settings);
     }
     Err(IntegrationStoreError::RevisionConflict {

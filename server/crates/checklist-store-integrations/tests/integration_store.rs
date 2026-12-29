@@ -7,6 +7,7 @@ mod integration_store {
     mod connections_links;
     mod fixture;
     mod intake_items;
+    mod on_access;
     mod rework_guards;
     mod runs_restore;
 }

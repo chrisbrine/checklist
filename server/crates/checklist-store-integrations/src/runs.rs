@@ -2,7 +2,16 @@
 mod observers;
 mod recovery;
 mod settings;
-
+use crate::{
+    codec::{enum_to_wire, require_non_empty},
+    error::IntegrationStoreError,
+    pending::record_integration_work_mutation,
+    types::{
+        CheckRunCounts, CheckRunLinkResult, CheckRunObserverRecord, CheckRunRecord,
+        CheckRunScopeKind, CheckRunState, CheckRunTrigger, CheckRunWaitReason,
+    },
+};
+use checklist_store_projects::new_id;
 pub use observers::{get_observer_by_operation, list_run_observers};
 pub use recovery::{
     MaintenanceSnapshot, ORPHAN_RUNNING_STALE_SECONDS, ScheduleSnapshot, list_active_check_runs,
@@ -13,19 +22,10 @@ pub use settings::{
     get_check_run, get_installation_settings, latest_check_run, latest_finished_check_run,
     save_installation_settings,
 };
-
-use checklist_store_projects::new_id;
 use settings::{run_columns, serialize_run_payload, validate_scope};
 use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-
-use crate::codec::{enum_to_wire, require_non_empty};
-use crate::error::IntegrationStoreError;
-use crate::types::{
-    CheckRunCounts, CheckRunLinkResult, CheckRunObserverRecord, CheckRunRecord, CheckRunScopeKind,
-    CheckRunState, CheckRunTrigger, CheckRunWaitReason,
-};
 pub(super) const CHECK_RUN_ADMISSION_LOCK: i64 = 0x434c_494e_5443_484b;
 type StoreRes<T> = Result<T, IntegrationStoreError>;
 #[derive(Clone, Debug)]
@@ -54,7 +54,17 @@ pub async fn start_or_join_check_run(
         .await?;
     let stale = OffsetDateTime::now_utc() - Duration::seconds(ORPHAN_RUNNING_STALE_SECONDS);
     let _ = recovery::reclaim_orphaned_running_locked(db, &[], Some(stale)).await?;
-    start_or_join_check_run_locked(db, input).await
+    let outcome = start_or_join_check_run_locked(db, input).await?;
+    if input.trigger != CheckRunTrigger::Schedule
+        && (!outcome.joined
+            || matches!(
+                outcome.run.state,
+                CheckRunState::Queued | CheckRunState::Waiting
+            ))
+    {
+        record_integration_work_mutation();
+    }
+    Ok(outcome)
 }
 pub(super) async fn start_or_join_check_run_locked(
     db: &mut PgConnection,

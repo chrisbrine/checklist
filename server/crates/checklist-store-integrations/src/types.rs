@@ -1,5 +1,4 @@
 //! Store record structs and storage-only state enums (`docs/external-integrations.md` §2.1).
-
 use checklist_integration_core::{
     CredentialKind, ExternalActionKind, ExternalActionReceipt, ExternalItemCounts,
     ExternalItemRelation, ExternalVisibility, IntegrationReasonCode, LinkCursorState,
@@ -9,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
-
 macro_rules! wire_enum {
     ($(pub enum $name:ident { $($variant:ident),+ $(,)? })+) => {$(
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -17,7 +15,6 @@ macro_rules! wire_enum {
         pub enum $name { $($variant),+ }
     )+};
 }
-
 wire_enum! {
     pub enum ConnectionState { Active, NeedsAttention, Revoked }
     pub enum EpicMode { Existing, CreateOnFirstItem }
@@ -34,7 +31,6 @@ wire_enum! {
     pub enum CheckRunState { Queued, Waiting, Running, Succeeded, Failed }
     pub enum CheckRunWaitReason { BackupCapture, WriteAdmissionClosed, Quiescence }
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CredentialStorage {
     Ciphertext {
@@ -45,7 +41,6 @@ pub enum CredentialStorage {
         vault_secret_name: String,
     },
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectionRecord {
     pub id: String,
@@ -70,7 +65,6 @@ pub struct ConnectionRecord {
     pub updated_at: OffsetDateTime,
     pub revoked_at: Option<OffsetDateTime>,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntegrationLinkRecord {
     pub id: String,
@@ -104,7 +98,6 @@ pub struct IntegrationLinkRecord {
     pub updated_at: OffsetDateTime,
     pub removed_at: Option<OffsetDateTime>,
 }
-
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ExternalItemIdentity {
     pub provider_id: String,
@@ -113,7 +106,6 @@ pub struct ExternalItemIdentity {
     pub external_id: String,
     pub regression_generation: i32,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalItemRecord {
     pub id: String,
@@ -142,7 +134,6 @@ pub struct ExternalItemRecord {
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntegrationActionRecord {
     pub id: String,
@@ -168,7 +159,6 @@ pub struct IntegrationActionRecord {
     pub updated_at: OffsetDateTime,
     pub completed_at: Option<OffsetDateTime>,
 }
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CheckRunCounts {
     pub new: u64,
@@ -176,7 +166,6 @@ pub struct CheckRunCounts {
     pub carried_over: u64,
     pub failed: u64,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CheckRunLinkResult {
     pub link_id: String,
@@ -190,7 +179,6 @@ pub struct CheckRunLinkResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<IntegrationReasonCode>,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckRunRecord {
     pub id: String,
@@ -209,7 +197,6 @@ pub struct CheckRunRecord {
     pub finished_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckRunObserverRecord {
     pub run_id: String,
@@ -219,18 +206,15 @@ pub struct CheckRunObserverRecord {
     pub joined: bool,
     pub created_at: OffsetDateTime,
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, sqlx::FromRow)]
 pub struct InstallationIntegrationSettings {
     pub check_interval_hours: Option<f64>,
     pub settings_revision: i64,
 }
-
 impl InstallationIntegrationSettings {
     pub const HOURS: std::ops::RangeInclusive<f64> = 0.1..=720.0;
     pub const FAILED_AUTO_CHECK_RETRY_SECONDS: i64 = 3_600;
 }
-
 impl CheckRunRecord {
     pub fn next_automatic_check(&self, hours: f64) -> OffsetDateTime {
         let start = self.started_at.unwrap_or(self.created_at);

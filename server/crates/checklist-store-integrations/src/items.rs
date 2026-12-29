@@ -1,18 +1,13 @@
 //! CRUD and observation updates for `checklist.external_items` (§2.1 #3, §4.5).
-
 mod queries;
 mod row;
-
+use crate::codec::{require_non_empty, validate_provider_id};
+use crate::error::{IntegrationStoreError, unique_violation_constraint};
+use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord};
 use checklist_integration_core::{
     ExternalItemCounts, ExternalVisibility, IntegrationReasonCode, IntegrationRefusalCode,
     NormalizedExternalState,
 };
-use sqlx::PgConnection;
-use time::OffsetDateTime;
-
-use crate::codec::{require_non_empty, validate_provider_id};
-use crate::error::{IntegrationStoreError, unique_violation_constraint};
-use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord};
 pub(crate) use queries::{
     InsertExternalItem, build_insert_item, insert_external_item, reattach_external_item,
 };
@@ -25,7 +20,8 @@ pub(crate) use row::{
     EncodedObservation, bind_observation_fields, encode_observation, encode_optional_counts,
     item_columns,
 };
-
+use sqlx::PgConnection;
+use time::OffsetDateTime;
 /// Input for recording a skipped item (`skipped_closed` or `skipped_only_new`).
 #[derive(Clone, Debug)]
 pub struct RecordSkippedItemInput {
@@ -44,7 +40,6 @@ pub struct RecordSkippedItemInput {
     pub observed_at: OffsetDateTime,
     pub content_sha256: [u8; 32],
 }
-
 /// Input for manually linking an existing Checklist ticket to an external item (`external_item_link`).
 #[derive(Clone, Debug)]
 pub struct LinkExistingTicketInput {
@@ -63,7 +58,6 @@ pub struct LinkExistingTicketInput {
     pub observed_at: OffsetDateTime,
     pub content_sha256: [u8; 32],
 }
-
 #[derive(Clone, Debug)]
 pub struct UpdateItemObservationInput {
     pub id: String,
@@ -77,7 +71,6 @@ pub struct UpdateItemObservationInput {
     pub latest_activity_summary: Option<String>,
     pub last_error_code: Option<IntegrationReasonCode>,
 }
-
 pub async fn record_skipped_item(
     db: &mut PgConnection,
     input: &RecordSkippedItemInput,
@@ -106,7 +99,6 @@ pub async fn record_skipped_item(
     let params = build_insert_item!(input, &input.identity, place);
     Ok(insert_external_item(db, &params).await??)
 }
-
 pub async fn link_existing_ticket(
     db: &mut PgConnection,
     input: &LinkExistingTicketInput,
@@ -127,7 +119,6 @@ pub async fn link_existing_ticket(
     let params = build_insert_item!(input, &input.identity, place);
     map_link_insert_result(insert_external_item(db, &params).await?)
 }
-
 async fn relink_existing_row(
     db: &mut PgConnection,
     existing: ExternalItemRecord,
@@ -160,7 +151,6 @@ async fn relink_existing_row(
         Err(err) => map_link_insert_result(Err(err)),
     }
 }
-
 fn map_link_insert_result(
     res: Result<ExternalItemRecord, sqlx::Error>,
 ) -> Result<ExternalItemRecord, IntegrationStoreError> {
@@ -181,7 +171,6 @@ fn map_link_insert_result(
         Err(err) => Err(err.into()),
     }
 }
-
 pub async fn update_item_observation(
     db: &mut PgConnection,
     input: &UpdateItemObservationInput,
@@ -205,7 +194,6 @@ pub async fn update_item_observation(
         .await?
         .ok_or(IntegrationStoreError::NotFound)
 }
-
 pub async fn unlink_external_item(
     db: &mut PgConnection,
     project_id: &str,
@@ -223,7 +211,6 @@ pub async fn unlink_external_item(
     .await?
     .ok_or(IntegrationStoreError::NotFound)
 }
-
 pub async fn allocate_regression_generation(
     db: &mut PgConnection,
     resolved_item_id: &str,
@@ -240,7 +227,6 @@ pub async fn allocate_regression_generation(
     .await?;
     row.ok_or_else(|| IntegrationStoreError::conflict("item was not resolved by Checklist"))
 }
-
 pub async fn record_item_checklist_close(
     db: &mut PgConnection,
     external_item_id: &str,

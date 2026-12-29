@@ -14,10 +14,8 @@ use checklist_store_runtime::{
     production::{LaneDriver, Outcome, Timing, Turn},
 };
 use std::{error::Error, ffi::OsStr, os::fd::OwnedFd, path::Path, time::Duration};
-
 const PRIVATE_LOCK: i64 = 0x434c_3349_4230;
 type Res<T> = Result<T, Box<dyn Error>>;
-
 pub async fn run(root: Option<OwnedFd>) -> Res<()> {
     let settings = Settings::load()?;
     let (pool, id, store, recovery, descriptor_mode) = open_verified(&settings, root).await?;
@@ -28,7 +26,6 @@ pub async fn run(root: Option<OwnedFd>) -> Res<()> {
     let (mut worker, _scratch_owner) = build_worker(pool, id.incarnation, settings, recovery)?;
     serve_worker(&mut worker, &store, &mut guard, (descriptor_mode, lanes)).await
 }
-
 fn build_worker(
     pool: sqlx::PgPool,
     incarnation: uuid::Uuid,
@@ -60,7 +57,6 @@ fn build_worker(
     }
     Ok((worker, scratch_owner))
 }
-
 pub async fn seal_object_delta(request: &OsStr, root: Option<OwnedFd>) -> Res<()> {
     let request = checklist_object_delta::parse_request(request)?;
     let settings = Settings::load()?;
@@ -68,7 +64,6 @@ pub async fn seal_object_delta(request: &OsStr, root: Option<OwnedFd>) -> Res<()
     let storage = worker_storage(&settings, recovery)?;
     checklist_object_delta::run(&request, &pool, &storage.managed, &storage.recovery).await
 }
-
 #[cfg(feature = "difftest-fixture")]
 pub async fn seal_object_delta_for_fixture(
     pool: &sqlx::PgPool,
@@ -82,7 +77,6 @@ pub async fn seal_object_delta_for_fixture(
         .await
         .map_err(|error| format!("seal-object-delta failed ({})", error.code()).into())
 }
-
 async fn open_verified(
     settings: &Settings,
     root: Option<OwnedFd>,
@@ -94,7 +88,6 @@ async fn open_verified(
     let store = verify_primary(pool.clone(), id, &admission_key).await?;
     Ok((pool, id, store, recovery, descriptor_mode))
 }
-
 async fn verify_primary(pool: sqlx::PgPool, id: Identity, key: &[u8; 32]) -> Res<Store> {
     if id.server_id.is_nil() || id.incarnation.is_nil() {
         return Err("private worker requires pinned server identity".into());
@@ -103,7 +96,6 @@ async fn verify_primary(pool: sqlx::PgPool, id: Identity, key: &[u8; 32]) -> Res
     store.public_authority_epoch().await?;
     Ok(store)
 }
-
 async fn serve_worker(
     worker: &mut BackupWorker,
     store: &Store,
@@ -119,7 +111,6 @@ async fn serve_worker(
     }
     Ok(())
 }
-
 /// Housekeeping runs 5 s after an idle turn as before; job lanes wake on their own.
 async fn worker_loop(
     worker: &mut BackupWorker,
@@ -143,7 +134,6 @@ async fn worker_loop(
         check_guard(guard).await?;
     }
 }
-
 async fn private_turn(
     worker: &mut BackupWorker,
     store: &Store,
@@ -159,7 +149,6 @@ async fn private_turn(
     }
     lanes.record_turn(&turn, Outcome::of(&result));
 }
-
 async fn check_guard(guard: &mut sqlx::PgConnection) -> Result<(), &'static str> {
     sqlx::query("SELECT 1")
         .execute(guard)
@@ -167,7 +156,6 @@ async fn check_guard(guard: &mut sqlx::PgConnection) -> Result<(), &'static str>
         .map_err(|_| "private backup guard disconnected")?;
     Ok(())
 }
-
 fn lock_scratch(scratch: &Path) -> Res<std::fs::File> {
     if !scratch.is_absolute()
         || !std::fs::symlink_metadata(scratch)
@@ -196,7 +184,6 @@ fn lock_scratch(scratch: &Path) -> Res<std::fs::File> {
         .map_err(|_| "private scratch already has a worker")?;
     Ok(lock)
 }
-
 fn worker_storage(s: &Settings, recovery: ExactStorage) -> Res<WorkerStorage> {
     let endpoint = s.object_url()?;
     let access = read_secret(&s.s3_access_key_file, "invalid private S3 access key file")?;
@@ -223,7 +210,6 @@ fn worker_storage(s: &Settings, recovery: ExactStorage) -> Res<WorkerStorage> {
         export,
     })
 }
-
 fn recovery_storage(s: &Settings, root: Option<OwnedFd>) -> Res<(ExactStorage, bool)> {
     let key = s
         .backup_age_identity_file
@@ -245,7 +231,6 @@ fn recovery_storage(s: &Settings, root: Option<OwnedFd>) -> Res<(ExactStorage, b
         fd_mode,
     ))
 }
-
 fn pinned_identity(s: &Settings) -> Res<Identity> {
     let server_id = s
         .server_id
@@ -260,7 +245,6 @@ fn pinned_identity(s: &Settings) -> Res<Identity> {
         incarnation,
     })
 }
-
 async fn private_guard(pool: &sqlx::PgPool) -> Res<sqlx::pool::PoolConnection<sqlx::Postgres>> {
     let mut guard = pool
         .acquire()

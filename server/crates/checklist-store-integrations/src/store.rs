@@ -1,16 +1,6 @@
 //! Pooled verified-primary `IntegrationStore` backed by the dedicated 4-connection
 //! `integration_pool` (`docs/external-integrations.md` §2.2).
-
 mod runtime_ops;
-
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use checklist_integration_core::{IntegrationReasonCode, LinkCursorState};
-use checklist_store_core::{Lane, Primary};
-use serde_json::Value;
-use sqlx::PgPool;
-
 use crate::connections::{
     self, CreateConnectionInput, EditConnectionInput, RevokeConnectionOutcome,
 };
@@ -24,7 +14,12 @@ use crate::types::{
     ConnectionRecord, ConnectionState, CredentialStorage, ExternalItemIdentity, ExternalItemRecord,
     IntegrationLinkRecord, LinkHealthState,
 };
-
+use checklist_integration_core::{IntegrationReasonCode, LinkCursorState};
+use checklist_store_core::{Lane, Primary};
+use serde_json::Value;
+use sqlx::PgPool;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 macro_rules! tx_op {
     ($self:expr, $lane:expr, $tx:ident => $body:expr) => {{
         let (mut $tx, _) = $self.primary.begin($lane).await?;
@@ -32,31 +27,36 @@ macro_rules! tx_op {
         $tx.commit().await?;
         Ok(out)
     }};
+    (dirty $self:expr, $tx:ident => $body:expr) => {{
+        let (mut $tx, _) = $self.primary.begin(Lane::Write).await?;
+        let (res, mutated) = crate::pending::scope_integration_work_mutations($body).await;
+        let out = res?;
+        $tx.commit().await?;
+        if mutated {
+            crate::pending::mark_integration_work_pending($self.primary.identity());
+        }
+        Ok(out)
+    }};
 }
 pub(super) use tx_op;
-
 macro_rules! delegate_tx {
-    ($(pub async fn $name:ident(&self $(, $arg:ident : $ty:ty)*) -> $ret:ty => $lane:expr, $target:path;)*) => {
-        $(
-            pub async fn $name(&self $(, $arg: $ty)*) -> Result<$ret, IntegrationStoreError> {
-                tx_op!(self, $lane, tx => $target(&mut tx $(, $arg)*))
-            }
-        )*
-    };
+    ($(pub async fn $name:ident(&self $(, $arg:ident : $ty:ty)*) -> $ret:ty => $lane:expr, $target:path;)*) => {$(
+        pub async fn $name(&self $(, $arg: $ty)*) -> Result<$ret, IntegrationStoreError> { tx_op!(self, $lane, tx => $target(&mut tx $(, $arg)*)) }
+    )*};
+    (dirty $(pub async fn $name:ident(&self $(, $arg:ident : $ty:ty)*) -> $ret:ty => $target:path;)*) => {$(
+        pub async fn $name(&self $(, $arg: $ty)*) -> Result<$ret, IntegrationStoreError> { tx_op!(dirty self, tx => $target(&mut tx $(, $arg)*)) }
+    )*};
 }
 pub(super) use delegate_tx;
-
 /// Verified-primary integration store running exclusively on its dedicated bounded pool.
 #[derive(Clone)]
 pub struct IntegrationStore {
     primary: Arc<Primary>,
 }
-
 impl IntegrationStore {
     pub fn new(primary: Arc<Primary>) -> Self {
         Self { primary }
     }
-
     /// Derive a dedicated bounded 4-connection `integration_pool` from `primary`.
     pub fn from_primary(primary: &Primary) -> Self {
         let pool = checklist_store_core::postgres::integration_pool_from(primary.pool());
@@ -69,27 +69,26 @@ impl IntegrationStore {
             primary.identity(),
         )))
     }
-
     pub fn block(&self) {
         self.primary.block();
     }
-
     pub fn pool(&self) -> &PgPool {
         self.primary.pool()
     }
-
+    delegate_tx! { dirty
+        pub async fn create_connection(&self, input: &CreateConnectionInput) -> ConnectionRecord => connections::create_connection;
+        pub async fn edit_connection(&self, input: &EditConnectionInput) -> ConnectionRecord => connections::edit_connection;
+        pub async fn set_connection_health(&self, id: &str, state: ConnectionState, reason_code: Option<IntegrationReasonCode>, missing_permissions: &[String]) -> ConnectionRecord => connections::set_connection_health;
+        pub async fn create_link(&self, input: &CreateLinkInput) -> IntegrationLinkRecord => links::create_link;
+    }
     delegate_tx! {
-        pub async fn create_connection(&self, input: &CreateConnectionInput) -> ConnectionRecord => Lane::Write, connections::create_connection;
         pub async fn get_connection(&self, id: &str) -> ConnectionRecord => Lane::Read, connections::get_connection;
         pub async fn load_connection_credential(&self, id: &str) -> Option<CredentialStorage> => Lane::Read, connections::load_connection_credential;
         pub async fn get_connections_by_ids(&self, ids: &[String]) -> Vec<ConnectionRecord> => Lane::Read, connections::get_connections_by_ids;
         pub async fn list_connections(&self, provider_id: Option<&str>, state: Option<ConnectionState>, limit: i64) -> Vec<ConnectionRecord> => Lane::Read, connections::list_connections;
         pub async fn list_all_connections(&self, provider_id: Option<&str>, state: Option<ConnectionState>) -> Vec<ConnectionRecord> => Lane::Read, connections::list_all_connections;
         pub async fn has_eligible_active_link(&self) -> bool => Lane::Read, connections::has_eligible_active_link;
-        pub async fn edit_connection(&self, input: &EditConnectionInput) -> ConnectionRecord => Lane::Write, connections::edit_connection;
-        pub async fn set_connection_health(&self, id: &str, state: ConnectionState, reason_code: Option<IntegrationReasonCode>, missing_permissions: &[String]) -> ConnectionRecord => Lane::Write, connections::set_connection_health;
         pub async fn revoke_connection(&self, id: &str, expected_revision: i64) -> RevokeConnectionOutcome => Lane::Write, connections::revoke_connection;
-        pub async fn create_link(&self, input: &CreateLinkInput) -> IntegrationLinkRecord => Lane::Write, links::create_link;
         pub async fn get_link(&self, id: &str) -> IntegrationLinkRecord => Lane::Read, links::get_link;
         pub async fn list_links_for_project(&self, project_id: &str) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_links_for_project;
         pub async fn list_links_for_projects(&self, project_ids: &[String], provider_id: Option<&str>) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_links_for_projects;
@@ -110,7 +109,6 @@ impl IntegrationStore {
         pub async fn update_item_observation(&self, input: &UpdateItemObservationInput) -> ExternalItemRecord => Lane::Write, items::update_item_observation;
         pub async fn unlink_external_item(&self, project_id: &str, external_item_id: &str) -> ExternalItemRecord => Lane::Write, items::unlink_external_item;
     }
-
     pub async fn import_item_atomic(
         &self,
         input: &AtomicIntakeInput,

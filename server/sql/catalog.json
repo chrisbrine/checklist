@@ -752,6 +752,18 @@
       ]
     },
     {
+      "id": "08cd6ce44219",
+      "sql": "SELECT LEAST( (SELECT a.due_at FROM checklist.integration_actions a JOIN checklist.integration_links l ON l.id = a.link_id JOIN checklist.integration_connections c ON c.id = a.connection_id WHERE a.state = 'pending' AND a.attempts < a.max_attempts AND l.state = 'active' AND l.removed_at IS NULL AND c.state = 'active' ORDER BY a.due_at, a.id LIMIT 1), (SELECT MIN(a.lease_expires_at) FROM checklist.integration_actions a JOIN checklist.integration_links l ON l.id = a.link_id JOIN checklist.integration_connections c ON c.id = a.connection_id WHERE a.state = 'leased' AND l.state = 'active' AND l.removed_at IS NULL AND c.state = 'active'))",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/actions/lease.rs",
+          "function": "next_due_action_at",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "08e2db179894",
       "sql": "SELECT t.details || jsonb_strip_nulls(jsonb_build_object( 'id',t.id,'project_id',t.project_id,'key',t.key,'epic_id',t.epic_id,'status_id',t.status_id,'title',t.title, 'brief',t.brief,'kind',t.kind,'readiness',t.readiness,'priority',t.priority,'order',t.sort_order, 'revision',t.revision,'archived',t.archived,'trashed',t.trashed,'created_at',t.created_at, 'updated_at',t.updated_at,'active_attempt_id',t.active_attempt_id,'current_manifest_id',t.current_manifest_id, 'status_name',s.name,'status_category',s.category,'status',s.name)) || CASE WHEN t.purged THEN '{\"purged\":true}'::jsonb ELSE '{}'::jsonb END FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE t.project_id=$1 AND t.id=ANY($2::text[])",
       "sites": [

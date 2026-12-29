@@ -1,28 +1,22 @@
 //! Wire string encoding/decoding helpers and deterministic UUIDv5 intake IDs.
-
+use crate::{error::IntegrationStoreError, types::ExternalItemIdentity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 
-use crate::error::IntegrationStoreError;
-use crate::types::ExternalItemIdentity;
-
 const INTAKE_COMMAND_NAMESPACE: Uuid = Uuid::from_bytes([
     0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
 ]);
-
 fn col_err(col: &str, err: serde_json::Error) -> sqlx::Error {
     sqlx::Error::ColumnDecode {
         index: col.to_owned(),
         source: Box::new(err),
     }
 }
-
 pub(crate) fn col_enum<T: for<'de> Deserialize<'de>>(r: &PgRow, c: &str) -> Result<T, sqlx::Error> {
     serde_json::from_value(Value::String(r.try_get(c)?)).map_err(|e| col_err(c, e))
 }
-
 pub(crate) fn col_opt_enum<T: for<'de> Deserialize<'de>>(
     r: &PgRow,
     c: &str,
@@ -31,11 +25,9 @@ pub(crate) fn col_opt_enum<T: for<'de> Deserialize<'de>>(
         .map(|s| serde_json::from_value(Value::String(s)).map_err(|e| col_err(c, e)))
         .transpose()
 }
-
 pub(crate) fn col_json<T: for<'de> Deserialize<'de>>(r: &PgRow, c: &str) -> Result<T, sqlx::Error> {
     serde_json::from_value(r.try_get::<Value, _>(c)?).map_err(|e| col_err(c, e))
 }
-
 pub(crate) fn col_opt_json<T: for<'de> Deserialize<'de>>(
     r: &PgRow,
     c: &str,
@@ -44,7 +36,6 @@ pub(crate) fn col_opt_json<T: for<'de> Deserialize<'de>>(
         .map(|v| serde_json::from_value(v).map_err(|e| col_err(c, e)))
         .transpose()
 }
-
 pub(crate) fn enum_to_wire<T: Serialize>(value: &T) -> Result<String, IntegrationStoreError> {
     match serde_json::to_value(value) {
         Ok(Value::String(text)) => Ok(text),
@@ -53,7 +44,6 @@ pub(crate) fn enum_to_wire<T: Serialize>(value: &T) -> Result<String, Integratio
         )),
     }
 }
-
 pub(crate) fn enum_from_wire<T: for<'de> Deserialize<'de>>(
     raw: &str,
     field: &'static str,
@@ -62,7 +52,6 @@ pub(crate) fn enum_from_wire<T: for<'de> Deserialize<'de>>(
         IntegrationStoreError::conflict(format!("invalid {field} stored value: {raw}"))
     })
 }
-
 pub(crate) fn validate_provider_id(provider_id: &str) -> Result<(), IntegrationStoreError> {
     let bytes = provider_id.as_bytes();
     let valid_first = bytes
@@ -79,7 +68,6 @@ pub(crate) fn validate_provider_id(provider_id: &str) -> Result<(), IntegrationS
         ))
     }
 }
-
 pub(crate) fn require_non_empty(
     value: &str,
     field: &'static str,
@@ -93,11 +81,9 @@ pub(crate) fn require_non_empty(
     }
     Ok(())
 }
-
 pub(crate) fn normalize_host(host: &str) -> String {
     host.trim().to_ascii_lowercase()
 }
-
 pub fn deterministic_intake_command_id(
     store_incarnation: Uuid,
     identity: &ExternalItemIdentity,
@@ -116,9 +102,8 @@ pub fn deterministic_intake_command_id(
         ctx.update(part.as_bytes());
     }
     ctx.update(&identity.regression_generation.to_be_bytes());
-    let digest = ctx.finish();
     let mut bytes = [0_u8; 16];
-    bytes.copy_from_slice(&digest.as_ref()[..16]);
+    bytes.copy_from_slice(&ctx.finish().as_ref()[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x50;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Uuid::from_bytes(bytes)

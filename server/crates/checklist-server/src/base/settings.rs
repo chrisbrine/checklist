@@ -17,11 +17,9 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-
 const CONFIG_BYTES: usize = 64 * 1024;
 const SECRET_BYTES: usize = 16 * 1024;
 pub(super) const PEM_BYTES: usize = 1024 * 1024;
-
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Profile {
@@ -30,7 +28,6 @@ pub(super) enum Profile {
     LocalHttp,
     PrivateProxy,
 }
-
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Settings {
@@ -78,14 +75,11 @@ pub(super) struct Settings {
     /// Send the notes of the work health check. Without it the check only keeps its state.
     work_health_notes: bool,
 }
-
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct AuthoritySetting(pub Authority);
-
 impl TryFrom<String> for AuthoritySetting {
     type Error = &'static str;
-
     fn try_from(value: String) -> Result<Self, Self::Error> {
         let authority: Authority = value.parse().map_err(|_| "invalid client authority")?;
         if value.contains('@')
@@ -98,7 +92,6 @@ impl TryFrom<String> for AuthoritySetting {
         Ok(Self(authority))
     }
 }
-
 impl Settings {
     pub(super) fn load() -> Result<Self, &'static str> {
         let mut config = Figment::new();
@@ -116,7 +109,6 @@ impl Settings {
         settings.backup_schedule()?;
         Ok(settings)
     }
-
     fn validate(&self) -> Result<(), &'static str> {
         if !self.operator_listen_addr.ip().is_loopback() {
             return Err("operator listener must bind to loopback");
@@ -153,18 +145,15 @@ impl Settings {
         }
         Ok(())
     }
-
     pub(super) fn database_url(&self) -> Result<Url, &'static str> {
         database_url(&self.database_url_file, "invalid database URL file")
     }
-
     pub(super) fn migration_database_url(&self) -> Result<Url, &'static str> {
         database_url(
             &self.migration_database_url_file,
             "invalid migration database URL file",
         )
     }
-
     pub(super) fn object_url(&self) -> Result<Url, &'static str> {
         let url = Url::parse(
             self.s3_endpoint
@@ -185,7 +174,6 @@ impl Settings {
         }
         Ok(url)
     }
-
     /// Resolve only the intended Compose aliases. Pin the checked address so a
     /// later resolver answer cannot turn a plaintext connection into an external hop.
     pub(super) async fn compose_dependency(
@@ -207,7 +195,6 @@ impl Settings {
         approved_compose_address(addresses).map(Some)
     }
 }
-
 fn database_url(file: &Option<PathBuf>, file_error: &'static str) -> Result<Url, &'static str> {
     let secret = read_secret(file, file_error)?;
     let url = Url::parse(&secret).map_err(|_| "invalid database URL")?;
@@ -224,7 +211,6 @@ fn database_url(file: &Option<PathBuf>, file_error: &'static str) -> Result<Url,
     }
     Ok(url)
 }
-
 fn approved_compose_address(
     addresses: impl Iterator<Item = SocketAddr>,
 ) -> Result<SocketAddr, &'static str> {
@@ -241,7 +227,6 @@ fn approved_compose_address(
     }
     first.ok_or("could not resolve private Compose dependency")
 }
-
 pub(super) fn numeric_loopback(url: &Url) -> bool {
     url.host_str().is_some_and(|host| {
         host.trim_matches(['[', ']'])
@@ -249,7 +234,6 @@ pub(super) fn numeric_loopback(url: &Url) -> bool {
             .is_ok_and(|address| address.is_loopback())
     })
 }
-
 pub(super) fn read_secret(
     path: &Option<PathBuf>,
     error: &'static str,
@@ -267,12 +251,10 @@ pub(super) fn read_secret(
     }
     Ok(secret)
 }
-
 fn read_text(path: &Path, cap: usize, private: bool) -> Result<String, std::io::Error> {
     String::from_utf8(read_file(path, cap, private)?)
         .map_err(|_| std::io::Error::other("invalid UTF-8"))
 }
-
 pub(super) fn read_protected_file(path: &Path, cap: usize) -> Option<Vec<u8>> {
     if !path.is_absolute() {
         return None;
@@ -290,7 +272,6 @@ pub(super) fn read_protected_file(path: &Path, cap: usize) -> Option<Vec<u8>> {
     }
     read_file(&path, cap, false).ok()
 }
-
 pub(super) fn read_file(path: &Path, cap: usize, private: bool) -> std::io::Result<Vec<u8>> {
     if !path.metadata()?.is_file() {
         return Err(std::io::Error::other("expected a regular file"));
@@ -318,11 +299,9 @@ pub(super) fn read_file(path: &Path, cap: usize, private: bool) -> std::io::Resu
     }
     Ok(bytes)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn compose_dependencies_pin_private_addresses_and_refuse_mixed_answers() {
         let internal: SocketAddr = "172.23.0.5:5432".parse().unwrap();

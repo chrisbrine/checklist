@@ -44,6 +44,7 @@ pub use schedule::{
     has_active_link_with_active_connection, maybe_enqueue_scheduled_global_check,
 };
 pub use server_hook::{
-    ENV_EDGE_CA_FILE, ENV_EDGE_SECRET_FILE, ENV_EDGE_URL, IntegrationRuntime,
-    configure_runtime_hooks, runtime_for_store, tick_for_store,
+    AccessPassRunner, ENV_EDGE_CA_FILE, ENV_EDGE_SECRET_FILE, ENV_EDGE_URL, IntegrationRuntime,
+    MaintenanceTickReport, OnAccessTrigger, configure_runtime_hooks, is_health_probe_path,
+    run_access_pass, runtime_for_store,
 };

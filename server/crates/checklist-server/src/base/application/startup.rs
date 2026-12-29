@@ -4,7 +4,6 @@ use checklist_store_core::{Identity, InitialMode, Primary};
 use checklist_store_integrations::IntegrationStore;
 use sqlx::postgres::PgPoolOptions;
 const PRIMARY_LOCK: i64 = 0x434c_3349_4130;
-
 pub(super) struct Startup {
     pub(super) verifier: [u8; 32],
     pub(super) cursor_key: [u8; 32],
@@ -16,7 +15,6 @@ pub(super) struct Startup {
     pub(super) primary: PoolConnection<Postgres>,
     pub(super) pool_owners: [Arc<PgPool>; 3],
 }
-
 impl Startup {
     pub(super) async fn open(
         settings: &Settings,
@@ -72,7 +70,6 @@ impl Startup {
         })
     }
 }
-
 fn open_stores(
     api_pool: &PgPool,
     lanes: (&PgPool, &PgPool, &PgPool),
@@ -93,7 +90,6 @@ fn open_stores(
     };
     (open(api_pool), open(lanes.0), open(lanes.1))
 }
-
 async fn primary_guard(background_pool: &PgPool) -> Result<PoolConnection<Postgres>, &'static str> {
     let mut primary = background_pool
         .acquire()
@@ -109,7 +105,6 @@ async fn primary_guard(background_pool: &PgPool) -> Result<PoolConnection<Postgr
         .then_some(primary)
         .ok_or("another application runtime holds writer startup authority")
 }
-
 async fn store_identity(
     settings: &Settings,
     pool: &PgPool,
@@ -137,7 +132,6 @@ async fn store_identity(
         incarnation,
     })
 }
-
 pub(in crate::base) fn evicting_pool_lane(
     primary: &PgPool,
     connections: u32,
@@ -151,7 +145,6 @@ pub(in crate::base) fn evicting_pool_lane(
         checklist_store_core::postgres::DEFAULT_IDLE_TIMEOUT,
     )
 }
-
 pub(in crate::base) fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {
     let options = (*primary.connect_options()).clone();
     PgPoolOptions::new()
@@ -162,7 +155,6 @@ pub(in crate::base) fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {
             options,
         ))
 }
-
 async fn verify_stores(store: &Store, worker_store: &Store) -> Result<(), &'static str> {
     store
         .public_authority_epoch()
@@ -177,14 +169,12 @@ async fn verify_stores(store: &Store, worker_store: &Store) -> Result<(), &'stat
         .await
         .map_err(|_| "operation restart reconciliation failed")
 }
-
 pub(super) type Identities = (
     IdentityService,
     Arc<IdentityService>,
     Arc<HintIdentity>,
     OperatorAuthority,
 );
-
 pub(super) fn bind_identities(
     settings: &Settings,
     startup: &Startup,
@@ -214,12 +204,10 @@ pub(super) fn bind_identities(
         operator,
     ))
 }
-
 pub(in crate::base) fn key(path: &Option<PathBuf>) -> Result<[u8; 32], &'static str> {
     let value = read_secret(path, "invalid application key file")?;
     decode_secret(&value).map_err(|_| "invalid application key encoding")
 }
-
 /// Starts the interrupted-upload reconciler on the job workers' verified primary, so
 /// every reconcile write passes the store's admission fence (CL-784).
 pub(super) fn upload_reconcile(
@@ -228,7 +216,6 @@ pub(super) fn upload_reconcile(
 ) -> Option<tokio::task::JoinHandle<()>> {
     checklist_api::upload_reconcile::spawn(source, store.primary(), workers::log_all)
 }
-
 pub(super) fn browser_admin(
     settings: &Settings,
     identity: Arc<IdentityService>,

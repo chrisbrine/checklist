@@ -8,6 +8,7 @@ pub mod error;
 pub mod intake;
 pub mod items;
 pub mod links;
+pub mod pending;
 pub mod restore;
 pub mod runs;
 mod store;
@@ -15,8 +16,8 @@ pub mod types;
 
 pub use actions::{
     ActionContextBatch, EnqueueActionInput, RETRY_BACKOFF_SECONDS, enqueue_action,
-    lease_due_actions, list_ticket_actions, load_action_contexts, record_action_receipt,
-    record_action_retry, renew_action_leases, retry_backoff_seconds,
+    lease_due_actions, list_ticket_actions, load_action_contexts, next_due_action_at,
+    record_action_receipt, record_action_retry, renew_action_leases, retry_backoff_seconds,
 };
 pub use checklist_domain::protocol::dto::{
     ProviderProjectionMeta, register_provider_projection_meta, registered_provider_meta,
@@ -48,6 +49,10 @@ pub use links::{
     get_link, list_active_links, list_all_non_removed_links, list_links_for_project,
     list_links_for_projects, load_link_webhook_secret, remove_link, set_link_health,
     set_link_webhook_secret, update_link_cursor,
+};
+pub use pending::{
+    PendingWorkRegistration, mark_integration_work_pending, register_pending_work_flag,
+    scope_integration_work_mutations,
 };
 pub use restore::{
     IncarnationReconcileOutcome, RestorePauseOutcome, pause_all_links_after_restore,

@@ -1,5 +1,4 @@
 mod pool;
-
 use super::settings::{PEM_BYTES, Settings, numeric_loopback, read_file, read_secret};
 use axum::{body::HttpBody, http::header};
 use futures_util::StreamExt;
@@ -17,14 +16,11 @@ use sqlx::{
     postgres::{PgConnectOptions, PgSslMode},
 };
 use std::{env, io, sync::Arc, time::Duration};
-
 const S3_PROBE_BYTES: usize = 16 * 1024;
 type MigrationRow = (i64, Vec<u8>, bool);
-
 pub(super) async fn database(settings: &Settings) -> Result<Arc<PgPool>, &'static str> {
     database_at(settings, settings.database_url()?).await
 }
-
 pub(super) async fn database_at(
     settings: &Settings,
     url: Url,
@@ -81,7 +77,6 @@ pub(super) async fn database_at(
     };
     Ok(pool::open(options, limit, Duration::from_secs(60)))
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DatabaseReadiness {
     Writable,
@@ -89,7 +84,6 @@ pub(super) enum DatabaseReadiness {
     ReadOnly,
     Unavailable,
 }
-
 pub(super) async fn database_readiness(pool: &PgPool) -> DatabaseReadiness {
     match check_database(pool).await {
         Ok(state) => state,
@@ -99,7 +93,6 @@ pub(super) async fn database_readiness(pool: &PgPool) -> DatabaseReadiness {
         Err(_) => DatabaseReadiness::Unavailable,
     }
 }
-
 async fn check_database(pool: &PgPool) -> Result<DatabaseReadiness, sqlx::Error> {
     let mut connection = pool.acquire().await?;
     if migration_ledger(&mut connection).await?.is_none() {
@@ -118,7 +111,6 @@ async fn check_database(pool: &PgPool) -> Result<DatabaseReadiness, sqlx::Error>
         DatabaseReadiness::ReadOnly
     })
 }
-
 pub(super) async fn migration_ledger(
     connection: &mut PgConnection,
 ) -> Result<Option<Vec<MigrationRow>>, sqlx::Error> {
@@ -138,11 +130,9 @@ pub(super) async fn migration_ledger(
             .all(|(m, (v, c, ok))| *ok && *v == m.version && c == m.checksum.as_ref());
     Ok(matches.then_some(found))
 }
-
 pub(super) async fn objects(settings: &Settings) -> Result<AmazonS3, &'static str> {
     object_client(settings, true).await
 }
-
 pub(super) async fn object_client(
     settings: &Settings,
     probe: bool,
@@ -187,7 +177,6 @@ pub(super) async fn object_client(
         .build()
         .map_err(|_| "invalid S3 configuration")
 }
-
 async fn object_transport(
     settings: &Settings,
     endpoint: &reqwest::Url,
@@ -220,14 +209,12 @@ async fn object_transport(
         .build()
         .map_err(|_| "could not configure S3 transport")
 }
-
 fn parse_roots(pem: &[u8]) -> Result<Vec<Certificate>, &'static str> {
     let certs = Certificate::from_pem_bundle(pem).map_err(|_| "invalid CA bundle")?;
     (!certs.is_empty())
         .then_some(certs)
         .ok_or("invalid CA bundle")
 }
-
 fn valid_bucket(bucket: &str) -> bool {
     let label_byte = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     (3..=63).contains(&bucket.len())
@@ -243,7 +230,6 @@ fn valid_bucket(bucket: &str) -> bool {
                 && label.bytes().all(|byte| label_byte(byte) || byte == b'-')
         })
 }
-
 pub(super) async fn object_readiness(objects: &AmazonS3) -> bool {
     let opts = PaginatedListOptions {
         max_keys: Some(1),
@@ -254,19 +240,15 @@ pub(super) async fn object_readiness(objects: &AmazonS3) -> bool {
         .await
         .is_ok()
 }
-
 #[derive(Debug)]
 struct ProbeConnector(HttpClient);
-
 impl HttpConnector for ProbeConnector {
     fn connect(&self, _options: &ClientOptions) -> object_store::Result<HttpClient> {
         Ok(self.0.clone())
     }
 }
-
 #[derive(Debug)]
 struct BoundedProbeHttp(HttpClient);
-
 #[async_trait::async_trait]
 impl HttpService for BoundedProbeHttp {
     async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
@@ -287,7 +269,6 @@ impl HttpService for BoundedProbeHttp {
         Ok(HttpResponse::from_parts(parts, bytes.into()))
     }
 }
-
 fn probe_body_limit() -> HttpError {
     let err = io::Error::other("S3 readiness response exceeds limit");
     HttpError::new(HttpErrorKind::Decode, err)

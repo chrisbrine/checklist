@@ -1,17 +1,15 @@
 //! Post-restore / new-incarnation link pause and owner confirmation resume (§2.3, §7.2).
+use crate::{
+    error::IntegrationStoreError, links::link_columns, pending::record_integration_work_mutation,
+    types::IntegrationLinkRecord,
+};
 use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
-
-use crate::error::IntegrationStoreError;
-use crate::links::link_columns;
-use crate::types::IntegrationLinkRecord;
-
 const INCARNATION_RECEIPT_ID: &str = "integration-incarnation";
 const INCARNATION_RECEIPT_FAMILY: &str = "integration_incarnation";
 type StoreRes<T> = Result<T, IntegrationStoreError>;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RestorePauseOutcome {
     pub paused_links: u64,
     pub failed_runs: u64,
@@ -83,9 +81,9 @@ pub async fn reconcile_incarnation(
         let (failed_runs, failed_observers) =
             fail_inflight_runs(db, "OPERATION_INTERRUPTED").await?;
         let pause = RestorePauseOutcome {
-            paused_links: 0,
             failed_runs,
             failed_observers,
+            ..Default::default()
         };
         return Ok(IncarnationReconcileOutcome {
             incarnation_changed: false,
@@ -104,14 +102,9 @@ pub async fn reconcile_incarnation(
     .fetch_one(&mut *db)
     .await?;
     if recorded.is_none() && !has_state {
-        let pause = RestorePauseOutcome {
-            paused_links: 0,
-            failed_runs: 0,
-            failed_observers: 0,
-        };
         return Ok(IncarnationReconcileOutcome {
             incarnation_changed: false,
-            pause,
+            pause: RestorePauseOutcome::default(),
         });
     }
     let pause = pause_all_links_after_restore(db).await?;
@@ -161,6 +154,9 @@ pub async fn resume_paused_links(
             .await?
         }
     };
+    if !rows.is_empty() {
+        record_integration_work_mutation();
+    }
     Ok(rows)
 }
 async fn fail_inflight_runs(db: &mut PgConnection, code: &str) -> StoreRes<(u64, u64)> {

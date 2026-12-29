@@ -2,7 +2,6 @@ use super::{BrowserWakes, PgPool, watch};
 use checklist_store_activity_service::events::{Wake, WakeListener};
 use std::time::Duration;
 use tokio::{task::JoinHandle, time::sleep};
-
 pub(super) fn start(
     pool: PgPool,
     notify: watch::Sender<()>,
@@ -15,7 +14,6 @@ pub(super) fn start(
     }
     (tasks, receiver)
 }
-
 async fn run(pool: PgPool, notify: watch::Sender<()>) {
     loop {
         notify.send_replace(());
@@ -25,14 +23,12 @@ async fn run(pool: PgPool, notify: watch::Sender<()>) {
         sleep(Duration::from_secs(1)).await;
     }
 }
-
 async fn listen_connected(listener: &mut WakeListener, notify: &watch::Sender<()>) {
     notify.send_replace(());
     while matches!(listener.next().await, Ok(Wake::Changes | Wake::Jobs)) {
         notify.send_replace(());
     }
 }
-
 async fn browser(pool: PgPool, mut wakes: BrowserWakes) {
     loop {
         if let Ok(mut listener) = WakeListener::connect_browser_pool(&pool).await {
@@ -43,7 +39,6 @@ async fn browser(pool: PgPool, mut wakes: BrowserWakes) {
         sleep(Duration::from_secs(1)).await;
     }
 }
-
 async fn browser_connected(listener: &mut WakeListener, wakes: &BrowserWakes) {
     while matches!(listener.next().await, Ok(Wake::BrowserAuthority)) {
         wakes.authority_changed();

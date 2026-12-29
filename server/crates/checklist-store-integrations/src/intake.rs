@@ -1,9 +1,12 @@
 //! Atomic Draft ticket + `external_items` intake transaction (§2.1 #3, §4.2, §4.5, §5).
-
 mod lazy;
 mod persist;
 mod taxonomy;
-
+use crate::codec::{deterministic_intake_command_id, require_non_empty};
+use crate::error::IntegrationStoreError;
+use crate::items::{allocate_regression_generation, lookup_latest_external_item};
+use crate::links::get_link;
+use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord, LinkState};
 use checklist_integration_core::{
     BugStarterFields, ExternalItemCounts, ExternalVisibility, IntegrationRefusalCode,
     NormalizedExternalState, TicketKind, TicketPriority,
@@ -12,18 +15,11 @@ use checklist_store_core::{Lane, Primary};
 use checklist_store_events::{EventDraft, finish_transaction};
 use checklist_store_projects::Actor;
 use checklist_store_triage::{add_new_task, lock_project};
+use persist::{create_draft_ticket, insert_imported_item, upgrade_skipped_item};
 use serde_json::json;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
-
-use crate::codec::{deterministic_intake_command_id, require_non_empty};
-use crate::error::IntegrationStoreError;
-use crate::items::{allocate_regression_generation, lookup_latest_external_item};
-use crate::links::get_link;
-use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord, LinkState};
-use persist::{create_draft_ticket, insert_imported_item, upgrade_skipped_item};
-
 /// Input for atomically creating a Draft ticket and its `external_items` record.
 #[derive(Clone, Debug)]
 pub struct AtomicIntakeInput {
@@ -51,7 +47,6 @@ pub struct AtomicIntakeInput {
     pub snapshot_attachment_id: Option<String>,
     pub regression_of_resolved: bool,
 }
-
 /// Outcome of an atomic intake call.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IntakeOutcome {
@@ -67,13 +62,11 @@ pub enum IntakeOutcome {
     BlockedTombstone(ExternalItemRecord),
     AlreadySkipped(ExternalItemRecord),
 }
-
 /// Result returned by `import_item_in_tx` before the caller flushes `events` and commits.
 pub struct IntakeTxResult {
     pub outcome: IntakeOutcome,
     pub events: Vec<EventDraft>,
 }
-
 enum IntakeDisposition {
     ShortCircuit(Box<IntakeOutcome>),
     InsertNew {
@@ -85,7 +78,6 @@ enum IntakeDisposition {
         generation: i32,
     },
 }
-
 /// Open a verified-primary write transaction on `primary`, execute atomic intake,
 /// and commit domain records + events together.
 pub async fn import_item_atomic(
@@ -97,7 +89,6 @@ pub async fn import_item_atomic(
     finish_transaction(tx, result.events, false).await?;
     Ok(result.outcome)
 }
-
 /// Acquire the canonical intake lock order (`epic_reference_fence FOR SHARE`,
 /// `project_work_fences FOR UPDATE`, then `lock_record_order`) before any insert
 /// into `storage_order`-bearing tables such as `checklist.tags`.
@@ -109,7 +100,6 @@ pub async fn lock_intake_order(
     checklist_store_core::lock_record_order(db).await?;
     Ok(())
 }
-
 /// Execute atomic Draft ticket creation, lazy Epic/Triage/tag resolution, `external_items`
 /// persistence, and deterministic UUIDv5 command recording inside the caller's transaction.
 pub async fn import_item_in_tx(
@@ -120,7 +110,6 @@ pub async fn import_item_in_tx(
     require_non_empty(&input.title, "title", 2000)?;
     let link = load_active_link(db, &input.link_id).await?;
     lock_intake_order(db, &link.project_id).await?;
-
     let latest = lookup_latest_external_item(
         db,
         &link.provider_id,
@@ -148,7 +137,6 @@ pub async fn import_item_in_tx(
         };
     materialize_intake(db, &link, input, (generation, upgrade_id, regression_task)).await
 }
-
 async fn load_active_link(
     db: &mut PgConnection,
     link_id: &str,
@@ -170,7 +158,6 @@ async fn load_active_link(
     }
     Ok(link)
 }
-
 async fn resolve_intake_targets(
     db: &mut PgConnection,
     link: &crate::types::IntegrationLinkRecord,
@@ -185,7 +172,6 @@ async fn resolve_intake_targets(
             .await?;
     Ok((epic_id, triage_id, source_tag))
 }
-
 async fn materialize_intake(
     db: &mut PgConnection,
     link: &crate::types::IntegrationLinkRecord,
@@ -244,7 +230,6 @@ async fn materialize_intake(
         events,
     })
 }
-
 fn link_item_identity(
     link: &crate::types::IntegrationLinkRecord,
     external_id: &str,
@@ -258,7 +243,6 @@ fn link_item_identity(
         regression_generation,
     }
 }
-
 async fn classify_existing(
     db: &mut PgConnection,
     latest: Option<ExternalItemRecord>,
@@ -301,7 +285,6 @@ async fn classify_existing(
         }),
     }
 }
-
 fn intake_actor(provider_id: &str, command_id: Uuid) -> Actor {
     let principal = format!("service:integration-{provider_id}");
     Actor {

@@ -1,10 +1,8 @@
 //! Errors returned by external integration store operations.
-
-use std::fmt;
-
 use checklist_integration_core::IntegrationRefusalCode;
 use checklist_store_core::Error as StoreError;
 use checklist_store_projects::Fault;
+use std::fmt;
 
 #[derive(Debug)]
 pub enum IntegrationStoreError {
@@ -20,7 +18,6 @@ pub enum IntegrationStoreError {
     InvalidInput(String),
     Conflict(String),
 }
-
 impl IntegrationStoreError {
     pub fn refusal(code: IntegrationRefusalCode, detail: impl Into<String>) -> Self {
         Self::Refusal {
@@ -28,15 +25,12 @@ impl IntegrationStoreError {
             detail: detail.into(),
         }
     }
-
     pub fn invalid(detail: impl Into<String>) -> Self {
         Self::InvalidInput(detail.into())
     }
-
     pub fn conflict(detail: impl Into<String>) -> Self {
         Self::Conflict(detail.into())
     }
-
     pub fn code(&self) -> &'static str {
         match self {
             Self::Store(err) => err.code(),
@@ -47,7 +41,6 @@ impl IntegrationStoreError {
             Self::Conflict(_) => "CONFLICT",
         }
     }
-
     pub fn into_store_error(self) -> StoreError {
         match self {
             Self::Store(err) => err,
@@ -59,7 +52,6 @@ impl IntegrationStoreError {
         }
     }
 }
-
 impl fmt::Display for IntegrationStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -74,9 +66,7 @@ impl fmt::Display for IntegrationStoreError {
         }
     }
 }
-
 impl std::error::Error for IntegrationStoreError {}
-
 impl From<StoreError> for IntegrationStoreError {
     fn from(err: StoreError) -> Self {
         match err {
@@ -86,7 +76,6 @@ impl From<StoreError> for IntegrationStoreError {
         }
     }
 }
-
 impl From<sqlx::Error> for IntegrationStoreError {
     fn from(err: sqlx::Error) -> Self {
         match err {
@@ -97,7 +86,6 @@ impl From<sqlx::Error> for IntegrationStoreError {
         }
     }
 }
-
 impl From<Fault> for IntegrationStoreError {
     fn from(fault: Fault) -> Self {
         match fault {
@@ -110,7 +98,6 @@ impl From<Fault> for IntegrationStoreError {
         }
     }
 }
-
 pub(crate) fn unique_violation_constraint(err: &sqlx::Error) -> Option<&str> {
     let db_err = err.as_database_error()?;
     (db_err.code().as_deref() == Some("23505"))

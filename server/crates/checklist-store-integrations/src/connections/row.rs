@@ -70,6 +70,7 @@ impl<'r> FromRow<'r, PgRow> for ConnectionRecord {
     }
 }
 
+#[derive(Default)]
 pub(super) struct CredentialColumns<'a> {
     pub ciphertext: Option<&'a [u8]>,
     pub key_version: Option<i16>,

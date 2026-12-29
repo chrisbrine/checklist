@@ -1,13 +1,31 @@
-//! Lease acquisition, expiry exhaustion, and lease renewal for `checklist.integration_actions`.
-
-use sqlx::PgConnection;
-
-use crate::codec::require_non_empty;
-use crate::error::IntegrationStoreError;
-use crate::types::IntegrationActionRecord;
-
+//! Lease acquisition, expiry exhaustion, due-time lookup, and renewal for `checklist.integration_actions`.
 use super::row::{action_columns, active_action_candidate};
-
+use crate::{
+    codec::require_non_empty, error::IntegrationStoreError, types::IntegrationActionRecord,
+};
+use sqlx::PgConnection;
+use time::OffsetDateTime;
+/// Earliest timestamp when a pending or leased write-back action on an active link/connection is due.
+pub async fn next_due_action_at(
+    db: &mut PgConnection,
+) -> Result<Option<OffsetDateTime>, IntegrationStoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT LEAST(
+            (SELECT a.due_at FROM checklist.integration_actions a
+             JOIN checklist.integration_links l ON l.id = a.link_id
+             JOIN checklist.integration_connections c ON c.id = a.connection_id
+             WHERE a.state = 'pending' AND a.attempts < a.max_attempts
+               AND l.state = 'active' AND l.removed_at IS NULL AND c.state = 'active'
+             ORDER BY a.due_at, a.id LIMIT 1),
+            (SELECT MIN(a.lease_expires_at) FROM checklist.integration_actions a
+             JOIN checklist.integration_links l ON l.id = a.link_id
+             JOIN checklist.integration_connections c ON c.id = a.connection_id
+             WHERE a.state = 'leased'
+               AND l.state = 'active' AND l.removed_at IS NULL AND c.state = 'active'))",
+    )
+    .fetch_one(db)
+    .await?)
+}
 pub async fn lease_due_actions(
     db: &mut PgConnection,
     lease_owner: &str,
@@ -37,7 +55,6 @@ pub async fn lease_due_actions(
     .fetch_all(db)
     .await?)
 }
-
 async fn fail_exhausted_expired_actions(
     db: &mut PgConnection,
     limit: i64,
@@ -62,7 +79,6 @@ async fn fail_exhausted_expired_actions(
     .await?;
     Ok(res.rows_affected())
 }
-
 pub async fn renew_action_leases(
     db: &mut PgConnection,
     action_ids: &[String],

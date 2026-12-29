@@ -16,13 +16,11 @@ use checklist_api_registry::registry::Registry;
 use std::net::{IpAddr, SocketAddr};
 use tokio::sync::watch;
 use tower::ServiceExt;
-
 #[derive(Clone, Copy)]
 struct Bridge {
     server: IpAddr,
     gateway: IpAddr,
 }
-
 impl Bridge {
     fn verified(self, request: &Request) -> bool {
         request
@@ -90,7 +88,6 @@ pub(super) fn layer(
             async move { ingress.dispatch(request, next).await }
         }))
 }
-
 impl Ingress {
     async fn dispatch(self, request: Request, next: Next) -> Response {
         let method = request.method();
@@ -113,7 +110,6 @@ impl Ingress {
         next.run(request).await
     }
 }
-
 async fn private_request(
     api: &BrowserApi,
     authority: &str,
@@ -145,7 +141,6 @@ async fn private_request(
     }
     StatusCode::NOT_FOUND.into_response()
 }
-
 pub(super) struct BrowserWakes {
     generation: u64,
     sender: watch::Sender<Option<u64>>,
@@ -172,7 +167,6 @@ impl BrowserWakes {
         self.sender.send_modify(|_| {});
     }
 }
-
 #[cfg(feature = "difftest-fixture")]
 pub async fn serve_browser_ingress_fixture(
     socket: tokio::net::TcpListener,
@@ -215,7 +209,6 @@ pub async fn serve_browser_ingress_fixture(
     );
     super::serve_client(listener, router, Some(tls)).await
 }
-
 pub(super) fn protect_client_routes(
     client_routes: Router,
     runtime: Option<&super::application::Application>,
@@ -240,11 +233,9 @@ pub(super) fn protect_client_routes(
     }
     client_routes
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn private_ingress_checks_both_kernel_addresses() {
         let bridge = Bridge {

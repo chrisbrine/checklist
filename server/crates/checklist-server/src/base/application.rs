@@ -2,6 +2,7 @@ mod backup_schedule;
 #[cfg(test)]
 mod held_maintenance_tests;
 mod integration_objects;
+pub(super) mod integration_trigger;
 mod listen;
 mod maintenance;
 pub(super) mod startup;
@@ -42,27 +43,25 @@ use startup::Startup;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinHandle, time::timeout};
 use uuid::Uuid;
-
 const STARTUP_TIME: Duration = Duration::from_secs(60);
-
 pub(super) struct Application {
     pub registry: Registry,
     pub store: Arc<Store>,
     pub(super) delivery_hints: axum::Router,
     pub(super) inactive_hints: axum::Router,
+    pub(super) integration_trigger: integration_trigger::AccessIntegrationTrigger,
     handles: Vec<JoinHandle<()>>,
     pub(super) browser_wakes: watch::Receiver<Option<u64>>,
     _pool_owners: [Arc<PgPool>; 3],
 }
-
 impl Drop for Application {
     fn drop(&mut self) {
+        self.integration_trigger.stop();
         for handle in &self.handles {
             handle.abort();
         }
     }
 }
-
 impl Application {
     pub(super) async fn open(
         settings: &Settings,
@@ -81,7 +80,6 @@ impl Application {
         .map_err(|_| "application startup timed out")?
         .map(Some)
     }
-
     async fn start(
         settings: &Settings,
         pool: &PgPool,
@@ -104,7 +102,8 @@ impl Application {
         )?;
         let (notify, wakes) = watch::channel(());
         let admin = startup::browser_admin(settings, identity.clone(), operator)?;
-        let quiesce = integration_objects::wire(&startup.store, &objects, shutdown.clone());
+        let (trigger, quiesce) =
+            integration_objects::wire(&startup.store, &objects, shutdown.clone());
         let (registry, delivery_hints, inactive_hints) = assemble_registry(
             pool,
             &startup,
@@ -119,31 +118,29 @@ impl Application {
             settings.web_gateway_peer.is_some(),
         );
         handles.extend(admin.into_iter().chain([quiesce]));
-        let stores = [
-            startup.store.clone(),
-            startup.worker_store,
-            startup.hint_store,
-        ];
-        handles.extend(startup::upload_reconcile(source, &stores[1]));
-        handles.push(tokio::spawn(workers::workers(
-            stores,
-            worker_identity,
-            (services, settings.health_notes()),
-            startup.primary,
-            lanes,
-        )));
+        workers::spawn_background(
+            &mut handles,
+            source,
+            [
+                startup.store.clone(),
+                startup.worker_store,
+                startup.hint_store,
+            ],
+            (worker_identity, services, settings.health_notes()),
+            (startup.primary, lanes),
+        );
         Ok(Self {
             registry,
             store: startup.store,
             delivery_hints,
             inactive_hints,
+            integration_trigger: trigger,
             handles,
             browser_wakes,
             _pool_owners: startup.pool_owners,
         })
     }
 }
-
 fn assemble_registry(
     pool: &PgPool,
     startup: &Startup,
@@ -177,7 +174,6 @@ fn assemble_registry(
         inactive,
     )
 }
-
 fn operation_services(
     settings: &Settings,
     startup: &Startup,
@@ -217,9 +213,7 @@ fn operation_services(
         backup_schedule: settings.backup_schedule()?,
     })
 }
-
 type ObjectAssembly = (Option<ObjectServices>, Option<AmazonS3>, Option<String>);
-
 async fn object_services(
     settings: &Settings,
     pool: &PgPool,
@@ -282,7 +276,6 @@ async fn object_services(
         transfer_origin,
     ))
 }
-
 fn project_json(extensions: &Extensions, data: &Value) -> Response {
     match extensions.get::<FrameBudget>() {
         Some(b) => b
@@ -291,7 +284,6 @@ fn project_json(extensions: &Extensions, data: &Value) -> Response {
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
-
 fn project_raw(extensions: &Extensions, data: &str) -> Response {
     let Some(budget) = extensions.get::<FrameBudget>() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();

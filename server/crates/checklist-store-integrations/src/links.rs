@@ -1,7 +1,15 @@
 //! CRUD, cursor, health and soft-removal transactions for `checklist.integration_links` (§2.1 #2).
-
 mod row;
-
+use crate::{
+    codec::{enum_to_wire, normalize_host},
+    error::IntegrationStoreError,
+    pending::record_integration_work_mutation,
+    types::{EpicMode, IntegrationLinkRecord, LinkHealthState},
+};
+use checklist_integration_core::{
+    ExternalVisibility, IntegrationReasonCode, LinkCursorState, LinkFilterConfig, StartMode,
+};
+use checklist_store_projects::new_id;
 pub(crate) use row::link_columns;
 pub use row::{
     list_active_links, list_all_non_removed_links, list_links_for_projects,
@@ -10,18 +18,8 @@ pub use row::{
 use row::{
     map_scope_conflict, validate_create_link, validate_edit_preconditions, validate_link_fields,
 };
-
-use checklist_integration_core::{
-    ExternalVisibility, IntegrationReasonCode, LinkCursorState, LinkFilterConfig, StartMode,
-};
-use checklist_store_projects::new_id;
 use serde_json::Value;
 use sqlx::PgConnection;
-
-use crate::codec::{enum_to_wire, normalize_host};
-use crate::error::IntegrationStoreError;
-use crate::types::{EpicMode, IntegrationLinkRecord, LinkHealthState};
-
 #[derive(Clone, Debug)]
 pub struct CreateLinkInput {
     pub project_id: String,
@@ -43,7 +41,6 @@ pub struct CreateLinkInput {
     pub write_back_config: Value,
     pub webhook_secret_ciphertext: Option<Vec<u8>>,
 }
-
 #[derive(Clone, Debug)]
 pub struct EditLinkInput {
     pub id: String,
@@ -57,20 +54,17 @@ pub struct EditLinkInput {
     pub activity_notes_enabled: Option<bool>,
     pub per_run_cap: Option<i32>,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoveLinkOutcome {
     pub link: IntegrationLinkRecord,
     pub actions_canceled: u64,
 }
-
 pub async fn create_link(
     db: &mut PgConnection,
     input: &CreateLinkInput,
 ) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
     create_link_with_id(db, &new_id(), input).await
 }
-
 pub async fn create_link_with_id(
     db: &mut PgConnection,
     id: &str,
@@ -117,9 +111,10 @@ pub async fn create_link_with_id(
     .bind(&input.created_by)
     .fetch_one(db)
     .await;
-    map_scope_conflict(res, input)
+    let link = map_scope_conflict(res, input)?;
+    record_integration_work_mutation();
+    Ok(link)
 }
-
 pub async fn get_link(
     db: &mut PgConnection,
     id: &str,
@@ -134,7 +129,6 @@ pub async fn get_link(
     .await?
     .ok_or(IntegrationStoreError::NotFound)
 }
-
 pub async fn list_links_for_project(
     db: &mut PgConnection,
     project_id: &str,
@@ -148,7 +142,6 @@ pub async fn list_links_for_project(
     .fetch_all(db)
     .await?)
 }
-
 pub async fn edit_link(
     db: &mut PgConnection,
     input: &EditLinkInput,
@@ -182,7 +175,6 @@ pub async fn edit_link(
     .bind(input.activity_notes_enabled.unwrap_or(cur.activity_notes_enabled)).bind(cap)
     .fetch_optional(db).await?.ok_or(IntegrationStoreError::RevisionConflict { current_revision: cur.revision })
 }
-
 pub async fn set_link_health(
     db: &mut PgConnection,
     id: &str,
@@ -196,7 +188,6 @@ pub async fn set_link_health(
     .bind(id).bind(enum_to_wire(&health_state)?).bind(last_error_code.map(|r| r.as_str()))
     .fetch_optional(db).await?.ok_or(IntegrationStoreError::NotFound)
 }
-
 pub async fn update_link_cursor(
     db: &mut PgConnection,
     id: &str,
@@ -213,7 +204,6 @@ pub async fn update_link_cursor(
     .bind(id).bind(cursor).bind(last_run_summary).bind(lock_start_mode)
     .fetch_optional(db).await?.ok_or(IntegrationStoreError::NotFound)
 }
-
 pub async fn remove_link(
     db: &mut PgConnection,
     id: &str,

@@ -19,7 +19,6 @@ mod routing;
 mod settings;
 mod tls;
 mod webhook_ingress;
-
 use axum::{Router, http::uri::Authority};
 use axum_server::{Control, Handle, Server, tls_rustls::RustlsAcceptor};
 pub use browser_admin::run_browser_admin_client;
@@ -43,17 +42,14 @@ use settings::Settings;
 use std::{error::Error, io::Write, time::Duration};
 use tokio::{net::TcpListener, signal, time::timeout};
 use tracing_subscriber::{EnvFilter, filter::filter_fn, fmt::MakeWriter, prelude::*};
-
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 const CLIENT_CONNECTIONS: usize = 96;
 const OPERATOR_CONNECTIONS: usize = 8;
-
 pub async fn run() -> Result<(), Box<dyn Error>> {
     serve(Router::new(), Router::new(), true).await
 }
-
 pub async fn migrate_only() -> Result<(), Box<dyn Error>> {
     let settings = Settings::load()?;
     let pool = dependencies::database_at(&settings, settings.migration_database_url()?).await?;
@@ -78,14 +74,12 @@ pub async fn migrate_only() -> Result<(), Box<dyn Error>> {
     }
     Ok(output.flush()?)
 }
-
 /// Explicit document routes receive the larger ingress limit. Both routers
 /// share the request, decode and queued output budget.
 #[cfg(feature = "difftest-fixture")]
 pub async fn run_with_routes(application: Router, documents: Router) -> Result<(), Box<dyn Error>> {
     serve(application, documents, false).await
 }
-
 async fn serve(
     application: Router,
     documents: Router,
@@ -101,7 +95,6 @@ async fn serve(
     let postgres = database.as_ref().clone();
     let mut probes = Probes::new(postgres.clone(), objects, config.migrate_on_start);
     let (client, operator, client_authority, operator_authority) = bind_listeners(&config).await?;
-
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runtime = if composed {
         application::Application::open(&config, &postgres, &client_authority, shutdown_rx).await?
@@ -118,7 +111,6 @@ async fn serve(
     );
     let client_routes =
         listener::client_connection(routing::authority_ingress(client_routes, client_authority));
-
     let shutdown = shutdown_signal()?;
     let control = Control::new();
     let client = bounded_server(client, CLIENT_CONNECTIONS, &control);
@@ -128,7 +120,6 @@ async fn serve(
         tokio::try_join!(client, operator.serve(operator_routes.into_make_service()))
     };
     tokio::pin!(serve);
-
     migrate_probe(
         config.migrate_on_start && runtime.is_none(),
         &probes,
@@ -149,7 +140,6 @@ async fn serve(
     log_stopped();
     Ok(())
 }
-
 fn bounded_server(socket: TcpListener, connections: usize, control: &Control) -> Server<Peer> {
     let mut server = Server::from_listener(LimitedListener::new(socket, connections))
         .handle(Handle::with_control(control.clone()))
@@ -166,11 +156,9 @@ fn bounded_server(socket: TcpListener, connections: usize, control: &Control) ->
         .writev(true);
     server
 }
-
 fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
     #[cfg(unix)]
     let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
-
     Ok(async move {
         #[cfg(unix)]
         tokio::select! {
@@ -181,7 +169,6 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
         log_interrupt(signal::ctrl_c().await);
     })
 }
-
 fn log_interrupt(result: std::io::Result<()>) {
     if result.is_ok() {
         tracing::info!(signal = "SIGINT", "shutting down");
@@ -189,11 +176,9 @@ fn log_interrupt(result: std::io::Result<()>) {
         log_interrupt_error();
     }
 }
-
 fn log_interrupt_error() {
     tracing::error!("could not listen for SIGINT");
 }
-
 fn initialize_process() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let level = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
@@ -203,7 +188,6 @@ fn initialize_process() {
         tracing::warn!(reason, "executable identity fell back from /proc/self/exe");
     }
 }
-
 /// Global filters only. A per-layer filter's thread-local mark, left by a `log` check that never
 /// dispatches (SQLx, after each statement), dropped that thread's next server line (CL-692).
 fn log_subscriber<W>(writer: W, level: EnvFilter) -> impl tracing::Subscriber + Send + Sync
@@ -215,7 +199,6 @@ where
         .with(level)
         .with(tracing_subscriber::fmt::layer().json().with_writer(writer))
 }
-
 async fn bind_listeners(
     config: &Settings,
 ) -> Result<(TcpListener, TcpListener, Authority, Authority), Box<dyn Error>> {
@@ -230,10 +213,8 @@ async fn bind_listeners(
         Some(authority) => authority.0.clone(),
         None => client.local_addr()?.to_string().parse::<Authority>()?,
     };
-
     Ok((client, operator, client_authority, operator_authority))
 }
-
 fn compose_routes(
     application: Router,
     documents: Router,
@@ -274,14 +255,19 @@ fn compose_routes(
         .merge(mcp);
     let client_routes =
         browser_ingress::protect_client_routes(client_routes, runtime.as_ref(), config, budget);
+    let client_routes = match runtime {
+        Some(runtime) => application::integration_trigger::layer(
+            client_routes,
+            runtime.integration_trigger.clone(),
+        ),
+        None => client_routes,
+    };
     let operator_routes = routing::authority_ingress(
         routing::health_ingress(probes.operator_routes()),
         operator_authority,
     );
-
     (client_routes, operator_routes)
 }
-
 async fn serve_client(
     client: Server<Peer>,
     client_routes: Router,
@@ -298,13 +284,11 @@ async fn serve_client(
         None => client.serve(routes).await,
     }
 }
-
 fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
     if migrate {
         tokio::spawn(run_startup_migration(probes.clone(), postgres));
     }
 }
-
 async fn run_startup_migration(probes: Probes, postgres: sqlx::PgPool) {
     let run = Store::migrate(&postgres, checklist_store_migrations::migrator());
     if matches!(timeout(Duration::from_secs(60), run).await, Ok(Ok(()))) {
@@ -313,11 +297,9 @@ async fn run_startup_migration(probes: Probes, postgres: sqlx::PgPool) {
         tracing::error!("startup migration did not complete");
     }
 }
-
 fn log_listening() {
     tracing::info!("server listening");
 }
-
 fn log_stopped() {
     tracing::info!("server stopped");
 }

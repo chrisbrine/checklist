@@ -1,27 +1,24 @@
 //! Durable write-back outbox transactions for `checklist.integration_actions` (§2.1 #4, §6.1).
-
 mod batch;
 mod lease;
 mod row;
-
+use crate::{
+    codec::{enum_to_wire, require_non_empty},
+    error::IntegrationStoreError,
+    pending::record_integration_work_mutation,
+    types::{ActionOutboxState, ActionTriggerEvent, IntegrationActionRecord},
+};
 pub use batch::{ActionContextBatch, load_action_contexts};
-pub use lease::{lease_due_actions, renew_action_leases};
-
 use checklist_integration_core::{
     ActionReceiptState, ExternalActionKind, ExternalActionReceipt, IntegrationReasonCode,
     validate_public_safe_comment,
 };
 use checklist_store_projects::new_id;
-use sqlx::PgConnection;
-
-use crate::codec::{enum_to_wire, require_non_empty};
-use crate::error::IntegrationStoreError;
-use crate::types::{ActionOutboxState, ActionTriggerEvent, IntegrationActionRecord};
+pub use lease::{lease_due_actions, next_due_action_at, renew_action_leases};
 use row::{action_columns, sync_item_close_from_receipt};
-
+use sqlx::PgConnection;
 /// Retry backoff intervals in seconds matching `docs/external-integrations.md` §6.1.
 pub const RETRY_BACKOFF_SECONDS: [i64; 6] = [30, 120, 600, 1_800, 7_200, 21_600];
-
 #[derive(Clone, Debug)]
 pub struct EnqueueActionInput {
     pub idempotency_marker: String,
@@ -36,14 +33,12 @@ pub struct EnqueueActionInput {
     pub link_id: String,
     pub connection_id: String,
 }
-
 pub fn retry_backoff_seconds(attempt: i32) -> i64 {
     let idx = attempt
         .saturating_sub(1)
         .clamp(0, (RETRY_BACKOFF_SECONDS.len() - 1) as i32) as usize;
     RETRY_BACKOFF_SECONDS[idx]
 }
-
 pub async fn enqueue_action(
     db: &mut PgConnection,
     input: &EnqueueActionInput,
@@ -84,18 +79,22 @@ pub async fn enqueue_action(
     .fetch_optional(&mut *db)
     .await?;
     if let Some(rec) = inserted {
+        record_integration_work_mutation();
         return Ok(rec);
     }
-    Ok(sqlx::query_as::<_, IntegrationActionRecord>(concat!(
+    let existing = sqlx::query_as::<_, IntegrationActionRecord>(concat!(
         "SELECT ",
         action_columns!(),
         " FROM checklist.integration_actions a WHERE a.idempotency_marker = $1"
     ))
     .bind(&input.idempotency_marker)
     .fetch_one(db)
-    .await?)
+    .await?;
+    if existing.state == ActionOutboxState::Pending {
+        record_integration_work_mutation();
+    }
+    Ok(existing)
 }
-
 /// Record a transient attempt failure with backoff, finalize as `failed` when attempts
 /// exhaust, or finalize as `canceled_disconnect` if the connection/link was revoked or removed.
 pub async fn record_action_retry(
@@ -119,11 +118,10 @@ pub async fn record_action_retry(
     .fetch_optional(&mut *db)
     .await?;
     let (attempts, max_attempts, disconnected) = current.ok_or(IntegrationStoreError::NotFound)?;
-    let exhausted = attempts >= max_attempts;
-    let terminal = disconnected || exhausted;
+    let terminal = disconnected || attempts >= max_attempts;
     let next_state = if disconnected {
         "canceled_disconnect"
-    } else if exhausted {
+    } else if attempts >= max_attempts {
         "failed"
     } else {
         "pending"
@@ -141,16 +139,10 @@ pub async fn record_action_retry(
          RETURNING ",
         action_columns!()
     ))
-    .bind(action_id)
-    .bind(lease_owner)
-    .bind(error_code.as_str())
-    .bind(next_state)
-    .bind(terminal)
-    .bind(delay)
+    .bind(action_id).bind(lease_owner).bind(error_code.as_str()).bind(next_state).bind(terminal).bind(delay)
     .fetch_one(db)
     .await?)
 }
-
 pub async fn record_action_receipt(
     db: &mut PgConnection,
     action_id: &str,
@@ -186,7 +178,6 @@ pub async fn record_action_receipt(
     sync_item_close_from_receipt(db, &record).await?;
     Ok(record)
 }
-
 pub async fn list_ticket_actions(
     db: &mut PgConnection,
     project_id: &str,
