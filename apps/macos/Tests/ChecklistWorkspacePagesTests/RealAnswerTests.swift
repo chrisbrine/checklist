@@ -201,15 +201,17 @@ final class RealAnswerTests: XCTestCase {
             let answers = try RealAnswers(page), asked = OSAllocatedUnfairLock(initialState: [String]())
             let whole = try await words(of: page, answers, from: source(answers) { read in asked.withLock { $0.append(read) } }) { !$0.isEmpty }
             XCTAssertFalse(Self.saysThatAListFailed(whole), "\(page) shows \(whole.prefix(600))")
-            for address in Set(asked.withLock { $0 }).sorted() {
-                // The icon of a project and the number of its reviews only stay away.
-                let isIcon = page != "project_info" && address.split(separator: "?")[0].split(separator: "/").count == 3
-                let isQuiet = isIcon || page != "needs_you" && address.contains("owner_inbox_kind=media")
-                for fault in [Fault.unusable, .busy] {
-                    let text = try await words(of: page, answers, from: source(answers, bad: address, fault)) { isQuiet ? !$0.isEmpty : Self.saysThatAListFailed($0) }
-                    XCTAssertTrue(isQuiet || Self.saysThatAListFailed(text), "\(page) without \(address.prefix(90)) (\(fault)): \(text.prefix(400))")
-                }
-            }
+            for address in Set(asked.withLock { $0 }).sorted() { try await checkOpens(page, answers, without: address) }
+        }
+    }
+
+    private func checkOpens(_ page: String, _ answers: RealAnswers, without address: String) async throws {
+        // The icon of a project and the number of its reviews only stay away.
+        let isIcon = page != "project_info" && address.split(separator: "?")[0].split(separator: "/").count == 3
+        let isQuiet = isIcon || page != "needs_you" && address.contains("owner_inbox_kind=media")
+        for fault in [Fault.unusable, .busy] {
+            let text = try await words(of: page, answers, from: source(answers, bad: address, fault)) { isQuiet ? !$0.isEmpty : Self.saysThatAListFailed($0) }
+            XCTAssertTrue(isQuiet || Self.saysThatAListFailed(text), "\(page) without \(address.prefix(90)) (\(fault)): \(text.prefix(400))")
         }
     }
 
