@@ -1,7 +1,9 @@
 /* Measured row heights, ResizeObserver anchor stability and held-list deferral for shared ticket lists (CL-864 T2). */
 import {findTicketIndex, inArchiveGroup, ticketKey} from "./ticket-groups.js";
+import {mainOverflowY, rootFontPx} from "./web-helpers.js";
 
 export const estimateForms = Object.freeze(["wide-1", "wide-2", "narrow-1", "narrow-2", "narrow-3"]);
+export const maxMeasuredRows = 2048;
 const fineDefaults = Object.freeze({"wide-1": 35, "wide-2": 53, "narrow-1": 51, "narrow-2": 71, "narrow-3": 89});
 const coarseDefaults = Object.freeze({"wide-1": 44, "wide-2": 53, "narrow-1": 51, "narrow-2": 71, "narrow-3": 89});
 const wideCharPattern = /[\u3000-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/g;
@@ -19,31 +21,24 @@ export function titleLineCount(title, isNarrow) {
 /** Pick one of the five row height forms from width class, title wrap and second line presence. */
 export function rowFormFor(ticket, hasSecondLine, isNarrow) {
   if (!isNarrow) return hasSecondLine ? "wide-2" : "wide-1";
-  const lines = titleLineCount(ticket?.title, true);
   if (hasSecondLine) return "narrow-3";
-  return lines > 1 ? "narrow-2" : "narrow-1";
+  return titleLineCount(ticket?.title, true) > 1 ? "narrow-2" : "narrow-1";
 }
 
 const isTouchHit = () => Boolean(globalThis.window?.matchMedia?.("(pointer: coarse), (max-width: 28.7rem)")?.matches);
-const rootFontPx = () => Number.parseFloat(globalThis.getComputedStyle?.(globalThis.document?.documentElement)?.fontSize) || 15;
-
-function layoutSignature(isNarrow) {
-  const dpr = Math.round((globalThis.window?.devicePixelRatio ?? 1) * 100);
-  return `${isNarrow ? "n" : "w"}:${Math.round(rootFontPx() * 10)}:${isTouchHit() ? "c" : "f"}:${dpr}`;
-}
-
+const layoutSignature = isNarrow => `${isNarrow ? "n" : "w"}:${Math.round(rootFontPx() * 10)}:${isTouchHit() ? "c" : "f"}:${Math.round((globalThis.window?.devicePixelRatio ?? 1) * 100)}`;
 const mk = (tag, cls, text = "") => { const n = document.createElement(tag); n.className = cls; if (text) n.textContent = text; return n; };
 
 /** Active scroll element: `#main` when wide pane scrolls independently, else the document scroller. */
 export function activeScrollBox(mainEl) {
-  const ov = mainEl ? globalThis.getComputedStyle?.(mainEl)?.overflowY : null;
+  const ov = mainEl ? mainOverflowY(mainEl) : null;
   if (mainEl && (ov === "auto" || ov === "scroll")) return mainEl;
   return globalThis.document?.scrollingElement ?? globalThis.document?.documentElement ?? null;
 }
 
 export const isDocBox = box => box === globalThis.document?.documentElement || box === globalThis.document?.scrollingElement;
 
-function nudgeScroll(box, delta) {
+export function nudgeScroll(box, delta) {
   if (!box || !delta) return;
   if (isDocBox(box) && typeof globalThis.window?.scrollBy === "function") globalThis.window.scrollBy(0, delta);
   else if (typeof box.scrollTop === "number") box.scrollTop = Math.max(0, box.scrollTop + delta);
@@ -64,18 +59,14 @@ export function keepScroll(listEl, box, run, {scroll = false} = {}) {
 }
 
 function buildSampleNode(form) {
-  const isNarrow = form.startsWith("narrow");
-  const hasTwoTitle = form === "narrow-2" || form === "narrow-3";
-  const hasSub = form === "wide-2" || form === "narrow-3";
+  const isNarrow = form.startsWith("narrow"), hasTwoTitle = form === "narrow-2" || form === "narrow-3", hasSub = form === "wide-2" || form === "narrow-3";
   const li = mk("li", "ticket-item ticket-row-sample");
   li.setAttribute("aria-hidden", "true");
-  const cell = mk("div", "row-cell");
-  const row = mk("button", "row ticket");
+  const cell = mk("div", "row-cell"), row = mk("button", "row ticket");
   row.type = "button";
-  const titleText = hasTwoTitle
+  row.append(mk("span", "row-key key", "CL-900"), mk("span", "title", hasTwoTitle
     ? "Design shared Tickets, Epics and Triages for both web and desktop clients with full layout"
-    : "Design shared Tickets";
-  row.append(mk("span", "row-key key", "CL-900"), mk("span", "title", titleText), mk("span", "state-mark row-state", "Queued"), mk("span", "row-facts", "Painter · 20m"));
+    : "Design shared Tickets"), mk("span", "state-mark row-state", "Queued"), mk("span", "row-facts", "Painter · 20m"));
   if (hasSub) row.append(mk("span", "row-sub", isNarrow ? "Waits for CL-862 · Waiting: capture window" : "Waits for CL-862"));
   const more = mk("button", "row-more icon", "⋯");
   more.type = "button";
@@ -84,19 +75,24 @@ function buildSampleNode(form) {
   return li;
 }
 
+const isPinnedNode = node => Boolean(node?.classes?.has?.("pinned-offscreen") || node?.classList?.contains?.("pinned-offscreen"));
+
 /**
- * Per-ticket measured heights with form-based offscreen sample estimates and anchor-preserving scroll correction.
- * Never assigns a fixed CSS height to any row so enlarged text and zoom never clip content.
+ * Per-ticket measured heights with bounded LRU storage, cached Float64Array prefix sums, and a persistent
+ * ResizeObserver for anchor-preserving scroll correction. Never assigns a fixed CSS height to any row.
  */
 export class RowHeightStore {
   #measured = new Map();
+  #measuredVersion = 0;
+  #sliceCache = new WeakMap();
   #samples = {...fineDefaults};
   #signature = null;
   #observer = null;
+  #observed = new Set();
+  #observeCtx = null;
 
   get signature() { return this.#signature; }
-
-  /** Current estimated height map (one per form). */
+  get measuredCount() { return this.#measured.size; }
   estimates() { return {...this.#samples}; }
 
   /** Return measured height for `ticket` when known, else the live form estimate. */
@@ -106,12 +102,15 @@ export class RowHeightStore {
     return this.#samples[rowFormFor(ticket, hasSecondLine, isNarrow)] ?? this.#samples["wide-1"];
   }
 
-  /** Record one measured height directly (used by ResizeObserver and tests); returns delta from previous height. */
-  record(ticketKey, heightPx, fallbackPx = null) {
+  /** Record one measured height with bounded LRU eviction; returns delta from previous height. */
+  record(key, heightPx, fallbackPx = null) {
     if (!Number.isFinite(heightPx) || heightPx <= 0) return 0;
-    const prev = this.#measured.get(ticketKey) ?? fallbackPx ?? heightPx;
-    this.#measured.set(ticketKey, heightPx);
-    return heightPx - prev;
+    const prev = this.#measured.get(key), base = prev ?? fallbackPx ?? heightPx;
+    this.#measured.delete(key);
+    this.#measured.set(key, heightPx);
+    while (this.#measured.size > maxMeasuredRows) this.#measured.delete(this.#measured.keys().next().value);
+    if (prev !== heightPx) this.#measuredVersion += 1;
+    return heightPx - base;
   }
 
   /** Re-measure the five sample forms when width class, text scale, zoom or pointer type changes. */
@@ -120,8 +119,8 @@ export class RowHeightStore {
     if (sig === this.#signature) return false;
     this.#signature = sig;
     this.#measured.clear();
-    const defaults = isTouchHit() ? coarseDefaults : fineDefaults;
-    const scale = rootFontPx() / 15;
+    this.#measuredVersion += 1;
+    const defaults = isTouchHit() ? coarseDefaults : fineDefaults, scale = rootFontPx() / 15;
     this.#samples = Object.fromEntries(estimateForms.map(f => [f, Math.max(defaults[f], Math.round(defaults[f] * scale))]));
     if (container && typeof document?.createElement === "function") this.#measureSamples(container);
     return true;
@@ -142,27 +141,38 @@ export class RowHeightStore {
     wrap.remove();
   }
 
+  #prefixFor(items, getHeight, cacheKey) {
+    if (cacheKey) {
+      const hit = this.#sliceCache.get(items);
+      if (hit && hit.key === cacheKey && hit.len === items.length && hit.ver === this.#measuredVersion && hit.sig === this.#signature) return hit;
+    }
+    const total = items.length, offsets = new Float64Array(total), heights = new Float64Array(total);
+    let totalPx = 0;
+    for (let i = 0; i < total; i += 1) {
+      offsets[i] = totalPx;
+      const h = getHeight(items[i]);
+      heights[i] = h;
+      totalPx += h;
+    }
+    const entry = {key: cacheKey, len: total, ver: this.#measuredVersion, sig: this.#signature, offsets, heights, totalPx};
+    if (cacheKey) this.#sliceCache.set(items, entry);
+    return entry;
+  }
+
   /** Compute visible slice `[start, end)` and top/bottom spacers using measured/estimated heights. */
-  virtualSlice(items, getHeight, offsetTop, scrollTop, viewportHeight, overscan = 10, keepKey = null) {
+  virtualSlice(items, getHeight, offsetTop, scrollTop, viewportHeight, overscan = 10, keepKey = null, cacheKey = null) {
     const total = items.length;
     if (!viewportHeight || viewportHeight <= 0 || total <= 0) {
       return {start: 0, end: total, topPx: 0, bottomPx: 0, totalPx: 0, pinnedIndex: -1, virtualized: false};
     }
-    const heights = items.map(getHeight);
-    let totalPx = 0;
-    const offsets = new Array(total);
-    for (let i = 0; i < total; i += 1) { offsets[i] = totalPx; totalPx += heights[i]; }
-    const relTop = Math.max(0, scrollTop - offsetTop);
-    const relBottom = scrollTop + viewportHeight - offsetTop;
+    const {offsets, heights, totalPx} = this.#prefixFor(items, getHeight, cacheKey);
+    const relTop = Math.max(0, scrollTop - offsetTop), relBottom = scrollTop + viewportHeight - offsetTop;
     const margin = overscan * (this.#samples["wide-1"] || 35);
     if (relBottom < -margin) return {start: 0, end: 0, topPx: 0, bottomPx: totalPx, totalPx, pinnedIndex: findPinned(items, keepKey, 0, 0), virtualized: true};
     if (relTop > totalPx + margin) return {start: total, end: total, topPx: totalPx, bottomPx: 0, totalPx, pinnedIndex: findPinned(items, keepKey, total, total), virtualized: true};
-    let start = findIndexAt(offsets, heights, relTop);
-    let end = findIndexAt(offsets, heights, relBottom) + 1;
-    start = Math.max(0, start - overscan);
-    end = Math.min(total, end + overscan);
-    const topPx = offsets[start] ?? 0;
-    const endPx = end < total ? offsets[end] : totalPx;
+    const start = Math.max(0, findIndexAt(offsets, heights, relTop) - overscan);
+    const end = Math.min(total, findIndexAt(offsets, heights, relBottom) + 1 + overscan);
+    const topPx = offsets[start] ?? 0, endPx = end < total ? offsets[end] : totalPx;
     return {start, end, topPx, bottomPx: Math.max(0, totalPx - endPx), totalPx, pinnedIndex: findPinned(items, keepKey, start, end), virtualized: true};
   }
 
@@ -184,31 +194,53 @@ export class RowHeightStore {
     const nowTop = node?.getBoundingClientRect?.()?.top;
     if (!Number.isFinite(nowTop)) return 0;
     const delta = nowTop - anchor.top;
-    if (Math.abs(delta) < 0.5) return delta;
-    nudgeScroll(scrollBox, delta);
+    if (Math.abs(delta) >= 0.5) nudgeScroll(scrollBox, delta);
     return delta;
   }
 
-  /** Observe mounted rows with ResizeObserver and apply anchor-preserving scroll deltas on height corrections. */
+  #handleResize(entries) {
+    const ctx = this.#observeCtx;
+    if (!ctx) return;
+    const anchor = this.captureAnchor(ctx.container, ctx.scrollBox);
+    let aboveDelta = 0, changed = false;
+    for (const entry of entries) {
+      const key = entry.target?.dataset?.ticketKey;
+      if (!key) continue;
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0;
+      const delta = this.record(key, height);
+      if (!delta) continue;
+      changed = true;
+      if (anchor && entry.target.getBoundingClientRect().top < anchor.top - 1) aboveDelta += delta;
+    }
+    nudgeScroll(ctx.scrollBox, aboveDelta);
+    if (changed) ctx.onMeasure?.(aboveDelta);
+  }
+
+  observeNode(node) {
+    if (!this.#observer || !node?.dataset?.ticketKey || isPinnedNode(node) || this.#observed.has(node)) return;
+    this.#observed.add(node);
+    this.#observer.observe(node);
+  }
+
+  unobserveNode(node) {
+    if (!this.#observer || !node || !this.#observed.has(node)) return;
+    this.#observed.delete(node);
+    this.#observer.unobserve(node);
+  }
+
+  /** Incrementally sync the persistent ResizeObserver across mounted rows without recreating it on every scroll. */
   observe(container, scrollBox, onMeasure) {
-    this.disconnect();
-    if (typeof ResizeObserver !== "function" || !container) return;
-    this.#observer = new ResizeObserver(entries => {
-      const anchor = this.captureAnchor(container, scrollBox);
-      let aboveDelta = 0, changed = false;
-      for (const entry of entries) {
-        const key = entry.target?.dataset?.ticketKey;
-        if (!key) continue;
-        const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0;
-        const delta = this.record(key, height);
-        if (!delta) continue;
-        changed = true;
-        if (anchor && entry.target.getBoundingClientRect().top < anchor.top - 1) aboveDelta += delta;
-      }
-      nudgeScroll(scrollBox, aboveDelta);
-      if (changed) onMeasure?.(aboveDelta);
-    });
-    for (const node of container.querySelectorAll(".ticket-item[data-ticket-key]:not(.pinned-offscreen)")) this.#observer.observe(node);
+    if (typeof ResizeObserver !== "function" || !container) { this.disconnect(); return; }
+    if (!this.#observer || this.#observeCtx?.container !== container || this.#observeCtx?.scrollBox !== scrollBox) {
+      this.disconnect();
+      this.#observeCtx = {container, scrollBox, onMeasure};
+      this.#observer = new ResizeObserver(entries => this.#handleResize(entries));
+    } else {
+      this.#observeCtx.onMeasure = onMeasure;
+    }
+    const next = new Set(container.querySelectorAll(".ticket-item[data-ticket-key]:not(.pinned-offscreen)"));
+    for (const node of [...this.#observed]) if (!next.has(node)) this.unobserveNode(node);
+    for (const node of next) this.observeNode(node);
   }
 
   /** Estimate vertical scroll offset of `targetIndex` within `items` (for arrow navigation to unmounted rows). */
@@ -218,8 +250,8 @@ export class RowHeightStore {
     return y;
   }
 
-  disconnect() { this.#observer?.disconnect(); this.#observer = null; }
-  clear() { this.#measured.clear(); this.#signature = null; this.disconnect(); }
+  disconnect() { this.#observer?.disconnect(); this.#observer = null; this.#observed.clear(); this.#observeCtx = null; }
+  clear() { this.#measured.clear(); this.#measuredVersion += 1; this.#signature = null; this.disconnect(); }
 }
 
 function findIndexAt(offsets, heights, targetY) {
@@ -238,15 +270,10 @@ function findPinned(items, keepKey, start, end) {
   return idx >= 0 && (idx < start || idx >= end) ? idx : -1;
 }
 
-function sameSection(prev, next, group) {
-  return prev.triage_id === next.triage_id && prev.status_category === next.status_category
-    && inArchiveGroup(prev, group) === inArchiveGroup(next, group);
-}
+const sameSection = (prev, next, group) => prev.triage_id === next.triage_id
+  && prev.status_category === next.status_category && inArchiveGroup(prev, group) === inArchiveGroup(next, group);
 
-/**
- * Classify incoming ticket units against current units while the list is held.
- * Safe in-place updates (same position, same height form) apply immediately; structural or height-growing changes wait.
- */
+/** Classify incoming ticket units against current units while the list is held. */
 export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine, group}) {
   const prevTriages = prevUnits.filter(u => u.kind === "triage").map(u => u.triage);
   const nextTriages = nextUnits.filter(u => u.kind === "triage").map(u => u.triage);
@@ -268,18 +295,10 @@ export function classifyHeldUpdate(prevUnits, nextUnits, {isNarrow, hasSubLine, 
   return {waitingCount, inPlace, hasStructural: waitingCount > 0};
 }
 
-/**
- * Tracks all hold conditions (pointer, focus, touch + 1 s cooldown, scroll, Select mode) and defers
- * structural/height-changing list updates until the owner presses Show or releases all holds.
- */
+/** Tracks hold conditions (pointer, focus, touch + 1 s cooldown, scroll, Select mode) and defers structural updates. */
 export class HeldListController {
-  #reasons = new Set();
-  #touchTimer = null;
-  #scrollTimer = null;
-  #pending = null;
-  #pendingCount = 0;
-  #announcedCount = 0;
-  #onFlush = null;
+  #reasons = new Set(); #touchTimer = null; #scrollTimer = null;
+  #pending = null; #pendingCount = 0; #announcedCount = 0; #onFlush = null;
 
   get isHeld() { return this.#reasons.size > 0; }
   get pendingCount() { return this.#pendingCount; }
@@ -294,26 +313,19 @@ export class HeldListController {
 
   touchStart() { clearTimeout(this.#touchTimer); this.#reasons.add("touch"); }
   touchEnd() {
-    this.#reasons.delete("touch");
-    this.#reasons.add("touchCooldown");
+    this.#reasons.delete("touch"); this.#reasons.add("touchCooldown");
     clearTimeout(this.#touchTimer);
     this.#touchTimer = setTimeout(() => this.setReason("touchCooldown", false), 1000);
   }
 
   noteScroll() {
-    this.#reasons.add("scroll");
-    clearTimeout(this.#scrollTimer);
+    this.#reasons.add("scroll"); clearTimeout(this.#scrollTimer);
     this.#scrollTimer = setTimeout(() => this.setReason("scroll", false), 180);
   }
 
-  /** Queue a deferred update while held; returns true when the count increased and should be announced once. */
   hold(payload, count) {
-    this.#pending = payload;
-    this.#pendingCount = Math.max(1, count);
-    if (this.#pendingCount !== this.#announcedCount) {
-      this.#announcedCount = this.#pendingCount;
-      return true;
-    }
+    this.#pending = payload; this.#pendingCount = Math.max(1, count);
+    if (this.#pendingCount !== this.#announcedCount) { this.#announcedCount = this.#pendingCount; return true; }
     return false;
   }
 
@@ -322,15 +334,11 @@ export class HeldListController {
   flush() {
     if (!this.#pending) return null;
     const payload = this.#pending;
-    this.#pending = null;
-    this.#pendingCount = 0;
-    this.#announcedCount = 0;
+    this.dropPending();
     this.#onFlush?.(payload);
     return payload;
   }
 
-  /** Drop any older deferred update once a newer authoritative read supersedes it, keeping active hold reasons. */
   dropPending() { this.#pending = null; this.#pendingCount = 0; this.#announcedCount = 0; }
-
   clear() { clearTimeout(this.#touchTimer); clearTimeout(this.#scrollTimer); this.#reasons.clear(); this.dropPending(); }
 }

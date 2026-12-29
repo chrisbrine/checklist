@@ -4,7 +4,7 @@ import {installDom} from "./testing/fake-dom.js";
 
 installDom();
 const {purposeLabel, sections} = await import("./detail-view.js");
-const {receivedView} = await import("./agents-view.js");
+const {receivedNodes} = await import("./workspace-agents-received.js");
 
 function textOf(node) {
   if (node == null) return "";
@@ -52,11 +52,12 @@ test("history rows render purpose, action_requested, reply state and non-authori
   assert.doesNotMatch(secondText, /non-authoritative/);
 });
 
-test("receivedView renders structured purpose, action_requested and expected_response_state", () => {
-  const nodes = receivedView(
-    {id: "s1", project_id: "p1", provider: "claude", lifecycle: "active"},
-    {
-      status: "ready",
+test("receivedNodes renders structured purpose, action_requested and expected_response_state", () => {
+  const panel = {
+    agent: {id: "s1", project_id: "p1", provider: "claude", lifecycle: "active", work: []},
+    notes: {
+      isRead: true,
+      isLoading: false,
       error: null,
       next: null,
       rows: [{
@@ -68,14 +69,15 @@ test("receivedView renders structured purpose, action_requested and expected_res
         expected_response_state: "partially_answered",
       }],
     },
-    {
-      projectName: () => "Checklist",
-      onMessage: () => {},
-      onCloseMessage: () => {},
-      onMore: () => {},
-    },
-  );
-  const rendered = nodes.map(textOf).join(" ");
+    texts: new Map(),
+    page: {ports: {}},
+    canChange: () => false,
+    isOpen: () => false,
+    toggle() {},
+    toggleNote() {},
+    moreNotes() {},
+  };
+  const rendered = textOf(receivedNodes(panel));
   assert.match(rendered, /Blocker/);
   assert.match(rendered, /Review column type/);
   assert.match(rendered, /Reply: partially answered/);

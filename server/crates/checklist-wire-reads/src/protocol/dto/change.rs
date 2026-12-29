@@ -1,4 +1,4 @@
-use super::super::id_valid;
+use super::super::{id_valid, revision_valid};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -29,11 +29,7 @@ pub struct TicketChange {
 
 impl TicketChange {
     pub fn valid(&self) -> bool {
-        id_valid(&self.id)
-            && self.revision.as_deref().is_none_or(|rev| {
-                rev.parse::<i64>()
-                    .is_ok_and(|n| n > 0 && rev == n.to_string())
-            })
+        id_valid(&self.id) && self.revision.as_deref().is_none_or(revision_valid)
     }
 }
 

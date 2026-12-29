@@ -1,7 +1,8 @@
 /* Provider-neutral models, safe allowlisted URL checks, glyphs and plain-English copy for CL-E14. */
+import {buildSvgGlyph} from "./glyphs.js";
 import {paths} from "./routes.js";
+import {formatLocalClock, formatLocalDateTime, formatLocalShortDate} from "./web-helpers.js";
 
-const svgSpace = "http://www.w3.org/2000/svg";
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const controlOrSpace = /[\u0000-\u001f\u007f\s]/;
 const portShape = /^[1-9][0-9]{0,4}$/;
@@ -25,20 +26,9 @@ const iconShapes = {
 };
 
 /** Create an accessible decorative SVG sign by name (`code`, `pulse`, `board`, `link`, `warning`, `applied`, `pending`). */
-export function integrationGlyph(name) {
-  const make = (tag, attrs) => {
-    const node = document.createElementNS(svgSpace, tag);
-    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
-    return node;
-  };
-  const shapes = iconShapes[name] ?? iconShapes.link;
-  const svg = make("svg", {class: "glyph", viewBox: "0 0 16 16", "aria-hidden": "true"});
-  svg.append(...shapes.map(([tag, attrs]) => make(tag, attrs)));
-  return svg;
-}
+export const integrationGlyph = name => buildSvgGlyph(iconShapes[name] ?? iconShapes.link);
 
-/** Generic glyph name for a registry provider category; unknown values fall back to `link`. */
-export function categoryGlyphName(category) {
+function categoryGlyphName(category) {
   return categoryGlyphNames[category] ?? "link";
 }
 
@@ -101,8 +91,7 @@ export function safeExternalUrl(url, provider, configuredHost = null) {
   return templates.some(tpl => matchesTemplate(target, tpl, configurable, configuredHost)) ? url : null;
 }
 
-/** Normalize a providers array, map or object into a Map keyed by provider ID. */
-export function providerMap(providers) {
+function providerMap(providers) {
   if (providers instanceof Map) return providers;
   const map = new Map();
   if (Array.isArray(providers)) {
@@ -128,27 +117,12 @@ export function resolveProvider(providers, providerId, fallbackName = null) {
 }
 
 /** Format an ISO-8601 timestamp as an exact local date and time (never relative). */
-export function formatLocalTime(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(undefined, {day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit"}).format(date);
-}
+export const formatLocalTime = formatLocalDateTime;
 
 /** Format an ISO-8601 timestamp as a short exact local date (e.g. "24 Dec"). */
-export function formatLocalDate(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(undefined, {day: "numeric", month: "short"}).format(date);
-}
+export const formatLocalDate = formatLocalShortDate;
 
-function formatClock(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(undefined, {hour: "numeric", minute: "2-digit"}).format(date);
-}
+const formatClock = formatLocalClock;
 
 const reasonBuilders = {
   credential_rejected: ({provider}) => `${provider} no longer accepts this token.`,

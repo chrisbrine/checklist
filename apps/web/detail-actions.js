@@ -46,15 +46,6 @@ export class DetailActions {
     });
   }
 
-  messageComposer() {
-    const {project, id} = this.pane.view;
-    if (!this.app.writes.allowed(project, "message_send")) return null;
-    const key = `message:${scopedKey(project, id)}`;
-    return composer({key, label: "Message to this agent", action: "Send message", writes: this.app.writes,
-      render: () => this.repaint(),
-      send: body => this.#write(key, "message_send", {recipient: {kind: "session", session_id: id}, body})});
-  }
-
   /** Context for the shared Notes panel (ticket or Triage): desktop intents or browser plain-note composer. */
   notesPanelContext(parentKind = "ticket") {
     const {project, id} = this.pane.view ?? {};

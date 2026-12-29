@@ -18,7 +18,7 @@ export const triageDetailSegments = Object.freeze([
   Object.freeze({id: "history", label: "History", key: "4"}),
 ]);
 
-export function segmentsFor(kind) {
+function segmentsFor(kind) {
   return kind === "triage" ? triageDetailSegments : ticketDetailSegments;
 }
 

@@ -3,16 +3,15 @@
  * Coordinates AgentsPage (1B), ActivityPage (1B), workspaceOverview (2B) and workspaceInfo (2B)
  * under one lifecycle so app.js and main-pane.js stay strictly within the 270-code-line cap.
  */
-import {AgentsPage} from "./agents-view.js";
-import {loadInfo} from "./info-page.js";
 import {setPager, setStatus, ui} from "./layout.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
+import {portCapabilities, resolveDesktopPort} from "./web-helpers.js";
 import {ActivityPage} from "./workspace-activity.js";
+import {AgentsPage} from "./workspace-agents.js";
 import {agentComposer, openInbox, openTicket} from "./workspace-browser.js";
 import {workspaceInfo} from "./workspace-info.js";
 import {workspaceOverview} from "./workspace-overview.js";
 
-const contract = 1;
 const hostOps = {
   open_project: ["project_id"],
   open_ticket: ["project_id", "task_id"],
@@ -29,9 +28,8 @@ const hostOps = {
 
 /** Closed capability adapter for workspace desktop operations (never accepts page timestamps or credentials). */
 export function workspaceHost(scope = globalThis.window) {
-  const port = scope?.__checklistHost ?? null;
-  const active = port?.version === contract && typeof port.request === "function" ? port : null;
-  const caps = new Set(active && Array.isArray(port.capabilities) ? port.capabilities : []);
+  const active = resolveDesktopPort(scope);
+  const caps = portCapabilities(active);
   const can = name => caps.has(name);
   const ask = (kind, given = {}) => {
     if (!Object.hasOwn(hostOps, kind) || !can(kind)) {
@@ -42,7 +40,7 @@ export function workspaceHost(scope = globalThis.window) {
     );
     try { return Promise.resolve(active.request(kind, fields)); } catch (error) { return Promise.reject(error); }
   };
-  return {active: Boolean(active), can, ask, place: can("place") && typeof port.place === "string" ? port.place : null};
+  return {active: Boolean(active), can, ask, place: can("place") && typeof active?.place === "string" ? active.place : null};
 }
 
 function overviewDecoder(surface) {
@@ -128,8 +126,7 @@ export class WorkspacePages {
   }
 
   handles(kind) {
-    if (kind === "agents") return this.useSharedAgents;
-    return kind === "overview" || kind === "activity" || kind === "info";
+    return kind === "agents" || kind === "overview" || kind === "activity" || kind === "info";
   }
 
   #ports() {
@@ -205,11 +202,8 @@ export class WorkspacePages {
     const {state} = this.#app;
     if (kind === "overview") return [paths.overview({surface: "overview"}), paths.overviewSummary({})];
     if (kind === "activity") return this.#activity ? this.#activity.paths() : [paths.activity({})];
-    if (kind === "agents" && this.useSharedAgents) return this.#agents ? this.#agents.paths() : [paths.roster(null)];
-    if (kind === "info") {
-      const projectPath = this.useExtendedInfo ? paths.projectInfo(state.project) : paths.project(state.project);
-      return [projectPath, paths.policy(state.project), paths.taxonomy(state.project)];
-    }
+    if (kind === "agents") return this.#agents ? this.#agents.paths() : [paths.roster(null)];
+    if (kind === "info") return [paths.projectInfo(state.project), paths.policy(state.project), paths.taxonomy(state.project)];
     return null;
   }
 
@@ -231,7 +225,6 @@ export class WorkspacePages {
     const {kind} = current, {state} = this.#app, switching = this.#active !== kind;
     if (this.#active && switching) this.#teardownActive();
     this.#active = kind;
-    if (kind === "info" && !this.useExtendedInfo) return this.#app.run(pane.lane, signal => loadInfo(pane, signal, mode));
     if (switching || mode !== "passive") {
       pane.clear(placeOf(state));
       setPager({hasMore: false});

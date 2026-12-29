@@ -4,7 +4,7 @@ import {button, disclosure, el, facts, note} from "./dom.js";
 import {stripBidi} from "./rich-text.js";
 
 export const maxResultBytes = 4 * 1024 * 1024;
-export const maxResultCases = 20_000;
+const maxResultCases = 20_000;
 const maxDepth = 64, maxStack = 100_000, maxNameLength = 512, maxOutcomeBytes = 128, maxLineBytes = 65_536;
 const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", {fatal: true});
 
@@ -22,7 +22,7 @@ const errorText = {
   limit: "The report exceeds the parsing limits.",
 };
 
-export class TestResultError extends Error {
+class TestResultError extends Error {
   constructor(code) { super(errorText[code] ?? errorText.unsupported); this.code = code; }
 }
 

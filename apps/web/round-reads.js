@@ -13,7 +13,7 @@ import {GroupRead, RoundScan} from "./round-scan.js";
 
 const isGone = error => error instanceof ReadRefused && error.status === 404;
 /** An item that the page was asked for is looked for in at most this many pages of its round. */
-export const searchPages = 30;
+const searchPages = 30;
 /** The round to open first: the newest one that waits, else an open one, else a draft. The server lists the newest first. */
 const firstRound = rounds => rounds.find(round => Number(round.waiting_count) > 0) ?? rounds.find(round => round.state === "open") ?? rounds[0] ?? null;
 

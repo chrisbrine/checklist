@@ -1,13 +1,9 @@
-import {rosterView} from "./agents-view.js";
-import {ticketToolbar} from "./filters-view.js";
 import {integrationsView} from "./integrations-view.js";
 import {setPager, setStatus, ui} from "./layout.js";
-import {nextCursor} from "./loader.js";
 import {NeedsYouPage} from "./needs-you.js";
 import {epicCatalog, epicSpec} from "./group-catalog.js";
 import {mediaPage} from "./project-view.js";
 import {isUnfilteredTickets, paths, placeOf, scopedKey} from "./routes.js";
-import {ticketSections} from "./tickets-view.js";
 
 const workspaceTitles = {overview: "Overview", activity: "Activity"};
 
@@ -25,7 +21,7 @@ export function spec(app, ticketOptions = null) {
   if (Object.hasOwn(workspaceTitles, state.surface)) return {kind: state.surface, title: workspaceTitles[state.surface]};
   if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all, refreshFacets};
   if (state.surface === "inbox") return {kind: "inbox", title: "Needs You"};
-  if (state.surface === "agents") return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
+  if (state.surface === "agents") return {kind: "agents", title: "Agents"};
   if (state.tab === "epics") return epicSpec(app, `${name} · Epics`);
   if (state.tab === "media" && !app.rounds.isOld) return {kind: "rounds", title: `${name} · Media review`};
   if (state.tab === "media") return {kind: "media", title: `${name} · Media review`, build: c => paths.mediaReviews(state.project, c), decoder: "decodeNeedsYou", scope: local};
@@ -34,15 +30,9 @@ export function spec(app, ticketOptions = null) {
 }
 
 export const views = {
-  tickets: (data, app, viewport) => ({
-    toolbar: ticketToolbar(app.state.filters, data.tickets_page.facets, f => app.filter(f), app.state.surface === "all" ? id => app.projectName(id) : null),
-    nodes: ticketSections(data, {...app.listContext(), viewport}),
-    next: nextCursor("tickets", data),
-  }),
   epics: epicCatalog,
   media: mediaPage,
   rounds: (_data, app) => app.reviewPage.view(),
-  agents: (data, app) => ({nodes: rosterView(data, app.listContext()), next: nextCursor("agents", data)}),
   integrations: (data, app) => ({nodes: integrationsView(data, {projectName: id => app.projectName(id)}), next: null}),
 };
 
@@ -66,8 +56,6 @@ export function listContext(app, quiet) {
     onCategory: category => app.filter({...state.filters, status: category}),
     onEpic: epic => app.go({surface: "project", project: state.project, tab: "tickets",
       filters: {epic: scopedKey(epic.project_id, epic.id)}}),
-    onMachine: computer => quiet(app.main.roster.toggle(computer)),
-    onSession: (agent, trigger) => app.open({kind: "session", project: agent.project_id, id: agent.id, title: agent.label, row: agent}, trigger),
   };
 }
 

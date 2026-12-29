@@ -2,6 +2,7 @@
 import {blankMedia, button, el, facts, released, releaseMedia} from "./dom.js";
 import {InspectorModel} from "./inspector-model.js";
 import {mediaPaths} from "./routes.js";
+import {isImageFile, isVideoFile} from "./web-helpers.js";
 
 const inlineTypes = {
   image: ["image/png", "image/jpeg", "image/webp"],
@@ -27,7 +28,7 @@ export function typeFromName(name) {
 }
 
 /** Whether a file name is a verified text, Markdown or test-result file readable in the text inspector (rows 99, 155). */
-export function textFileKind(name) {
+function textFileKind(name) {
   const ext = /\.([A-Za-z0-9]{2,8})$/.exec(typeof name === "string" ? name : "")?.[1].toLowerCase();
   return Object.hasOwn(textExtensions, ext ?? "") ? textExtensions[ext] : null;
 }
@@ -71,8 +72,8 @@ export function originalItem(summary, original, selector) {
 /** Whether a file is a video or a picture by its name, also in a format that browsers do not show. */
 function pictureKind(file) {
   if (file.kind) return file.kind === "audio" ? null : file.kind;
-  if (/\.(mov|m4v|avi|mkv|mpe?g)$/i.test(file.label ?? "")) return "video";
-  return /\.(gif|heic|heif|tiff?|bmp|avif)$/i.test(file.label ?? "") ? "image" : null;
+  if (isVideoFile(file.label)) return "video";
+  return isImageFile(file.label) ? "image" : null;
 }
 
 /** Why the page has no picture of a file. */
@@ -119,7 +120,7 @@ export function takePieces(row, selector) {
 }
 
 /** Plain metadata for one item; verification digest stands inside inspector details. */
-export function mediaFacts(item) {
+function mediaFacts(item) {
   return facts([["Name", item.label], ["Type", item.mime ?? "Unknown type"], ["Size", item.size ? `${item.size} bytes` : null],
     ["Version", item.version], ["SHA-256", item.sha256]]);
 }
@@ -160,7 +161,7 @@ function thumbnail(item, shelf) {
 }
 
 /** Thumbnail, Inspect/Compare and Download for one item; `viewable` is the inline subset it opens with. */
-export function mediaCard(item, viewable, media) {
+function mediaCard(item, viewable, media) {
   const index = viewable.indexOf(item);
   const open = mode => event => media.open(viewable, index, event.currentTarget, mode);
   return el("div", {className: "media-card"},

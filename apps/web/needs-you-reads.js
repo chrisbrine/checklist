@@ -4,11 +4,12 @@ import {Lane} from "./loader.js";
 import {ReadRefused} from "./read.js";
 import {base64url, paths, query, scopedKey} from "./routes.js";
 import {cleaned} from "./needs-you-text.js";
+import {textEncoder} from "./web-helpers.js";
 import {PagedList, answered, isGone} from "./workspace-agents-reads.js";
 
 const limit = "50";
 /** The tickets of the owner, byte for byte as the Mac app asks for them. The desktop host accepts only this filter. */
-export const ownTickets = base64url(new TextEncoder().encode(
+export const ownTickets = base64url(textEncoder.encode(
   '{"view":{"group_by":"status","order_by":"manual","planned_assignee":"human","status_filter":"all","surface":"tickets","tag_filter":"all"}}'));
 
 export const requestKey = row => `request:${scopedKey(row.project_id, row.id)}`;

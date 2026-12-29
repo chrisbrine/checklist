@@ -1,9 +1,10 @@
 /* Shared ticket list DOM stability helpers: live row-height probing, focused-node preservation,
- * deep place/anchor restoration across virtualized pages and scroller switches, and revision reconciliation (CL-864 T2). */
+ * deep place/anchor restoration across virtualized pages and scroller switches, and incremental patching (CL-864 T2). */
 import {el} from "./dom.js";
 import {scopedKey} from "./routes.js";
-import {activeScrollBox, isDocBox, keepScroll} from "./row-heights.js";
+import {activeScrollBox, isDocBox, keepScroll, nudgeScroll} from "./row-heights.js";
 import {findTicketIndex} from "./ticket-groups.js";
+import {invalidateLayoutCache} from "./web-helpers.js";
 
 /** Scroll either `#main` or the document scroller to an absolute vertical offset. */
 export function scrollBoxTo(box, top) {
@@ -12,28 +13,38 @@ export function scrollBoxTo(box, top) {
   else if (typeof box?.scrollTop === "number") box.scrollTop = y;
 }
 
-/** Scroll either `#main` or the document scroller by a relative vertical delta. */
-export function scrollBoxBy(box, delta) {
-  if (!delta) return;
-  if (isDocBox(box) && typeof globalThis.window?.scrollBy === "function") globalThis.window.scrollBy(0, delta);
-  else if (typeof box?.scrollTop === "number") box.scrollTop = Math.max(0, box.scrollTop + delta);
-}
-
 const revOf = t => { try { return BigInt(String(t?.revision ?? "0")); } catch { return 0n; } };
+const hasClass = (node, name) => Boolean(node?.classes?.has?.(name) || node?.classList?.contains?.(name));
+const boxTopOf = box => (!isDocBox(box) && typeof box?.getBoundingClientRect === "function" ? Math.max(0, box.getBoundingClientRect().top) : 0);
+const findMountedRow = (listEl, key) => listEl.querySelector?.(`.ticket-item[data-ticket-key="${CSS.escape(key)}"]`) ?? null;
 
-/** Reconcile newer delta ticket revisions forward into a held pending page so Show/release can never roll back. */
-export function reconcilePendingPage(pendingPage, deltaPage) {
-  const newer = new Map();
-  for (const u of deltaPage?.data?.tickets_page?.units ?? []) {
-    if (u.kind === "ticket") newer.set(scopedKey(u.ticket.project_id, u.ticket.id), u.ticket);
-  }
-  const mergeUnits = units => units.map(u => {
+function mergeUnitSlice(units, newer) {
+  let changed = false;
+  const next = units.map(u => {
     if (u.kind !== "ticket") return u;
     const hit = newer.get(scopedKey(u.ticket.project_id, u.ticket.id));
-    return hit && revOf(hit) >= revOf(u.ticket) ? {...u, ticket: hit} : u;
+    if (!hit || hit === u.ticket || revOf(hit) < revOf(u.ticket)) return u;
+    changed = true;
+    return {...u, ticket: hit};
   });
-  const data = {...pendingPage.data, tickets_page: {...pendingPage.data.tickets_page, units: mergeUnits(pendingPage.data.tickets_page.units)}};
-  const pageBuckets = (pendingPage.pageBuckets ?? [pendingPage.data]).map(b => ({...b, tickets_page: {...b.tickets_page, units: mergeUnits(b.tickets_page.units)}}));
+  return changed ? next : units;
+}
+
+/** Reconcile newer delta ticket revisions forward into a held pending page with structural sharing. */
+export function reconcilePendingPage(pendingPage, deltaPage) {
+  const newer = new Map();
+  for (const u of deltaPage?.data?.tickets_page?.units ?? []) if (u.kind === "ticket") newer.set(scopedKey(u.ticket.project_id, u.ticket.id), u.ticket);
+  if (!newer.size) return pendingPage;
+  const prevUnits = pendingPage.data.tickets_page.units, nextUnits = mergeUnitSlice(prevUnits, newer);
+  let bucketChanged = false;
+  const pageBuckets = (pendingPage.pageBuckets ?? [pendingPage.data]).map(b => {
+    const u = mergeUnitSlice(b.tickets_page.units, newer);
+    if (u === b.tickets_page.units) return b;
+    bucketChanged = true;
+    return {...b, tickets_page: {...b.tickets_page, units: u}};
+  });
+  if (nextUnits === prevUnits && !bucketChanged) return pendingPage;
+  const data = nextUnits === prevUnits ? pendingPage.data : {...pendingPage.data, tickets_page: {...pendingPage.data.tickets_page, units: nextUnits}};
   return {...pendingPage, data, pageBuckets};
 }
 
@@ -51,28 +62,22 @@ export function deferHeightChangingRows(listEl, cls, ctx, buildRow) {
   if (!cls.inPlace.size || typeof document?.createElement !== "function") return;
   const root = listEl?.querySelector?.(".ticket-list-root");
   if (!root || typeof root.getBoundingClientRect !== "function") return;
-  const mounted = [...listEl.querySelectorAll(".ticket-item[data-ticket-key]:not(.pinned-offscreen)")]
-    .filter(li => cls.inPlace.has(li.dataset.ticketKey));
+  const mounted = [...listEl.querySelectorAll(".ticket-item[data-ticket-key]:not(.pinned-offscreen)")].filter(li => cls.inPlace.has(li.dataset.ticketKey));
   if (!mounted.length) return;
   const probe = el("ul", {className: "rows height-probe", attrs: {"aria-hidden": "true"}});
   root.append(probe);
   for (const li of mounted) {
     const key = li.dataset.ticketKey;
-    if (rowHeightChanged(probe, li, cls.inPlace.get(key), ctx, buildRow)) {
-      cls.inPlace.delete(key); cls.waitingCount += 1; cls.hasStructural = true;
-    }
+    if (rowHeightChanged(probe, li, cls.inPlace.get(key), ctx, buildRow)) { cls.inPlace.delete(key); cls.waitingCount += 1; cls.hasStructural = true; }
   }
   probe.remove();
 }
 
 function replaceDomNode(fresh, orig) {
-  if (typeof fresh.replaceWith === "function") { fresh.replaceWith(orig); return; }
+  if (typeof fresh.replaceWith === "function") return fresh.replaceWith(orig);
   const parent = fresh.parentNode, idx = parent?.childNodes?.indexOf(fresh) ?? -1;
   if (idx < 0) return;
-  orig.remove?.();
-  parent.childNodes[idx] = orig;
-  orig.parentNode = parent;
-  fresh.parentNode = null;
+  orig.remove?.(); parent.childNodes[idx] = orig; orig.parentNode = parent; fresh.parentNode = null;
 }
 
 function syncFocusedBtn(saved, fresh) {
@@ -96,22 +101,17 @@ export function captureFocusedRow(pane, listEl, mode) {
   pane._preservingFocus = Boolean(pane._focusedRow);
 }
 
-function hasClass(node, name) { return Boolean(node?.classes?.has?.(name) || node?.classList?.contains?.(name)); }
-
 function syncFocusedLi(saved, fresh) {
   const idx = fresh.getAttribute?.("aria-rowindex");
   if (idx !== null && idx !== undefined) saved.li.setAttribute("aria-rowindex", idx);
   saved.li.classList?.toggle?.("pinned-offscreen", hasClass(fresh, "pinned-offscreen"));
   saved.li.classList?.toggle?.("is-checked", hasClass(fresh, "is-checked"));
-  syncFocusedBtn(saved, fresh);
-  replaceDomNode(fresh, saved.li);
-  saved.btn.focus?.({preventScroll: true});
+  syncFocusedBtn(saved, fresh); replaceDomNode(fresh, saved.li); saved.btn.focus?.({preventScroll: true});
 }
 
 /** Swap the newly built row for the original focused row element so `isConnected` and `activeElement` stay identical. */
 export function reattachFocusedRow(pane, listEl) {
-  const saved = pane._focusedRow;
-  pane._focusedRow = null;
+  const saved = pane._focusedRow; pane._focusedRow = null;
   if (!saved || !listEl) { pane._preservingFocus = false; return; }
   const fresh = [...(listEl.querySelectorAll?.("li") ?? [])].find(n => n.dataset?.ticketKey === saved.key);
   const sameCheck = Boolean(fresh?.querySelectorAll?.("input")?.length) === Boolean(saved.li.querySelectorAll?.("input")?.length);
@@ -123,7 +123,7 @@ export function reattachFocusedRow(pane, listEl) {
 export function ensureGridTabStop(root) {
   const btns = [...(root.querySelectorAll?.("button") ?? [])].filter(b => b.dataset?.key?.startsWith("ticket:"));
   if (!btns.length || btns.some(b => b.getAttribute?.("tabindex") === "0")) return;
-  const isPinned = b => { for (let n = b.parentNode; n; n = n.parentNode) if (n.classes?.has?.("pinned-offscreen") || n.classList?.contains?.("pinned-offscreen")) return true; return false; };
+  const isPinned = b => { for (let n = b.parentNode; n; n = n.parentNode) if (hasClass(n, "pinned-offscreen")) return true; return false; };
   (btns.find(b => !isPinned(b)) ?? btns[0]).setAttribute("tabindex", "0");
 }
 
@@ -136,8 +136,6 @@ export function canRestorePlaceNow(pane, pending, box) {
   return hasAnchor && (!pending.scrollTop || maxScroll >= pending.scrollTop - 4 || (box.scrollHeight ?? 0) === 0);
 }
 
-function findMountedRow(listEl, key) { return listEl.querySelector?.(`.ticket-item[data-ticket-key="${CSS.escape(key)}"]`) ?? null; }
-
 function mountAnchorRow(pane, listEl, box, anchor, wantTop) {
   if (anchor.index < 0 || !pane.orderedTickets?.length) return null;
   const estTotal = Math.max(box.scrollHeight ?? 0, pane.orderedTickets.length * 50);
@@ -148,12 +146,10 @@ function mountAnchorRow(pane, listEl, box, anchor, wantTop) {
   const vis = listEl.querySelector?.(".ticket-item[aria-rowindex]:not(.pinned-offscreen)");
   const curIdx = vis ? Number(vis.getAttribute("aria-rowindex")) - 1 : -1;
   if (curIdx < 0) return null;
-  scrollBoxBy(box, (anchor.index - curIdx) * Math.max(35, vis.getBoundingClientRect?.().height || 55));
+  nudgeScroll(box, (anchor.index - curIdx) * Math.max(35, vis.getBoundingClientRect?.().height || 55));
   pane.render("scroll");
   return findMountedRow(listEl, anchor.key);
 }
-
-const boxTopOf = box => (!isDocBox(box) && typeof box?.getBoundingClientRect === "function" ? Math.max(0, box.getBoundingClientRect().top) : 0);
 
 /** Scroll `box` to mount `anchor.key` (even across virtualized 1,500-row lists) and align its viewport top. */
 export function snapTicketAnchor(pane, listEl, box, anchor) {
@@ -164,8 +160,7 @@ export function snapTicketAnchor(pane, listEl, box, anchor) {
   for (let pass = 0; pass < 3; pass += 1) {
     const node = findMountedRow(listEl, anchor.key) ?? mountAnchorRow(pane, listEl, box, anchor, wantTop);
     if (!node) break;
-    const delta = pane.heights.restoreAnchor(listEl, {key: anchor.key, top: wantTop}, box);
-    if (Math.abs(delta) < 2) break;
+    if (Math.abs(pane.heights.restoreAnchor(listEl, {key: anchor.key, top: wantTop}, box)) < 2) break;
     pane.render("scroll");
   }
 }
@@ -176,10 +171,7 @@ export function rememberVisibleAnchor(pane, listEl, box) {
   if (pane._lastScrollBox && box && box !== pane._lastScrollBox) return;
   const anchor = pane.heights?.captureAnchor?.(listEl, box);
   pane._lastScrollBox = box;
-  if (anchor) {
-    const offset = Math.max(0, anchor.top - boxTopOf(box));
-    pane._lastAnchor = {...anchor, offset, index: findTicketIndex(pane.orderedTickets, anchor.key)};
-  }
+  if (anchor) pane._lastAnchor = {...anchor, offset: Math.max(0, anchor.top - boxTopOf(box)), index: findTicketIndex(pane.orderedTickets, anchor.key)};
 }
 
 /** Restore the visible anchor ticket when resize, zoom, or setTextScale changes environment or switches scrollers. */
@@ -187,12 +179,9 @@ export function handleViewportAnchorChange(pane) {
   if (pane.page?.kind !== "tickets" || pane._restoringAnchor) return;
   const list = globalThis.document?.getElementById?.("list"), main = globalThis.document?.getElementById?.("main");
   const nextBox = activeScrollBox(main), switched = Boolean(pane._lastScrollBox && nextBox !== pane._lastScrollBox);
-  const envChanged = pane.heights.syncEnvironment(list, pane.viewport().isNarrow);
-  if (!switched && !envChanged) return;
+  if (!switched && !pane.heights.syncEnvironment(list, pane.viewport().isNarrow)) return;
   const anchor = pane._lastAnchor || pane.heights.captureAnchor(list, nextBox);
-  pane._lastScrollBox = nextBox;
-  pane._restoringAnchor = true;
-  pane.render("scroll");
+  pane._lastScrollBox = nextBox; pane._restoringAnchor = true; pane.render("scroll");
   if (anchor) snapTicketAnchor(pane, list, nextBox, anchor.index >= 0 ? anchor : {...anchor, index: findTicketIndex(pane.orderedTickets, anchor.key)});
   pane._restoringAnchor = false;
   rememberVisibleAnchor(pane, list, nextBox);
@@ -204,118 +193,139 @@ export function composeHostTextScale(pane, media, curPage) {
   const setTextScale = value => {
     rememberVisibleAnchor(pane, globalThis.document?.getElementById?.("list"), activeScrollBox(globalThis.document?.getElementById?.("main")));
     const out = origScale ? origScale(value) : value;
-    handleViewportAnchorChange(pane);
+    invalidateLayoutCache(); handleViewportAnchorChange(pane);
     return out;
   };
   return Object.freeze({...curPage, ...(media?.playAll ? {playAll: media.playAll} : {}), setTextScale});
 }
 
-/** Estimate the rendered vertical height of one Triage item, including expanded member rows. */
 export function estimateTriageHeight(entry, ctx, triageDisclosureKey, hasSecondLine, rowHeight = 46) {
   if (!ctx.expanded?.has(triageDisclosureKey(entry.triage))) return 56;
   const isNarrow = Boolean(ctx.viewport?.isNarrow);
   const body = entry.statusGroups.length
-    ? entry.statusGroups.reduce((sum, g) => sum + 32 + g.tickets.reduce(
-      (s, t) => s + (ctx.heights ? ctx.heights.heightOf(t, hasSecondLine(t), isNarrow) : rowHeight), 0), 0)
+    ? entry.statusGroups.reduce((sum, g) => sum + 32 + g.tickets.reduce((s, t) => s + (ctx.heights ? ctx.heights.heightOf(t, hasSecondLine(t), isNarrow) : rowHeight), 0), 0)
     : 36;
   return 56 + (entry.triage.purpose ? 36 : 0) + (ctx.onTriage ? 36 : 0) + body;
 }
 
-/** Lay out each open Triage once, advancing the logical cursor even for groups with no mounted tickets. */
 export function triageRanges(entry, expanded, cursor, slice) {
   cursor.y += 56;
   if (!expanded) return [];
   return entry.statusGroups.map(({tickets}) => {
     cursor.y += 32;
     const row = cursor.row, range = slice(tickets, cursor.y);
-    cursor.y += range.totalPx;
-    cursor.row += tickets.length;
+    cursor.y += range.totalPx; cursor.row += tickets.length;
     return {row, range};
   });
 }
 
-const spareTriages = new WeakMap();
+const spareTriages = new WeakMap(), mountedGrids = new WeakMap(), mountedRows = new WeakMap(), shiftedTriages = new WeakSet();
+const canReuseTriage = (ctx, ranges) => ctx.shared && ctx.app && !ctx.triageLoads?.size && typeof WeakRef === "function" && ranges.every(({range}) => range.start === range.end && range.pinnedIndex < 0);
 
-function canReuseTriage(ctx, ranges) {
-  return ctx.shared && ctx.app && !ctx.triageLoads?.size && typeof WeakRef === "function"
-    && ranges.every(({range}) => range.start === range.end && range.pinnedIndex < 0);
-}
-
-/**
- * Reuse detached Triage blocks from the same immutable arrangement. Only empty virtual windows can
- * be reused. Never move a live node before focus and scroll are captured, or retain an old grid.
- */
 export function triageShell(entry, ctx, label, expanded, ranges, build) {
   if (!canReuseTriage(ctx, ranges)) return build();
-  const geometry = ranges.map(({range}) => `${range.topPx}/${range.bottomPx}`).join(",");
-  const cached = spareTriages.get(entry);
-  const matches = cached && cached.app === ctx.app && cached.label === label && cached.filtered === ctx.filtered
-    && cached.expanded === expanded && cached.geometry === geometry;
+  const geometry = ranges.map(({range}) => `${range.topPx}/${range.bottomPx}`).join(","), cached = spareTriages.get(entry);
+  const matches = cached && cached.app === ctx.app && cached.label === label && cached.filtered === ctx.filtered && cached.expanded === expanded && cached.geometry === geometry;
   const spare = matches && cached.previous?.deref();
   const node = spare && spare.isConnected === false && !shiftedTriages.has(spare) ? spare : build();
-  spareTriages.set(entry, {
-    app: ctx.app, label, filtered: ctx.filtered, expanded, geometry,
-    previous: matches ? cached.current : null, current: new WeakRef(node),
-  });
+  spareTriages.set(entry, {app: ctx.app, label, filtered: ctx.filtered, expanded, geometry, previous: matches ? cached.current : null, current: new WeakRef(node)});
   return node;
 }
 
-const mountedGrids = new WeakMap(), mountedRows = new WeakMap(), shiftedTriages = new WeakSet();
+export function rememberRows(list, items, range) { mountedRows.set(list, {items, range}); return list; }
+const gridState = ctx => [ctx.app, ctx.arranged, ctx.app.state.project, ctx.app.state.surface, ctx.app.state.tab, ctx.filters, ctx.selected, ctx.selecting, ctx.activeRowKey, ctx.heights.signature, JSON.stringify(ctx.rowFields), JSON.stringify([...ctx.expanded])];
+export function rememberGrid(root, ctx) { if (ctx.app && ctx.arranged && ctx.heights) mountedGrids.set(root, gridState(ctx)); ensureGridTabStop(root); }
+const sameSlice = (old, next) => old.start === next.start && old.end === next.end && old.pinnedIndex === next.pinnedIndex && old.topPx === next.topPx && old.bottomPx === next.bottomPx;
 
-export function rememberRows(list, items, range) {
-  mountedRows.set(list, {items, range});
-  return list;
+function setSpacerHeight(node, px) {
+  if (node.style?.setProperty) node.style.setProperty("height", `${px}px`);
+  else if (node.style) node.style.height = `${px}px`;
+  else node.setAttribute("style", `height:${px}px`);
 }
 
-function gridState(ctx) {
-  const {project, surface, tab} = ctx.app.state;
-  return [ctx.app, ctx.arranged, project, surface, tab, ctx.filters, ctx.selected, ctx.selecting, ctx.activeRowKey,
-    ctx.heights.signature, JSON.stringify(ctx.rowFields), JSON.stringify([...ctx.expanded])];
+function takeRow(existing, item, rowIdx, pinned, ctx, makeRow) {
+  const key = scopedKey(item.project_id, item.id), li = existing.get(key) ?? makeRow(item, ctx, rowIdx);
+  if (existing.has(key)) li.setAttribute("aria-rowindex", String(rowIdx));
+  li.classList?.toggle?.("pinned-offscreen", pinned);
+  if (pinned) ctx.heights?.unobserveNode?.(li); else ctx.heights?.observeNode?.(li);
+  return li;
 }
 
-export function rememberGrid(root, ctx) {
-  if (ctx.app && ctx.arranged && ctx.heights) mountedGrids.set(root, gridState(ctx));
-  ensureGridTabStop(root);
+function indexListChildren(list) {
+  const existing = new Map(); let topSp = null, botSp = null;
+  for (const child of list.childNodes) {
+    if (child.dataset?.ticketKey) existing.set(child.dataset.ticketKey, child);
+    else if (child.dataset?.virtual === "top") topSp = child;
+    else if (child.dataset?.virtual === "bottom") botSp = child;
+  }
+  return {existing, topSp, botSp};
 }
 
-function sameSlice(old, next) {
-  return old.start === next.start && old.end === next.end && old.pinnedIndex === next.pinnedIndex
-    && old.topPx === next.topPx && old.bottomPx === next.bottomPx;
+const buildSpacer = (existing, edge, px, makeSpacer) => (px <= 0 ? null : existing ? (setSpacerHeight(existing, px), existing) : makeSpacer(edge, px));
+
+function desiredRowNodes(existing, spacers, items, range, row, ctx, makeRow, makeSpacer) {
+  const want = [];
+  if (range.pinnedIndex >= 0 && range.pinnedIndex < range.start) want.push(takeRow(existing, items[range.pinnedIndex], row + range.pinnedIndex, true, ctx, makeRow));
+  const topSp = buildSpacer(spacers.topSp, "top", range.topPx, makeSpacer);
+  if (topSp) want.push(topSp);
+  for (let idx = range.start; idx < range.end; idx += 1) want.push(takeRow(existing, items[idx], row + idx, false, ctx, makeRow));
+  const botSp = buildSpacer(spacers.botSp, "bottom", range.bottomPx, makeSpacer);
+  if (botSp) want.push(botSp);
+  if (range.pinnedIndex >= range.end) want.push(takeRow(existing, items[range.pinnedIndex], row + range.pinnedIndex, true, ctx, makeRow));
+  return {want, topSp, botSp};
 }
 
-function patchRowList({list, items, range, row}, ctx, makeList) {
-  const parent = list.closest(".triage");
+function patchRowList({list, items, range, oldRange, row}, ctx, makeRow, makeSpacer) {
+  const parent = list.closest?.(".triage");
   if (parent) shiftedTriages.add(parent);
-  list.replaceWith(makeList(items, range, ctx, row, list.className, list.getAttribute("aria-label")));
+  const {existing, topSp, botSp} = indexListChildren(list);
+  const next = desiredRowNodes(existing, {topSp, botSp}, items, range, row, ctx, makeRow, makeSpacer), keep = new Set(next.want);
+  for (const child of [...list.childNodes]) if (!keep.has(child)) { ctx.heights?.unobserveNode?.(child); child.remove(); }
+  if (range.pinnedIndex >= 0 || oldRange.pinnedIndex >= 0) { next.topSp?.remove(); next.botSp?.remove(); }
+  let cursor = list.firstChild;
+  for (const node of next.want) { if (node === cursor) cursor = cursor.nextSibling; else list.insertBefore(node, cursor); }
+  list.dataset.windowStart = String(range.start); list.dataset.windowEnd = String(range.end);
+  rememberRows(list, items, range);
 }
 
-function canPatchGrid(root, ctx) {
-  const previous = mountedGrids.get(root);
-  return previous && !root.contains(document.activeElement) && !ctx.keepKey && !ctx.selecting
-    && gridState(ctx).every((value, index) => value === previous[index]);
+function hasNonTicketFocus(root) {
+  const active = globalThis.document?.activeElement;
+  if (!active || !root?.contains?.(active)) return false;
+  for (let n = active; n && n !== root; n = n.parentNode) if (n.dataset?.ticketKey) return false;
+  return true;
 }
 
-/** A scroll of the same grid may change a handful of windows. Read all offsets before moving any list. */
-export function patchScrolledGrid(scroll, ctx, vp, slice, makeList) {
-  const root = scroll?.list.querySelector(".ticket-list-root");
-  if (!canPatchGrid(root, ctx)) return false;
-  const top = scroll.list.getBoundingClientRect().top, changes = [];
-  let row = 1;
-  for (const list of root.querySelectorAll("ul[data-window-start]")) {
+const canPatchGrid = (root, ctx) => { const prev = mountedGrids.get(root); return Boolean(prev && !ctx.selecting && !hasNonTicketFocus(root) && gridState(ctx).every((v, i) => v === prev[i])); };
+
+function collectScrollChanges(root, top, vp, slice, ctx) {
+  const lists = [...(root.querySelectorAll?.("ul") ?? [])].filter(ul => ul.dataset?.windowStart !== undefined);
+  if (lists.length > 1 && !root.getBoundingClientRect().height) return null;
+  const changes = []; let row = 1;
+  for (const list of lists) {
     const old = mountedRows.get(list);
-    if (!old) return false;
+    if (!old) return null;
     const range = slice(old.items, list.getBoundingClientRect().top - top, vp, true, ctx);
-    if (!sameSlice(old.range, range)) changes.push({list, items: old.items, range, row});
+    if (!sameSlice(old.range, range)) changes.push({list, items: old.items, range, oldRange: old.range, row});
     row += old.items.length;
   }
-  if (row - 1 !== Number(root.getAttribute("aria-rowcount"))) return false;
-  if (!changes.length) return true;
-  keepScroll(scroll.list, scroll.box, () => {
-    for (const change of changes) patchRowList(change, ctx, makeList);
-  }, {scroll: true});
-  for (const btn of root.querySelectorAll('.row.ticket[tabindex="0"]')) {
-    if (btn.dataset.key !== ctx.activeRowKey) btn.setAttribute("tabindex", "-1");
+  return row - 1 === Number(root.getAttribute("aria-rowcount")) ? changes : null;
+}
+
+function resetInactiveTabStops(root, activeRowKey) {
+  for (const btn of root.querySelectorAll?.("button") ?? []) {
+    if (btn.dataset?.key?.startsWith("ticket:") && btn.getAttribute?.("tabindex") === "0" && btn.dataset.key !== activeRowKey) btn.setAttribute("tabindex", "-1");
   }
   ensureGridTabStop(root);
+}
+
+/** Patch only changed virtual row windows on scroll, keeping surviving and focused `<li>` rows connected. */
+export function patchScrolledGrid(scroll, ctx, vp, slice, makeRow, makeSpacer) {
+  const root = scroll?.list.querySelector(".ticket-list-root");
+  if (!canPatchGrid(root, ctx)) return false;
+  const changes = collectScrollChanges(root, scroll.list.getBoundingClientRect().top, vp, slice, ctx);
+  if (!changes) return false;
+  if (!changes.length) return true;
+  keepScroll(scroll.list, scroll.box, () => { for (const c of changes) patchRowList(c, ctx, makeRow, makeSpacer); }, {scroll: true});
+  resetInactiveTabStops(root, ctx.activeRowKey);
   return true;
 }

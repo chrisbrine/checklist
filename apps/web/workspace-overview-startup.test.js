@@ -11,27 +11,33 @@ test("only a matching desktop Overview skips the hidden workspace and project ra
   const {renderRail, ui} = await import("./layout.js");
   const previous = host();
   t.after(() => useHost(previous));
-  const workspace = t.mock.method(ui.workspaceNav, "replaceChildren");
-  const projects = t.mock.method(ui.projects, "replaceChildren");
   const state = {surface: "overview", projects: [{id: "p", name: "Atlas"}]};
   function paint(kind, surface, chrome = "host") {
     useHost({kind, capabilities: {start: {surface}, chrome}});
     renderRail(state, assert.fail);
   }
+  ui.workspaceNav.replaceChildren();
+  ui.projects.replaceChildren();
   document.documentElement.dataset.chrome = "host";
   paint("desktop", "overview");
-  assert.equal(workspace.mock.callCount(), 0);
-  assert.equal(projects.mock.callCount(), 0);
-  paint("web", "overview");
-  paint("desktop", "activity");
-  paint("desktop", "overview", "page");
-  state.surface = "agents";
-  paint("desktop", "overview");
-  state.surface = "overview";
-  delete document.documentElement.dataset.chrome;
-  paint("desktop", "overview");
-  assert.equal(workspace.mock.callCount(), 5);
-  assert.equal(projects.mock.callCount(), 5);
+  assert.equal(ui.workspaceNav.childNodes.length, 0);
+  assert.equal(ui.projects.childNodes.length, 0);
+  let painted = 0;
+  for (const [kind, surface, chrome, surfaceState, dropChrome] of [
+    ["web", "overview", "host", "overview", false],
+    ["desktop", "activity", "host", "overview", false],
+    ["desktop", "overview", "page", "overview", false],
+    ["desktop", "overview", "host", "agents", false],
+    ["desktop", "overview", "host", "overview", true],
+  ]) {
+    ui.workspaceNav.replaceChildren();
+    ui.projects.replaceChildren();
+    state.surface = surfaceState;
+    if (dropChrome) delete document.documentElement.dataset.chrome;
+    paint(kind, surface, chrome);
+    if (ui.workspaceNav.childNodes.length > 0 && ui.projects.childNodes.length > 0) painted += 1;
+  }
+  assert.equal(painted, 5);
   assert.match(ui.projects.textContent, /Atlas/);
 });
 

@@ -4,6 +4,7 @@ import {button, el, note} from "./dom.js";
 import {failureText} from "./loader.js";
 import {attachmentItem, downloadLink, typeFromName} from "./media-view.js";
 import {dateText, sizeText, withheldText} from "./needs-you-model.js";
+import {hasTransparentPixels} from "./web-helpers.js";
 import {fold} from "./workspace-agents-pieces.js";
 
 const lists = {submitted: "Submitted files", earlier_request: "From earlier questions", earlier_review: "From earlier submissions"};
@@ -49,15 +50,8 @@ async function compareNewest(pane, trigger) {
   return at < 0 ? pane.app.notify("No earlier version was kept.") : compare(pane, list, at, trigger);
 }
 
-/** Whether a drawn picture has see-through parts. Then it stands on the gray that shows both a white and a black outline. */
-function hasClearParts(picture) {
-  const size = 32, pen = Object.assign(document.createElement("canvas"), {width: size, height: size}).getContext("2d", {willReadFrequently: true});
-  pen.drawImage(picture, 0, 0, size, size);
-  return pen.getImageData(0, 0, size, size).data.some((part, at) => at % 4 === 3 && part < 250);
-}
-
 function picture(pane, item) {
-  const fact = pane.pictures.get(item.src), learn = event => pane.notePicture(item.src, hasClearParts(event.currentTarget) ? "clear" : "full");
+  const fact = pane.pictures.get(item.src), learn = event => pane.notePicture(item.src, hasTransparentPixels(event.currentTarget) ? "clear" : "full");
   if (item.kind !== "image" || fact === "broken") return null;
   return el("img", {className: fact === "clear" ? "ask-picture clear" : "ask-picture", attrs: {src: item.src, alt: "", decoding: "async"}, on: {load: learn, error: () => pane.notePicture(item.src, "broken")}});
 }

@@ -42,7 +42,12 @@ export function exactTime(value) {
 /** A time as one says it. `isClock` writes the time of the day, for a list that names the day above it. The full one is there for a pointer that rests on it. */
 export function timeMark(value, isClock = false) {
   const exact = exactTime(value);
-  return exact && el("time", {className: "when", text: isClock ? new Date(value).toLocaleTimeString(undefined, {timeStyle: "long"}) : ago(value), attrs: {datetime: value, title: exact}});
+  return exact && el("time", {
+    className: "when",
+    text: isClock ? new Date(value).toLocaleTimeString(undefined, {timeStyle: "long"}) : ago(value),
+    attrs: {datetime: value, title: exact},
+    data: isClock ? {} : {relativeTime: "1"},
+  });
 }
 
 /** The last time that the server saw a session. A pointer finds the exact time, and a screen reader hears what it is. */

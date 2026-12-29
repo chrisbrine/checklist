@@ -2,8 +2,9 @@ use crate::dto::{
     ActivityPage, ActivityRow, AgentWork, ComputerWork, Page, ReceivedWork, StatedRole, WorkItem,
 };
 use checklist_wire_reads::protocol::{
-    MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, cursor_valid, decimal_u64, decode_envelope, id_valid,
-    optional_id, pagination_valid, scope_includes, scope_projects_valid, unique_items,
+    AllowedProjects, MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, cursor_valid, decimal_u64,
+    decode_envelope, id_valid, optional_id, pagination_valid, scope_includes, scope_projects_valid,
+    unique_items,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
@@ -21,7 +22,9 @@ const MAX_SHORT_CHARS: usize = 64;
 #[serde(deny_unknown_fields)]
 struct Scope {
     #[serde(default)]
-    allowed_projects: Vec<String>,
+    allowed_projects: AllowedProjects,
+    #[serde(default)]
+    use_stored_projects: bool,
     project_id: Option<String>,
     parent_id: Option<String>,
     machine_id: Option<String>,
@@ -29,13 +32,21 @@ struct Scope {
 
 impl Scope {
     fn valid(&self) -> bool {
-        scope_projects_valid(&self.allowed_projects, &self.project_id)
-            && optional_id(&self.parent_id)
+        scope_projects_valid(
+            &self.allowed_projects,
+            self.use_stored_projects,
+            &self.project_id,
+        ) && optional_id(&self.parent_id)
             && optional_id(&self.machine_id)
     }
 
     fn includes(&self, project: &str) -> bool {
-        scope_includes(&self.allowed_projects, &self.project_id, project)
+        scope_includes(
+            &self.allowed_projects,
+            self.use_stored_projects,
+            &self.project_id,
+            project,
+        )
     }
 }
 
@@ -232,10 +243,7 @@ fn stated_role_valid(stated: &StatedRole) -> bool {
             .note
             .as_deref()
             .is_none_or(|note| note.chars().count() <= MAX_REASON_CHARS)
-        && stated
-            .stated_at
-            .as_deref()
-            .is_none_or(|ts| bounded_text(ts, MAX_SHORT_CHARS))
+        && optional_text(&stated.stated_at, MAX_SHORT_CHARS)
 }
 
 fn work_list_valid(items: &[WorkItem], owner_project: &str) -> bool {
@@ -244,12 +252,12 @@ fn work_list_valid(items: &[WorkItem], owner_project: &str) -> bool {
     }
     let mut seen = BTreeSet::new();
     items.iter().all(|item| {
-        work_item_valid(item, owner_project)
-            && seen.insert((
-                item.kind.as_str(),
-                item.project_id.as_str(),
-                item.id.as_str(),
-            ))
+        let key = (
+            item.kind.as_str(),
+            item.project_id.as_str(),
+            item.id.as_str(),
+        );
+        work_item_valid(item, owner_project) && seen.insert(key)
     })
 }
 
@@ -264,10 +272,7 @@ fn work_item_valid(item: &WorkItem, owner_project: &str) -> bool {
             item.role.as_str(),
             "implementer" | "reviewer" | "orchestrator"
         )
-        && item
-            .since
-            .as_deref()
-            .is_none_or(|ts| bounded_text(ts, MAX_SHORT_CHARS))
+        && optional_text(&item.since, MAX_SHORT_CHARS)
 }
 
 fn received_valid(row: &ReceivedWork, scope: &Scope) -> bool {
@@ -283,25 +288,18 @@ fn received_scope_valid(row: &ReceivedWork, scope: &Scope) -> bool {
         && optional_id(&row.task_id)
         && task_meta_ok
         && optional_id(&row.task_key)
-        && row
-            .task_title
-            .as_deref()
-            .is_none_or(|t| bounded_text(t, MAX_TITLE_CHARS))
+        && optional_text(&row.task_title, MAX_TITLE_CHARS)
         && optional_short_id(&row.status_category)
 }
 
+fn optional_text(value: &Option<String>, max_chars: usize) -> bool {
+    value.as_deref().is_none_or(|v| bounded_text(v, max_chars))
+}
+
 fn received_meta_valid(row: &ReceivedWork) -> bool {
-    row.purpose
-        .as_deref()
-        .is_none_or(|v| bounded_text(v, MAX_SHORT_CHARS))
-        && row
-            .action_requested
-            .as_deref()
-            .is_none_or(|v| bounded_text(v, MAX_TITLE_CHARS))
-        && row
-            .expected_response_state
-            .as_deref()
-            .is_none_or(|v| bounded_text(v, MAX_SHORT_CHARS))
+    optional_text(&row.purpose, MAX_SHORT_CHARS)
+        && optional_text(&row.action_requested, MAX_TITLE_CHARS)
+        && optional_text(&row.expected_response_state, MAX_SHORT_CHARS)
 }
 
 fn received_body_valid(row: &ReceivedWork) -> bool {

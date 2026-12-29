@@ -18,7 +18,7 @@
 
 /* The list. */
 .ask-rows { display: grid; gap: 1px; }
-.ask-row { display: grid; justify-items: start; gap: .15rem; width: 100%; min-height: 2.75rem; padding: .6rem .75rem; border: 0; background: none; text-align: left; }
+.ask-row { display: grid; justify-items: start; gap: .15rem; width: 100%; min-height: 2.75rem; padding: .6rem .75rem; border: 0; background: none; text-align: left; contain: layout style; }
 .ask-row:hover { background: var(--well); }
 .ask-row:focus-visible { outline-offset: -2px; }
 .ask-row[aria-current] { background: var(--accent-soft); }
@@ -124,7 +124,7 @@
 .shell[data-surface="inbox"] #detail .fold-press[aria-expanded="true"] > .glyph { rotate: 0deg; }
 .shell[data-surface="inbox"] #detail .fold-part:not([hidden]) { display: grid; gap: var(--s4); padding: var(--s4) 0 var(--s3) 1.4rem; }
 .ask-answers { display: grid; gap: var(--s6); }
-.ask-answer { display: grid; justify-items: start; gap: var(--s3); }
+.ask-answer { display: grid; justify-items: start; gap: var(--s3); contain: layout style; }
 .ask-answer .link { min-height: 24px; padding: 0; }
 .ask-answer-head { color: var(--ink-3); font-size: .8667rem; }
 .ask-answer-head b { color: var(--ink-2); font-weight: 600; }

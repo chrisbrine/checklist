@@ -4,17 +4,40 @@ import {el} from "./dom.js";
 
 const gone = "The focused item is no longer listed. Focus moved to the nearest remaining item.";
 const keyOf = node => node.dataset?.key ?? node.dataset?.item ?? null;
-const fieldsOf = node => [...(node.matches?.("input, textarea") ? [node] : []), ...(node.querySelectorAll?.("input, textarea") ?? [])];
 
-/** Whether `old` can stay in the place of `fresh`, after its parts were made equal. A menu of choices is drawn anew, because its choice is no attribute. */
-function settle(old, fresh) {
-  if (!old.isEqualNode(fresh)) {
-    if (old.nodeType !== Node.ELEMENT_NODE || old.tagName !== fresh.tagName || old.tagName === "SELECT" || !old.cloneNode(false).isEqualNode(fresh.cloneNode(false))) return false;
-    patch(old, fresh);
-    return true;
+function sameAttrs(a, b) {
+  if (a.attributes instanceof Map) {
+    if (a.className !== b.className || a.attributes.size !== b.attributes.size) return false;
+    for (const [k, v] of a.attributes) if (b.attributes.get(k) !== v) return false;
+    const ak = Object.keys(a.dataset), bk = Object.keys(b.dataset);
+    return ak.length === bk.length && ak.every(k => a.dataset[k] === b.dataset[k]);
   }
-  const wanted = fieldsOf(fresh);
-  fieldsOf(old).forEach((field, at) => { if (wanted[at] && field.value !== wanted[at].value) field.value = wanted[at].value; });
+  if (a.attributes.length !== b.attributes.length) return false;
+  for (let i = 0; i < a.attributes.length; i += 1) {
+    const {name, value} = a.attributes[i];
+    if (b.getAttribute(name) !== value) return false;
+  }
+  return true;
+}
+
+function syncTextNode(old, fresh) {
+  if ("nodeValue" in old && "nodeValue" in fresh) {
+    if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
+  } else if (old.text !== fresh.text) {
+    old.text = fresh.text;
+  }
+  return true;
+}
+
+const isEditable = node => node.tagName === "INPUT" || node.tagName === "TEXTAREA";
+
+/** Whether `old` can stay in the place of `fresh`, avoiding deep isEqualNode and cloneNode(false) allocations. */
+function settle(old, fresh) {
+  if (old.nodeType === 3 && fresh.nodeType === 3) return syncTextNode(old, fresh);
+  if (old.nodeType !== Node.ELEMENT_NODE || fresh.nodeType !== Node.ELEMENT_NODE) return false;
+  if (old.tagName !== fresh.tagName || old.tagName === "SELECT" || !sameAttrs(old, fresh)) return false;
+  patch(old, fresh);
+  if (isEditable(old) && old.value !== fresh.value) old.value = fresh.value;
   return true;
 }
 

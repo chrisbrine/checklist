@@ -11,7 +11,7 @@ import {activeAttempt, arrange, ticketSections, triageDisclosureKey} from "./tic
 
 installDom();
 const {App} = await import("./app.js");
-const {ticketToolbar} = await import("./filters-view.js");
+const {buildFilterPopover} = await import("./ticket-filter.js");
 const {ui} = await import("./layout.js");
 const {reviewRows} = await import("./detail-view.js");
 
@@ -114,7 +114,7 @@ test("every WebAssembly decoder accepts its scoped projection and excludes injec
     else assert.equal(injected(), clean, name);
   }
   const exported = Object.keys(core).filter(name => name.startsWith("decode"));
-  const covered = new Set([...cases.map(([name]) => name), "decodeChange", "decodeBootstrap", "decodeProjects", "decodeTickets",
+  const covered = new Set([...cases.map(([name]) => name), "decodeChange", "decodeBootstrap", "decodeProjects",
     "decodeCommandReceipt",
     // media-decoders.test.js covers these with the replies of the test server.
     ...["Types", "Rounds", "Round", "Counts", "Items", "Item", "Examples"].map(name => `decodeMedia${name}`),
@@ -287,16 +287,21 @@ test("All Tickets keeps equal Triage, Epic and ticket IDs from two projects apar
   };
   const epics = arrange(withLoose, "epic").sections;
   assert.deepEqual(epics.map(section => section.label), ["Epic project", "Epic second"]);
-  const toolbar = ticketToolbar({}, decoded.tickets_page.facets, () => {}, id => `Name ${id}`);
-  const options = name => toolbar.querySelectorAll("SELECT").find(node => node.getAttribute("name") === name)
-    .querySelectorAll("OPTION").map(option => [option.getAttribute("value"), option.textContent]);
-  assert.deepEqual(options("status").slice(-2), [
-    [scopedKey(project, "status"), "Status project · Name project"],
-    [scopedKey("second", "status"), "Status second · Name second"],
+  const popover = buildFilterPopover({
+    filters: {}, facets: decoded.tickets_page.facets, projectName: id => `Name ${id}`,
+    workers: null, searchMap: new Map(), onFilter() {}, onRefresh() {},
+  });
+  const statusBtns = popover.find(n => n.dataset?.filterSection === "status").querySelectorAll("button")
+    .map(b => [b.dataset.key, b.textContent]);
+  assert.deepEqual(statusBtns.slice(-2), [
+    [`f:status:${scopedKey(project, "status")}`, "Status project · Name project"],
+    [`f:status:${scopedKey("second", "status")}`, "Status second · Name second"],
   ]);
-  assert.deepEqual(options("tag").slice(1), [
-    [scopedKey(project, "tag"), "Tag project · Name project"],
-    [scopedKey("second", "tag"), "Tag second · Name second"],
+  const tagLabels = popover.find(n => n.dataset?.filterSection === "tags").querySelectorAll("label")
+    .map(l => [l.querySelector("input").dataset.key, l.textContent]);
+  assert.deepEqual(tagLabels, [
+    [`f:tag:${scopedKey(project, "tag")}`, "Tag project · Name project"],
+    [`f:tag:${scopedKey("second", "tag")}`, "Tag second · Name second"],
   ]);
   const app = new App(core, () => {});
   app.state.projects = [project, "second"].map(id => ({id, selector: projectSelector(id), name: `Name ${id}`, tickets_readable: true}));

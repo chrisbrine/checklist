@@ -33,9 +33,18 @@ export function categoryOrder(category) {
   return order < 0 ? 99 : order;
 }
 
-/** The facet with this project and ID; IDs alone repeat across projects in All Tickets. */
+const facetIndex = new WeakMap();
+
+/** O(1) indexed facet lookup by project and ID; IDs alone repeat across projects in All Tickets. */
 export function facetOf(items, projectId, id) {
-  return id ? items.find(item => item.project_id === projectId && item.id === id) ?? null : null;
+  if (!id || !Array.isArray(items) || !items.length) return null;
+  let map = facetIndex.get(items);
+  if (!map) {
+    map = new Map();
+    for (const item of items) map.set(`${item.project_id}\0${item.id}`, item);
+    facetIndex.set(items, map);
+  }
+  return map.get(`${projectId}\0${id}`) ?? null;
 }
 
 /** Authoritative member counts by normalized state from server `status_counts` (never from loaded rows). */
@@ -223,15 +232,31 @@ export function summaryText(window, loadedTickets) {
   return `${base}${window.has_more ? ` · ${loadedTickets} loaded` : ""}`;
 }
 
-/** Merge safe same-height ticket updates into an existing page snapshot without replacing structural layout. */
-export function mergeInPlacePage(page, inPlace) {
-  const patchUnits = units => units.map(u => {
+function patchUnitsShared(units, inPlace) {
+  let changed = false;
+  const next = units.map(u => {
     if (u.kind !== "ticket") return u;
     const hit = inPlace.get(scopedKey(u.ticket.project_id, u.ticket.id));
-    return hit ? {...u, ticket: hit} : u;
+    if (!hit || hit === u.ticket) return u;
+    changed = true;
+    return {...u, ticket: hit};
   });
-  const data = {...page.data, tickets_page: {...page.data.tickets_page, units: patchUnits(page.data.tickets_page.units)}};
-  const pageBuckets = (page.pageBuckets ?? [page.data]).map(b => ({...b, tickets_page: {...b.tickets_page, units: patchUnits(b.tickets_page.units)}}));
+  return changed ? next : units;
+}
+
+/** Merge safe same-height ticket updates into an existing page snapshot with structural sharing. */
+export function mergeInPlacePage(page, inPlace) {
+  if (!inPlace?.size) return page;
+  const prevUnits = page.data.tickets_page.units, nextUnits = patchUnitsShared(prevUnits, inPlace);
+  let bucketChanged = false;
+  const pageBuckets = (page.pageBuckets ?? [page.data]).map(b => {
+    const u = patchUnitsShared(b.tickets_page.units, inPlace);
+    if (u === b.tickets_page.units) return b;
+    bucketChanged = true;
+    return {...b, tickets_page: {...b.tickets_page, units: u}};
+  });
+  if (nextUnits === prevUnits && !bucketChanged) return page;
+  const data = nextUnits === prevUnits ? page.data : {...page.data, tickets_page: {...page.data.tickets_page, units: nextUnits}};
   return {...page, data, pageBuckets};
 }
 

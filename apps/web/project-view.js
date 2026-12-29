@@ -3,8 +3,8 @@ import {host} from "./host.js";
 import {requestKey} from "./needs-you-reads.js";
 import {nextCursor} from "./loader.js";
 import {downloadLink, isStill, projectIcon, takePieces, typeFromName, unavailableText} from "./media-view.js";
-import {scopedKey} from "./routes.js";
 import {categoryLabels} from "./tickets-view.js";
+import {textEncoder} from "./web-helpers.js";
 
 const shelfLimit = 64;
 const hexColor = /^#[0-9a-fA-F]{6}$/;
@@ -69,22 +69,6 @@ export function infoView(parts, shelf) {
   });
 }
 
-/** Epic rows for the Epics tab. Selecting one filters Tickets by its exact ID. */
-export function epicRows(page, ctx) {
-  if (!page.rows.length) return [note("This project has no Epics.")];
-  return [el("ul", {className: "rows"}, ...page.rows.map(epic => el("li", {},
-    el("button", {
-      className: "row epic",
-      attrs: {type: "button"},
-      data: {key: `epic:${scopedKey(epic.project_id, epic.id)}`},
-      on: {click: () => ctx.onEpic(epic)},
-    },
-    el("span", {className: "key", text: epic.key}),
-    el("span", {className: "title", text: epic.title}),
-    badge(epic.archived ? `Archived · ${epic.status}` : epic.status, "neutral"),
-    el("span", {className: "meta", text: [`${epic.ticket_count} tickets`, epic.summary].filter(Boolean).join(" · ")})))))];
-}
-
 const suggested = {accepted: "Accept", changes_requested: "Changes requested", needs_look: "Needs look"};
 
 /** What an agent suggests. It is free text and advice, never a decision. */
@@ -129,7 +113,7 @@ function takesToolbar(deck) {
 
 /** The rounds of a page with their items. Still pictures stand in the order of the Mac app, whose server sorts by the bytes of the title and then of the ID, and takes as the server lists them. */
 function rounds(rows) {
-  const found = new Map(), bytes = ({title, id}) => String.fromCharCode(...new TextEncoder().encode(`${title}\0${id}`));
+  const found = new Map(), bytes = ({title, id}) => String.fromCharCode(...textEncoder.encode(`${title}\0${id}`));
   for (const row of rows) found.set(row.round_id, [...(found.get(row.round_id) ?? []), row]);
   return [...found.values()].map(items => (items.every(isStill) ? items.sort((a, b) => (bytes(a) < bytes(b) ? -1 : Number(bytes(a) > bytes(b)))) : items));
 }

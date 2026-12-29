@@ -1,9 +1,9 @@
 import {button, el, note} from "./dom.js";
 import {glyph, ticketStates} from "./glyphs.js";
-import {activeSourceLabel, matchesSourceFilters, sourceFilterControls} from "./integrations-filter.js";
+import {matchesSourceFilters} from "./integrations-filter.js";
 import {PastTriagesController} from "./past-triages.js";
 import {RailController, projectInfoButton, renderArchivedBanner} from "./rail.js";
-import {clampText, defaultFilters, scopedKey, scopedParts} from "./routes.js";
+import {clampText, defaultFilters, scopedParts} from "./routes.js";
 import {HeldListController, RowHeightStore} from "./row-heights.js";
 import {FilterPopoverController, WorkerCatalog, activeFilterCount, renderActiveChips, selectedTagIds} from "./ticket-filter.js";
 import {aliases, categoryLabels, categoryOrder} from "./ticket-groups.js";
@@ -15,37 +15,6 @@ import {reportDesktopView, SavedViewsStore, ViewPopoverController, buildViewPopo
 export const categoryAliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
 const closedCategories = new Set(["done", "canceled"]);
 const closedPills = ["done", "canceled", "archived"];
-
-function select(name, label, options, current, onChange) {
-  const values = new Set(options.map(([value]) => value));
-  if (current && !values.has(current)) options = [...options, [current, "Selected item"]];
-  const control = el("select", {
-    attrs: {name, id: `filter-${name}`}, data: {key: `filter:${name}`},
-    on: {change: event => onChange(name, event.currentTarget.value)},
-  }, ...options.map(([value, text]) => el("option", {text, attrs: {value, selected: value === (current ?? "")}})));
-  return el("label", {className: "field"}, el("span", {text: label}), control);
-}
-
-function textField(name, label, value, type = "search") {
-  return el("label", {className: "field grow"}, el("span", {text: label}), el("input", {
-    attrs: {name, type, value: value ?? "", autocomplete: "off", spellcheck: "false"}, data: {key: `filter:${name}`},
-  }));
-}
-
-function searchForm(fields, onSubmit, label) {
-  const form = el("form", {className: "toolbar", attrs: {role: "search", "aria-label": label}},
-    ...fields, el("button", {text: "Apply", attrs: {type: "submit"}, data: {key: "filter:apply"}}));
-  form.addEventListener("submit", event => {
-    event.preventDefault();
-    const values = {};
-    for (const input of form.querySelectorAll("input[type=search], input[type=text]")) values[input.name] = clampText(input.value);
-    onSubmit(values);
-  });
-  return form;
-}
-
-const statusOptions = [["all", "All statuses"], ...Object.entries(categoryLabels).filter(([key]) => key !== "unknown")];
-const scopedOptions = (items, projectName) => items.map(item => [scopedKey(item.project_id, item.id), projectName ? `${item.name} · ${projectName(item.project_id)}` : item.name]);
 
 /** Live debounced search box (300 ms) with clear ✕ button (rows 27, 45). */
 export function renderSearchBox(filters, {onSearch, onClear, onInput, debounceState}) {
@@ -208,32 +177,9 @@ export function buildSharedToolbar(pane, data, ordered, announce) {
     });
 }
 
-function legacyTicketToolbar(filters, facets, onFilter, projectName) {
-  const change = (name, value) => onFilter({...filters, [name]: value});
-  const archived = el("label", {className: "field check"}, el("input", {
-    attrs: {type: "checkbox", name: "archived", checked: Boolean(filters.archived)}, data: {key: "filter:archived"},
-    on: {change: event => change("archived", event.currentTarget.checked)},
-  }), el("span", {text: "Show archived"}));
-  const facetsRow = el("div", {className: "toolbar facets"},
-    select("status", "Status", [...statusOptions, ...scopedOptions(facets?.statuses ?? [], projectName)], filters.status || "all", change),
-    select("tag", "Tag", [["", "Any tag"], ...scopedOptions(facets?.tags ?? [], projectName)], filters.tag, change),
-    select("epic", "Epic", [["", "Any Epic"], ...scopedOptions(facets?.epics ?? [], projectName)], filters.epic, change),
-    select("triage", "Triage", [["", "Any Triage"], ...scopedOptions(facets?.triages ?? [], projectName)], filters.triage, change),
-    ...sourceFilterControls(filters, facets, onFilter),
-    select("group", "Group", [["status", "Status"], ["epic", "Epic"], ["none", "None"]], filters.group || "status", change),
-    select("order", "Order", [["manual", "Manual"], ["priority", "Priority"], ["updated_desc", "Recently updated"]], filters.order || "manual", change),
-    archived);
-  const search = searchForm([textField("text", "Search", filters.text), textField("assignee", "Assignee", filters.assignee, "text")],
-    values => onFilter({...filters, ...values}), "Search tickets");
-  const summary = activeSourceLabel(filters, facets);
-  return el("div", {className: "filters"}, search, facetsRow, summary ? el("p", {className: "ext-active-filter small quiet", text: summary}) : null);
-}
-
-/** Facet and search controls for a Tickets view. Shared T2 mode activates when `options?.shared` is set. */
+/** Shared T2 facet, surface, state-pill and search controls for a Tickets view. */
 export function ticketToolbar(filters, facets, onFilter, projectName = null, options = null) {
-  return options?.shared
-    ? sharedTicketToolbar(filters, facets, onFilter, projectName, options)
-    : legacyTicketToolbar(filters, facets, onFilter, projectName);
+  return sharedTicketToolbar(filters, facets, onFilter, projectName, options ?? {});
 }
 
 

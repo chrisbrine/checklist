@@ -21,7 +21,9 @@ import {
 import {changedLocation, initialState, mediaPlace} from "./navigation.js";
 import {Rounds} from "./rounds.js";
 import {TakeDeck} from "./take-deck.js";
+import {facetOf} from "./ticket-groups.js";
 import {clearBrowserRowMenu} from "./ticket-row.js";
+import {clearAlphaCanvas, clearSyncedProjects, syncAllowedProjects} from "./web-helpers.js";
 import {WorkspacePages} from "./workspace-pages.js";
 import {OwnerWrites} from "./write-view.js";
 
@@ -34,32 +36,18 @@ function quiet(promise) {
 
 /** Page-memory application state shared by the list and detail panes. Only non-sensitive UI nav coordinates persist. */
 export class App {
+  #projectIndexSource = null;
+  #projectById = new Map();
+
   constructor(core, onRefused) {
-    this.core = core;
-    this.cache = new ProjectionCache(decoderVersion);
-    this.reader = new Reader(this.cache, core);
-    this.session = new BrowserSession(onRefused);
-    this.state = initialState();
-    this.main = new MainPane(this);
-    this.rounds = new Rounds(this);
-    this.detail = new DetailPane(this);
-    this.writes = new OwnerWrites(this);
+    this.core = core; this.cache = new ProjectionCache(decoderVersion); this.reader = new Reader(this.cache, core);
+    this.session = new BrowserSession(onRefused); this.state = initialState();
+    this.main = new MainPane(this); this.rounds = new Rounds(this); this.detail = new DetailPane(this); this.writes = new OwnerWrites(this);
     const probe = () => this.probeSession();
-    this.inspector = new MediaInspector(probe);
-    this.shelf = new MediaShelf(probe);
-    this.deck = new TakeDeck(probe);
-    this.reviewPage = new MediaPage(this);
-    this.pages = new WorkspacePages(this);
-    this.iconLane = new Lane();
-    this.reviewLane = new Lane();
-    this.probeLane = new Lane();
-    this.probedAt = -Infinity;
-    /** Runs when a page that the owner opened could not be read. */
-    this.onFailed = () => {};
-    /** Runs when a long background read ended before its last page. */
-    this.onOlder = () => {};
-    this.onAccessLost = null;
-    this.onViewChanged = () => {};
+    this.inspector = new MediaInspector(probe); this.shelf = new MediaShelf(probe); this.deck = new TakeDeck(probe);
+    this.reviewPage = new MediaPage(this); this.pages = new WorkspacePages(this);
+    this.iconLane = new Lane(); this.reviewLane = new Lane(); this.probeLane = new Lane(); this.probedAt = -Infinity;
+    this.onFailed = () => {}; this.onOlder = () => {}; this.onAccessLost = null; this.onViewChanged = () => {};
   }
 
   status(text, stale = false) { setStatus(text, stale); }
@@ -88,24 +76,29 @@ export class App {
     void this.go({surface: next.surface, project: next.project, tab: next.tab, filters: next.filters, round: next.round, item: next.item, view: next.view});
   }
 
+  #projectOf(id) {
+    const list = this.state.projects;
+    if (this.#projectIndexSource !== list) {
+      this.#projectIndexSource = list;
+      this.#projectById = new Map(list.map(p => [p.id, p]));
+    }
+    return this.#projectById.get(id) ?? null;
+  }
+
   /**
    * Auth wipe: cancel reads, blank media, start a new session generation and clear every protected node.
    * Synchronous, so no protected content stays visible while a later bootstrap is pending.
    */
   wipe(message) {
-    this.releaseMedia();
-    this.abort();
+    this.releaseMedia(); this.abort();
     for (const part of [this.cache, this.reader, this.session, this.writes]) part.clear();
-    clearOpenExternalCards();
-    this.state = initialState();
+    clearSyncedProjects(this.core); clearAlphaCanvas(); clearOpenExternalCards();
+    this.state = initialState(); this.#projectIndexSource = null; this.#projectById.clear();
     for (const part of [this.detail, this.main, this.rounds, this.reviewPage, this.pages]) part.clear();
-    this.main.rail?.clear(); clearBrowserRowMenu();
-    releaseMedia(ui.shell);
-    ui.shell.dataset.view = "list";
-    ui.mainHeading.textContent = "Checklist";
+    this.main.rail?.clear(); clearBrowserRowMenu(); releaseMedia(ui.shell);
+    ui.shell.dataset.view = "list"; ui.mainHeading.textContent = "Checklist";
     for (const node of [ui.workspaceNav, ui.projects, ui.tabs, ui.toolbar, ui.list]) node.replaceChildren();
-    setPager({hasMore: false});
-    setStatus(message);
+    setPager({hasMore: false}); setStatus(message);
   }
 
   /** A media element failed to load. Its status is hidden from the page, so recheck the session: a bare
@@ -121,6 +114,7 @@ export class App {
     const {state} = this;
     const nextHas = typeof hasIntegrations === "boolean" ? hasIntegrations : Boolean(state.hasIntegrations), before = state.projects;
     state.projects = projects;
+    syncAllowedProjects(this.core, projects.map(p => p.id));
     forgetLost(this, before);
     this.rounds.isOld = false; // A server that was too old can be a newer one now.
     const known = !state.project || projects.some(project => project.id === state.project);
@@ -147,6 +141,7 @@ export class App {
     const missing = state.surface === "project" && !projects.some(project => project.id === state.project);
     const before = state.projects, previous = new Map(before.map(p => [p.id, p.name]));
     state.projects = projects;
+    syncAllowedProjects(this.core, projects.map(p => p.id));
     state.icons.clear(); this.reader?.clear();
     const needsList = forgetLost(this, before);
     if (missing) return this.go({surface: "all"});
@@ -184,13 +179,13 @@ export class App {
 
   /** Media helpers for one project: its validated selector, the shared shelf and the inspector. */
   media(projectId) {
-    const selector = this.state.projects.find(project => project.id === projectId)?.selector ?? null;
+    const selector = this.#projectOf(projectId)?.selector ?? null;
     return {selector, shelf: this.shelf, open: (items, index, trigger, mode) => this.inspector.show(items, index, trigger, mode)};
   }
 
   /** The project icon for one place ("rail" or "heading"), or null until its exact metadata is known. */
   icon(place, projectId) {
-    const project = this.state.projects.find(item => item.id === projectId);
+    const project = this.#projectOf(projectId);
     return project ? projectIcon(this.shelf, place, project, this.state.icons.get(projectId)) : null;
   }
 
@@ -235,14 +230,11 @@ export class App {
     renderTabs(this.state, nav => this.go(nav));
   }
 
-  projectName(id) {
-    return this.state.projects.find(project => project.id === id)?.name ?? id ?? "";
-  }
+  projectName(id) { return this.#projectOf(id)?.name ?? id ?? ""; }
 
-  /** A facet's display name, matched by project and ID together. */
+  /** A facet's display name, matched by project and ID together in O(1). */
   facetName(kind, projectId, id) {
-    const facets = this.main.page?.data?.tickets_page?.facets?.[kind] ?? [];
-    return facets.find(facet => facet.project_id === projectId && facet.id === id)?.name ?? id;
+    return facetOf(this.main.page?.data?.tickets_page?.facets?.[kind], projectId, id)?.name ?? id;
   }
 
   listContext() { return listContext(this, quiet); }

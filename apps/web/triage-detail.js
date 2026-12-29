@@ -105,7 +105,7 @@ function groupMembersByStatus(rows) {
 }
 
 /** Render the Triage Tickets panel (current members grouped by status). */
-export function renderTriageTicketsPanel(data = {}, ctx = {}) {
+function renderTriageTicketsPanel(data = {}, ctx = {}) {
   if (data.error) return el("div", {className: "group-empty"}, note(cleanText(data.error), "warning"));
   const rows = Array.isArray(data.rows) ? data.rows : [];
   if (data.loading && !rows.length) return note("Loading member tickets…", "hint");
@@ -143,7 +143,7 @@ export function renderTriageNotesPanel(data = {}, ctx = {}) {
 }
 
 /** Render the Triage Batches panel (row 105: frozen/open review batches, clicking opens read-only Batch view). */
-export function renderTriageBatchesPanel(data = {}, ctx = {}) {
+function renderTriageBatchesPanel(data = {}, ctx = {}) {
   if (data.unavailable) return note("Review batches are not available from this server yet.", "hint");
   if (data.error) return note(cleanText(data.error), "warning");
   const rows = Array.isArray(data.rows) ? data.rows : [];
@@ -168,7 +168,7 @@ export function renderTriageBatchesPanel(data = {}, ctx = {}) {
 }
 
 /** Render the Triage History panel (row 104: current and past member stay intervals with actors and reasons). */
-export function renderTriageHistoryPanel(data = {}, ctx = {}) {
+function renderTriageHistoryPanel(data = {}, ctx = {}) {
   const stayFilter = data.stayState || "all";
   const filterBar = el("div", {className: "segments", attrs: {role: "group", "aria-label": "Membership stay filter"}},
     ...[["all", "All stays"], ["current", "Current"], ["past", "Past"]].map(([id, label]) =>
@@ -203,7 +203,7 @@ export function renderTriageHistoryPanel(data = {}, ctx = {}) {
 }
 
 /** Register Triage segment renderers with T0's shared `detailSegments` registry. */
-export function registerTriageSegments(registry = detailSegments) {
+function registerTriageSegments(registry = detailSegments) {
   registry.register("triage", "tickets", renderTriageTicketsPanel);
   registry.register("triage", "notes", renderTriageNotesPanel);
   registry.register("triage", "batches", renderTriageBatchesPanel);

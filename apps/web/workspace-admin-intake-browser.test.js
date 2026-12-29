@@ -9,7 +9,8 @@ import {findBrowser, Tab} from "./testing/browser.js";
 const browser = findBrowser();
 const app = fileURLToPath(new URL(".", import.meta.url));
 const css = ["tokens.css", "style.css", "workspace-admin-intake-style.css"];
-const assets = new Set([...css, "dom.js", "workspace-admin-intake-page.js", "workspace-admin-intake-view.js"]);
+const assets = new Set([...css, "dom.js", "web-helpers.js", "workspace-admin-controller.js",
+  "workspace-admin-intake-page.js", "workspace-admin-intake-view.js"]);
 
 function scenario(mountAdmin) {
   const root = document.querySelector("main");

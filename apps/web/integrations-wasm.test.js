@@ -10,7 +10,7 @@ const {App} = await import("./app.js");
 const {affects, cachePageFacets} = await import("./cache.js");
 const {ticketDetail} = await import("./detail-view.js");
 const {changeClasses} = await import("./events.js");
-const {ticketToolbar} = await import("./filters-view.js");
+const {buildFilterPopover} = await import("./ticket-filter.js");
 const {batchHasIntegration, isIntegrationEvent} = await import("./integrations-model.js");
 const {ui} = await import("./layout.js");
 const {defaultFilters} = await import("./navigation.js");
@@ -123,8 +123,11 @@ test("real Wasm decoder: ticket list preserves source badge and facets.sources a
   const cached = cachePageFacets(facetCache, projectId, {kind: "tickets", data: second});
   assert.deepEqual(cached.data.tickets_page.facets.sources, sources);
 
-  const toolbar = ticketToolbar(defaultFilters(), cached.data.tickets_page.facets, () => {});
-  const sourceSelect = toolbar.querySelectorAll("SELECT").find(s => s.getAttribute("name") === "source_provider");
+  const popNodes = buildFilterPopover({
+    filters: defaultFilters(), facets: cached.data.tickets_page.facets, projectName: null,
+    workers: null, searchMap: new Map(), onFilter() {}, onRefresh() {},
+  });
+  const sourceSelect = popNodes.flatMap(n => n.querySelectorAll("SELECT")).find(s => s.getAttribute("name") === "source_provider");
   assert.ok(sourceSelect);
   assert.match(sourceSelect.textContent, /Example Tracker/);
 

@@ -1,7 +1,8 @@
 use crate::protocol::{
-    MAX_PROJECTS, MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, bounded_unique, cursor_valid,
+    AllowedProjects, MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, bounded_unique, cursor_valid,
     decimal_u64, digest_valid as digest, dto::*, id_valid, optional_id,
-    pagination_valid as pagination, revision_valid as revision, unique_items as unique,
+    pagination_valid as pagination, revision_valid as revision, scope_includes,
+    scope_projects_valid, unique_items as unique,
 };
 use checklist_domain::json_input;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -59,25 +60,51 @@ struct Envelope<T> {
     data: T,
 }
 
+fn parse_scope(selected: &str) -> Result<Scope, DecodeError> {
+    if selected.len() > SCOPE_BYTES {
+        return Err(error());
+    }
+    let scope: Scope = json_input::decode(selected.as_bytes()).map_err(|_| error())?;
+    scope.valid().then_some(scope).ok_or_else(error)
+}
+
 fn decode<T: DeserializeOwned + Serialize>(
     body: &str,
     selected: &str,
     cap: usize,
     validate: impl FnOnce(&T, &Scope) -> bool,
 ) -> Decoded {
-    if body.len() > cap || selected.len() > SCOPE_BYTES {
+    let scope = parse_scope(selected)?;
+    decode_with_scope(body, &scope, cap, validate)
+}
+
+fn decode_with_scope<T: DeserializeOwned + Serialize>(
+    body: &str,
+    scope: &Scope,
+    cap: usize,
+    validate: impl FnOnce(&T, &Scope) -> bool,
+) -> Decoded {
+    if body.len() > cap {
         return Err(error());
     }
-    let scope: Scope = json_input::decode(selected.as_bytes()).map_err(|_| error())?;
     let result: Envelope<T> = json_input::decode(body.as_bytes()).map_err(|_| error())?;
-    if !scope.valid() || !validate(&result.data, &scope) {
+    if !validate(&result.data, scope) {
         return Err(error());
     }
     serde_json::to_string(&result.data).map_err(|_| error())
 }
 
 fn page<T: DeserializeOwned + Serialize + Row>(body: &str, selected: &str, cap: usize) -> Decoded {
-    decode::<Page<T>>(body, selected, cap, |page, scope| {
+    let scope = parse_scope(selected)?;
+    page_with_scope::<T>(body, &scope, cap)
+}
+
+fn page_with_scope<T: DeserializeOwned + Serialize + Row>(
+    body: &str,
+    scope: &Scope,
+    cap: usize,
+) -> Decoded {
+    decode_with_scope::<Page<T>>(body, scope, cap, |page, scope| {
         page_valid(page, scope, |row| row.valid(scope))
     })
 }
@@ -101,7 +128,18 @@ fn decimal(value: &str) -> bool {
 }
 
 fn signed(value: &str) -> bool {
-    value.parse::<i64>().is_ok_and(|v| value == v.to_string())
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest.as_bytes()),
+        None => (false, value.as_bytes()),
+    };
+    let canonical = !digits.is_empty()
+        && digits.iter().all(u8::is_ascii_digit)
+        && if negative {
+            digits[0] != b'0'
+        } else {
+            digits.len() == 1 || digits[0] != b'0'
+        };
+    canonical && value.parse::<i64>().is_ok()
 }
 
 macro_rules! export {

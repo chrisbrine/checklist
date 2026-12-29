@@ -134,7 +134,7 @@ export function infoRetry(name, retry, stale) {
 }
 
 /** Compose the shared Info sections without exposing settings or a policy editor. */
-export function workspaceInfoView(values, shelf, options) {
+function workspaceInfoView(values, shelf, options) {
   const {desktop, retry, expanded} = options;
   const sections = infoView(values, shelf).map((node, index) => {
     const name = parts[index];

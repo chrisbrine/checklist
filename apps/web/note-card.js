@@ -228,5 +228,3 @@ export function renderNoteCard(row, ctx = {}) {
     delivery.panel,
     cardActions({messageId, row, detail, fields, ctx}));
 }
-
-export const noteCardModule = {ticket: "T4", ready: true};

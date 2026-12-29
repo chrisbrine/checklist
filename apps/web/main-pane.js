@@ -1,5 +1,4 @@
-import {Roster} from "./agents-view.js";
-import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
+import {deleteFacetEntries, resolveDeltaUpdates, setBoundedFacet} from "./cache.js";
 import {note} from "./dom.js";
 import {initTicketControllers} from "./filters-view.js";
 import {integrationsPath} from "./integrations-model.js";
@@ -13,18 +12,21 @@ import {loadTriageMembersFor, reloadOpenTriagesFor} from "./past-triages.js";
 import {followReview} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
+import {activeScrollBox} from "./row-heights.js";
 import {paneApplyFilter, paneCloseDetail, paneFlushHeld, panePreviewTicket, paneSelectById, paneStepTicket, wireTicketPane} from "./ticket-select.js";
+import {rememberVisibleAnchor} from "./ticket-stability.js";
 import {adoptTicketWindow, readTicketWindow} from "./ticket-window.js";
 import {reportDesktopView, saveTicketsPlace, defaultRowFields, restoreTicketsPlace, schedulePlaceSave} from "./ticket-views.js";
 import {commitTicketUpdate, defaultRowHeight, virtualThreshold} from "./tickets-view.js";
+import {rootFontPx} from "./web-helpers.js";
 
-const maxAutoFills = 12, preloadMarginPx = 450;
+const maxAutoFills = 12, preloadMarginPx = 450, anchorIdleMs = 140;
 
 /** The middle list pane: one surface at a time with accumulated live infinite-scroll pagination and shared T2 controls. */
 export class MainPane {
   constructor(app) {
     this.app = app;
-    this.lane = new Lane(); this.moreLane = new Lane(); this.roster = new Roster(app); this.triageLane = new Lane();
+    this.lane = new Lane(); this.moreLane = new Lane(); this.triageLane = new Lane();
     /** Why the rows are older than the server. They keep saying so, whatever draws them, until a whole read of them worked. */
     this.readError = null;
     this.needsYou = this.page = this.next = this.loadMoreError = this.viewportOverride = null;
@@ -32,18 +34,26 @@ export class MainPane {
     initTicketControllers(this);
     this.held.onFlush(page => { paneFlushHeld(this, page); this.#planMore(); this.#updatePager(); });
   }
-  #facetCache = new Map(); #raf = null; #scrollRaf = null; #lastVirtualBand = null; #listed = null; #wired = false;
+  #facetCache = new Map(); #raf = null; #scrollRaf = null; #moreTimer = null; #anchorTimer = null; #lastVirtualBand = null; #listed = null; #wired = false;
+
+  #cancelPending() {
+    clearTimeout(this.epicFilters?.timer);
+    clearTimeout(this._placeTimer); this._placeTimer = null;
+    clearTimeout(this.#moreTimer); this.#moreTimer = null;
+    clearTimeout(this.#anchorTimer); this.#anchorTimer = null;
+    if (this.#raf !== null) { globalThis.cancelAnimationFrame?.(this.#raf); this.#raf = null; }
+    if (this.#scrollRaf !== null) { globalThis.cancelAnimationFrame?.(this.#scrollRaf); this.#scrollRaf = null; }
+  }
 
   abort() {
-    clearTimeout(this.epicFilters?.timer); this.windowTurn = null;
-    clearTimeout(this._placeTimer); this._placeTimer = null;
-    for (const part of [this.lane, this.moreLane, this.roster.lane, this.triageLane, this.pastTriages, this.app.pages]) part?.abort();
+    this.#cancelPending(); this.windowTurn = null;
+    for (const part of [this.lane, this.moreLane, this.triageLane, this.pastTriages, this.app.pages]) part?.abort();
     this.loadingMore = false;
   }
 
   clear(place = null) {
-    clearTimeout(this.epicFilters?.timer); this.epicFilters = this.windowTurn = null;
-    clearTimeout(this._placeTimer); this._placeTimer = null; leaveNeedsYou(this);
+    this.#cancelPending(); this.epicFilters = this.windowTurn = null;
+    leaveNeedsYou(this);
     this.page = this.next = this.loadMoreError = this.#lastVirtualBand = this.budgetError = this.readError = null;
     this.#listed = place; this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.orderedTickets = [];
     this.triageLoads.clear(); this.#facetCache.clear(); this.held.clear(); this.selection.exit();
@@ -54,7 +64,7 @@ export class MainPane {
 
   async loadProjectFacets(project, signal) {
     const facets = await fetchProjectFacets(this.app.reader, project, signal, this.#facetCache.get(project));
-    this.#facetCache.set(project, facets);
+    setBoundedFacet(this.#facetCache, project, facets);
     return facets;
   }
 
@@ -63,16 +73,24 @@ export class MainPane {
 
   viewport() {
     const base = this.viewportOverride ?? {...scrollViewport(), rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold};
-    const rootPx = Number.parseFloat(globalThis.getComputedStyle?.(document.documentElement)?.fontSize) || 15;
-    return {...base, isNarrow: (ui.list?.clientWidth || globalThis.window?.innerWidth || 1280) < 44 * rootPx};
+    return {...base, isNarrow: (ui.list?.clientWidth || globalThis.window?.innerWidth || 1280) < 44 * rootFontPx()};
   }
 
   observeScroll() {
     this.rail.mount(this.app);
     if (!this.#wired) { this.#wired = true; wireTicketPane(this); }
     observePager(preloadMarginPx, () => { void this.loadMore(); }, () => {
-      this.autoFills = 0; this.held.noteScroll(); this.#scheduleAutoFill(); this.#scheduleVirtualRender(); schedulePlaceSave(this);
+      this.autoFills = 0; this.held.noteScroll(); this.#scheduleAutoFill(); this.#scheduleVirtualRender(); this.#scheduleAnchorCapture(); schedulePlaceSave(this);
     });
+  }
+
+  #scheduleAnchorCapture() {
+    if (this.page?.kind !== "tickets") return;
+    clearTimeout(this.#anchorTimer);
+    this.#anchorTimer = setTimeout(() => {
+      this.#anchorTimer = null;
+      rememberVisibleAnchor(this, ui.list, activeScrollBox(ui.main));
+    }, anchorIdleMs);
   }
 
   currentRowFields() {
@@ -111,9 +129,8 @@ export class MainPane {
     if (current.kind === "integrations") return [integrationsPath(null)];
     if (current.kind === "rounds") return this.app.rounds.paths();
     const loaded = this.page?.kind === current.kind && this.page.loadedPaths?.length ? this.page.loadedPaths : [current.build(null)];
-    const machines = current.kind === "agents" ? this.roster.paths() : [];
     const triages = current.kind === "tickets" ? [...this.triageLoads.values()].map(e => paths.triage(e.triage.project_id, e.triage.id, null)) : [];
-    return [...loaded, ...machines, ...triages];
+    return [...loaded, ...triages];
   }
 
   #name({kind, title}) {
@@ -191,6 +208,7 @@ export class MainPane {
   #resetBeforeLoad() {
     clearTimeout(this.epicFilters?.timer);
     clearTimeout(this.filterPop.debounce.timer);
+    clearTimeout(this.#moreTimer); this.#moreTimer = null;
     this.moreLane.abort(); this.triageLane.abort(); this.triageLoads.clear(); this.held.clear();
     this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.loadMoreError = this.#lastVirtualBand = null; setStatus("Loading…");
   }
@@ -207,7 +225,6 @@ export class MainPane {
     this.next = this.page.next; this.loadMoreError = this.readError = null; this.#listed = placeOf(this.app.state);
     if (current.kind === "tickets" && !this.placeRestored) restoreTicketsPlace(this);
     if (current.kind === "media") { this.app.countReviews(this.page.data); followReview(this.app.detail, this.page.data); }
-    if (mode === "passive" && current.kind === "agents") await this.roster.reload(signal);
     if (mode === "passive" && current.kind === "tickets") await reloadOpenTriagesFor(this, signal, (t, s) => this.#fetchTriage(t, s));
     this.#planMore(); this.render(mode);
     if (mode !== "passive") this.#scheduleAutoFill();
@@ -236,14 +253,12 @@ export class MainPane {
     if (this.held.hasPending) return;
     this.wantsMore &&= Boolean(this.next);
     if (this.page.olderFrom !== null) this.app.onOlder();
-    else if (this.wantsMore) setTimeout(() => { if (this.wantsMore) void this.goOn(); }, 0);
+    else if (this.wantsMore) { clearTimeout(this.#moreTimer); this.#moreTimer = setTimeout(() => { this.#moreTimer = null; if (this.wantsMore) void this.goOn(); }, 0); }
   }
 
   async goOn() { return this.page && this.page.olderFrom !== null ? this.load("passive") : this.wantsMore && this.loadMore(); }
 
-  #shouldDeferMore(manual) {
-    return this.held.hasPending || this.lane.busy || (this.page.olderFrom !== null && !manual);
-  }
+  #shouldDeferMore(manual) { return this.held.hasPending || this.lane.busy || (this.page.olderFrom !== null && !manual); }
 
   async loadMore(manual = false) {
     if (!this.page || !this.next || this.loadingMore) return false;
@@ -261,7 +276,6 @@ export class MainPane {
     let next = await fetchLoadedPages(this.app.reader, current, before, signal, true);
     if (this.#facetsStale(current)) next = await fetchLoadedPages(this.app.reader, this.#currentSpec(), next, signal);
     this.loadingMore = false; this.loadMoreError = null;
-    // A held refresh owns the next cursor. Resume from it on Show or release.
     if (this.held.hasPending) { this.wantsMore = true; this.#updatePager(); return false; }
     this.wantsMore = this.page !== before || next.olderFrom !== null || next.pageBuckets.length <= before.pageBuckets.length;
     if (this.page === before) this.page = this.#facetCache.has(this.#facetKey()) ? this.#applyCachedFacets(next) : next;

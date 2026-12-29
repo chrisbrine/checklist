@@ -17,8 +17,9 @@ mod workspace_tests;
 pub use media_view::{MediaSameAs, MediaSort, MediaView};
 pub use query::{QueryError, ReadQuery, TicketFilter, cursor_valid, strong_etag};
 pub use validate::{
-    bounded_unique, decimal_u64, decode_envelope, digest_valid, optional_id, pagination_valid,
-    revision_valid, scope_includes, scope_projects_valid, unique_items,
+    AllowedProjects, bounded_unique, clear_stored_projects, decimal_u64, decode_envelope,
+    decode_envelope_with_scope, digest_valid, optional_id, pagination_valid, revision_valid,
+    scope_includes, scope_projects_valid, set_stored_projects, unique_items,
 };
 pub use view::{PreparedTicketArgs, SourceFilter, View, like_pattern, view_query_input};
 pub use workspace_query::{OVERVIEW_SURFACES, overview_surface_valid, since_valid};

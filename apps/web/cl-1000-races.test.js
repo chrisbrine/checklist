@@ -215,37 +215,30 @@ test("CL-1000: live.js unhalts on navigation/filter/detail close and ignores unr
   assert.equal(p1Loads, 6, "detail.close() unhalted reconciliation");
 });
 
-test("CL-1000: DetailPane aborts openMessage on closeMessage, guards stale section/received completions, and handles null data", async () => {
+test("CL-1000: DetailPane.show invokes onViewChanged symmetrically with close, guards stale section loads, and handles null data", async () => {
   const app = new App(core, () => {});
   const pane = app.detail;
-  const viewA = {kind: "session", project: "p1", id: "s1", title: "S1", row: {id: "s1", project_id: "p1", label: "Agent"}};
-  pane.view = viewA;
-  pane.received = {rows: [], next: "c2", status: "ready"};
+  let viewChangedCount = 0;
+  app.onViewChanged = () => { viewChangedCount += 1; };
 
-  // 1. closeMessage() aborts in-flight openMessage() so late text never overwrites null.
-  let releaseText;
-  let capturedSignal = null;
-  app.reader.text = (_path, signal) => {
-    capturedSignal = signal;
-    return new Promise(resolve => { releaseText = resolve; });
-  };
-  const opening = pane.openMessage({message_id: "m1"});
-  assert.equal(capturedSignal.aborted, false);
-  pane.closeMessage();
-  assert.equal(capturedSignal.aborted, true);
-  releaseText("late secret message");
-  await opening;
-  assert.equal(pane.message, null);
+  // 1. DetailPane.show() invokes onViewChanged symmetrically with close() (even for direct back/openRelated switches).
+  pane.show({kind: "ticket", project: "p1", id: "t1", title: "T1"}, "ticket:1", {defer: true});
+  assert.equal(viewChangedCount, 1);
+  pane.show({kind: "ticket", project: "p1", id: "t2", title: "T2"}, "ticket:2", {pushHistory: true, defer: true});
+  assert.equal(viewChangedCount, 2);
+  pane.close();
+  assert.equal(viewChangedCount, 3);
 
-  // 2. Stale moreReceived() resolving after view switch does not mutate the new view.
+  // 2. Stale loadSection() resolving after view switch does not mutate the new view.
+  pane.view = {kind: "ticket", project: "p1", id: "t1", title: "T1"};
   let releasePage;
   app.reader.page = () => new Promise(resolve => { releasePage = resolve; });
-  const more = pane.moreReceived();
-  pane.view = {kind: "ticket", project: "p1", id: "t1", title: "T1"};
-  pane.received = null;
+  const loading = pane.loadSection("relations", false);
+  pane.view = {kind: "ticket", project: "p1", id: "t2", title: "T2"};
+  pane.sections.clear();
   releasePage({reset: false, data: {rows: [{id: "stale"}], has_more: false, next_cursor: null}});
-  await more;
-  assert.equal(pane.received, null);
+  await loading;
+  assert.equal(pane.sections.has("relations"), false);
 
   // 3. loadSection with null this.data does not crash while loading or on completion.
   pane.data = null;

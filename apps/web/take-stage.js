@@ -169,13 +169,19 @@ export class TakeStage {
 
   fresh(piece) {
     clearTimeout(piece.timer);
+    clearTimeout(piece.waitTimer); piece.waitTimer = null;
     const node = this.makeNode(piece);
     const on = (types, work) => types.forEach(type => node.addEventListener(type, () => { if (!released(node)) work(type); }));
     on(["progress", "suspend", "canplaythrough", "playing", "waiting", "load"], type => this.#hear(piece, type));
     on(["error"], () => { this.retryLater(piece, ...fault(piece)); });
-    // A clip that starts again also waits for a moment.
-    on(["waiting"], () => setTimeout(() => { if (node.isConnected && !node.paused && node.readyState < 3) this.say(piece, "Loading…"); }, 600));
-    on(["playing"], () => this.say(piece, null));
+    on(["waiting"], () => {
+      clearTimeout(piece.waitTimer);
+      piece.waitTimer = setTimeout(() => {
+        piece.waitTimer = null;
+        if (node.isConnected && !node.paused && node.readyState < 3) this.say(piece, "Loading…");
+      }, 600);
+    });
+    on(["playing"], () => { clearTimeout(piece.waitTimer); piece.waitTimer = null; this.say(piece, null); });
     Object.assign(piece, {node, state: "new", heard: false, status: el("p", {className: "take-status"})});
     this.say(piece, "Loading…");
     piece.screen.replaceChildren(node, piece.status);
@@ -277,30 +283,27 @@ export class TakeStage {
 
   /** Says in the place of a picture why it is not there. */
   tell(piece, text, canRetry) {
-    clearTimeout(piece.timer);
+    clearTimeout(piece.timer); clearTimeout(piece.waitTimer); piece.waitTimer = null;
     piece.state = "failed";
     const retry = button("Retry", () => {
       piece.tries = 0;
       if (document.activeElement === retry) piece.screen.focus({preventScroll: true});
-      this.fresh(piece);
-      this.deck.load(this);
+      this.fresh(piece); this.deck.load(this);
     }, {data: {key: `${this.toggle.dataset.key}:retry:${this.pieces.indexOf(piece)}`}, attrs: {"aria-label": `Retry ${piece.label}`}});
     piece.screen.replaceChildren(el("div", {className: "take-fault", attrs: {role: "status"}}, el("p", {text}), canRetry ? retry : null, piece.help?.()));
   }
 
   /** The card left the page for good. A timer that still runs would keep all of it in memory. */
   end() {
-    this.visible = false;
-    releaseMedia(this.element);
-    for (const piece of this.pieces) clearTimeout(piece.timer);
+    this.visible = false; releaseMedia(this.element);
+    for (const piece of this.pieces) { clearTimeout(piece.timer); clearTimeout(piece.waitTimer); piece.waitTimer = null; }
   }
 
   /** Lets the bytes go. A picture that is seen again loads again. */
   unload(pieces = this.pieces) {
     for (const piece of pieces.filter(item => ["loading", "ready"].includes(item.state))) {
-      blankMedia(piece.node);
-      this.fresh(piece);
-      this.deck.done(piece);
+      clearTimeout(piece.waitTimer); piece.waitTimer = null;
+      blankMedia(piece.node); this.fresh(piece); this.deck.done(piece);
     }
   }
 }

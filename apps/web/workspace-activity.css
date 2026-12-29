@@ -8,7 +8,7 @@
 .count-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3); }
 .count-line .tally { font-size: .9rem; }
 .count-line .switch { margin-left: var(--s2); }
-.event { display: grid; grid-template-columns: fit-content(60%) minmax(0, 1fr) auto; grid-template-areas: "kind links when" "reason reason reason"; align-items: baseline; gap: .15rem var(--s4); padding: .65rem var(--s5); }
+.event { display: grid; grid-template-columns: fit-content(60%) minmax(0, 1fr) auto; grid-template-areas: "kind links when" "reason reason reason"; align-items: baseline; gap: .15rem var(--s4); padding: .65rem var(--s5); contain: layout style; }
 .event .title { grid-area: kind; }
 .event .when { grid-area: when; }
 .event-links { grid-area: links; display: flex; flex-wrap: wrap; gap: 0 var(--s4); min-width: 0; color: var(--ink-2); font-size: .8667rem; }

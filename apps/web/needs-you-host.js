@@ -15,6 +15,7 @@
  * `value` is a text or {selections, text}, `second` the other text of a conflict or null, and `state` of a file `added`, `checking`, `unsure`, `beside` or `earlier`.
  * `drafts` names every request with saved text. */
 import {offerPage} from "./media-host.js";
+import {portCapabilities, resolveDesktopPort} from "./web-helpers.js";
 
 const contract = 1;
 const kinds = {
@@ -32,9 +33,8 @@ export class PageHost {
   #scope = null;
 
   constructor(scope = globalThis.window) {
-    const port = scope?.__checklistHost;
-    this.#port = port?.version === contract && typeof port.request === "function" ? port : null;
-    this.#can = new Set(this.#port && Array.isArray(port.capabilities) ? port.capabilities : []);
+    this.#port = resolveDesktopPort(scope, contract);
+    this.#can = portCapabilities(this.#port);
   }
 
   /** The app shows the open request on a strip of its own, and the owner answers there. */

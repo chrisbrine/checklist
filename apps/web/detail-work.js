@@ -149,5 +149,3 @@ export function renderWorkPanel(ctx = {}) {
 
 /** Register the T7 Work panel into T0's `DetailSegmentRegistry` automatically on import. */
 detailSegments.register("ticket", "work", ctx => renderWorkPanel(ctx));
-
-export const detailWorkModule = {ticket: "T7", ready: true};

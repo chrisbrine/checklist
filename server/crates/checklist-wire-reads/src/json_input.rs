@@ -6,6 +6,7 @@ use serde::{
 };
 use std::{borrow::Cow, collections::BTreeSet, fmt};
 
+mod guard;
 pub mod mcp;
 
 const NUMBER_MARKER: &str = "$serde_json::private::Number";
@@ -21,7 +22,7 @@ impl<'de> Deserialize<'de> for JsonSyntax {
     }
 }
 struct SyntaxVisitor<const UNIQUE: bool>;
-struct Syntax<const UNIQUE: bool>;
+pub(super) struct Syntax<const UNIQUE: bool>;
 
 impl<'de, const UNIQUE: bool> Deserialize<'de> for Syntax<UNIQUE> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -174,14 +175,12 @@ fn checked_key<E: Error>(key: Cow<'_, str>) -> Result<ObjectKey<'_>, E> {
 }
 
 pub fn decode<'a, T: Deserialize<'a>>(input: &'a [u8]) -> serde_json::Result<T> {
-    serde_json::from_slice::<JsonSyntax>(input)?;
-    serde_json::from_slice(input)
+    guard::decode_guarded::<T, false>(input)
 }
 
 /// Decode a closed request after rejecting duplicate keys at every depth.
 pub fn decode_unique<'a, T: Deserialize<'a>>(input: &'a [u8]) -> serde_json::Result<T> {
-    serde_json::from_slice::<Syntax<true>>(input)?;
-    serde_json::from_slice(input)
+    guard::decode_guarded::<T, true>(input)
 }
 
 /// Checks an arbitrary-precision number token before exact-number decoding.
@@ -190,6 +189,40 @@ pub fn finite_number<E: Error>(token: &str) -> Result<(), E> {
         return Err(E::custom("number out of range"));
     }
     Ok(())
+}
+
+pub(super) struct StrCow<'de>(pub(super) Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for StrCow<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_str(StrCowVisitor)
+    }
+}
+
+struct StrCowVisitor;
+
+impl<'de> Visitor<'de> for StrCowVisitor {
+    type Value = StrCow<'de>;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+    fn visit_borrowed_str<E: Error>(self, v: &'de str) -> Result<Self::Value, E> {
+        Ok(StrCow(Cow::Borrowed(v)))
+    }
+    fn visit_str<E: Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(StrCow(Cow::Owned(v.to_owned())))
+    }
+}
+
+pub(super) fn deserialize_cow<'de, S: serde::de::DeserializeSeed<'de>, E: Error>(
+    seed: S,
+    value: Cow<'de, str>,
+) -> Result<S::Value, E> {
+    use serde::de::value::{BorrowedStrDeserializer, StringDeserializer};
+    match value {
+        Cow::Borrowed(s) => seed.deserialize(BorrowedStrDeserializer::<E>::new(s)),
+        Cow::Owned(s) => seed.deserialize(StringDeserializer::<E>::new(s)),
+    }
 }
 
 #[cfg(test)]
@@ -205,12 +238,50 @@ mod tests {
             let nested = format!(r#"[{{"value":{token}}}]"#);
             assert_syntax(&token, accepted);
             assert_syntax(&nested, accepted);
+            assert_eq!(
+                super::decode::<serde_json::Value>(token.as_bytes()).is_ok(),
+                accepted,
+                "decode {token}"
+            );
+            assert_eq!(
+                super::decode_unique::<serde_json::Value>(nested.as_bytes()).is_ok(),
+                accepted,
+                "decode_unique {nested}"
+            );
         }
         assert_syntax(r#"{"same":1e400,"same":0}"#, false);
         assert_syntax(
             r#"{"1e400":"-1e400","value":"$serde_json::private::Number"}"#,
             true,
         );
+    }
+
+    #[test]
+    fn single_pass_guarded_decode_checks_ignored_fields_and_uniqueness() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct Small {
+            ok: i64,
+        }
+        let clean = br#"{"ok":1,"ignored":{"nested":[1,2,3]}}"#;
+        assert_eq!(super::decode::<Small>(clean).unwrap(), Small { ok: 1 });
+        assert_eq!(
+            super::decode_unique::<Small>(clean).unwrap(),
+            Small { ok: 1 }
+        );
+        for bad in [
+            br#"{"ok":1,"ignored":1e400}"#.as_slice(),
+            br#"{"ok":1,"ignored":{"$serde_json::private::Number":"1"}}"#.as_slice(),
+            br#"{"ok":1,"\u0024serde_json::private::RawValue":"1"}"#.as_slice(),
+            br#"{"$serde_json::private::Number":"1","ok":1}"#.as_slice(),
+        ] {
+            assert!(
+                super::decode::<Small>(bad).is_err(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert!(super::decode_unique::<Small>(br#"{"ok":1,"dup":1,"dup":2}"#).is_err());
+        assert!(super::decode_unique::<serde_json::Value>(br#"{"a":1,"a":2}"#).is_err());
     }
 
     fn assert_syntax(input: &str, accepted: bool) {

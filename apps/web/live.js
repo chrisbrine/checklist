@@ -9,6 +9,7 @@ import {applyTicketProjects} from "./ticket-window.js";
 import {LiveConnection, batchDelay, pause, startupWaiter, streamAway} from "./live-refresh.js";
 import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js";
 import {Unread, failureOf, isTransient, isUnanswered} from "./live-unread.js";
+import {encodeScope} from "./web-helpers.js";
 
 export {LiveFrontier, Backoff, affects, changeClasses, extractTicketDeltas};
 
@@ -130,19 +131,12 @@ export class Workspace {
 
   /** Establish the browser session and render the workspace. `preserve` keeps navigation. */
   async bootstrap(preserve) {
-    this.rail.abort();
-    this.integrationsLane.abort();
-    this.app.abort();
-    this.stop();
+    this.rail.abort(); this.integrationsLane.abort(); this.app.abort(); this.stop();
     this.#pause = new AbortController();
-    this.app.cache.clear();
-    this.app.reader?.clear();
-    this.app.main.invalidateFacets?.(null);
+    this.app.cache.clear(); this.app.reader?.clear(); this.app.main.invalidateFacets?.(null);
     if (!preserve) this.app.detail.clear();
     this.#say("Loading Checklist…", false);
-    const epoch = this.#epoch;
-    const backoff = new Backoff();
-    const wait = startupWaiter(this.#pause.signal);
+    const epoch = this.#epoch, backoff = new Backoff(), wait = startupWaiter(this.#pause.signal);
     while (true) {
       try {
         await wait();
@@ -327,7 +321,7 @@ export class Workspace {
   }
 
   #decodeChange(data) {
-    const scope = JSON.stringify({allowed_projects: this.app.state.projects.map(project => project.id)});
+    const scope = encodeScope(this.app.core, {allowed_projects: this.app.state.projects.map(project => project.id)});
     return JSON.parse(this.app.core.decodeChange(data, scope));
   }
 

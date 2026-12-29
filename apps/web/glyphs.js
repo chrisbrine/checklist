@@ -33,17 +33,20 @@ const shapes = {
   check: [path("M3.4 8.4l2.8 2.8 6.4-6.6")],
 };
 
-/** One sign, hidden from screen readers. The words beside it say the same. */
-export function glyph(name) {
+/** Build one decorative 16x16 SVG glyph from shape tuples. */
+export function buildSvgGlyph(parts) {
   const make = (tag, attrs) => {
     const node = document.createElementNS(svgSpace, tag);
-    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
     return node;
   };
   const sign = make("svg", {class: "glyph", viewBox: "0 0 16 16", "aria-hidden": "true"});
-  sign.append(...shapes[name].map(([tag, attrs]) => make(tag, attrs)));
+  sign.append(...parts.map(([tag, attrs]) => make(tag, attrs)));
   return sign;
 }
+
+/** One sign, hidden from screen readers. The words beside it say the same. */
+export const glyph = name => buildSvgGlyph(shapes[name]);
 
 /** The six states of an item on the server, in the order of the filters. */
 export const states = {

@@ -57,21 +57,14 @@ fn archive_flag<'de, D: serde::Deserializer<'de>>(
     bool::deserialize(input).map(Some)
 }
 
-#[derive(Deserialize, Serialize)]
-struct TicketPage {
-    tasks: Vec<Ticket>,
+#[derive(Serialize)]
+struct BootstrapOutput<'a> {
+    projects: &'a [Project],
     has_more: bool,
-    next_cursor: Option<String>,
-    previous_cursor: Option<String>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Ticket {
-    id: String,
-    project_id: String,
-    key: String,
-    title: String,
-    status_name: Option<String>,
+    next_cursor: Option<&'a str>,
+    events_covered: bool,
+    event_cursor: Option<&'a str>,
+    has_integrations: bool,
 }
 
 fn bounded<T: DeserializeOwned>(text: &str) -> Result<T> {
@@ -131,14 +124,14 @@ pub(super) fn bootstrap(text: &str) -> Result<String> {
         (false, None) => None,
         _ => return Err("Invalid Checklist event cursor"),
     };
-    serde_json::to_string(&serde_json::json!({
-        "projects": snapshot.data.projects,
-        "has_more": snapshot.data.has_more,
-        "next_cursor": snapshot.data.next_cursor,
-        "events_covered": snapshot.events_covered,
-        "event_cursor": cursor,
-        "has_integrations": snapshot.has_integrations,
-    }))
+    serde_json::to_string(&BootstrapOutput {
+        projects: &snapshot.data.projects,
+        has_more: snapshot.data.has_more,
+        next_cursor: snapshot.data.next_cursor.as_deref(),
+        events_covered: snapshot.events_covered,
+        event_cursor: cursor.as_deref(),
+        has_integrations: snapshot.has_integrations,
+    })
     .map_err(|_| "Invalid Checklist workspace bootstrap")
 }
 
@@ -146,22 +139,6 @@ pub(super) fn projects(text: &str) -> Result<String> {
     let list: ProjectList = response(text)?;
     validate_projects(&list)?;
     serde_json::to_string(&list).map_err(|_| "Invalid Checklist projects")
-}
-
-pub(super) fn tickets(text: &str, project_id: &str) -> Result<String> {
-    let page: TicketPage = response(text)?;
-    if project_id.is_empty()
-        || page
-            .tasks
-            .iter()
-            .any(|ticket| ticket.project_id != project_id)
-    {
-        return Err("Checklist tickets are outside the selected project");
-    }
-    if page.has_more && page.next_cursor.as_deref().is_none_or(str::is_empty) {
-        return Err("Checklist ticket page is missing its next cursor");
-    }
-    serde_json::to_string(&page).map_err(|_| "Invalid Checklist tickets")
 }
 
 #[cfg(test)]
@@ -293,16 +270,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn ticket_page_preserves_cursor_and_rejects_cross_project_data() {
-        let body = r#"{"data":{"tasks":[{"id":"ticket-a","project_id":"proj-a","key":"CL-1","title":"Work","status_name":"Ready"}],"has_more":true,"next_cursor":"opaque"}}"#;
-        let page: TicketPage = serde_json::from_str(&tickets(body, "proj-a").unwrap()).unwrap();
-        assert_eq!(page.next_cursor.as_deref(), Some("opaque"));
-        assert_eq!(page.tasks[0].key, "CL-1");
-        assert!(tickets(body, "proj-b").is_err());
-        assert!(tickets(r#"{"data":{"tasks":[],"has_more":true}}"#, "proj-a").is_err());
     }
 
     fn many(count: usize, id_bytes: usize) -> Vec<serde_json::Value> {

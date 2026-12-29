@@ -24,6 +24,7 @@ const searchWords = "Looking for the place that you had open…";
 export class MediaPage {
   sounds = new Sounds();
   #end = null;
+  #resizeRaf = null;
   #keysHelp = null;
   #quickItem = null;
   #entryTop = false;
@@ -46,7 +47,8 @@ export class MediaPage {
     for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) window.addEventListener(type, () => { this.#entryTop = false; }, {capture: true, passive: true});
     this.place.observe();
     this.sight.observe();
-    window.addEventListener("resize", () => {
+    const onResize = () => {
+      this.#resizeRaf = null;
       if (!this.isShown) return;
       // Another layout scrolls another part. The current item stays in view then.
       if (this.place.isLost) this.rounds.landing = this.rounds.currentId;
@@ -54,6 +56,11 @@ export class MediaPage {
       this.#measure();
       this.sight.resized();
       this.#fitEntry();
+    };
+    window.addEventListener("resize", () => {
+      if (this.#resizeRaf !== null) return;
+      if (typeof window.requestAnimationFrame === "function") this.#resizeRaf = window.requestAnimationFrame(onResize);
+      else onResize();
     });
     if (typeof IntersectionObserver !== "function") return;
     this.#end = new IntersectionObserver(seen => { if (seen.some(entry => entry.isIntersecting)) void this.rounds.more(); }, {rootMargin: "600px"});
@@ -64,6 +71,8 @@ export class MediaPage {
   get isCovered() { return !ui.list.getClientRects().length; }
 
   clear() {
+    if (this.#resizeRaf !== null) { globalThis.cancelAnimationFrame?.(this.#resizeRaf); this.#resizeRaf = null; }
+    this.#end?.disconnect();
     this.#entryTop = false;
     this.menus.clear();
     this.quick.clear();

@@ -3,6 +3,7 @@ import {categoryAliases, ticketMatchesFilters} from "./filters-view.js";
 import {hasSourceFilterFields} from "./integrations-filter.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, deadlineMilliseconds, readResponse} from "./read.js";
 import {describe, scopedKey} from "./routes.js";
+import {encodeScope} from "./web-helpers.js";
 
 export {cachePageFacets, deadlineMilliseconds, fetchProjectFacets, mergeFacets, ticketMatchesFilters};
 
@@ -49,7 +50,7 @@ export class Reader {
 
   /** An answer that cannot be read is forgotten. The next read sends no tag for it then, and cannot be told that nothing changed. */
   #decoded(path, decoder, text, scope) {
-    try { return JSON.parse(this.core[decoder](text, JSON.stringify(scope))); }
+    try { return JSON.parse(this.core[decoder](text, encodeScope(this.core, scope))); }
     catch (error) { this.cache.invalidate((_, url) => url === path); throw error; }
   }
 
@@ -128,7 +129,7 @@ export function mergeRows(base, addition) {
   return {...addition, rows};
 }
 
-export const mergePage = (kind, base, addition) => kind === "tickets" ? mergeTickets(base, addition) : mergeRows(base, addition);
+const mergePage = (kind, base, addition) => kind === "tickets" ? mergeTickets(base, addition) : mergeRows(base, addition);
 export const nextCursor = (kind, data) => { const src = kind === "tickets" ? data.tickets_page : data; return src.has_more ? src.next_cursor : null; };
 export const pageCounts = (kind, data) => kind !== "tickets"
   ? {loaded: data.rows.length, total: null}
@@ -228,8 +229,11 @@ class Rereading {
 
   result() {
     const {kind} = this.current, olderFrom = this.#cut(), pageBuckets = this.pages.map(page => page.data);
-    const merged = kind === "tickets" && pageBuckets.length > 1 ? mergeTicketPages(pageBuckets) : pageBuckets.reduce(mergeRows);
-    return makePage(kind, kind === "tickets" ? {...merged, tickets_page: {...merged.tickets_page, ...this.#updates}} : merged, this.pages.length, this.pages.map(page => page.path),
+    const merged = pageBuckets.length === 1 ? pageBuckets[0]
+      : kind === "tickets" ? mergeTicketPages(pageBuckets) : pageBuckets.reduce(mergeRows);
+    const hasUpdates = kind === "tickets" && Object.keys(this.#updates).length > 0;
+    const data = hasUpdates ? {...merged, tickets_page: {...merged.tickets_page, ...this.#updates}} : merged;
+    return makePage(kind, data, this.pages.length, this.pages.map(page => page.path),
       {pageCursors: this.pages.map(page => page.cursor), pageBuckets, olderFrom});
   }
 

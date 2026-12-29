@@ -6,16 +6,16 @@ import {ui} from "./layout.js";
 import {Lane, Unavailable, interrupted, settledFailure} from "./loader.js";
 import {AccessRequired, CapabilityRefused} from "./read.js";
 import {clampText, projectSelector, query} from "./routes.js";
+import {updateRelativeTimes} from "./web-helpers.js";
 import {activityBar, timelineNodes} from "./workspace-activity-view.js";
-import {everyMinute} from "./workspace-agents-pieces.js";
+import {ago, everyMinute} from "./workspace-agents-pieces.js";
 import {redraw, scrollerOf} from "./workspace-agents-place.js";
 import {answered, pressed} from "./workspace-agents-reads.js";
 
 const limit = "50";
 /** The search starts when the reader has stopped to type for so many milliseconds. */
 export const typingPause = 220;
-/** The decoder of the shared Wasm core for this read. */
-export const activityDecoder = "decodeWorkspaceActivity";
+const activityDecoder = "decodeWorkspaceActivity";
 
 const activityPath = ({project, text}, cursor) => `/v1/workspace/activity${query({project_id: project && projectSelector(project), text, limit, cursor})}`;
 const headOf = data => JSON.stringify([data.total, data.rows[0]?.project_id, data.rows[0]?.id]);
@@ -46,6 +46,7 @@ export class ActivityPage {
   #liveLane = new Lane();
   #timer = null;
   #stopClock = null;
+  #lastDay = new Date().toDateString();
 
   /** `app` runs the reads as in app.js. `ports` can have `openProject(project)` and `openTicket(project, id)`. */
   constructor(app, ports = {}) { Object.assign(this, this.#blank, {app, ports}); }
@@ -67,7 +68,12 @@ export class ActivityPage {
   enter(project = null) {
     this.#forget();
     Object.assign(this, {scope: {project, text: ""}, typed: ""});
-    this.#stopClock ??= everyMinute(() => this.draw());
+    this.#lastDay = new Date().toDateString();
+    this.#stopClock ??= everyMinute(() => {
+      const today = new Date().toDateString();
+      if (today !== this.#lastDay) { this.#lastDay = today; this.draw(); }
+      else updateRelativeTimes([ui.list], ago);
+    });
     return this.load("enter");
   }
 

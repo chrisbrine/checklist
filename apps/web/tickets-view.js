@@ -20,10 +20,10 @@ function sliceFor(items, offsetTop, vp, virtualize, ctx) {
   if (!virtualize) return {start: 0, end: items.length, topPx: 0, bottomPx: 0, pinnedIndex: -1, totalPx: items.length * (vp?.rowHeight ?? defaultRowHeight)};
   if (ctx.heights) {
     const isNarrow = Boolean(vp?.isNarrow);
-    return ctx.heights.virtualSlice(items, t => ctx.heights.heightOf(t, hasSecondLine(t), isNarrow), offsetTop, vp.scrollTop, vp.height, vp.overscan, ctx.keepKey);
+    return ctx.heights.virtualSlice(items, t => ctx.heights.heightOf(t, hasSecondLine(t), isNarrow), offsetTop, vp.scrollTop, vp.height, vp.overscan, ctx.keepKey, isNarrow ? "n" : "w");
   }
   const r = virtualRange(items.length, offsetTop, vp.scrollTop, vp.height, vp.rowHeight, vp.overscan);
-  return {...r, pinnedIndex: -1, totalPx: items.length * (vp.rowHeight ?? defaultRowHeight)};
+  return {...r, pinnedIndex: -1, totalPx: items.length * (vp?.rowHeight ?? defaultRowHeight)};
 }
 
 function virtualSpacer(edge, heightPx) {
@@ -132,7 +132,7 @@ function heldContent(count, onShow) {
 }
 
 /** Update the reserved inline held-list slot in place without rebuilding rows or shifting layout. */
-export function updateHeldBar(listEl, count, onShow) {
+function updateHeldBar(listEl, count, onShow) {
   const slot = listEl?.querySelector?.('[data-key="held:slot"]');
   if (slot) slot.replaceChildren(...heldContent(count, onShow));
 }
@@ -173,7 +173,7 @@ function emptyState(window, ctx) {
 export const estimateTriageHeight = (entry, ctx, rowHeight = defaultRowHeight) => calcTriageHeight(entry, ctx, triageDisclosureKey, hasSecondLine, rowHeight);
 
 /** Keep keyboard navigation and mounted rows on the same revisions without replacing focused buttons. */
-export function patchRenderedRows(container, ticketsByKey, ctx, ordered = []) {
+function patchRenderedRows(container, ticketsByKey, ctx, ordered = []) {
   for (let i = 0; i < ordered.length; i += 1) ordered[i] = ticketsByKey.get(ticketKey(ordered[i])) ?? ordered[i];
   let patched = 0;
   for (const li of container?.querySelectorAll?.("li") ?? []) {
@@ -284,7 +284,7 @@ export function ticketSections(page, ctx, scrollList = null) {
   const totalVisible = triages.reduce((s, e) => s + (scoped.expanded?.has(triageDisclosureKey(e.triage)) ? e.members.length : 0), 0)
     + sections.reduce((s, sec) => s + sec.entries.length, 0);
   const virtualize = Boolean(vp && vp.height > 0 && totalVisible > vp.threshold);
-  if (virtualize && patchScrolledGrid(scrollList, scoped, vp, sliceFor, rowListNode)) return null;
+  if (virtualize && patchScrolledGrid(scrollList, scoped, vp, sliceFor, createTicketRow, virtualSpacer)) return null;
   const blocks = buildSectionBlocks(triages, sections, window, scoped, vp, virtualize);
   if (!blocks.length) blocks.push(emptyState(window, scoped));
   const summary = summaryBar(window, loadedTickets, scoped);

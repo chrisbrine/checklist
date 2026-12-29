@@ -275,7 +275,7 @@ function renderRichBlock(block, ctx) {
 }
 
 /** Source disclosure showing exact plain text and stored rich JSON with Copy. */
-export function renderSourceDisclosure({raw, contentJson = null, key = "source", expanded = false, onToggle, onCopy}) {
+function renderSourceDisclosure({raw, contentJson = null, key = "source", expanded = false, onToggle, onCopy}) {
   return disclosure({
     label: "Source", key, expanded, onToggle: (_, next) => onToggle?.(next),
     content: () => [

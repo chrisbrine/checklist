@@ -9,6 +9,7 @@ export class Sounds {
     this.#drawn.add(item.key);
     const known = this.#players.get(item.key);
     if (known?.dataset.version === item.sha256) return known;
+    if (known) this.#drop(item.key, known);
     if (!item.src) return el("span", {className: "small quiet", text: "This page cannot play this sound."});
     const player = el("audio", {attrs: {controls: true, preload: "none", src: item.src, "aria-label": item.label}, data: {version: item.sha256},
       on: {play: () => { for (const other of this.#players.values()) if (other !== player) other.pause(); }}});
@@ -27,5 +28,8 @@ export class Sounds {
     this.#players.delete(key);
   }
 
-  clear() { for (const [key, player] of this.#players) this.#drop(key, player); }
+  clear() {
+    for (const [key, player] of this.#players) this.#drop(key, player);
+    this.#drawn.clear();
+  }
 }

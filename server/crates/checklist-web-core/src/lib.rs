@@ -23,11 +23,18 @@ pub fn decode_bootstrap(response: &str) -> Result<String, JsError> {
     reads::bootstrap(response).map_err(JsError::new)
 }
 
-/// Decode the authenticated ticket list for the currently selected project.
+/// Replace the stored allowed project IDs used when a scope sets `use_stored_projects: true`.
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = decodeTickets)]
-pub fn decode_tickets(response: &str, project_id: &str) -> Result<String, JsError> {
-    reads::tickets(response, project_id).map_err(JsError::new)
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = setAllowedProjects)]
+pub fn set_allowed_projects(ids_json: &str) -> Result<(), JsError> {
+    protocol::set_stored_projects(ids_json).map_err(JsError::new)
+}
+
+/// Clear the stored allowed project IDs on session wipe.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = clearAllowedProjects)]
+pub fn clear_allowed_projects() {
+    protocol::clear_stored_projects();
 }
 
 // Every build has these decoders, so that the server suites read an answer as the page does (CL-993).

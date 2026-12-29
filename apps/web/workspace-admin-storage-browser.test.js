@@ -12,8 +12,9 @@ import {packageDirectory} from "./testing/web-core.js";
 const app = fileURLToPath(new URL(".", import.meta.url));
 const folder = packageDirectory(), browser = findBrowser();
 const skip = !browser || !folder ? "Build the web package and install Chromium" : false;
-const files = ["tokens.css", "style.css", "dom.js", "workspace-admin-bridge.js", "workspace-admin-storage-page.css",
-  "workspace-admin-storage-view.js", "workspace-admin-storage-page.js"];
+const files = ["tokens.css", "style.css", "dom.js", "web-helpers.js", "workspace-admin-controller.js",
+  "workspace-admin-bridge.js", "workspace-admin-storage-page.css", "workspace-admin-storage-view.js",
+  "workspace-admin-storage-page.js"];
 
 async function fixture(scale) {
   execFileSync("python3", ["-B", join(app, "asset_manifest.py"), "--verify", folder]);

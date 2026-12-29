@@ -1,22 +1,20 @@
 import {dispatchNextStep, openRequestInInbox} from "./detail-links.js";
 import {renderTicketDetail} from "./detail-ticket.js";
-import {badge, button, disclosure, el, facts, note, paragraphs} from "./dom.js";
+import {badge, button, el, facts, note, paragraphs} from "./dom.js";
 import {applicationFetch, host} from "./host.js";
 import {InspectorModel} from "./inspector-model.js";
 import {attachmentItem, dismissInspectorDialog, downloadLink, mediaCards, restoreInspectorFocus, typeFromName} from "./media-view.js";
+import {readBoundedBytes} from "./read.js";
 import {renderRichText} from "./rich-draw.js";
 import {decodeUtf8Preview, stripBidi} from "./rich-text.js";
 import {scopedKey} from "./routes.js";
 import {isTestResultFileName, maxResultBytes, parseTestResults, renderTestResults} from "./test-results.js";
 import {panelContext} from "./ticket-panels.js";
+import {formatLocaleStamp, hexDigest} from "./web-helpers.js";
 export {loadOptionalTicketReads, loadWorkSubmissions} from "./ticket-panels.js";
 
 const maxPreviewTextBytes = 128 * 1024;
-
-export function when(value) {
-  const date = value ? new Date(value) : null;
-  return !date ? null : Number.isNaN(date.getTime()) ? value : date.toLocaleString();
-}
+export const when = value => formatLocaleStamp(value);
 
 const digest = value => (value ? `${value.slice(0, 12)}…${value.slice(-8)}` : null);
 
@@ -124,24 +122,6 @@ export const sections = [
   {id: "history", label: "History", decoder: "decodeTicketHistory", rows: rows => rows.map(history)},
 ];
 
-function legacySectionBody(pane, section) {
-  const state = pane.sections.get(section.id);
-  if (!state || (state.status === "loading" && !state.rows.length)) return [note("Loading…", "hint")];
-  const nodes = [section.id === "history" ? pane.actions.noteComposer() : null, state.error ? note(state.error, "warning") : null];
-  if (state.rows.length) nodes.push(el("ul", {className: "records"}, ...section.rows(state.rows, {media: pane.app.media(pane.view.project)})));
-  else if (!state.error) nodes.push(note(`No ${section.label.toLowerCase()} recorded.`, "hint"));
-  if (state.next) nodes.push(button(state.status === "loading" ? "Loading…" : "Load more", () => pane.loadSection(section.id, true), {data: {key: `more:${section.id}`}}));
-  return nodes;
-}
-
-/** Legacy section disclosures for Notes/Work until T4/T7 register custom panel renderers. */
-export function legacySectionDisclosures(pane, ids) {
-  return sections.filter(s => ids.includes(s.id)).map(section => disclosure({
-    label: section.label, key: `detail:${section.id}`, expanded: pane.open.has(section.id),
-    onToggle: () => pane.toggleSection(section.id), content: () => legacySectionBody(pane, section),
-  }));
-}
-
 /** Ticket detail entry point delegating to CL-864 T3 `renderTicketDetail` while keeping `.ext-card` top-level. */
 export const ticketDetail = (detail, ctx) => renderTicketDetail(detail, ctx);
 
@@ -188,23 +168,29 @@ export function buildTicketPaneContext(pane, repaint, notify = null) {
     onToggleMeta: flip("meta"), onToggleBriefSource: flip("briefSource"), onToggleEarlier: flip("earlier"),
     onToggleSource: (key, next) => { if (next) pane.openSources.add(key); else pane.openSources.delete(key); repaint(); },
     onSection: id => pane.toggleSection(id), onMore: id => pane.loadSection(id, true),
-    legacyNotesSections: () => legacySectionDisclosures(pane, ["history"]),
-    legacyWorkSections: () => legacySectionDisclosures(pane, ["attempts", "review"]),
   };
 }
 
-const toHex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, "0")).join("");
+async function readVerifiedBytes(response, item, signal) {
+  let bytes;
+  try { bytes = await readBoundedBytes(response, maxResultBytes, signal); }
+  catch (error) {
+    if (error?.message === "Page exceeds byte limit") throw new Error("File exceeds the 4 MiB inspection limit.");
+    throw error;
+  }
+  if (item.size != null && Number(item.size) !== bytes.byteLength) { bytes.fill(0); throw new Error("File size does not match verified metadata."); }
+  const hash = hexDigest(await globalThis.crypto.subtle.digest("SHA-256", bytes));
+  if (signal?.aborted) { bytes.fill(0); signal.throwIfAborted(); }
+  if (hash !== item.sha256.toLowerCase()) { bytes.fill(0); throw new Error("File digest does not match verified SHA-256."); }
+  return bytes;
+}
 
-/** Fetch an exact attachment URL, enforce byte bounds, and verify listed size and SHA-256 before returning bytes. */
+/** Fetch an exact attachment URL with stream-bounded reading, and verify listed size and SHA-256 before returning bytes. */
 export async function verifyFileBytes(item, {fetcher = (p, init) => host().fetch(p, init), signal} = {}) {
   if (!item?.path || !item.sha256) throw new Error("Exact file address or digest is missing.");
   const response = await fetcher(item.path, {...applicationFetch, signal});
   if (!response.ok) throw new Error(`Could not load file (${response.status}).`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > maxResultBytes) throw new Error("File exceeds the 4 MiB inspection limit.");
-  if (item.size !== null && item.size !== undefined && Number(item.size) !== bytes.byteLength) throw new Error("File size does not match verified metadata.");
-  if (toHex(await globalThis.crypto.subtle.digest("SHA-256", bytes)) !== item.sha256.toLowerCase()) throw new Error("File digest does not match verified SHA-256.");
-  return bytes;
+  return readVerifiedBytes(response, item, signal);
 }
 
 const emptyInspectorState = (loading = false) => ({loading, error: null, bytes: null, text: "", truncated: false, results: null, resultError: null, showFailures: false});

@@ -78,7 +78,7 @@ button.badge.chip[aria-pressed="true"] { background: var(--accent-soft); box-sha
 .section-divider { border: 0; border-top: 1px solid var(--line); margin: 1rem 0 .75rem; }
 .triage-members { margin-left: .45rem; padding-left: .65rem; border-left: 2px solid var(--line); }
 .triage-status-head { font-size: .78rem; color: var(--ink-3); margin: .55rem 0 .25rem; }
-.status-section { margin-top: .75rem; }
+.status-section { margin-top: .75rem; contain: layout style; }
 .status-section > h3 { margin: .5rem 0; font-size: .8rem; color: var(--ink-3); }
 .rows { display: grid; gap: .3rem; }
 .row {
@@ -128,7 +128,7 @@ button.badge.chip[aria-pressed="true"] { background: var(--accent-soft); box-sha
 
 .records { display: grid; gap: .5rem; margin: .4rem 0; }
 .records.nested { margin-left: .75rem; padding-left: .75rem; border-left: 2px solid var(--line); }
-.record { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-control); padding: .6rem .75rem; }
+.record { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-control); padding: .6rem .75rem; contain: layout style; }
 .record-head { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .record-title { font-weight: 600; margin-right: auto; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .9rem; margin: .5rem 0; font-size: .88rem; }

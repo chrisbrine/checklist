@@ -10,9 +10,11 @@ mod tests;
 
 use boxes::{Atom, Boxes, Reader};
 use serde::Serialize;
+use std::ops::Range;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SAMPLES: usize = 65_536;
+const MAX_SIBLINGS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -67,26 +69,68 @@ pub fn parse(bytes: &[u8]) -> Result<Clip> {
         return Err(Error::FileLimit);
     }
     let root = Atom::root(bytes).children(0)?;
-    let movie = movie_boxes(&root)?;
+    let media: Vec<_> = root
+        .all(*b"mdat")
+        .map(|m| m.start..m.start + m.data.len())
+        .collect();
+    parse_movie(&root, &media)
+}
+
+/// Parse MP4 metadata boxes (`meta_boxes`) against caller-indexed `mdat` byte ranges
+/// (`[start0, end0, start1, end1, ...]`) without copying compressed `mdat` payloads.
+pub fn parse_headers(file_len: usize, meta_boxes: &[u8], mdat_ranges: &[u32]) -> Result<Clip> {
+    if file_len > MAX_BYTES || meta_boxes.len() > file_len {
+        return Err(Error::FileLimit);
+    }
+    if !mdat_ranges.len().is_multiple_of(2) {
+        return Err(Error::InvalidBox);
+    }
+    if mdat_ranges.len() / 2 > MAX_SIBLINGS {
+        return Err(Error::BoxLimit);
+    }
+    let root = Atom::root(meta_boxes).children(0)?;
+    if root.all(*b"mdat").next().is_some() {
+        return Err(Error::InvalidBox);
+    }
+    let media = checked_mdat_ranges(file_len, mdat_ranges)?;
+    parse_movie(&root, &media)
+}
+
+fn checked_mdat_ranges(file_len: usize, mdat_ranges: &[u32]) -> Result<Vec<Range<usize>>> {
+    let mut media = Vec::with_capacity(mdat_ranges.len() / 2);
+    let mut prev_end = 0;
+    for pair in mdat_ranges.chunks_exact(2) {
+        let (start, end) = (pair[0] as usize, pair[1] as usize);
+        if start > end || end > file_len || start < prev_end {
+            return Err(Error::InvalidBox);
+        }
+        prev_end = end;
+        media.push(start..end);
+    }
+    Ok(media)
+}
+
+fn parse_movie(root: &Boxes, media: &[Range<usize>]) -> Result<Clip> {
+    let movie = movie_boxes(root)?;
     for track in movie.all(*b"trak") {
         let track = track.children(0)?;
-        let media = track.one(b"mdia")?.children(0)?;
-        if is_video(&media)? {
+        let track_media = track.one(b"mdia")?.children(0)?;
+        if is_video(&track_media)? {
             track::require_identity(&track)?;
             let edit = track::edit(&movie, &track)?;
-            return video(&root, &media, edit);
+            return video(media, &track_media, edit);
         }
     }
     Err(Error::UnsupportedCodec)
 }
 
-fn video(root: &Boxes, media: &Boxes, edit: Option<track::Edit>) -> Result<Clip> {
+fn video(media_ranges: &[Range<usize>], media: &Boxes, edit: Option<track::Edit>) -> Result<Clip> {
     let table = sample_table(media)?;
     let entry = sample_entry(table.one(b"stsd")?)?;
     let (width, height) = dimensions(entry)?;
     let avcc = entry.children(78)?.one(b"avcC")?.data;
     let codec = configuration(entry.kind, avcc)?;
-    let mut samples = chunks::samples(&table, root)?;
+    let mut samples = chunks::samples(&table, media_ranges)?;
     let (timescale, duration_us) = timing::apply(media, edit, &table, &mut samples)?;
     Ok(Clip {
         codec,

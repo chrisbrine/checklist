@@ -2,18 +2,13 @@
  * Reads `/v1/projects/{p}/messages/{m}/deliveries` with `no-store` (never sends ETag/If-None-Match). */
 import {button, el, note} from "./dom.js";
 import {ticketReads} from "./ticket-routes.js";
-
-const bidiPattern = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\0]/g;
+import {formatLocaleStamp, stripBidi} from "./web-helpers.js";
 
 /** Strip bidirectional control characters and NUL bytes from untrusted display text. */
-export const plainText = value => (value == null ? "" : String(value).replace(bidiPattern, ""));
+export const plainText = stripBidi;
 
 /** Format an ISO-8601 timestamp into local human text, or null when absent. */
-export function formatStamp(value) {
-  if (!value) return null;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? plainText(value) : parsed.toLocaleString();
-}
+export const formatStamp = value => formatLocaleStamp(value, true);
 
 const stateLabels = Object.freeze({
   acknowledged: "Acknowledged",
@@ -122,5 +117,3 @@ export function renderDeliveryDisclosure({messageId, deliveryState, expanded = f
     : null;
   return {trigger, panel};
 }
-
-export const noteDeliveryModule = {ticket: "T4", ready: true};

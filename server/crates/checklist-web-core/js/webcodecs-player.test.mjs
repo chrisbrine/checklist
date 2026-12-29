@@ -74,7 +74,7 @@ async function mount(page, clips) {
   return page.evaluate(async () => {
     const api = await import("./checklist_web_core.js");
     await api.default();
-    const {displayTake, createTakePlayer} = await import("./webcodecs-player.js");
+    const {createTakePlayer, parseMp4Meta} = await import("./webcodecs-player.js");
     window.player = createTakePlayer;
     window.closedFrames = 0;
     window.closedBitmaps = 0;
@@ -89,11 +89,11 @@ async function mount(page, clips) {
       const bytes = new Uint8Array(await (await fetch(filename)).arrayBuffer());
       return {filename, canvas, bytes};
     }));
-    const pieces = displayTake({review: {}, metadata: {frame_rate: 12}, originals: [
+    const pieces = JSON.parse(api.mediaDisplay(JSON.stringify({review: {}, metadata: {frame_rate: 12}, originals: [
       {filename: "new.mp4", take: true}, {filename: "old.mp4", reference: {label: "Earlier take", place: 1}},
-    ]});
+    ]})));
     return {rate: pieces.frame_rate, labels: pieces.main.map(p => p.label),
-      samples: window.clips.map(c => JSON.parse(api.parse_mp4_h264(c.bytes)).samples)};
+      samples: window.clips.map(c => parseMp4Meta(c.bytes).samples)};
   });
 }
 

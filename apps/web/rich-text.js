@@ -1,18 +1,16 @@
 /* Pure Markdown, link, table, chart and stored rich-block parser (docs/server/shared-tickets-design.md).
  * Produces a closed tree only; never emits raw HTML and enforces exact limits matching Swift DetailRichContent/DetailMarkdown. */
 
-const encoder = new TextEncoder();
+import {stripBidi, textEncoder as encoder, utf8Bytes} from "./web-helpers.js";
+
+export {stripBidi, utf8Bytes};
 const strictUtf8 = new TextDecoder("utf-8", {fatal: true});
-const bidiAndNull = /[\p{Bidi_Control}\0]/gu;
 const unsafeUrlChars = /[\x00-\x1f\x7f\s\p{Bidi_Control}]/u;
 const trailingPunct = new Set([".", ",", ";", ":", "!", "?"]);
 const delimiters = new Set(["<", ">", "\"", "'", "`"]);
 const chartKinds = new Set(["bar", "line", "scatter"]);
 const shaShape = /^[0-9a-f]{64}$/;
 const maxRichBlocks = 32, maxTableCols = 20, maxTableRows = 200, maxChartSeries = 20, maxChartPoints = 1_000, maxUrlBytes = 2_048;
-
-export const utf8Bytes = text => encoder.encode(String(text ?? "")).byteLength;
-export const stripBidi = text => String(text ?? "").replace(bidiAndNull, "");
 
 /** Decode UTF-8 bytes up to `limit`, stepping back past any split multi-byte sequence so valid UTF-8 never fails. */
 export function decodeUtf8Preview(bytes, limit = 128 * 1024) {

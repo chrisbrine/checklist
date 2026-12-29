@@ -30,7 +30,7 @@ export class LiveFrontier {
       const classes = change.project_id === "" && change.projection === "integration"
         ? new Set(["integrations"]) : changeClasses(change);
       batch.changes.set(selector, classes);
-      const deltas = classes.has("tickets") || classes.has("history") ? extractTicketDeltas(change, data) : null;
+      const deltas = classes.has("tickets") || classes.has("history") ? extractTicketDeltas(change) : null;
       if (deltas?.size) batch.tickets.set(selector, deltas);
       if (deltas) batch.ticketScopeComplete.set(selector, deltas.size > 0);
       if (facetChanged(change, deltas)) batch.facets.add(selector);
@@ -68,16 +68,6 @@ export class LiveFrontier {
   }
 }
 
-function parseRawObject(data) {
-  if (typeof data !== "string") return null;
-  try {
-    const parsed = JSON.parse(data);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 function addTicketDelta(target, id, revision) {
   if (typeof id !== "string" || !id || id.length > 512) return;
   const rev = typeof revision === "number" || typeof revision === "string" ? revision : null;
@@ -100,11 +90,9 @@ function collectSourceDeltas(deltas, source) {
 }
 
 /** Extract optional row-level ticket IDs/revisions from a validated SSE change frame. */
-export function extractTicketDeltas(change, rawData = null) {
+export function extractTicketDeltas(change) {
   const deltas = new Map();
   collectSourceDeltas(deltas, change);
-  const raw = parseRawObject(rawData);
-  if (raw) collectSourceDeltas(deltas, raw);
   return deltas;
 }
 

@@ -7,7 +7,7 @@ import {noteDetailBehind, renderNoteCard} from "./note-card.js";
 import {formatStamp, loadNoteDeliveries, plainText} from "./note-delivery.js";
 import {ticketReads} from "./ticket-routes.js";
 
-export const notesFilterModes = Object.freeze([
+const notesFilterModes = Object.freeze([
   Object.freeze({id: "notes", label: "Notes", kind: "message"}),
   Object.freeze({id: "events", label: "Events", kind: "event"}),
   Object.freeze({id: "all", label: "All", kind: null}),
@@ -95,16 +95,14 @@ export class NotesPanelState {
     }
   }
 
-  /** Reconcile cached full notes with refreshed History rows, reloading stale entries and evicting removed ones. */
+  /** Reconcile cached full notes with refreshed History rows, reloading stale entries concurrently. */
   async reconcileHistory(rows, opts = {}) {
     const list = Array.isArray(rows) ? rows : [], sig = opts.more ? this.historySig : historySignature(list);
     const stale = collectStaleNotes(this, list, !opts.more && this.historySig !== null && sig !== this.historySig);
     this.historySig = sig;
-    if (!opts.reader || !opts.project) return;
-    for (const messageId of stale) {
-      try { await this.loadNoteDetail({...opts, messageId}); }
-      catch (error) { if (interrupted(error)) throw error; }
-    }
+    if (!opts.reader || !opts.project || !stale.length) return;
+    const results = await Promise.allSettled(stale.map(messageId => this.loadNoteDetail({...opts, messageId})));
+    for (const res of results) if (res.status === "rejected" && interrupted(res.reason)) throw res.reason;
   }
 
   /** Fetch one page of `NoteDeliveries` without ETag validators (`no-store`). */
@@ -131,7 +129,7 @@ function eventLabel(raw) {
 }
 
 /** Render one non-note history event row with zero raw IDs or hashes. */
-export function renderEventCard(row) {
+function renderEventCard(row) {
   const stamp = formatStamp(row.occurred_at);
   return el("li", {className: "event-card", data: {key: `event:${row.id}`}},
     el("div", {className: "event-card-head"},
@@ -297,5 +295,3 @@ export function renderNotesPanel(ctx = {}) {
 
 detailSegments.register("ticket", "notes", renderNotesPanel);
 detailSegments.register("triage", "notes", ctx => renderNotesPanel({...ctx, parentKind: "triage"}));
-
-export const detailNotesModule = {ticket: "T4", ready: true};

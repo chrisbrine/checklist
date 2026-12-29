@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::MAX_PROJECTS;
 use serde_json::json;
 
 const TICKET: &str = r#"{"project_id":"project","parent_id":"ticket"}"#;
@@ -265,4 +266,28 @@ fn media_rows_accept_older_and_newer_servers_and_refuse_wrong_reviews() {
     }
     new["kind"] = json!("request");
     assert!(decode_needs_you(&page(&new), &scope).is_err());
+}
+
+#[test]
+fn stored_allowed_projects_authorizes_and_clears_deterministically() {
+    use crate::protocol::{clear_stored_projects, set_stored_projects};
+    let stored = r#"{"use_stored_projects":true}"#;
+    let change = |id: &str| json!({"project_id": id, "projection": "tickets"}).to_string();
+    clear_stored_projects();
+    assert!(decode_change(&change("p1"), stored).is_err());
+    set_stored_projects(r#"["p1","p2"]"#).unwrap();
+    assert!(decode_change(&change("p1"), stored).is_ok());
+    assert!(decode_change(&change("p2"), stored).is_ok());
+    assert!(decode_change(&change("p3"), stored).is_err());
+    // Combining use_stored_projects with explicit allowed_projects is refused.
+    assert!(
+        decode_change(
+            &change("p1"),
+            r#"{"use_stored_projects":true,"allowed_projects":["p1"]}"#
+        )
+        .is_err()
+    );
+    assert!(set_stored_projects(r#"["dup","dup"]"#).is_err());
+    clear_stored_projects();
+    assert!(decode_change(&change("p1"), stored).is_err());
 }

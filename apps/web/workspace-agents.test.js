@@ -12,7 +12,6 @@ const {PagedList, computerKey, isGone, sessionKey, sources} = await import("./wo
 const {noteGroups} = await import("./workspace-agents-received.js");
 const {isCurrent, roleText, stateOf} = await import("./workspace-agents-roster.js");
 const {knownFacts} = await import("./workspace-agents-session.js");
-const old = await import("./agents-view.js");
 const {Unavailable} = await import("./loader.js");
 
 const agent = more => ({id: "s1", project_id: "p1", machine_id: "m1", label: "One", provider: "claude", lifecycle: "current", role: "worker", observation: "observed", activity: "active", ...more});
@@ -205,7 +204,7 @@ test("a list that changes with every page is read a few times and no more", asyn
 });
 
 test("the style sheets of both pages change no part of another page", () => {
-  const read = name => readFileSync(new URL(name, import.meta.url), "utf8"), isOwn = name => /^workspace-a|^agents-view/.test(name);
+  const read = name => readFileSync(new URL(name, import.meta.url), "utf8"), isOwn = name => /^workspace-a/.test(name);
   const names = text => text.match(/(?<=\.)[a-z][a-z-]*/g) ?? [], css = ["workspace-agents.css", "workspace-activity.css"].map(read).join("").replaceAll(/\/\*[^]*?\*\//g, "");
   const first = [...css.matchAll(/(?:^|[}\n])\s*(\.[^{}@]+)\{/g)].flatMap(([, selectors]) => selectors.split(/,(?![^(]*\))/)).filter(selector => !selector.includes("[data-surface")).map(selector => names(selector)[0]);
   const others = readdirSync(new URL(".", import.meta.url)).filter(name => name.endsWith(".js") && !name.endsWith(".test.js") && !isOwn(name)).map(read).join("");
@@ -214,9 +213,7 @@ test("the style sheets of both pages change no part of another page", () => {
   assert.deepEqual([...new Set(first)].filter(name => used.has(name)), []);
 });
 
-test("the page before this one still works, and both name a row by the same key", () => {
-  assert.deepEqual(["AgentsPage", "Roster", "machineKey", "receivedView", "rosterView"], Object.keys(old).sort());
-  assert.equal(old.machineKey({project_id: "p1", id: "m1"}), 'machine:["p1","m1"]');
-  assert.equal(computerKey({project_id: "p1", id: "m1"}), old.machineKey({project_id: "p1", id: "m1"}));
+test("computer and session keys stay canonical across workspace agents", () => {
+  assert.equal(computerKey({project_id: "p1", id: "m1"}), 'machine:["p1","m1"]');
   assert.equal(sessionKey(agent()), 'session:["p1","s1"]');
 });

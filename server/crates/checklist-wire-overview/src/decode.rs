@@ -9,7 +9,8 @@ use crate::validate::{
 };
 use checklist_wire_reads::json_input;
 use checklist_wire_reads::protocol::{
-    PAGE_BYTES, decode_envelope, dto::Detail, scope_includes, scope_projects_valid,
+    AllowedProjects, PAGE_BYTES, decode_envelope, decode_envelope_with_scope, dto::Detail,
+    scope_includes, scope_projects_valid,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -19,18 +20,29 @@ const INVALID: &str = "Invalid or out-of-scope Checklist overview projection";
 #[serde(deny_unknown_fields)]
 pub(crate) struct Scope {
     #[serde(default)]
-    allowed_projects: Vec<String>,
+    allowed_projects: AllowedProjects,
+    #[serde(default)]
+    use_stored_projects: bool,
     project_id: Option<String>,
     surface: Option<String>,
 }
 
 impl Scope {
     fn valid(&self) -> bool {
-        scope_projects_valid(&self.allowed_projects, &self.project_id)
+        scope_projects_valid(
+            &self.allowed_projects,
+            self.use_stored_projects,
+            &self.project_id,
+        )
     }
 
     pub(crate) fn includes(&self, project: &str) -> bool {
-        scope_includes(&self.allowed_projects, &self.project_id, project)
+        scope_includes(
+            &self.allowed_projects,
+            self.use_stored_projects,
+            &self.project_id,
+            project,
+        )
     }
 }
 
@@ -42,31 +54,37 @@ pub fn decode_workspace_overview_group(body: &str, selected: &str) -> Result<Str
     let scope = parse_scope(selected)?;
     let surface = scope.surface.as_deref().ok_or(INVALID)?;
     match surface {
-        "project_counts" => decode::<GroupPage<ProjectCountRow>>(body, selected, |p, s| {
-            focused_group_valid(
-                p,
-                "project_counts",
-                |r| (&r.project_id, &r.id),
-                |r| project_count_valid(r, s),
-            )
-        }),
-        "recent_reviews" => decode::<GroupPage<RecentReviewRow>>(body, selected, |p, s| {
-            focused_group_valid(
-                p,
-                "recent_reviews",
-                |r| (&r.project_id, &r.id),
-                |r| review_row_valid(r, s),
-            )
-        }),
+        "project_counts" => {
+            decode_with_scope::<GroupPage<ProjectCountRow>>(body, &scope, |p, s| {
+                focused_group_valid(
+                    p,
+                    "project_counts",
+                    |r| (&r.project_id, &r.id),
+                    |r| project_count_valid(r, s),
+                )
+            })
+        }
+        "recent_reviews" => {
+            decode_with_scope::<GroupPage<RecentReviewRow>>(body, &scope, |p, s| {
+                focused_group_valid(
+                    p,
+                    "recent_reviews",
+                    |r| (&r.project_id, &r.id),
+                    |r| review_row_valid(r, s),
+                )
+            })
+        }
         "needs_pickup" | "needs_review" | "needs_active" | "needs_quiet" | "needs_recovery"
-        | "completed_since" => decode::<GroupPage<OverviewTicketRow>>(body, selected, |p, s| {
-            focused_group_valid(
-                p,
-                surface,
-                |r| (&r.project_id, &r.id),
-                |r| ticket_row_valid(r, s),
-            )
-        }),
+        | "completed_since" => {
+            decode_with_scope::<GroupPage<OverviewTicketRow>>(body, &scope, |p, s| {
+                focused_group_valid(
+                    p,
+                    surface,
+                    |r| (&r.project_id, &r.id),
+                    |r| ticket_row_valid(r, s),
+                )
+            })
+        }
         _ => Err(INVALID),
     }
 }
@@ -101,4 +119,12 @@ fn decode<T: DeserializeOwned + Serialize>(
     validate: impl FnOnce(&T, &Scope) -> bool,
 ) -> Result<String, &'static str> {
     decode_envelope(body, selected, PAGE_BYTES, INVALID, Scope::valid, validate)
+}
+
+fn decode_with_scope<T: DeserializeOwned + Serialize>(
+    body: &str,
+    scope: &Scope,
+    validate: impl FnOnce(&T, &Scope) -> bool,
+) -> Result<String, &'static str> {
+    decode_envelope_with_scope(body, scope, PAGE_BYTES, INVALID, validate)
 }

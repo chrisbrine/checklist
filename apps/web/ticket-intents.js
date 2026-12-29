@@ -3,13 +3,13 @@
  * No kind signs, sends, retries, writes to the pasteboard or launches another app; opening a native panel or sheet changes nothing. */
 import {offerPage} from "./media-host.js";
 import {isIdentifier} from "./routes.js";
+import {portCapabilities, resolveDesktopPort, utf8Bytes} from "./web-helpers.js";
 
 const contract = 1;
 export const fieldMaxBytes = 8_192;
 export const bulkTaskIdsMaxBytes = 131_072;
 export const bulkMaxTickets = 200;
 export const placeMaxBytes = 8_000;
-const encoder = new TextEncoder();
 const detailSegments = new Set(["ticket", "notes", "files", "work", "tickets", "batches", "history"]);
 const openedKinds = new Set(["ticket", "triage", "batch", "epic", "project"]);
 const anchorPrefixes = ["ticket:", "triage:", "epic:"];
@@ -58,8 +58,6 @@ export const ticketIntentKinds = Object.freeze({
   saved_view: {fields: ["project_id", "form", "id", "name"], required: ["form"], enums: {form: enums.savedViewForm}},
   place: {fields: ["place"], required: ["place"]},
 });
-
-function utf8Bytes(value) { return encoder.encode(value).byteLength; }
 
 const inRange = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
 
@@ -252,19 +250,14 @@ export function writeTicketsPlace(input = {}) {
   return utf8Bytes(encoded) <= placeMaxBytes ? encoded : emptyPlaceJson;
 }
 
-function resolvePort(scope) {
-  const candidate = scope?.__checklistHost ?? null;
-  return candidate?.version === contract && typeof candidate.request === "function" ? candidate : null;
-}
-
 /** Capability-gated adapter around `window.__checklistHost` for the shared Tickets and Epics pages. */
 export class TicketHost {
   #port;
   #grants;
 
   constructor(scope = globalThis.window) {
-    this.#port = resolvePort(scope);
-    this.#grants = new Set(Array.isArray(this.#port?.capabilities) ? this.#port.capabilities : []);
+    this.#port = resolveDesktopPort(scope, contract);
+    this.#grants = portCapabilities(this.#port);
     this.modifier = this.#port?.modifier === "Ctrl" ? "Ctrl " : "⌘";
   }
 

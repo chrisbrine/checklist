@@ -4,6 +4,7 @@
  * Every request is a proposal with plain IDs. No answer gives the page a right, a key or a decision.
  */
 import {readNote} from "./place-note.js";
+import {invalidateLayoutCache, portCapabilities, resolveDesktopPort} from "./web-helpers.js";
 
 const contract = 1;
 
@@ -28,7 +29,7 @@ class DesktopHost {
 
   constructor(port) {
     this.#port = port;
-    this.#can = new Set(Array.isArray(port.capabilities) ? port.capabilities : []);
+    this.#can = portCapabilities(port);
     this.modifier = port.modifier === "Ctrl" ? "Ctrl " : "⌘";
   }
 
@@ -49,8 +50,8 @@ let known = {port: null, host: browser};
 
 /** The app around this page, or a stand-in that can do nothing. */
 export function desktop(scope = globalThis.window) {
-  const port = scope?.__checklistHost ?? null;
-  if (port !== known.port) known = {port, host: port?.version === contract && typeof port.request === "function" ? new DesktopHost(port) : browser};
+  const port = resolveDesktopPort(scope, contract);
+  if (port !== known.port) known = {port, host: port ? new DesktopHost(port) : browser};
   return known.host;
 }
 
@@ -60,6 +61,7 @@ export const isDesktop = () => ["strip", "round_sheets", "closer_look", "open_ti
 function scaled(value) {
   const scale = Math.round(Math.min(1.8, Math.max(0.8, Number(value) || 1)) * 10) / 10;
   document.documentElement.style.setProperty("--text-scale", scale);
+  invalidateLayoutCache();
   window.dispatchEvent(new Event("resize")); // The layout answers to the size of the text.
   return scale;
 }

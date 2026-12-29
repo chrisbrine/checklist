@@ -5,7 +5,7 @@
 .ticket-link { white-space: nowrap; }
 .group-line { font-weight: 600; }
 .cards > .group-line { margin-top: var(--s3); }
-.card { min-width: 0; padding: .8rem 1.1rem 1rem; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sheet); }
+.card { min-width: 0; padding: .8rem 1.1rem 1rem; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sheet); contain: layout style; }
 .card[aria-current="true"] { border-color: var(--ink); }
 .card > header { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem .85rem; min-height: 2rem; margin-bottom: .55rem; }
 .card > header :is(h2, h3) { margin: 0; font-size: 1.0667rem; line-height: 1.35; font-weight: 620; }
@@ -86,7 +86,7 @@
 .hub :is(h2, h3, p) { margin: 0; }
 .hub-tools { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); }
 .hub-tools .sign-button { min-height: var(--hit); padding: .2rem .8rem; font-size: .9rem; font-weight: 520; }
-.cell { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; overflow: hidden; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sheet); }
+.cell { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; overflow: hidden; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sheet); contain: layout style; }
 .cell:has([aria-pressed="true"].cell-press) { border-color: var(--ink); }
 .cell.dim > :not(.cell-press) { opacity: .38; }
 .cell-press { position: absolute; inset: 0; z-index: 1; border: 0; background: none; border-radius: inherit; }

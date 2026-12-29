@@ -4,7 +4,7 @@ Use the same initialized `checklist_web_core.js` module as the rest of the page.
 
 ## Display rules
 
-Call `displayTake(row)` on a projected review row. The adapter normalizes display filenames to NFC. Native callers can pass the equivalent JSON to `checklist_web_core::media_rules::display`. The Wasm entry point is `mediaDisplay`. Both JSON APIs return JSON text.
+Call `mediaDisplay` from the Wasm bindings on a projected review row (with NFC-normalized display filenames). Native callers pass the equivalent JSON to `checklist_web_core::media_rules::display`. Both JSON APIs return JSON text. Use `parseMp4Meta(bytes)` to parse H.264 MP4 metadata once without copying `mdat` payloads into Wasm linear memory.
 
 - Keep the server's order in `originals`. Each file has a `filename`, optional one-based `candidate`, optional `reference` with `place` and `label`, and optional `take`. Omit `take` when the layout has no primary slot. Keep `false` distinct from an absent value.
 - Supply `review.candidates` even when a candidate has no picture. Without `review`, older rows retain filename labels.

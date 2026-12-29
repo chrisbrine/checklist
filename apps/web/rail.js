@@ -4,8 +4,8 @@ import {button, el, note} from "./dom.js";
 import {glyph} from "./glyphs.js";
 import {Lane, failureText, interrupted} from "./loader.js";
 import {ReadRefused} from "./read.js";
-import {stripBidi} from "./ticket-row.js";
 import {ticketReads} from "./ticket-routes.js";
+import {stripBidi} from "./web-helpers.js";
 
 const railWidthKey = "checklist.rail.width.v1", railHiddenKey = "checklist.rail.hidden.v1";
 const minRailPx = 160, maxRailPx = 360, defaultRailPx = 208, minDetailPx = 390, maxDetailPx = 660, defaultDetailPx = 480;
@@ -60,10 +60,25 @@ export function createSeparator({label, min, max, value, reverse = false, onChan
   sep.addEventListener("pointerdown", event => {
     event.preventDefault();
     const startX = event.clientX, startW = current;
-    const move = ev => setWidth(startW + (ev.clientX - startX) * (reverse ? -1 : 1));
-    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    let raf = null, latestX = startX;
+    const apply = () => { raf = null; setWidth(startW + (latestX - startX) * (reverse ? -1 : 1)); };
+    const move = ev => {
+      latestX = ev.clientX;
+      if (raf !== null) return;
+      if (typeof window.requestAnimationFrame === "function") raf = window.requestAnimationFrame(apply);
+      else apply();
+    };
+    const end = () => {
+      if (raf !== null) { globalThis.cancelAnimationFrame?.(raf); raf = null; }
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      window.removeEventListener("blur", end);
+    };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    window.addEventListener("blur", end);
   });
   return {node: sep, setWidth, getWidth: () => current};
 }

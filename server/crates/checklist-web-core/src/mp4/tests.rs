@@ -1,4 +1,4 @@
-use super::{Error, MAX_BYTES, parse};
+use super::{Error, MAX_BYTES, parse, parse_headers};
 
 fn atom(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     [&((8 + data.len()) as u32).to_be_bytes()[..], kind, data].concat()
@@ -309,6 +309,44 @@ fn irregular_presentation_can_outlast_decode_deltas() {
     assert_eq!(clip.samples[7].pts_us, 1000000);
     change(&mut bytes, b"elst", 3, 1000);
     assert!(matches!(parse(&bytes), Err(Error::UnsupportedEdit)));
+}
+
+fn split_mdat(full: &[u8]) -> (Vec<u8>, Vec<u32>) {
+    let (mut meta, mut mdat_ranges, mut pos) = (Vec::new(), Vec::new(), 0);
+    while pos < full.len() {
+        let size = u32::from_be_bytes(full[pos..pos + 4].try_into().unwrap()) as usize;
+        let box_slice = &full[pos..pos + size];
+        if &box_slice[4..8] == b"mdat" {
+            mdat_ranges.extend_from_slice(&[(pos + 8) as u32, (pos + size) as u32]);
+        } else {
+            meta.extend_from_slice(box_slice);
+        }
+        pos += size;
+    }
+    (meta, mdat_ranges)
+}
+
+#[test]
+fn parse_headers_matches_full_parse_without_mdat_bytes() {
+    for (compact, signed) in [(false, false), (true, true)] {
+        let full = movie(compact, signed);
+        let full_clip = parse(&full).unwrap();
+        let (meta, mdat_ranges) = split_mdat(&full);
+        assert!(meta.len() < full.len());
+        let header_clip = parse_headers(full.len(), &meta, &mdat_ranges).unwrap();
+        assert_eq!(
+            serde_json::to_string(&header_clip).unwrap(),
+            serde_json::to_string(&full_clip).unwrap()
+        );
+        assert_eq!(
+            parse_headers(full.len(), &meta, &[10, 5]).unwrap_err(),
+            Error::InvalidBox
+        );
+        assert_eq!(
+            parse_headers(full.len(), &full, &mdat_ranges).unwrap_err(),
+            Error::InvalidBox
+        );
+    }
 }
 
 // Independent review fixtures. In-tree tests above also exercise these paths

@@ -1,6 +1,7 @@
 /* The ways from one request to another: the next one, and where an alert, the sidebar, `move` or `select` of a desktop app leads. */
 import {ui} from "./layout.js";
 import {requestKey} from "./needs-you-reads.js";
+import {utf8Bytes} from "./web-helpers.js";
 import {isGone} from "./workspace-agents-reads.js";
 
 /** Which list has a request in this state: the one that is shown when it can, else the open ones, else all. A canceled request and one that is gone stand in none. */
@@ -53,7 +54,7 @@ export class PageSteps {
 
   #list(project, query) {
     if (project !== undefined && !this.page.maySee(project)) return;
-    if (typeof query !== "string" || query.includes("\0") || new TextEncoder().encode(query).length > 4000) return;
+    if (typeof query !== "string" || query.includes("\0") || utf8Bytes(query) > 4000) return;
     this.#show("requests");
     return this.page.showList(project ?? "", query);
   }

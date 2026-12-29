@@ -3,13 +3,10 @@ import {badge, button, el, note} from "./dom.js";
 import {projectInfoButton} from "./rail.js";
 import {scopedKey} from "./routes.js";
 import {ticketReads} from "./ticket-routes.js";
-
-const bidiPattern = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\0]/g;
+import {formatUtcDate, stripBidi} from "./web-helpers.js";
 
 /** Strip bidirectional control marks and NUL bytes from untrusted display text. */
-export function cleanText(value) {
-  return value === null || value === undefined ? "" : String(value).replace(bidiPattern, "");
-}
+export const cleanText = stripBidi;
 
 /** Parse a non-negative decimal string or integer count; returns null when absent or invalid. */
 export function parseCount(value) {
@@ -18,13 +15,8 @@ export function parseCount(value) {
   return Number.isInteger(num) && num >= 0 ? num : null;
 }
 
-/** Format an RFC 3339 timestamp concisely for display without leaking raw punctuation errors. */
-export function formatDate(iso) {
-  if (!iso || typeof iso !== "string") return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return cleanText(iso);
-  return new Intl.DateTimeFormat("en-US", {month: "short", day: "numeric", year: "numeric", timeZone: "UTC"}).format(date);
-}
+/** Format an RFC 3339 timestamp concisely for display using one hoisted Intl.DateTimeFormat. */
+export const formatDate = formatUtcDate;
 
 /**
  * Compute whole-catalog Epic progress strictly from server counts (`completed_count` / `ticket_count`),
@@ -70,30 +62,29 @@ export class EpicCatalogController {
   #generation = 0;
   #abort = null;
   #timer = null;
+  #pendingResolve = null;
   #fetch;
   #onChange;
   #debounceMs;
 
-  project = null;
-  text = "";
-  archived = false;
-  rows = [];
-  nextCursor = null;
-  loading = false;
-  loadingMore = false;
-  error = null;
+  project = null; text = ""; archived = false; rows = []; nextCursor = null;
+  loading = false; loadingMore = false; error = null;
 
   constructor({fetchPage, onChange = () => {}, debounceMs = 300}) {
-    this.#fetch = fetchPage;
-    this.#onChange = onChange;
-    this.#debounceMs = debounceMs;
+    this.#fetch = fetchPage; this.#onChange = onChange; this.#debounceMs = debounceMs;
   }
 
   get generation() { return this.#generation; }
 
+  #cancelDebounce() {
+    clearTimeout(this.#timer); this.#timer = null;
+    const settle = this.#pendingResolve;
+    this.#pendingResolve = null;
+    settle?.(false);
+  }
+
   #resetRun() {
-    clearTimeout(this.#timer);
-    this.#timer = null;
+    this.#cancelDebounce();
     this.#abort?.abort();
     this.#abort = new AbortController();
     this.#generation += 1;
@@ -101,19 +92,14 @@ export class EpicCatalogController {
   }
 
   dispose() {
-    clearTimeout(this.#timer);
+    this.#cancelDebounce();
     this.#abort?.abort();
     this.#abort = null;
   }
 
   setProject(project) {
     if (this.project === project && this.rows.length) return Promise.resolve(false);
-    this.project = project;
-    this.text = "";
-    this.archived = false;
-    this.rows = [];
-    this.nextCursor = null;
-    this.error = null;
+    Object.assign(this, {project, text: "", archived: false, rows: [], nextCursor: null, error: null});
     return this.load();
   }
 
@@ -128,10 +114,15 @@ export class EpicCatalogController {
     const next = String(text ?? "");
     if (this.text === next && !this.error) return Promise.resolve(false);
     this.text = next;
-    clearTimeout(this.#timer);
+    this.#cancelDebounce();
     if (immediate || this.#debounceMs <= 0) return this.load();
     return new Promise(resolve => {
-      this.#timer = setTimeout(() => { void this.load().then(resolve); }, this.#debounceMs);
+      this.#pendingResolve = resolve;
+      this.#timer = setTimeout(() => {
+        this.#timer = null;
+        this.#pendingResolve = null;
+        void this.load().then(resolve);
+      }, this.#debounceMs);
     });
   }
 

@@ -158,7 +158,7 @@ fn marks_valid(marks: &[MediaMark], total: &str) -> bool {
         && marks
             .iter()
             .all(|mark| title_valid(&mark.title) && disposition_valid(&mark.disposition))
-        && (marks.is_empty() || marks.len().to_string() == total)
+        && (marks.is_empty() || decimal_u64(total) == Some(marks.len() as u64))
 }
 
 pub(super) fn item(body: &str, selected: &str) -> Decoded {
@@ -193,7 +193,9 @@ fn past_or_current(row: &MediaAdvice, item: &MediaItem) -> bool {
 
 /// Compares to the second, because the parts of a second can have any number of digits.
 fn newest_first(advice: &[MediaAdvice]) -> bool {
-    let second = |row: &MediaAdvice| row.created_at.get(..19).map(str::to_owned);
+    fn second(row: &MediaAdvice) -> Option<&str> {
+        row.created_at.get(..19)
+    }
     advice.iter().all(|row| second(row).is_some())
         && advice
             .windows(2)

@@ -64,7 +64,7 @@ async function readPanel(pane, id, signal, more = false) {
   }
 }
 
-export async function loadPanelData(pane, kind, signal) {
+async function loadPanelData(pane, kind, signal) {
   const ids = kind === "work" ? work : [kind === "files" ? "earlierFiles" : "requests"];
   const results = await Promise.all(ids.map(id => readPanel(pane, id, signal)));
   if (kind !== "work") await refreshHandles(pane, signal);

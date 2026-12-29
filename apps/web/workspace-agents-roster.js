@@ -47,7 +47,7 @@ function sessionRow(agent, page) {
   mark(stateOf(agent)), workLines(agent), contactMark(agent.last_contact)));
 }
 
-export const sessionList = (agents, page) => el("ul", {className: "agent-rows"}, ...agents.map(agent => sessionRow(agent, page)));
+const sessionList = (agents, page) => el("ul", {className: "agent-rows"}, ...agents.map(agent => sessionRow(agent, page)));
 
 /** A list that is read on its own: its rows, what failed, and the way to its next page. */
 function readRows(list, key, page, rows, empty) {
@@ -72,7 +72,7 @@ function computerContent(computer, page) {
 }
 
 /** The name of a computer. Sessions without a verified link to one stand under "Unknown computer". */
-export const computerName = computer => (computer.id === "unknown" ? "Unknown computer" : computer.label);
+const computerName = computer => (computer.id === "unknown" ? "Unknown computer" : computer.label);
 
 function computerPart(computer, page, level) {
   const key = computerKey(computer), isActive = page.hasWork && !page.scope.isQuiet;

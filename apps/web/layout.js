@@ -5,49 +5,33 @@ import {host} from "./host.js";
 import {interrupted} from "./loader.js";
 import {desktopOverview} from "./read.js";
 import {navToHash, parseNavHash, paths} from "./routes.js";
+import {invalidateLayoutCache, mainOverflowY, onListScroll, rootFontPx} from "./web-helpers.js";
 
 const navStorageKey = "checklist.nav.v1";
-
 const byId = id => document.getElementById(id);
 
 export const ui = {
-  shell: byId("shell"),
-  main: byId("main"),
-  rail: byId("rail"),
-  workspaceNav: byId("workspace-nav"),
-  projects: byId("projects"),
-  mainHeading: byId("main-heading"),
-  headingIcon: byId("heading-icon"),
-  tabs: byId("tabs"),
-  toolbar: byId("toolbar"),
-  list: byId("list"),
-  status: byId("status"),
-  pager: byId("pager"),
-  pagerStatus: byId("pager-status"),
-  loadMore: byId("load-more"),
-  detailHeading: byId("detail-heading"),
-  detailBody: byId("detail-body"),
-  back: byId("back"),
-  navToggle: byId("nav-toggle"),
-  announcer: byId("announcer"),
-  refresh: byId("refresh"),
-  mode: byId("mode"),
+  shell: byId("shell"), main: byId("main"), rail: byId("rail"), workspaceNav: byId("workspace-nav"),
+  projects: byId("projects"), mainHeading: byId("main-heading"), headingIcon: byId("heading-icon"),
+  tabs: byId("tabs"), toolbar: byId("toolbar"), list: byId("list"), status: byId("status"),
+  pager: byId("pager"), pagerStatus: byId("pager-status"), loadMore: byId("load-more"),
+  detailHeading: byId("detail-heading"), detailBody: byId("detail-body"), back: byId("back"),
+  navToggle: byId("nav-toggle"), announcer: byId("announcer"), refresh: byId("refresh"), mode: byId("mode"),
 };
 
 /** The layouts of style.css. Their limits grow with the text, as its container queries do: 1,100 and 720 px at the usual size. */
-const rootPixels = () => Number.parseFloat(globalThis.getComputedStyle?.(document.documentElement)?.fontSize) || 15;
-const isWide = () => window.innerWidth >= 73.3 * rootPixels();
-const isNarrow = () => window.innerWidth < 48 * rootPixels();
+const isWide = () => window.innerWidth >= 73.3 * rootFontPx();
+const isNarrow = () => window.innerWidth < 48 * rootFontPx();
 
+let announceRaf = null;
 export function announce(text) {
+  if (announceRaf !== null) globalThis.cancelAnimationFrame?.(announceRaf);
   ui.announcer.textContent = "";
-  window.requestAnimationFrame(() => { ui.announcer.textContent = text; });
+  announceRaf = window.requestAnimationFrame(() => { announceRaf = null; ui.announcer.textContent = text; });
 }
 
 /** The header badge: owner writes are available only where a project grants them. */
-export function setMode(writable) {
-  ui.mode.textContent = writable ? "Owner actions" : "Read-only";
-}
+export function setMode(writable) { ui.mode.textContent = writable ? "Owner actions" : "Read-only"; }
 
 export function setStatus(text, stale = false) {
   ui.status.textContent = text;
@@ -60,7 +44,7 @@ export function setNav(open) {
   if (open) ui.rail.querySelector("[aria-current]")?.focus();
 }
 
-/** The name of the main part for a screen reader: `name`, else its heading. The heading of a round is the round. */
+/** The name of the main part for a screen reader: `name`, else its heading. */
 export function nameMain(name) {
   ui.main.setAttribute(name ? "aria-label" : "aria-labelledby", name ?? "main-heading");
   ui.main.removeAttribute(name ? "aria-labelledby" : "aria-label");
@@ -78,32 +62,66 @@ export function showDetail(title, move = true) {
 export function showList(triggerKey) {
   ui.shell.dataset.view = "list";
   const row = triggerKey ? ui.list.querySelector(`[data-key="${CSS.escape(triggerKey)}"]`) : null;
-  // Beside the strip of the app the takes stay where they are. sight.js says when the one of the strip has to come back.
   (row ?? ui.mainHeading).focus({preventScroll: ui.shell.dataset.surface === "media" && document.documentElement.dataset.chrome === "host"});
 }
 
-export function focusMain() {
-  if (isNarrow()) setNav(false);
-  ui.mainHeading.focus();
+export function focusMain() { if (isNarrow()) setNav(false); ui.mainHeading.focus(); }
+
+function setNavState(li, {label, current, onClick, icon, iconKey}) {
+  const btn = li.firstChild;
+  li._go = onClick;
+  if (current) btn.setAttribute("aria-current", "page");
+  else btn.removeAttribute("aria-current");
+  if (btn.getAttribute("title") !== label) btn.setAttribute("title", label);
+  if (btn._nameEl && btn._nameEl.textContent !== label) btn._nameEl.textContent = label;
+  if (!icon) {
+    const initial = [...label.trim()][0]?.toUpperCase() ?? "?";
+    if (btn.dataset.initial !== initial) btn.dataset.initial = initial;
+    if (btn._iconNode) { btn._iconNode.remove(); btn._iconNode = btn._iconKey = null; }
+  } else if (btn._iconKey !== iconKey || !btn._iconNode) {
+    delete btn.dataset.initial;
+    btn._iconNode?.remove();
+    btn.insertBefore(icon, btn._nameEl);
+    btn._iconNode = icon; btn._iconKey = iconKey;
+  }
 }
 
-/** A place of the rail. In the compact layout only its sign shows, and its name is the tooltip. */
-function navButton(label, current, onClick, key, icon = null) {
-  return el("li", {}, el("button", {
+function makeNavItem(spec) {
+  const nameEl = el("span", {className: "nav-name", text: spec.label});
+  const btn = el("button", {
     className: "nav-item",
-    attrs: {type: "button", "aria-current": current ? "page" : null, title: label},
-    data: icon ? {key} : {key, initial: [...label.trim()][0]?.toUpperCase() ?? "?"},
-    on: {click: onClick},
-  }, icon, el("span", {className: "nav-name", text: label})));
+    attrs: {type: "button", "aria-current": spec.current ? "page" : null, title: spec.label},
+    data: spec.icon ? {key: spec.key} : {key: spec.key, initial: [...spec.label.trim()][0]?.toUpperCase() ?? "?"},
+    on: {click: () => li._go?.()},
+  }, spec.icon, nameEl);
+  Object.assign(btn, {_nameEl: nameEl, _iconNode: spec.icon ?? null, _iconKey: spec.iconKey ?? null});
+  const li = el("li", {}, btn);
+  li._navKey = spec.key; li._go = spec.onClick;
+  return li;
 }
 
-// Desktop Info has no rail or Media tab. The main pane still needs its own verified heading icon.
+/** Patch a rail `<ul>` in place so clicking a project or switching tabs reuses all existing `<li>` nodes. */
+function patchNavList(container, specs) {
+  const existing = new Map();
+  for (const child of [...container.childNodes]) {
+    if (child._navKey) existing.set(child._navKey, child);
+    else child.remove();
+  }
+  const desired = new Set(specs.map(s => s.key));
+  for (const [key, li] of existing) if (!desired.has(key)) li.remove();
+  let cursor = container.firstChild;
+  for (const spec of specs) {
+    const li = existing.get(spec.key);
+    const node = li ? (setNavState(li, spec), li) : makeNavItem(spec);
+    if (node === cursor) cursor = cursor.nextSibling;
+    else container.insertBefore(node, cursor);
+  }
+}
+
 export function hostedInfo(state) {
   if (state.tab !== "info" || document.documentElement.dataset.chrome !== "host") return false;
-  const {kind, capabilities} = host();
-  const start = capabilities?.start;
-  return kind === "desktop" && capabilities?.chrome === "host" &&
-    start?.tab === "info" && start.project === state.project;
+  const {kind, capabilities} = host(), start = capabilities?.start;
+  return kind === "desktop" && capabilities?.chrome === "host" && start?.tab === "info" && start.project === state.project;
 }
 
 /** Learn a project's exact icon metadata once; failures leave the text-only header. */
@@ -123,34 +141,40 @@ export async function loadHeadingIcon(app, projectId) {
   if (app.state.project === projectId) setHeadingIcon(app.icon("heading", projectId));
 }
 
-/** Show a project icon beside the main heading, or nothing. */
 export function setHeadingIcon(node) {
   ui.headingIcon.replaceChildren(...(node ? [node] : []));
   ui.headingIcon.hidden = !node;
 }
+
+const iconSig = (state, id) => {
+  const m = state.icons?.get?.(id);
+  return m ? `${m.kind ?? ""}:${m.symbol ?? ""}:${m.sha256 ?? ""}:${m.color ?? ""}` : null;
+};
 
 /** Workspace destinations and the granted project list; `icon(id)` gives a known project icon or null. */
 export function renderRail(state, go, icon = () => null) {
   if (hostedInfo(state)) return;
   if (state.surface === "overview" && document.documentElement.dataset.chrome === "host" && desktopOverview(host())) return;
   const surfaces = [
-    ["overview", "Overview", "overview"],
-    ["all", "All Tickets", "list"],
-    ["inbox", "Needs You", "bell"],
-    ["agents", "Agents", "people"],
-    ["activity", "Activity", "activity"],
+    ["overview", "Overview", "overview"], ["all", "All Tickets", "list"], ["inbox", "Needs You", "bell"],
+    ["agents", "Agents", "people"], ["activity", "Activity", "activity"],
     ...(state.hasIntegrations && state.integrationsSupported !== false ? [["integrations", "Integrations", "link"]] : []),
   ];
-  ui.workspaceNav.replaceChildren(...surfaces.map(([surface, label, sign]) =>
-    navButton(label, state.surface === surface, () => go({surface}), `nav:${surface}`,
-      sign === "link" ? integrationGlyph("link") : glyph(sign))));
+  patchNavList(ui.workspaceNav, surfaces.map(([surface, label, sign]) => ({
+    key: `nav:${surface}`, label, current: state.surface === surface,
+    onClick: () => go({surface}), iconKey: sign,
+    icon: sign === "link" ? integrationGlyph("link") : glyph(sign),
+  })));
   if (!state.projects.length) {
     ui.projects.replaceChildren(el("li", {className: "hint", text: "No projects are available."}));
     return;
   }
-  ui.projects.replaceChildren(...state.projects.map(project =>
-    navButton(project.name, state.surface === "project" && state.project === project.id,
-      () => go({surface: "project", project: project.id, tab: "tickets"}), `project:${project.id}`, icon(project.id))));
+  patchNavList(ui.projects, state.projects.map(project => ({
+    key: `project:${project.id}`, label: project.name,
+    current: state.surface === "project" && state.project === project.id,
+    onClick: () => go({surface: "project", project: project.id, tab: "tickets"}),
+    iconKey: iconSig(state, project.id), icon: icon(project.id),
+  })));
 }
 
 /** Project tabs: Tickets, Epics, Media review in a project with review types, and Info. */
@@ -173,8 +197,7 @@ export function renderTabs(state, go) {
 function pagerSummary(state) {
   if (state.error) return state.error;
   if (state.loading) return state.total ? `Loading more (${state.loaded ?? 0} of ${state.total} loaded)…` : "Loading more…";
-  if (state.hasMore) return state.total ? `Showing ${state.loaded ?? 0} of ${state.total}` : "";
-  return "";
+  return state.hasMore && state.total ? `Showing ${state.loaded ?? 0} of ${state.total}` : "";
 }
 
 export function setPager(state = {}) {
@@ -188,19 +211,14 @@ export function setPager(state = {}) {
 export function readStoredNav() {
   const fromHash = parseNavHash(globalThis.window?.location?.hash ?? "");
   if (fromHash) return fromHash;
-  try {
-    const raw = globalThis.window?.localStorage?.getItem(navStorageKey);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
+  try { const raw = globalThis.window?.localStorage?.getItem(navStorageKey); return raw ? JSON.parse(raw) : null; }
+  catch { return null; }
 }
 
 export function writeStoredNav(nav) {
   try { globalThis.window?.localStorage?.setItem(navStorageKey, JSON.stringify(nav)); } catch {}
   try {
-    const loc = globalThis.window?.location;
-    const hash = navToHash(nav);
+    const loc = globalThis.window?.location, hash = navToHash(nav);
     if (loc && typeof globalThis.window?.history?.replaceState === "function" && loc.hash !== hash) {
       globalThis.window.history.replaceState(null, "", `${loc.pathname ?? "/"}${loc.search ?? ""}${hash}`);
     }
@@ -217,13 +235,11 @@ export function clearStoredNav() {
   } catch {}
 }
 
-function scrollRoot() {
-  return isWide() ? document.getElementById("main") : null;
-}
+const scrollRoot = () => (isWide() ? document.getElementById("main") : null);
 
 function paneScrolls(box) {
   if (!box) return false;
-  const overflow = globalThis.getComputedStyle?.(box)?.overflowY;
+  const overflow = mainOverflowY(box);
   if (overflow && overflow !== "auto" && overflow !== "scroll") return false;
   if ((box.scrollHeight ?? 0) > (box.clientHeight ?? 0)) return true;
   return overflow === "auto" || overflow === "scroll" ? (box.clientHeight ?? 0) > 0 : (box.scrollTop ?? 0) > 0;
@@ -248,17 +264,10 @@ function windowScrollTop() {
 
 /** Active scroll container geometry (wide #main pane vs narrow window scroll). */
 export function scrollViewport() {
-  const box = document.getElementById?.("main");
-  const usePane = paneScrolls(box);
-  const height = usePane
-    ? (box.clientHeight || 0)
-    : (globalThis.window?.innerHeight || globalThis.document?.documentElement?.clientHeight || 0);
+  const box = document.getElementById?.("main"), usePane = paneScrolls(box);
+  const height = usePane ? (box.clientHeight || 0) : (globalThis.window?.innerHeight || globalThis.document?.documentElement?.clientHeight || 0);
   const triagesEl = ui.list?.querySelector?.(".triages-section");
-  return {
-    scrollTop: usePane ? paneScrollTop(box) : windowScrollTop(),
-    height,
-    triagesHeight: triagesEl?.offsetHeight > 0 ? triagesEl.offsetHeight : 0,
-  };
+  return {scrollTop: usePane ? paneScrollTop(box) : windowScrollTop(), height, triagesHeight: triagesEl?.offsetHeight > 0 ? triagesEl.offsetHeight : 0};
 }
 
 export function pagerNearBottom(marginPx) {
@@ -269,11 +278,10 @@ export function pagerNearBottom(marginPx) {
   return limit > 0 && rect.top <= limit + marginPx;
 }
 
-/** Attach IntersectionObserver and scroll listeners on the active list container for live pagination. */
+/** Attach IntersectionObserver and rAF-coalesced scroll listener on the active list container for live pagination. */
 export function observePager(marginPx, onIntersect, onScroll) {
   if (typeof window === "undefined") return;
-  window.addEventListener?.("scroll", onScroll, {passive: true});
-  document.getElementById?.("main")?.addEventListener?.("scroll", onScroll, {passive: true});
+  onListScroll(onScroll);
   if (typeof IntersectionObserver !== "function" || !ui.pager) return;
   let observer = null;
   const attach = () => {
@@ -285,5 +293,5 @@ export function observePager(marginPx, onIntersect, onScroll) {
   };
   attach();
   let wasWide = isWide();
-  window.addEventListener?.("resize", () => { if (wasWide !== isWide()) { wasWide = !wasWide; attach(); } });
+  window.addEventListener?.("resize", () => { invalidateLayoutCache(); if (wasWide !== isWide()) { wasWide = !wasWide; attach(); } });
 }

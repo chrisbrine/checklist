@@ -35,22 +35,35 @@ function mergeWorkers(existing, incoming) {
   return [...existing, ...incoming.filter(w => !seen.has(w.id))];
 }
 
+export const maxWorkerProjects = 16;
+
 /** Paged worker catalog for the Planned assignee and Current handler pickers (50 at a time from `/v1/agents`). */
 export class WorkerCatalog {
   #lane = new Lane();
   #byProject = new Map();
 
+  get size() { return this.#byProject.size; }
   clear() { this.#lane.abort(); this.#byProject.clear(); }
 
+  #remember(projectId, entry) {
+    this.#byProject.delete(projectId);
+    this.#byProject.set(projectId, entry);
+    while (this.#byProject.size > maxWorkerProjects) this.#byProject.delete(this.#byProject.keys().next().value);
+  }
+
   stateFor(projectId) {
-    return this.#byProject.get(projectId) ?? {rows: [], next: null, loading: false, loaded: false};
+    const hit = this.#byProject.get(projectId);
+    if (!hit) return {rows: [], next: null, loading: false, loaded: false};
+    this.#byProject.delete(projectId);
+    this.#byProject.set(projectId, hit);
+    return hit;
   }
 
   async load(app, projectId, cursor = null, onUpdate = null) {
     if (!projectId) return;
     const prev = this.stateFor(projectId);
     if (prev.loading || (!cursor && prev.loaded)) return;
-    this.#byProject.set(projectId, {...prev, loading: true});
+    this.#remember(projectId, {...prev, loading: true});
     onUpdate?.();
     await this.#fetchPage(app, projectId, cursor, prev);
     onUpdate?.();
@@ -62,9 +75,9 @@ export class WorkerCatalog {
       const res = await app.run(this.#lane, signal => app.reader.json(path, "decodeAgents", {project_id: projectId}, signal));
       const rows = cursor ? mergeWorkers(prev.rows, res.data?.rows ?? []) : (res.data?.rows ?? []);
       const next = res.data?.has_more ? res.data.next_cursor : null;
-      this.#byProject.set(projectId, {rows, next, loading: false, loaded: true});
+      this.#remember(projectId, {rows, next, loading: false, loaded: true});
     } catch (error) {
-      if (!interrupted(error)) this.#byProject.set(projectId, {...prev, loading: false, loaded: true});
+      if (!interrupted(error)) this.#remember(projectId, {...prev, loading: false, loaded: true});
     }
   }
 }

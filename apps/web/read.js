@@ -5,7 +5,10 @@ export {applicationFetch};
 export const deadlineMilliseconds = 15000;
 const pageBytes = 4 * 1024 * 1024;
 const errorBytes = 64 * 1024;
+const projectLimit = 2048;
 const corePaths = new Set(["/v1/web/session", "/v1/workspace/bootstrap", "/v1/projects", "/v1/events"]);
+const forbiddenBody = '{"error":{"code":"CAPABILITY_FORBIDDEN"}}';
+const coded = new Set([400, 404, 409, 413, 422]);
 
 export class AccessRequired extends Error {}
 export class CapabilityRefused extends Error {}
@@ -19,15 +22,9 @@ export class ReadRefused extends Error {
   }
 }
 
-function mediaType(response) {
-  return response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-}
-
-const forbiddenBody = '{"error":{"code":"CAPABILITY_FORBIDDEN"}}';
-
-function cancelBody(body, reason) {
-  void body?.cancel(reason).catch(() => {});
-}
+const mediaType = response => response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+const cancelBody = (body, reason) => { void body?.cancel?.(reason).catch?.(() => {}); };
+const isAbortFailure = (error, signal) => Boolean(signal?.aborted || error?.name === "AbortError" || error instanceof TemporaryReadFailure);
 
 function throwIfCancelled(signal, body) {
   if (!signal?.aborted) return;
@@ -35,16 +32,9 @@ function throwIfCancelled(signal, body) {
   signal.throwIfAborted();
 }
 
-function isAbortFailure(error, signal) {
-  return Boolean(signal?.aborted || error?.name === "AbortError" || error instanceof TemporaryReadFailure);
-}
-
 /**
  * True only for the gateway's scoped refusal of one optional read: HTTP 403, exact `application/json`
- * and exact UTF-8 body `{"error":{"code":"CAPABILITY_FORBIDDEN"}}`. Any other 403, including
- * duplicate-key JSON, extra whitespace, an empty Authelia denial, or any 403 on Projects, Bootstrap,
- * Events or the session ends the browser session. A read aborted while its refusal body is in flight
- * rethrows its cancellation instead of ending the session.
+ * and exact UTF-8 body `{"error":{"code":"CAPABILITY_FORBIDDEN"}}`.
  */
 async function capabilityForbidden(response, path, signal) {
   if (corePaths.has(new URL(path, "https://checklist.invalid").pathname)) return false;
@@ -59,10 +49,7 @@ async function capabilityForbidden(response, path, signal) {
 }
 
 async function errorCode(response, signal) {
-  if (mediaType(response) !== "application/json" || !response.body) {
-    cancelBody(response.body);
-    return null;
-  }
+  if (mediaType(response) !== "application/json" || !response.body) { cancelBody(response.body); return null; }
   try {
     return JSON.parse((await readBody(response.body, errorBytes, {signal})).text)?.error?.code ?? null;
   } catch (error) {
@@ -71,8 +58,6 @@ async function errorCode(response, signal) {
     return null;
   }
 }
-
-const coded = new Set([400, 404, 409, 413, 422]);
 
 async function refuseCoded(response, signal) {
   const code = await errorCode(response, signal);
@@ -92,31 +77,24 @@ async function refuse(response, path, signal) {
   throw new ReadRefused(status, null);
 }
 
-async function readBody(body, limit = pageBytes, {ignoreBOM = false, signal = null} = {}) {
+async function readStream(body, limit, signal, onChunk) {
   throwIfCancelled(signal, body);
   const reader = body.getReader();
   const onAbort = () => cancelBody(reader, signal.reason);
   signal?.addEventListener("abort", onAbort, {once: true});
-  const decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM});
-  const chunks = [];
   let bytes = 0;
   try {
     while (true) {
       const {value, done} = await reader.read();
       signal?.throwIfAborted();
-      if (done) break;
+      if (done) return bytes;
       bytes += value.byteLength;
       if (bytes > limit) throw new Error("Page exceeds byte limit");
-      chunks.push(decoder.decode(value, {stream: true}));
+      onChunk(value);
     }
-    chunks.push(decoder.decode());
-    return {text: chunks.join(""), bytes};
   } catch (error) {
-    if (signal?.aborted) {
-      cancelBody(reader, signal.reason);
-      signal.throwIfAborted();
-    }
-    try { await reader.cancel(); } catch { /* The stream may already be closed or aborted. */ }
+    if (signal?.aborted) { cancelBody(reader, signal.reason); signal.throwIfAborted(); }
+    try { await reader.cancel(); } catch {}
     throw error;
   } finally {
     signal?.removeEventListener("abort", onAbort);
@@ -124,50 +102,58 @@ async function readBody(body, limit = pageBytes, {ignoreBOM = false, signal = nu
   }
 }
 
+async function readBody(body, limit = pageBytes, {ignoreBOM = false, signal = null} = {}) {
+  const decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM}), chunks = [];
+  const bytes = await readStream(body, limit, signal, value => chunks.push(decoder.decode(value, {stream: true})));
+  chunks.push(decoder.decode());
+  return {text: chunks.join(""), bytes};
+}
+
+/** Stream-bounded binary response reader that cancels immediately if Content-Length or chunks exceed `limit`. */
+export async function readBoundedBytes(response, limit, signal = null) {
+  throwIfCancelled(signal, response.body);
+  const contentLength = Number(response.headers?.get?.("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > limit) { cancelBody(response.body); throw new Error("Page exceeds byte limit"); }
+  if (!response.body?.getReader) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (signal?.aborted) { bytes.fill(0); signal.throwIfAborted(); }
+    if (bytes.byteLength > limit) { bytes.fill(0); throw new Error("Page exceeds byte limit"); }
+    return bytes;
+  }
+  const chunks = [];
+  const total = await readStream(response.body, limit, signal, value => chunks.push(value));
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(total);
+  for (let i = 0, offset = 0; i < chunks.length; i += 1) { out.set(chunks[i], offset); offset += chunks[i].byteLength; }
+  return out;
+}
+
 /** Read one GET response. Returns {status, text, bytes, etag}; status 304 carries no text. */
 export async function readResponse(path, signal, {headers = {}, type = "application/json"} = {}) {
   const response = await host().fetch(path, {...applicationFetch, headers, signal});
   throwIfCancelled(signal, response.body);
   const etag = response.headers.get("etag");
-  if (response.status === 304) {
-    cancelBody(response.body);
-    return {status: 304, text: null, bytes: 0, etag};
-  }
+  if (response.status === 304) { cancelBody(response.body); return {status: 304, text: null, bytes: 0, etag}; }
   if (!response.ok || mediaType(response) !== type || !response.body) {
-    if (response.ok) {
-      cancelBody(response.body);
-      throw new Error("Unexpected Checklist response type");
-    }
+    if (response.ok) { cancelBody(response.body); throw new Error("Unexpected Checklist response type"); }
     await refuse(response, path, signal);
   }
   const {text, bytes} = await readBody(response.body, pageBytes, {signal});
   return {status: response.status, text, bytes, etag};
 }
 
-export async function readPage(path, signal) {
-  return (await readResponse(path, signal)).text;
-}
+export async function readPage(path, signal) { return (await readResponse(path, signal)).text; }
 
-/**
- * The text of one owner command's success envelope. Refusals throw the same errors as reads: a scoped
- * CAPABILITY_FORBIDDEN 403 keeps the session, any other 401/403 is AccessRequired, coded 4xx is ReadRefused
- * and 429/5xx is TemporaryReadFailure. Decode the returned text with `decodeCommandReceipt`.
- */
+/** The text of one owner command's success envelope. Refusals throw the same errors as reads. */
 export async function writeText(response, path, signal = null) {
   throwIfCancelled(signal, response.body);
   if (response.ok && mediaType(response) === "application/json" && response.body) {
     return (await readBody(response.body, errorBytes * 4, {signal})).text;
   }
-  if (response.ok) {
-    cancelBody(response.body);
-    throw new TemporaryReadFailure("Unexpected Checklist response type");
-  }
+  if (response.ok) { cancelBody(response.body); throw new TemporaryReadFailure("Unexpected Checklist response type"); }
   await refuse(response, path, signal);
   return null;
 }
-
-/** The web reads at most this many projects per reader, the authorization-read ceiling (CL-592). */
-export const projectLimit = 2048;
 
 async function followProjects(first, signal, decodeProjects) {
   if (!first.has_more) return first.projects;
@@ -184,60 +170,31 @@ async function followProjects(first, signal, decodeProjects) {
   return projects;
 }
 
-/**
- * The first decoded page from `readFirst` (Bootstrap or Projects) with the reader's whole project list: further
- * pages come from `/v1/projects?cursor=` (CL-592). A list that changes between pages answers CURSOR_RESET, and
- * the read restarts once from its first page.
- */
+/** First decoded page from `readFirst` with the reader's whole project list; restarts once on CURSOR_RESET. */
 export async function readAllProjects(readFirst, signal, decodeProjects) {
   for (let attempt = 0; ; attempt += 1) {
     const first = await readFirst();
-    try {
-      return {first, projects: await followProjects(first, signal, decodeProjects)};
-    } catch (error) {
-      if (!(error instanceof CursorReset) || attempt > 0) throw error;
-    }
+    try { return {first, projects: await followProjects(first, signal, decodeProjects)}; }
+    catch (error) { if (!(error instanceof CursorReset) || attempt > 0) throw error; }
   }
 }
 
 export function chooseProject(projects, current = null) {
   return projects.find(project => project.id === current)
-    ?? projects.find(project => project.tickets_readable)
-    ?? projects[0]
-    ?? null;
+    ?? projects.find(project => project.tickets_readable) ?? projects[0] ?? null;
 }
 
 export class BrowserSession {
-  #csrf = null;
-  #active = false;
-  #onRefused;
-
-  constructor(onRefused) {
-    this.#onRefused = onRefused;
-  }
-
-  /** The browser site's CSRF token, or null in the Mac shell and before the session opens. */
+  #csrf = null; #active = false; #onRefused;
+  constructor(onRefused) { this.#onRefused = onRefused; }
   get csrfToken() { return this.#csrf; }
-
-  /** True while an established session may read and write. */
   get active() { return this.#active; }
-
-  clear() {
-    this.#csrf = null;
-    this.#active = false;
-  }
+  clear() { this.#csrf = null; this.#active = false; }
 
   async protect(signal, read) {
-    try {
-      const value = await read();
-      signal.throwIfAborted();
-      return value;
-    } catch (error) {
-      if (error instanceof AccessRequired) {
-        signal.throwIfAborted();
-        this.clear();
-        this.#onRefused();
-      }
+    try { const value = await read(); signal.throwIfAborted(); return value; }
+    catch (error) {
+      if (error instanceof AccessRequired) { signal.throwIfAborted(); this.clear(); this.#onRefused(); }
       throw error;
     }
   }
@@ -250,8 +207,7 @@ export class BrowserSession {
       const {first, projects} = await readAllProjects(readFirst, signal, decodeProjects);
       const snapshot = {...first, projects};
       signal.throwIfAborted();
-      this.#csrf = csrf;
-      this.#active = true;
+      this.#csrf = csrf; this.#active = true;
       return snapshot;
     });
   }
@@ -262,8 +218,6 @@ export function desktopOverview(page) {
     page.capabilities.start?.surface === "overview";
 }
 
-// The verified Overview host can start the decoder while the workspace modules load.
-// Keep even a rejected initialization for the normal startup error path in this view.
 const overviewCores = new WeakMap();
 export function loadWebCore(timeout = deadlineMilliseconds) {
   const page = host();
@@ -274,14 +228,8 @@ export function loadWebCore(timeout = deadlineMilliseconds) {
 
 const coreFile = () => new URL("./checklist_web_core_bg.wasm", import.meta.url);
 let coreTag = null;
-
-/** Asks for the headers of a file of this page, as the web site has it now. */
 export const askRelease = () => fetch(coreFile(), {...applicationFetch, method: "HEAD", signal: AbortSignal.timeout(deadlineMilliseconds)});
 
-/**
- * Whether the web site has other files now than those of this page. The web edge gives the files of each release a tag of their own, also when their bytes are the same, and
- * keeps it when only its rules change. False when nobody can tell.
- */
 export async function isReleaseGone() {
   if (!coreTag) return false;
   const {ok, headers} = await askRelease(), tag = ok && headers.get("ETag");
@@ -292,10 +240,7 @@ async function initializeCore(milliseconds) {
   const request = new AbortController();
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      request.abort();
-      reject(request.signal.reason);
-    }, milliseconds);
+    timer = setTimeout(() => { request.abort(); reject(request.signal.reason); }, milliseconds);
   });
   try {
     return await Promise.race([(async () => {
@@ -307,8 +252,5 @@ async function initializeCore(milliseconds) {
       await binding.default({module_or_path: response});
       return binding;
     })(), timeout]);
-  } finally {
-    clearTimeout(timer);
-    request.abort();
-  }
+  } finally { clearTimeout(timer); request.abort(); }
 }

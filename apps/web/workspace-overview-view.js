@@ -147,7 +147,7 @@ function search(ctx, page) {
   return section("matches", "Tickets", `${page.total} matching`, [], ...(rows.length ? rows : [note("No matching tickets.")]), pager(ctx, page));
 }
 
-export function overviewFailure(retry, key, message) {
+function overviewFailure(retry, key, message) {
   return el("div", {className: "ov-error"}, note(message), button("Retry", retry, {data: {key: "retry:" + key}}));
 }
 

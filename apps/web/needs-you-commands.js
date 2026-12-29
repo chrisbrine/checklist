@@ -170,7 +170,7 @@ export class PageCommands {
 }
 
 /** The one text beside the answers. Its label says what it is for. */
-export function noteField(pane, label, isLarge = false) {
+function noteField(pane, label, isLarge = false) {
   const area = textField("textarea", {className: isLarge ? "ask-text large" : "ask-text", attrs: {id: "ask-note", rows: isLarge ? 3 : 2, readonly: pane.commands.isBusy}, data: {key: "note"}, on: {input: event => pane.writeNote(event.currentTarget.value)}}, () => pane.draft.note);
   return el("div", {className: "ask-note"}, el("label", {text: label, attrs: {for: "ask-note"}}), area);
 }

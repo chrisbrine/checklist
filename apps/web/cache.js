@@ -4,16 +4,18 @@ import {cacheable, describe, normalize, paths, projectSelector} from "./routes.j
 
 export const maxEntries = 64;
 export const maxBytes = 24 * 1024 * 1024;
-const auxLimits = {maxEntries: 4, maxBytes: 8 * 1024 * 1024};
+export const maxFacetProjects = 16;
+const auxLimits = {maxEntries: 4, maxBytes: 4 * 1024 * 1024};
 const strongTag = /^"[\x21\x23-\x7e]*"$/;
 const deltaOnlyClasses = new Set(["tickets", "triages", "epics", "history"]);
 const facetKeys = ["statuses", "tags", "epics", "triages"];
 const emptyStats = () => ({requests: 0, revalidated: 0, fullReads: 0, bytesReceived: 0, bytesSaved: 0, evictions: 0});
+const utf16Bytes = (text, wireBytes) => Math.max(wireBytes, typeof text === "string" ? text.length * 2 : 0);
 
 /** In-page memory of the last permitted representations, keyed by URL, session and decoder. */
 export class ProjectionCache {
-  #primary = {map: new Map(), bytes: 0, maxEntries, maxBytes};
-  #aux = {map: new Map(), bytes: 0, ...auxLimits};
+  #primary = {map: new Map(), bytes: 0, heapBytes: 0, maxEntries, maxBytes};
+  #aux = {map: new Map(), bytes: 0, heapBytes: 0, ...auxLimits};
   #stats = emptyStats();
   /** How often the server has answered a read. A page that fails without a further answer has lost the server and not one list. */
   answers = 0;
@@ -27,6 +29,7 @@ export class ProjectionCache {
 
   get size() { return this.#primary.map.size; }
   get bytes() { return this.#primary.bytes; }
+  get heapBytes() { return this.#primary.heapBytes; }
 
   get stats() {
     const s = this.#stats;
@@ -47,7 +50,7 @@ export class ProjectionCache {
     const key = this.key(path);
     this.#remove(this.#primary, key);
     if (!cacheable(path)) return;
-    this.#store(this.#primary, key, {path, etag, text, bytes, info: describe(path)});
+    this.#store(this.#primary, key, {path, etag, text, bytes, heapBytes: utf16Bytes(text, bytes), info: describe(path)});
   }
 
   /** Auxiliary strong-ETag entry for routes excluded from `routes.cacheable` (e.g. `/v1/projects`). */
@@ -55,7 +58,7 @@ export class ProjectionCache {
     if (generation !== this.sessionGeneration) return;
     const key = this.key(path);
     this.#remove(this.#aux, key);
-    this.#store(this.#aux, key, {path, etag, text, bytes, info});
+    this.#store(this.#aux, key, {path, etag, text, bytes, heapBytes: utf16Bytes(text, bytes), info});
   }
 
   #touch(bucket, key) {
@@ -67,11 +70,12 @@ export class ProjectionCache {
   }
 
   #store(bucket, key, entry) {
-    if (!strongTag.test(entry.etag ?? "") || entry.bytes > bucket.maxBytes) return;
+    if (!strongTag.test(entry.etag ?? "") || entry.heapBytes > bucket.maxBytes) return;
     bucket.map.set(key, entry);
     bucket.bytes += entry.bytes;
+    bucket.heapBytes += entry.heapBytes;
     for (const [evictKey] of bucket.map) {
-      if (bucket.map.size <= bucket.maxEntries && bucket.bytes <= bucket.maxBytes) break;
+      if (bucket.map.size <= bucket.maxEntries && bucket.heapBytes <= bucket.maxBytes) break;
       this.#remove(bucket, evictKey);
       this.#stats.evictions += 1;
     }
@@ -81,6 +85,7 @@ export class ProjectionCache {
     const entry = bucket.map.get(key);
     if (!entry) return;
     bucket.bytes -= entry.bytes;
+    bucket.heapBytes -= entry.heapBytes;
     bucket.map.delete(key);
   }
 
@@ -95,10 +100,8 @@ export class ProjectionCache {
 
   /** Drop everything and start a new session generation. */
   clear() {
-    this.#primary.map.clear();
-    this.#primary.bytes = 0;
-    this.#aux.map.clear();
-    this.#aux.bytes = 0;
+    this.#primary.map.clear(); this.#primary.bytes = this.#primary.heapBytes = 0;
+    this.#aux.map.clear(); this.#aux.bytes = this.#aux.heapBytes = 0;
     this.#stats = emptyStats();
     this.sessionGeneration += 1;
   }
@@ -169,11 +172,18 @@ export function mergeFacets(base, addition) {
   return merged;
 }
 
+/** Insert one project's facets into an LRU-bounded Map (max 16 projects). */
+export function setBoundedFacet(cache, key, facets) {
+  cache.delete(key);
+  cache.set(key, facets);
+  while (cache.size > maxFacetProjects) cache.delete(cache.keys().next().value);
+}
+
 /** Preserve and cache populated facets on a tickets page. */
 export function cachePageFacets(cache, key, page) {
   if (page?.kind !== "tickets") return page;
   const merged = mergeFacets(cache.get(key), page.data.tickets_page.facets);
-  if (facetKeys.some(name => merged[name]?.length) || Array.isArray(merged.sources)) cache.set(key, merged);
+  if (facetKeys.some(name => merged[name]?.length) || Array.isArray(merged.sources)) setBoundedFacet(cache, key, merged);
   return {...page, data: {...page.data, tickets_page: {...page.data.tickets_page, facets: merged}}};
 }
 
@@ -223,8 +233,7 @@ function collectDeltaProjects(batch, info, affected) {
   for (const [project, classes] of batch.changes) {
     if (info.project !== null && info.project !== project) continue;
     if (!info.classes.some(value => classes.has(value))) continue;
-    if (batch.ticketScopeComplete?.get(project) !== true) return false;
-    if (batch.facets?.has(project)) return false;
+    if (batch.ticketScopeComplete?.get(project) !== true || batch.facets?.has(project)) return false;
     if ([...classes].some(value => !deltaOnlyClasses.has(value))) return false;
     const deltas = batch.tickets.get(project);
     if (!deltas?.size) return false;
@@ -254,8 +263,7 @@ export const canFilterDelta = filters => !filters?.text &&
 function canApplyDelta(page, {filters}, loadingMore) {
   if (page?.kind !== "tickets" || loadingMore || !canFilterDelta(filters)) return false;
   if ((!filters.source_provider || filters.source_provider === "none") && !filters.external_state) return true;
-  const units = page.data?.tickets_page?.units ?? [];
-  return units.every(u => u.kind !== "ticket" || hasSourceFilterFields(u.ticket, filters));
+  return (page.data?.tickets_page?.units ?? []).every(u => u.kind !== "ticket" || hasSourceFilterFields(u.ticket, filters));
 }
 
 /** Expand delta ticket IDs to include loaded rows waiting on them (`waits_ids` or `waits_more`); null when over 50. */

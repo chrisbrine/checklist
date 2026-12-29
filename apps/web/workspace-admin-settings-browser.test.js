@@ -9,7 +9,8 @@ import {Tab, findBrowser} from "./testing/browser.js";
 const browser = findBrowser();
 const source = process.env.CHECKLIST_WEB_PACKAGE ?? fileURLToPath(new URL(".", import.meta.url));
 const css = ["tokens.css", "style.css", "workspace-admin-settings-style.css"];
-const files = [...css, "workspace-admin-settings-page.js", "workspace-admin-settings-form.js", "workspace-admin-settings-drafts.js", "workspace-admin-bridge.js", "dom.js"];
+const files = [...css, "web-helpers.js", "workspace-admin-controller.js", "workspace-admin-settings-page.js",
+  "workspace-admin-settings-form.js", "workspace-admin-settings-drafts.js", "workspace-admin-bridge.js", "dom.js"];
 const html = '<!doctype html><meta charset="utf-8">' + css.map(file => `<link rel="stylesheet" href="/${file}">`).join("") +
   '<link rel="stylesheet" href="size.css"><main></main><script type="module" src="/fixture.js"></script>';
 

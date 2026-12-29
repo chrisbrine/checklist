@@ -155,49 +155,6 @@ async function desktopInfo(tab) {
   }));
 }
 
-test("the shipping Info tab shows two good parts before a slow read finishes and keeps them at deadline", async t => {
-  const {installDom} = await import("./testing/fake-dom.js");
-  installDom();
-  const {loadInfo} = await import("./info-page.js"), {Lane} = await import("./loader.js"), {ui} = await import("./layout.js");
-  const original = globalThis.setTimeout;
-  t.mock.method(globalThis, "setTimeout", (fn, ms) => original(fn, ms === 15000 ? 90 : ms));
-  const app = {state: {project, surface: "project", tab: "info", filters: {}}, deck: {place() {}}, shelf: {},
-    reader: {json: async (path, decoder, scope, signal) => {
-      if (decoder === "decodePolicy") await new Promise((_, fail) => signal.addEventListener("abort", () => fail(signal.reason)));
-      return {data: {item: sample[decoder]}};
-    }}};
-  const pending = new Lane().run(signal => loadInfo({app, clear() {}}, signal, "initial")).catch(error => error);
-  await new Promise(resolve => setImmediate(resolve));
-  const before = ui.list.textContent;
-  await pending;
-  for (const text of [before, ui.list.textContent]) assert.match(text, /pocket guide.*Trail maps/);
-  assert.match(ui.list.textContent, /Retry/);
-  assert.doesNotMatch(ui.list.textContent, /Loading/);
-});
-
-test("the shipping Info tab forgets earlier parts on session loss, including pending reads", async () => {
-  const {installDom} = await import("./testing/fake-dom.js");
-  installDom();
-  const {loadInfo} = await import("./info-page.js"), {ui} = await import("./layout.js");
-  let release;
-  const app = {state: {project, surface: "project", tab: "info", filters: {}}, deck: {place() {}}, shelf: {},
-    reader: {json: async (path, decoder) => ({data: {item: sample[decoder]}})}};
-  const pane = {app, clear() {}};
-  await loadInfo(pane, signal, "initial");
-  app.reader.json = async () => { throw new Error("Offline"); };
-  await loadInfo(pane, signal, "refresh");
-  assert.match(ui.list.textContent, /pocket guide.*earlier information.*One route.*Trail maps/);
-  app.reader.json = async (path, decoder) => {
-    if (decoder === "decodeTaxonomy") await new Promise(resolve => { release = resolve; });
-    if (decoder === "decodePolicy") throw new AccessRequired();
-    return {data: {item: sample[decoder]}};
-  };
-  await assert.rejects(loadInfo(pane, signal, "refresh"), AccessRequired);
-  release();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(ui.list.textContent, "");
-});
-
 async function reviewChecks(t, tab) {
   await t.test("all ten desktop symbols are drawn and unknown names fall back to a single letter", async () => {
     const icons = await tab.run(async () => {

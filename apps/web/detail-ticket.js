@@ -13,12 +13,9 @@ import {renderRichText} from "./rich-draw.js";
 import {stripBidi} from "./rich-text.js";
 import {scopedKey} from "./routes.js";
 import {displayCategory} from "./tickets-view.js";
+import {formatLocaleStamp} from "./web-helpers.js";
 
-function formatDate(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
-}
+const formatDate = value => formatLocaleStamp(value);
 
 function detailHeadBar(summary, ctx) {
   const keyText = stripBidi(summary.key);
@@ -149,7 +146,7 @@ function renderActiveSegment(active, detail, externalCard, ctx) {
   if (active === "work") return [renderWorkPanel({...ctx, detail})];
   if (active === "notes") {
     const custom = detailSegments.get("ticket", "notes");
-    return custom ? [custom(ctx)] : (ctx.legacyNotesSections?.() ?? []);
+    return custom ? [custom(ctx)] : [];
   }
   return renderTicketSegment(detail, externalCard, ctx);
 }

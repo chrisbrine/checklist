@@ -1,4 +1,5 @@
 import {button, el, heading, note} from "./dom.js";
+import {maxDraftBytes, utf8Bytes} from "./workspace-admin-controller.js";
 
 // Settings display v1. A group can own one complete draft. Its fields are text, multiline
 // text, checkboxes or native selects. Actions have a caption and an opaque desk control name.
@@ -34,7 +35,7 @@ function readFields(node, limits) {
     const value = input.type === "checkbox" ? String(input.checked) : input.value;
     const limit = limits[input.name];
     if (!Number.isInteger(limit) || Object.hasOwn(fields, input.name)) throw Error();
-    if (new TextEncoder().encode(value).length > limit) {
+    if (utf8Bytes(value) > limit) {
       input.disabled = false;
       input.setCustomValidity("Shorten this value to fit.");
       input.reportValidity();
@@ -43,7 +44,7 @@ function readFields(node, limits) {
     fields[input.name] = value;
   }
   if (Object.keys(fields).length !== Object.keys(limits).length) throw Error();
-  if (new TextEncoder().encode(JSON.stringify(fields)).length > 65536) {
+  if (utf8Bytes(JSON.stringify(fields)) > maxDraftBytes) {
     const input = node.querySelector("[name]");
     input.disabled = false;
     input.setCustomValidity("Shorten the combined text in this section.");

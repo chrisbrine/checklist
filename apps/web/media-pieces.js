@@ -4,11 +4,10 @@ import {adviceMark} from "./glyphs.js";
 import {desktop, isDesktop} from "./media-host.js";
 import {downloadLink, originalItem, typeFromName} from "./media-view.js";
 import {factsOf} from "./direction-groups.js";
+import {hasTransparentPixels, isVisualFile} from "./web-helpers.js";
 
 const isSound = name => typeFromName(name)?.startsWith("audio/") === true;
-const isVideo = name => /\.(mp4|webm|mov|m4v|avi|mkv|mpe?g)$/i.test(name);
-const isPicture = name => /\.(png|jpe?g|webp|gif|heic|heif|tiff?|bmp|avif)$/i.test(name);
-const isVisual = name => isVideo(name) || isPicture(name);
+const isVisual = isVisualFile;
 
 const missingWords = {missing: "An agent must add it.", unavailable: "Its file cannot be read now."};
 
@@ -59,12 +58,10 @@ function captionOf(row, piece, {rate, isFirst}) {
   ];
 }
 
-/** Draws the loaded picture once, very small, and looks for see-through pixels. Only then a backdrop stands behind it. */
+/** Draws the loaded picture onto one shared 32x32 canvas to detect transparent pixels. */
 function backdropFor(piece) {
-  const pen = Object.assign(document.createElement("canvas"), {width: 32, height: 32}).getContext("2d", {willReadFrequently: true}), {node, screen} = piece;
-  pen.drawImage(node, 0, 0, 32, 32);
-  const {data} = pen.getImageData(0, 0, 32, 32);
-  screen.classList.toggle("cutout", data.some((value, at) => at % 4 === 3 && value < 250));
+  const {node, screen} = piece;
+  screen.classList.toggle("cutout", hasTransparentPixels(node));
   // A small picture that is drawn larger than it is keeps sharp pixels. A painting that is drawn smaller stays smooth.
   screen.classList.toggle("pixels", node.naturalWidth < screen.clientWidth * (window.devicePixelRatio || 1));
 }

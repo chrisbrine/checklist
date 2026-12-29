@@ -6,6 +6,7 @@ import {TakeStage} from "./take-stage.js";
  * Of the first card any part is enough, so that a low window does not wait for a scroll. */
 const seenPart = 0.2, seenWindow = 0.4;
 const idleStages = 12;
+export const maxDecodedDeckBytes = 96 * 1024 * 1024;
 
 /** The pictures of the Media review page. Those in view play, one file loads at a time, and a new rendering of the list keeps them. */
 export class TakeDeck {
@@ -16,6 +17,7 @@ export class TakeDeck {
   #waiting = [];
   #active = null;
   #pause = null;
+  #retryTimers = new Map();
   #watch = null;
 
   /** `onError()` runs after any refused or failed load, so the page can recheck its session. */
@@ -24,8 +26,6 @@ export class TakeDeck {
     if (typeof IntersectionObserver === "function") this.#watch = new IntersectionObserver(seen => this.#look(seen), {threshold: Array.from({length: 11}, (_, step) => step * seenPart / 10)});
   }
 
-  /** The place of a card's pictures in the next rendering. `about` has the stated rate and the name of the take. It has their height until `place()` moves them there.
-   * With `about.isSharp` the shared player draws the clips that it can decode. */
   slot(key, pieces, about) {
     const slot = el("div", {className: "take-slot"}), known = this.#stages.get(key);
     if (known) {
@@ -59,10 +59,25 @@ export class TakeDeck {
     for (const stage of this.#stages.values()) stage.follow();
   }
 
+  /** Enforce global decoded ImageBitmap memory ceiling across all active canvas stages (LRU eviction). */
+  enforceBitmapBudget(current = null, cap = maxDecodedDeckBytes) {
+    let total = 0;
+    for (const stage of this.#stages.values()) total += stage.decodedBytes ?? 0;
+    if (total <= cap) return;
+    const victims = [...this.#stages.values()].filter(s => s !== current && (s.decodedBytes ?? 0) > 0);
+    victims.sort((a, b) => Number(a.visible) - Number(b.visible));
+    for (const stage of victims) {
+      if (total <= cap) break;
+      const freed = stage.decodedBytes ?? 0;
+      stage.evictDecoded?.();
+      total -= freed;
+    }
+  }
+
   /** One card at a time has the sound. */
   solo(stage) { for (const other of this.#stages.values()) if (other !== stage && other.about.onRequest) other.rest(); }
 
-  /** Starts a card at its first picture. The cards of one group start in one go as soon as all of them in view are ready, so that they have one clock. */
+  /** Starts a card at its first picture. The cards of one group start in one go as soon as all of them in view are ready. */
   together(stage) {
     const {group} = stage.about, members = group ? [...this.#stages.values()].filter(other => other.about.group === group && other.visible) : [stage];
     if (members.some(member => !member.isReady && member.pieces.some(piece => piece.video && piece.state !== "failed"))) return stage.update();
@@ -112,13 +127,22 @@ export class TakeDeck {
     this.turn();
   }
 
+  #cancelRetry(piece) {
+    const timer = this.#retryTimers.get(piece);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.#retryTimers.delete(piece);
+  }
+
   /** Asks for a file again after a pause, behind the others that wait. Nothing else ends the pause but Retry. */
   later(stage, piece, pause) {
     this.done(piece);
-    setTimeout(() => {
+    this.#cancelRetry(piece);
+    this.#retryTimers.set(piece, setTimeout(() => {
+      this.#retryTimers.delete(piece);
       if (piece.state === "resting") piece.state = "new";
       this.load(stage);
-    }, pause);
+    }, pause));
   }
 
   turn() { queueMicrotask(() => this.#next()); }
@@ -128,9 +152,8 @@ export class TakeDeck {
     if (document.hidden) return;
     this.#waiting = this.#waiting.filter(({stage, piece}) => stage.visible && piece.state === "new");
     if (this.#active || !this.#waiting.length) return;
-    clearTimeout(this.#pause);
-    if (document.querySelector?.("dialog[open]")) return void (this.#pause = setTimeout(() => this.#next(), 500));
-    // Two long clips that still load while they play need both answers.
+    clearTimeout(this.#pause); this.#pause = null;
+    if (document.querySelector?.("dialog[open]")) return void (this.#pause = setTimeout(() => { this.#pause = null; this.#next(); }, 500));
     const open = [...this.#stages.values()].reduce((sum, stage) => sum + stage.open, 0);
     if (open > 1) return this.#waiting.forEach(({stage, piece}) => stage.say(piece, "Waits for longer takes that still load. Pause one to go on."));
     this.#active = this.#waiting.shift();
@@ -138,18 +161,22 @@ export class TakeDeck {
   }
 
   done(piece) {
+    this.#cancelRetry(piece);
     if (this.#active?.piece === piece) this.#active = null;
     this.turn();
   }
 
   #drop(key, stage) {
-    this.#watch?.unobserve(stage.element);
+    this.#watch?.unobserve?.(stage.element);
     this.#stages.delete(key);
     stage.end();
     stage.pieces.forEach(piece => this.done(piece));
   }
 
   clear() {
+    clearTimeout(this.#pause); this.#pause = null;
+    for (const timer of this.#retryTimers.values()) clearTimeout(timer);
+    this.#retryTimers.clear();
     this.bytes.clear();
     this.#waiting = [];
     this.#slots.clear();

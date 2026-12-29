@@ -3,6 +3,7 @@
 import {ui} from "./layout.js";
 import {desktop} from "./media-host.js";
 import {anchorCount, noteOf} from "./place-note.js";
+import {mainOverflowY, onListScroll} from "./web-helpers.js";
 
 /** The page tells its place when a scroll has rested for so many milliseconds. */
 const restTime = 120;
@@ -38,11 +39,11 @@ export class PlaceKeeper {
   observe() {
     if (!desktop().can("place")) return;
     for (const type of ownMoves) window.addEventListener(type, () => this.release(), {capture: true, passive: true});
-    document.addEventListener("scroll", ({target}) => { if (target === document || target === ui.main) this.#scrolled(); }, {capture: true, passive: true});
+    onListScroll(() => this.#scrolled());
   }
 
   /** The part that scrolls: the pane, or in the narrow layout the window. */
-  scrollPart() { return getComputedStyle(ui.main).overflowY === "visible" ? document.scrollingElement : ui.main; }
+  scrollPart() { return mainOverflowY(ui.main) === "visible" ? document.scrollingElement : ui.main; }
 
   /** Another layout scrolls another part. While a place is held, it counts there too. */
   get isLost() { return !this.#held && this.scrollPart() !== this.scroller; }

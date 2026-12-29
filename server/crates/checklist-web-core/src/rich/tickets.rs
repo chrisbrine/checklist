@@ -55,11 +55,11 @@ pub(super) fn collection<T: Row>(items: &[T], scope: &Scope) -> bool {
 }
 
 pub(super) fn triages(body: &str, selected: &str) -> Decoded {
-    let scope: Scope = json_input::decode(selected.as_bytes()).map_err(|_| error())?;
+    let scope = parse_scope(selected)?;
     if scope.parent_id.is_none() {
-        return page::<Triage>(body, selected, PAGE_BYTES);
+        return page_with_scope::<Triage>(body, &scope, PAGE_BYTES);
     }
-    decode::<TriageMembers>(body, selected, PAGE_BYTES, |result, scope| {
+    decode_with_scope::<TriageMembers>(body, &scope, PAGE_BYTES, |result, scope| {
         result.triage.valid(scope)
             && scope.parent(&result.triage.id)
             && page_valid(&result.page, scope, |row| {

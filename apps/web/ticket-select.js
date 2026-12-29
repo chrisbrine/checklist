@@ -8,14 +8,15 @@ import {checkFilterBudget} from "./ticket-filter.js";
 import {TicketSelection, adjacentTicket, maxBulkSelection} from "./ticket-groups.js";
 import {handleTicketKeydown} from "./ticket-keys.js";
 import {hasSecondLine} from "./ticket-row.js";
-import {composeHostTextScale, handleViewportAnchorChange, rememberVisibleAnchor} from "./ticket-stability.js";
+import {composeHostTextScale, handleViewportAnchorChange} from "./ticket-stability.js";
 import {reportDesktopView, saveTicketsPlace} from "./ticket-views.js";
+import {invalidateLayoutCache} from "./web-helpers.js";
 
 export {handleTicketKeydown, openKeysHelp} from "./ticket-keys.js";
 export {TicketSelection, adjacentTicket, maxBulkSelection};
 const byId = id => globalThis.document?.getElementById?.(id) ?? null;
 
-export const bulkActions = bulkBarActions.map(({change, label}) => [change, label]);
+const bulkActions = bulkBarActions.map(({change, label}) => [change, label]);
 
 function recoveryAction(host, projectId, change, label) {
   if (!projectId || !host?.can("bulk_form")) return null;
@@ -73,16 +74,13 @@ export function wireTicketPane(pane) {
   list?.addEventListener?.("touchend", () => held.touchEnd(), {passive: true});
   list?.addEventListener?.("touchcancel", () => held.touchEnd(), {passive: true});
   const cancelPlace = () => { pane.pendingPlaceRestore = null; };
-  const trackScroll = () => rememberVisibleAnchor(pane, list, activeScrollBox(main));
   for (const ev of ["wheel", "touchmove", "pointerdown"]) { main?.addEventListener?.(ev, cancelPlace, {passive: true}); window.addEventListener?.(ev, cancelPlace, {passive: true}); }
-  main?.addEventListener?.("scroll", trackScroll, {passive: true});
-  window.addEventListener?.("scroll", trackScroll, {passive: true});
   main?.addEventListener?.("click", e => {
     const empty = e.target === main || e.target === list || e.target.classList?.contains?.("ticket-list-root");
     if (shell?.dataset.view === "detail" && empty) pane.closeDetail();
   });
   window.addEventListener?.("keydown", e => dispatchPaneKeydown(pane, e));
-  const onResize = () => handleViewportAnchorChange(pane);
+  const onResize = () => { invalidateLayoutCache(); handleViewportAnchorChange(pane); };
   window.addEventListener?.("resize", onResize);
   window.visualViewport?.addEventListener?.("resize", onResize);
   offerHostCommands(pane);
@@ -218,7 +216,7 @@ export function paneOpenNewTicket(pane) {
   void pane.host.ask("new_ticket", {project_id: project, ...(epicId ? {epic_id: epicId} : {})}).catch(() => {});
 }
 
-export function paneOpenFilterPop(pane) {
+function paneOpenFilterPop(pane) {
   if (pane.app.state.surface === "project" && pane.app.state.project) {
     const pid = pane.app.state.project;
     void pane.workers.load(pane.app, pid, null, () => pane.filterPop.refresh(pane.workers.stateFor(pid)));

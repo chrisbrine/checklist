@@ -115,16 +115,35 @@ test("CL-1000: TextFileInspector.teardown zeroes protected bytes and aborts late
     assert.equal(inspector.open, false);
     assert.equal(copy.every(b => b === 0), true, "teardown must zero protected byte buffer in place");
 
-    // Late aborted fetch also zeroes returned bytes and leaves inspector closed.
-    let releaseFetch;
+    // 1. Aborting before fetch resolves cancels before reading the response body.
+    let releaseFetch, arrayBufferRead = false;
     const pending = new Promise(resolve => { releaseFetch = resolve; });
     inspector.show({label: "late.txt", path: "/v1/files/2", sha256: digest, size: secret.byteLength}, null, {
       fetcher: () => pending,
     });
     inspector.teardown();
+    releaseFetch({ok: true, status: 200, arrayBuffer: async () => { arrayBufferRead = true; return new Uint8Array(secret).buffer; }});
+    await flush();
+    await flush();
+    assert.equal(inspector.open, false);
+    assert.equal(arrayBufferRead, false, "aborted fetch must not read response body");
+
+    // 2. Aborting while arrayBuffer() is in flight zeroes the returned bytes deterministically (no timer sleep).
+    let releaseBody, resolveBodyDone;
+    const bodyDone = new Promise(resolve => { resolveBodyDone = resolve; });
     const lateCopy = new Uint8Array(secret);
-    releaseFetch({ok: true, status: 200, arrayBuffer: async () => lateCopy.buffer});
-    await new Promise(resolve => setTimeout(resolve, 20));
+    inspector.show({label: "late-body.txt", path: "/v1/files/3", sha256: digest, size: secret.byteLength}, null, {
+      fetcher: async () => ({
+        ok: true, status: 200,
+        arrayBuffer: () => new Promise(resolve => { releaseBody = () => { resolve(lateCopy.buffer); resolveBodyDone(); }; }),
+      }),
+    });
+    await flush();
+    inspector.teardown();
+    releaseBody();
+    await bodyDone;
+    await flush();
+    await flush();
     assert.equal(inspector.open, false);
     assert.equal(lateCopy.every(b => b === 0), true, "late aborted load must zero protected byte buffer");
   } finally {

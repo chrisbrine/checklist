@@ -5,7 +5,8 @@ import {showList, ui} from "./layout.js";
 import {failureOfAll} from "./live-unread.js";
 import {failureText, interrupted} from "./loader.js";
 import {AccessRequired} from "./read.js";
-import {counted, everyMinute, projectPick, toggle} from "./workspace-agents-pieces.js";
+import {updateRelativeTimes} from "./web-helpers.js";
+import {ago, counted, everyMinute, projectPick, toggle} from "./workspace-agents-pieces.js";
 import {Evidence, projectOf} from "./workspace-agents-evidence.js";
 import {redraw, scrollerOf} from "./workspace-agents-place.js";
 import {PagedList, computerKey, isGone, pressed, sessionKey, sources} from "./workspace-agents-reads.js";
@@ -57,30 +58,22 @@ export class AgentsPage {
     this.scope = {...this.scope, project};
     this.#forget();
     if (!this.#stopClock) document.getElementById("detail").addEventListener("keydown", this.escape);
-    this.#stopClock ??= everyMinute(() => this.draw());
+    this.#stopClock ??= everyMinute(() => updateRelativeTimes([ui.list, ui.detailBody], ago));
     return this.load("enter");
   }
 
   #forget() {
-    this.list.abort();
-    this.#close("");
-    this.panel.clear();
-    this.#refused.clear();
-    this.#evidence = new Evidence();
-    this.notice = null;
-    this.list = this.#newList();
-    ui.list.replaceChildren();
-    scrollerOf(ui.list).scrollTop = 0;
+    this.list.abort(); this.#again = null; this.#close(""); this.panel.clear();
+    this.#refused.clear(); this.#evidence = new Evidence(); this.notice = null;
+    this.list = this.#newList(); ui.list.replaceChildren(); scrollerOf(ui.list).scrollTop = 0;
   }
 
   /** Leaves the page. Nothing that was read stays on the screen or in memory. */
   clear() {
     this.scope = {...this.scope, project: null};
-    this.#stopClock?.();
-    this.#stopClock = null;
+    this.#stopClock?.(); this.#stopClock = null;
     document.getElementById("detail").removeEventListener("keydown", this.escape);
-    this.#forget();
-    ui.toolbar.replaceChildren();
+    this.#forget(); ui.toolbar.replaceChildren();
   }
 
   /** Forgets the reads and the folds whose key begins with `start`. A computer that is opened again is read again. `hasLeft` says that the computer itself went away. */
@@ -230,7 +223,10 @@ export class AgentsPage {
   #answered() {
     this.settle();
     const keys = this.#evidence.unsettled(this.parts, this.scope.isQuiet);
-    if (keys.length) this.#again = Promise.all([this.#again, ...keys.map(key => this.readPart(key))]);
+    if (!keys.length) return;
+    const chain = Promise.all([this.#again, ...keys.map(key => this.readPart(key))]);
+    this.#again = chain;
+    void chain.finally(() => { if (this.#again === chain) this.#again = null; });
   }
 
   /** The open session shows what the newest read that found it says. An older row in another list never brings it back to where it was before. */

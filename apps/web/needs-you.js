@@ -15,8 +15,9 @@ import {requestKey, requestList, ticketList, totalsPath} from "./needs-you-reads
 import {Receipt} from "./needs-you-receipt.js";
 import {PageSteps} from "./needs-you-steps.js";
 import {clampText} from "./routes.js";
+import {updateRelativeTimes} from "./web-helpers.js";
 import {typingPause} from "./workspace-activity.js";
-import {everyMinute} from "./workspace-agents-pieces.js";
+import {ago, everyMinute} from "./workspace-agents-pieces.js";
 
 const everything = {status: "open", project: "", text: ""};
 
@@ -88,7 +89,7 @@ export class NeedsYouPage {
     document.getElementById("detail").setAttribute("role", "region");
     this.keys.start();
     this.drawing.start();
-    this.#stopClock ??= everyMinute(() => this.draw());
+    this.#stopClock ??= everyMinute(() => updateRelativeTimes([this.rows, ui.detailBody], ago));
     this.host.offer(this.drawing.guarded({refresh: () => this.quiet(this.load("passive")), move: step => this.steps.move(step), select: chosen => this.steps.select(chosen), find: () => this.keys.find(), showField: id => this.pane.showField(id), draft: told => this.#told(told)}));
     const wanted = request ?? before?.request;
     if (wanted) this.pane.row = {project_id: wanted.project, id: wanted.id, title: "", status: null};
@@ -108,31 +109,19 @@ export class NeedsYouPage {
   }
 
   #forget() {
-    clearTimeout(this.#typing);
-    this.receipt.clear();
-    this.list.abort();
-    this.tickets.abort();
-    this.pane.clear();
+    clearTimeout(this.#typing); this.receipt.clear(); this.list.abort(); this.tickets.abort(); this.pane.clear();
     Object.assign(this, {typed: "", segment: "requests", filter: everything, counts: {open: null, snoozed: null, tickets: null}, drafted: new Set()});
     Object.assign(this, {list: this.#newList(), tickets: this.#newTickets()});
-    this.#projects = projectsOf(this);
-    this.steps.reset();
-    this.rows.replaceChildren();
+    this.#projects = projectsOf(this); this.steps.reset(); this.rows.replaceChildren();
   }
 
   /** Leaves the page. Nothing that was read stays on the screen or in memory, and nothing that ends later touches the page that comes next. */
   clear() {
     if (!this.drawing.isOn) return;
-    this.drawing.stop();
-    this.#stopClock?.();
-    this.#stopClock = null;
-    this.keys.stop();
-    this.place.stop();
-    this.host.restore?.();
-    this.#forget();
+    this.drawing.stop(); this.#stopClock?.(); this.#stopClock = null;
+    this.keys.stop(); this.place.stop(); this.host.restore?.(); this.#forget();
     document.getElementById("detail").removeAttribute("role");
-    ui.toolbar.replaceChildren();
-    ui.list.replaceChildren();
+    ui.toolbar.replaceChildren(); ui.list.replaceChildren();
     delete ui.detailHeading.dataset.isQuiet;
   }
 

@@ -2,22 +2,18 @@ use super::boxes::{Atom, Boxes, Reader};
 use super::{Error, Result, Sample};
 use std::ops::Range;
 
-pub(super) fn samples(table: &Boxes, root: &Boxes) -> Result<Vec<Sample>> {
+pub(super) fn samples(table: &Boxes, media: &[Range<usize>]) -> Result<Vec<Sample>> {
     let mut samples = sizes(table.either(b"stsz", b"stz2")?)?;
     let offsets = table.either(b"stco", b"co64")?;
     let mut input = Reader(offsets.data);
     input.version(0)?;
     let count = input.count()?;
     let layout = layout(table.one(b"stsc")?, count, samples.len())?;
-    let media: Vec<_> = root
-        .all(*b"mdat")
-        .map(|m| m.start..m.start + m.data.len())
-        .collect();
     place(
         input,
         &offsets.kind == b"co64",
         &layout,
-        &media,
+        media,
         &mut samples,
     )?;
     sync(table.optional(b"stss")?, &mut samples)?;

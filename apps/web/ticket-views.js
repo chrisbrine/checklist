@@ -13,8 +13,8 @@ import {captureFocusedRow, reattachFocusedRow, rememberVisibleAnchor} from "./ti
 export {applyPendingPlace, reportDesktopView, restoreTicketsPlace, saveTicketsPlace};
 
 export const maxSavedViews = 10;
-export const maxViewNameLength = 80;
-export const viewsStoragePrefix = "checklist.views.v1:";
+const maxViewNameLength = 80;
+const viewsStoragePrefix = "checklist.views.v1:";
 const prefsStorageKey = "checklist.listprefs.v1";
 
 const groupOptions = [["status", "Status"], ["epic", "Epic"], ["none", "None"]];
@@ -50,7 +50,7 @@ export function loadListPrefs() {
   return {rowFields: saved?.rowFields && typeof saved.rowFields === "object" ? saved.rowFields : null, singleKeyShortcuts: saved?.singleKeyShortcuts !== false};
 }
 
-export const saveListPrefs = prefs => writeStorage(prefsStorageKey, {rowFields: prefs.rowFields ?? null, singleKeyShortcuts: Boolean(prefs.singleKeyShortcuts)});
+const saveListPrefs = prefs => writeStorage(prefsStorageKey, {rowFields: prefs.rowFields ?? null, singleKeyShortcuts: Boolean(prefs.singleKeyShortcuts)});
 
 /** Fetch a project's `default_view` (`?more=1`). Older servers that answer 400/404 return null cleanly. */
 export async function loadProjectDefaultView(reader, projectId, signal) {
@@ -250,7 +250,13 @@ export function prepareTicketsRender(pane, mode, seen, listEl, box, offerCommand
 }
 
 /** Reattach preserved focused row, restore anchor, observe heights, and apply pending place after rendering. */
-export function finishTicketsRender(pane, anchor, listEl, box) {
+export function finishTicketsRender(pane, anchor, listEl, box, patched = false) {
+  if (patched) {
+    pane._focusedRow = null;
+    pane._preservingFocus = false;
+    applyPendingPlace(pane, listEl, box);
+    return;
+  }
   reattachFocusedRow(pane, listEl);
   pane.heights.restoreAnchor(listEl, anchor, box);
   pane.heights.observe(listEl, box);

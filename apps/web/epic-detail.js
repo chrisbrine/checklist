@@ -198,5 +198,3 @@ export function renderEpicDetail(epic, ctx = {}) {
     renderTicketsSection(ctx.tickets ?? {}, ctx),
     renderDetailsDisclosure(epic, ctx));
 }
-
-export const epicDetailMeta = Object.freeze({glyph: () => glyph("list")});

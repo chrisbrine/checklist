@@ -4,7 +4,7 @@ import {clampText, encodeFilter, projectPath, query, scopedParts, segment} from 
 /** Address byte budget shared by edge, gateway and server, including `/v1/owner/web` on desktop. */
 export const targetBytes = 16_384;
 export const ownerWebPrefixBytes = "/v1/owner/web".length;
-export const maxPageLimit = 50;
+const maxPageLimit = 50;
 const cursorReserveBytes = "&limit=50&cursor=".length + 59;
 const encoder = new TextEncoder();
 

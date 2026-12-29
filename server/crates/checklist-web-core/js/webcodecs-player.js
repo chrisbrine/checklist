@@ -1,11 +1,56 @@
 // Import alongside the initialized checklist-web-core bindings. No network or
 // access decisions here. The caller supplies only verified originals.
-import {mediaDisplay, parse_mp4_h264} from "./checklist_web_core.js";
+import {parse_mp4_h264, parse_mp4_h264_headers} from "./checklist_web_core.js";
 
-export function displayTake(row) {
-  // Normalize display text only. Original filenames and indices stay untouched.
-  const originals = row.originals?.map(file => ({...file, filename: file.filename.normalize("NFC")}));
-  return JSON.parse(mediaDisplay(JSON.stringify({...row, originals})));
+const maxMp4Bytes = 64 * 1024 * 1024;
+const maxHeaderBytes = 4 * 1024 * 1024;
+const maxTopBoxes = 4096;
+const mdatKind = 0x6d646174;
+
+function readTopBox(view, pos, total) {
+  if (pos + 8 > total) return null;
+  let size = view.getUint32(pos), header = 8;
+  const kind = view.getUint32(pos + 4);
+  if (size === 1) {
+    if (pos + 16 > total) return null;
+    size = Number(view.getBigUint64(pos + 8));
+    header = 16;
+  }
+  if (!Number.isSafeInteger(size) || size < header || pos + size > total) return null;
+  return {kind, header, end: pos + size, size};
+}
+
+function scanMp4TopBoxes(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const metaSlices = [], mdatRanges = [];
+  let pos = 0, metaLen = 0, count = 0;
+  while (pos < bytes.byteLength && count < maxTopBoxes) {
+    const box = readTopBox(view, pos, bytes.byteLength);
+    if (!box) return null;
+    if (box.kind === mdatKind) {
+      mdatRanges.push(pos + box.header, box.end);
+    } else {
+      metaLen += box.size;
+      if (metaLen > maxHeaderBytes) return null;
+      metaSlices.push([pos, box.end]);
+    }
+    pos = box.end;
+    count += 1;
+  }
+  return pos === bytes.byteLength ? {metaSlices, metaLen, mdatRanges} : null;
+}
+
+/** Parse MP4 H.264 metadata once without copying mdat payloads into Wasm linear memory. */
+export function parseMp4Meta(bytes) {
+  const scanned = bytes instanceof Uint8Array && bytes.byteLength <= maxMp4Bytes ? scanMp4TopBoxes(bytes) : null;
+  if (!scanned) return JSON.parse(parse_mp4_h264(bytes));
+  const metaBoxes = new Uint8Array(scanned.metaLen);
+  let writeAt = 0;
+  for (const [start, end] of scanned.metaSlices) {
+    metaBoxes.set(bytes.subarray(start, end), writeAt);
+    writeAt += end - start;
+  }
+  return JSON.parse(parse_mp4_h264_headers(bytes.byteLength, metaBoxes, new Uint32Array(scanned.mdatRanges)));
 }
 
 // At 512 square this caches 128 RGBA pictures per clip. The host path
@@ -89,10 +134,10 @@ function collect(meta, frames) {
   }};
 }
 
-async function decode({bytes, filename}, frames) {
+async function decode({bytes, filename, meta: givenMeta}, frames) {
   if (/\.mov$/i.test(filename) || typeof VideoDecoder !== "function") throw new Error("Host decoder needed");
-  if (!(bytes instanceof Uint8Array) || bytes.length > 64 * 1024 * 1024) throw new RangeError("Invalid clip bytes");
-  const meta = JSON.parse(parse_mp4_h264(bytes));
+  if (!(bytes instanceof Uint8Array) || bytes.length > maxMp4Bytes) throw new RangeError("Invalid clip bytes");
+  const meta = givenMeta ?? parseMp4Meta(bytes);
   budget(meta.width, meta.height, meta.samples.length);
   const config = {codec: meta.codec, description: new Uint8Array(meta.description),
     codedWidth: meta.width, codedHeight: meta.height};
@@ -141,6 +186,7 @@ async function load(clip, hostFrameFallback) {
 
 function clock(tiles, rate) {
   const count = Math.max(...tiles.map(t => t.frames.length));
+  let bytes = tiles.reduce((sum, {frames}) => sum + frames.reduce((s, {image}) => s + (image.width || 0) * (image.height || 0) * 4, 0), 0);
   let timer, start, position = 0, disposed = false;
   function draw() {
     for (const {ctx, frames} of tiles) {
@@ -187,6 +233,7 @@ function clock(tiles, rate) {
   function dispose() {
     pause();
     disposed = true;
+    bytes = 0;
     for (const {ctx, frames} of tiles) {
       release(frames);
       ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
@@ -194,7 +241,7 @@ function clock(tiles, rate) {
     tiles.length = 0;
   }
   draw();
-  return {play, pause, seek, reset, dispose, count};
+  return {play, pause, seek, reset, dispose, count, get bytes() { return bytes; }};
 }
 
 /**

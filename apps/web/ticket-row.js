@@ -8,13 +8,11 @@ import {Popover, menuRow} from "./popover.js";
 import {scopedKey} from "./routes.js";
 import {displayCategory, facetOf} from "./ticket-groups.js";
 import {rowMenuAction} from "./ticket-intents.js";
+import {stripBidi} from "./web-helpers.js";
 
-const bidiMarks = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+export {stripBidi};
 const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const fullMonths = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-/** Remove Unicode bidirectional control marks so user and agent text stays plain. */
-export const stripBidi = text => (text === null || text === undefined ? "" : String(text).replace(bidiMarks, ""));
 
 const activeText = value => stripBidi(typeof value === "string" ? value.trim() : "");
 
@@ -75,8 +73,13 @@ export function secondLineParts(ticket) {
   return parts;
 }
 
-/** True when `ticket` displays a second line (used by row-heights estimation and held-list classification). */
-export function hasSecondLine(ticket) { return secondLineParts(ticket).length > 0; }
+const hasText = value => typeof value === "string" && value.length > 0 && activeText(value).length > 0;
+
+/** Zero-allocation check for whether `ticket` displays a second line (used in virtual-scroll height math). */
+export function hasSecondLine(ticket) {
+  return Boolean(ticket) && (Number(ticket.request_count ?? 0) > 0 || Boolean(ticket.waits_for?.key)
+    || hasText(ticket.status_reason) || hasText(ticket.waiting_for_resource) || hasText(ticket.active_progress));
+}
 
 function prioritySpec(priority) {
   if (priority === "urgent") return {word: "Urgent", cls: "row-prio urgent"};

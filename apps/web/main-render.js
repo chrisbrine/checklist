@@ -63,7 +63,7 @@ export function renderMainPane(pane, mode) {
     placeRows(pane, seen, drawn);
   }, {scroll});
   else drawn.placed();
-  if (isTickets) finishTicketsRender(pane, anchor, ui.list, box);
+  if (isTickets) finishTicketsRender(pane, anchor, ui.list, box, !view.nodes);
   else if (pane.page.kind === "rounds") pane.app.reviewPage.placed();
   return view;
 }

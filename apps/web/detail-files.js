@@ -205,5 +205,3 @@ export function renderFilesPanel(ctx = {}) {
 }
 
 detailSegments.register("ticket", "files", renderFilesPanel);
-
-export const detailFilesModule = {ticket: "T4", ready: true};

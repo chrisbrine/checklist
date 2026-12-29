@@ -26,7 +26,7 @@ export const event = (id, kind, minutes, more = {}) => ({id, project_id: "alpha"
 /** What runs in the page: the frame of the app with one of the two pages, and ports that write down what they are asked. */
 async function startPage() {
   const load = names => Promise.all(names.map(name => import(`/${name}.js`)));
-  const [{AgentsPage}, {ActivityPage}, {ProjectionCache}, {Reader}, layout, {glyph}, {OwnerWrites, composer}, {AccessRequired}] = await load(["agents-view", "workspace-activity", "cache", "loader", "layout", "glyphs", "write-view", "read"]);
+  const [{AgentsPage}, {ActivityPage}, {ProjectionCache}, {Reader}, layout, {glyph}, {OwnerWrites, composer}, {AccessRequired}] = await load(["workspace-agents", "workspace-activity", "cache", "loader", "layout", "glyphs", "write-view", "read"]);
   // The app empties everything when a read says that the browser session ended.
   const run = (lane, read) => lane.run(read).catch(error => { if (error instanceof AccessRequired) window.signedOut += 1; throw error; });
   const {surface, place, hasWork, scale, projects} = JSON.parse(decodeURIComponent(location.hash.slice(1))), {ui} = layout;

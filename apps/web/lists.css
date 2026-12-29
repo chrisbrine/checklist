@@ -64,7 +64,7 @@
 .virtual-spacer { list-style: none; pointer-events: none; }
 
 /* Ticket row: never a fixed height; min-height is --hit; non-overlapping checkbox, button and row menu. */
-.ticket-item { border-bottom: 1px solid var(--line); min-width: 0; }
+.ticket-item { border-bottom: 1px solid var(--line); min-width: 0; contain: layout style; }
 .ticket-item.pinned-offscreen { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); border: 0; }
 .row-cell { display: flex; align-items: stretch; gap: 0; min-width: 0; max-width: 100%; overflow: hidden; background: var(--sheet); }
 .ticket-item.is-checked .row-cell, .row-cell:has(> .row.ticket[aria-current]) { background: var(--accent-soft); }
