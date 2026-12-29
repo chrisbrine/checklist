@@ -3,28 +3,17 @@
 
 use super::persist::Note;
 use crate::write::Write;
-use checklist_domain::communication::message_semantics::{MessagePurpose, text_fallback};
+pub(super) use checklist_domain::communication::semantics_validation::EvidenceRef;
+use checklist_domain::communication::{
+    message_semantics::{MessagePurpose, text_fallback},
+    semantics_validation::{parse_action, parse_purpose, validate_evidence_refs},
+};
 use checklist_store_projects::{Fault, id};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
 
-const MAX_ACTION_REQUESTED_BYTES: usize = 2000;
 const MAX_RELATED_TASKS: usize = 20;
-const MAX_EVIDENCE_REFS: usize = 20;
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct EvidenceRef {
-    pub(super) kind: String,
-    #[serde(default)]
-    pub(super) id: Option<String>,
-    #[serde(default)]
-    pub(super) name: Option<String>,
-    #[serde(default)]
-    pub(super) sha256: Option<String>,
-}
 
 pub(super) struct SemanticsInput<'a> {
     pub(super) purpose: Option<&'a str>,
@@ -39,10 +28,11 @@ pub(super) async fn attach(
     input: SemanticsInput<'_>,
     note: &mut Note<'_>,
 ) -> Result<(), Fault> {
-    let purpose = parse_purpose(input.purpose)?;
-    let action = parse_action(input.action_requested)?;
+    let invalid = |field: &'static str| Fault::Rule("INVALID_INPUT", json!({"field": field}));
+    let purpose = parse_purpose(input.purpose).map_err(invalid)?;
+    let action = parse_action(input.action_requested).map_err(invalid)?;
     let related = resolve_related_tickets(db, work.project, input.related_task_ids).await?;
-    let evidence = validate_evidence_refs(input.evidence_refs)?;
+    let evidence = validate_evidence_refs(input.evidence_refs).map_err(invalid)?;
     if purpose.is_none() && action.is_none() && related.is_empty() && evidence.is_empty() {
         return Ok(());
     }
@@ -53,7 +43,12 @@ pub(super) async fn attach(
 fn write_semantics_fields(
     work: &Write<'_>,
     note: &mut Note<'_>,
-    (purpose, action, related, evidence): (Option<MessagePurpose>, Option<&str>, Vec<Value>, Vec<Value>),
+    (purpose, action, related, evidence): (
+        Option<MessagePurpose>,
+        Option<&str>,
+        Vec<Value>,
+        Vec<Value>,
+    ),
 ) {
     if let Some(p) = purpose {
         note.details["purpose"] = json!(p.wire());
@@ -81,29 +76,6 @@ fn write_semantics_fields(
         "author_session_id": work.actor.session,
         "grants_authority": false,
     });
-}
-
-fn parse_purpose(raw: Option<&str>) -> Result<Option<MessagePurpose>, Fault> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    MessagePurpose::from_wire(raw)
-        .map(Some)
-        .ok_or_else(|| Fault::Rule("INVALID_INPUT", json!({"field": "purpose"})))
-}
-
-fn parse_action(raw: Option<&str>) -> Result<Option<&str>, Fault> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || raw.len() > MAX_ACTION_REQUESTED_BYTES || raw.contains('\0') {
-        return Err(Fault::Rule(
-            "INVALID_INPUT",
-            json!({"field": "action_requested"}),
-        ));
-    }
-    Ok(Some(trimmed))
 }
 
 async fn resolve_related_tickets(
@@ -146,47 +118,4 @@ async fn resolve_related_tickets(
         .into_iter()
         .map(|(task_id, key, title)| json!({"task_id": task_id, "key": key, "title": title}))
         .collect())
-}
-
-fn validate_evidence_refs(refs: &[EvidenceRef]) -> Result<Vec<Value>, Fault> {
-    if refs.len() > MAX_EVIDENCE_REFS {
-        return Err(Fault::Rule(
-            "INVALID_INPUT",
-            json!({"field": "evidence_refs"}),
-        ));
-    }
-    refs.iter().map(validate_evidence_ref).collect()
-}
-
-fn validate_evidence_ref(entry: &EvidenceRef) -> Result<Value, Fault> {
-    let kind = clean_ref_str(&entry.kind, 64, "evidence_refs")?;
-    let mut obj = json!({"kind": kind});
-    if let Some(ref_id) = entry.id.as_deref() {
-        obj["id"] = json!(clean_ref_str(ref_id, 512, "evidence_refs")?);
-    }
-    if let Some(name) = entry.name.as_deref() {
-        obj["name"] = json!(clean_ref_str(name, 256, "evidence_refs")?);
-    }
-    if let Some(sha) = entry.sha256.as_deref() {
-        obj["sha256"] = json!(clean_sha256(sha)?);
-    }
-    Ok(obj)
-}
-
-fn clean_sha256(sha: &str) -> Result<String, Fault> {
-    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(Fault::Rule(
-            "INVALID_INPUT",
-            json!({"field": "evidence_refs"}),
-        ));
-    }
-    Ok(sha.to_ascii_lowercase())
-}
-
-fn clean_ref_str<'a>(raw: &'a str, max: usize, field: &str) -> Result<&'a str, Fault> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || raw.len() > max || raw.contains('\0') {
-        return Err(Fault::Rule("INVALID_INPUT", json!({"field": field})));
-    }
-    Ok(trimmed)
 }

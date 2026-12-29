@@ -8,7 +8,9 @@ mod catalog_gates;
 mod catalog_sets;
 pub use checklist_council as council;
 pub use checklist_wire_communication::{
-    delivery_timeline, expected_response, inbox_projection, message_semantics, wake_context,
+    answer_content, delivery_timeline, designation_form, expected_response, inbox_generation_guard,
+    inbox_projection, inbox_query, message_semantics, request_inspection, rich_content_css,
+    semantics_validation, wake_context,
 };
 pub use checklist_wire_reads::{browser_selector, json_input, protocol};
 pub mod error_recovery;

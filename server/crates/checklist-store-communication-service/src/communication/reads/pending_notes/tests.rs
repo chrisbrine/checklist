@@ -90,7 +90,12 @@ fn each_item_carries_the_sealed_pointer_once_and_a_compact_route() {
     let key = [7_u8; 32];
     let mut item = json!({"project_id":"p","delivery_id":"d","message_id":"m",
         "_expected_response":{"kind":"reply"}});
-    attach_pointer(&mut item, &caller, Some((Uuid::nil(), 1_000, &key)), &ReplyRoles::default());
+    attach_pointer(
+        &mut item,
+        &caller,
+        Some((Uuid::nil(), 1_000, &key)),
+        &ReplyRoles::default(),
+    );
     let token = item["notification_ref"].as_str().expect("sealed pointer");
     assert!(item.get("_expected_response").is_none());
     assert_eq!(
@@ -115,12 +120,15 @@ fn project_bound_and_system_only_are_not_confirmed_unread() {
         generation: 1,
         epoch: 1,
     };
+    let empty_guidance = ResumeGuidance::default();
     assert!(
         Observation::for_projects(16)
-            .finish(&caller, None, &ReplyRoles::default())
+            .finish(&caller, None, &ReplyRoles::default(), &empty_guidance)
             .is_none()
     );
-    let partial = Observation::for_projects(17).finish(&caller, None, &ReplyRoles::default()).unwrap();
+    let partial = Observation::for_projects(17)
+        .finish(&caller, None, &ReplyRoles::default(), &empty_guidance)
+        .unwrap();
     assert_eq!(partial["observation_state"], "incomplete");
     assert_eq!(partial["coverage_complete"], false);
     assert!(partial["items"].as_array().unwrap().is_empty());
@@ -129,7 +137,48 @@ fn project_bound_and_system_only_are_not_confirmed_unread() {
         ..Observation::default()
     };
     assert_eq!(
-        system.finish(&caller, None, &ReplyRoles::default()).unwrap()["observation_state"],
+        system
+            .finish(&caller, None, &ReplyRoles::default(), &empty_guidance)
+            .unwrap()["observation_state"],
         "system_only"
+    );
+}
+
+#[test]
+fn resume_required_stale_deliveries_surface_resume_guidance_without_stale_items() {
+    let caller = Subject {
+        audience: Audience::Agent,
+        id: "session".into(),
+        principal: "session".into(),
+        generation: 3,
+        epoch: 1,
+    };
+    let guidance = ResumeGuidance {
+        next_actions: vec![json!({
+            "tool": "triage_orchestrate",
+            "kind": "command",
+            "arguments": {"project_id": "p", "triage_id": "t", "action": "resume", "expected_revision": 4}
+        })],
+        resumable_stale_count: 6,
+        recovery_entries: Vec::new(),
+    };
+    let seen = Observation::for_projects(1)
+        .finish(&caller, None, &ReplyRoles::default(), &guidance)
+        .expect("resume guidance should surface when resumable stale deliveries wait");
+    assert_eq!(seen["observation_state"], "resume_required");
+    assert_eq!(seen["items"], json!([]));
+    assert_eq!(seen["resume_required"], true);
+    assert_eq!(seen["stale_generation_pending_resume"], 6);
+    assert_eq!(seen["next_actions"][0]["tool"], "triage_orchestrate");
+
+    // Non-resumable stale deliveries (resumable_stale_count == 0) never poison pending_notes.
+    let non_resumable = ResumeGuidance {
+        resumable_stale_count: 0,
+        ..guidance
+    };
+    assert!(
+        Observation::for_projects(1)
+            .finish(&caller, None, &ReplyRoles::default(), &non_resumable)
+            .is_none()
     );
 }

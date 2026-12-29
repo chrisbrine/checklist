@@ -740,7 +740,19 @@ An integer-valued `limit` such as `1.0` or `-0` counts as that integer; any othe
 value returns `INVALID_INPUT` with `details.field` `limit`.
 Return `has_more,next_cursor` in addition to the compatibility fields. Reuse the
 same project and attempt selectors with the cursor. The cursor is bound to the
-recipient and current grant generations and expires after 24 hours.
+recipient and current grant generations and expires after 24 hours. On the
+deduplicated `view=actionable|history|all` surface (CL-1024), never emit
+`message_ack` `next_actions` or unread counts for deliveries whose
+`recipient_authorization_generation` differs from the caller's current
+generation or whose project denies `message_ack`: suppress un-ackable stale
+deliveries from `view=actionable` (surfacing `resume_required`,
+`stale_generation_pending_resume`, `native_recovery` and safe `work_resume` /
+`triage_orchestrate(action="resume")` `next_actions` while carry-over waits on
+resuming an orchestration or attempt, and carrying newly unblocked receipts on
+resume pickup), keep prior-generation deliveries truthfully visible in
+`view=history` and `view=all` without `message_ack` or current-generation
+`notification_ref`, and keep `message_ack` refusing stale-generation delivery
+IDs with `FORBIDDEN` and zero writes.
 
 ### Agents roster
 
