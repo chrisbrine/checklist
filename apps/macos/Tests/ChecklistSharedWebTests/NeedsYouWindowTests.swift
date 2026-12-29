@@ -75,6 +75,20 @@ extension WebPageTests {
         }
     }
 
+    /// The page draws the ticket alone, but it reads the whole answer or nothing. So the app may leave out no part of the Triage that the page needs.
+    @MainActor
+    func testATicketOfTheOwnerInATriageStandsInYourTickets() async throws {
+        try await needsYou(NeedsYouNetwork(["p"])) { window, _ in
+            let segment = "document.querySelector(\"[data-key='segment:tickets']\")"
+            try await window.wait("the count") { try await window.holds("\(segment)?.innerText.includes('1')") }
+            try await window.run("\(segment).click()")
+            try await window.wait("the ticket") { try await window.holds("document.querySelector('.ask-rows')?.innerText.includes('Hang the new lamp')") }
+            let ask = "return (await __checklistHost.request('open_ticket', {project_id: 'p', task_id: 'lamp'})).offered"
+            let told = try await window.page?.callAsyncJavaScript(ask, contentWorld: .page) as? String
+            XCTAssertEqual(told, "native", "The app knows the ticket")
+        }
+    }
+
     /// After a process failure the same request and its saved text return on Retry.
     @MainActor
     func testTheRealPageWritesIntoTheDeskAndTheStripShowsTheRequest() async throws {
