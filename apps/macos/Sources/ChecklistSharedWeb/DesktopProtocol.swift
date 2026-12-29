@@ -106,21 +106,14 @@ actor DesktopReads {
     }
 
     func read(_ path: String, validator: String) async throws -> Wire {
-        do { return try await answer(path, validator: validator) }
-        catch where Self.isUnusable(error) {
+        let value: WatchValue, address: PageAddress, tag: String?
+        do {
+            (value, address, tag) = try await load(path)
+            try await surface.delivered(PageValue(value), for: address)
+        } catch where Self.isUnusable(error) {
             if let route = try? NativeProjection.route(path, in: rules.routes) { PageLog.unusable(route) }
             throw error
         }
-    }
-
-    /// The own checks of the app refused the answer.
-    static func isUnusable(_ error: any Error) -> Bool {
-        error is PageRefusal || error is DecodingError || (error as? WatchIssue) == .denied
-    }
-
-    private func answer(_ path: String, validator: String) async throws -> Wire {
-        let (value, address, tag) = try await load(path)
-        try await surface.delivered(PageValue(value), for: address)
         // No native headers cross the bridge. A validator is an opaque, view-local digest.
         let etag = tag.map { "\"" + Data((view + "\n" + path + "\n" + $0).utf8).sha256 + "\"" }
         if let etag, validator == etag { return ["status": 304, "etag": etag] }
@@ -134,6 +127,9 @@ actor DesktopReads {
         if let etag { reply["etag"] = etag }
         return reply
     }
+
+    /// The own checks of the app refused the answer.
+    static func isUnusable(_ error: any Error) -> Bool { error is PageRefusal || error is DecodingError || (error as? WatchIssue) == .denied }
 
     /// The same checks as for the page, for a surface that reads by itself.
     func value(_ address: PageAddress) async throws -> PageValue { try await PageValue(load(address.text).0) }

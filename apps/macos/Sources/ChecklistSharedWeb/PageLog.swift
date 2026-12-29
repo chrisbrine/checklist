@@ -21,8 +21,7 @@ enum PageLog {
 
     /// A key that does not look like a field name may be data, such as a digest. It stays out of the log.
     static func field(_ name: String) -> String {
-        let isName = name.wholeMatch(of: /[a-z][a-z0-9_]{0,39}/) != nil && name.count(where: \.isNumber) <= 4
-        return isName ? name : "(not a field name)"
+        name.wholeMatch(of: /[a-z][a-z0-9_]{0,39}/) != nil && name.count(where: \.isNumber) <= 4 ? name : "(not a field name)"
     }
 
     static func isFirst(_ text: String, in noted: OSAllocatedUnfairLock<Set<String>>) -> Bool {
@@ -33,6 +32,5 @@ enum PageLog {
 /// The contract of the waiting list names no ticket, and the server sends its key all the same. The page takes the ticket from the
 /// round and the item, so it has no use for a second one. The others stand on requests only, which share the record of the server.
 extension MediaSurface {
-    nonisolated static let unused: Set<String> = ["task_key", "purpose", "requester", "withheld"]
-    var unusedFields: Set<String> { Self.unused }
+    var unusedFields: Set<String> { ["task_key", "purpose", "requester", "withheld"] }
 }

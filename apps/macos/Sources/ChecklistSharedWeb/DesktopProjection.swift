@@ -68,21 +68,16 @@ struct DesktopProjection {
         return result
     }
 
-    /// A name is listed alone, with the record that holds it, or with that and the one above, such as `needs_pickup.rows.title`.
-    private static func lists(_ fields: Set<String>, _ name: String, in path: [String]) -> Bool {
-        let parent = path.last ?? "", above = path.dropLast().last ?? ""
-        return fields.contains(name) || fields.contains(parent + "." + name) || fields.contains(above + "." + parent + "." + name)
-    }
-
-    /// Only a listed name reaches the page. Any other is left out with all below it: a newer server may send more, and
+    /// Only a listed name reaches the page: alone, with the record that holds it, or with the one above too, as in `needs_pickup.rows.title`. Any other is left out with all below it: a newer server may send more, and
     /// that must not end a page.
     private func checked(_ value: WatchValue, path: [String], _ fields: Set<String>,
                          _ leaf: (String, WatchValue) throws -> WatchValue) throws -> WatchValue {
         switch value {
         case .object(let members):
             var result: [String: WatchValue] = [:]
+            let parent = (path.last ?? "") + ".", above = (path.dropLast().last ?? "") + "." + parent
             for (name, child) in members {
-                guard Self.lists(fields, name, in: path) else {
+                guard fields.contains(name) || fields.contains(parent + name) || fields.contains(above + name) else {
                     leftOut(name)
                     continue
                 }
