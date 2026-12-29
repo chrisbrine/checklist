@@ -73,7 +73,12 @@ export class AnswerServer {
   }
 
   close() { this.server.closeAllConnections(); this.server.close(); }
-  forget() { this.asked = []; this.bad = null; }
+
+  /** Everything can be read again, and each stream ends in good order, as the gateway does it every minute. */
+  mend() {
+    this.bad = null;
+    for (const stream of this.streams) stream.end();
+  }
 
   /** Each open page hears that something of this kind changed in a project. */
   change(projection, project) {

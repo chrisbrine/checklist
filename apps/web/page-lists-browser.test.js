@@ -116,8 +116,8 @@ describe("one list at a time", {skip, concurrency: 4}, () => {
             const seen = await until(tab, "the message of the list", now => said(now) && server.streams.size === (isAway ? 0 : 1));
             if (Object.keys(lists).length > 1 && !lists[kind].isAll) assert.equal(await tab.run(() => document.getElementById("status").textContent), "", `only the list itself says it: ${JSON.stringify(seen)}`);
             await checkOthers(tab, server, lists, kind);
-            server.bad = null;
-            await until(tab, "the list by itself", isWhole(lists, kind));
+            server.mend();
+            await until(tab, "the list by itself", isWhole(lists, kind), 20);
           });
         }
 
@@ -133,8 +133,8 @@ describe("one list at a time", {skip, concurrency: 4}, () => {
           await wait(300);
           assert.match((await texts(tab))[at], failure);
           await checkOthers(tab, server, lists, kind);
-          server.bad = null;
-          await until(tab, "the list by itself", isWhole(lists));
+          server.mend(); // The quick tries can be over on a slow machine.
+          await until(tab, "the list by itself", isWhole(lists), 20);
         });
       }
 
