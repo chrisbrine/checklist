@@ -66,11 +66,8 @@ impl IdentityService {
     pub async fn authenticate_on(
         &self, db: &mut PgConnection, access: &str, audience: Audience,
     ) -> Result<Subject, AuthError> {
-        let installation = checklist_store_core::check_identity(db, self.primary.identity(), Some(Lane::Read)).await;
-        if matches!(installation, Err(Error::ContinuityUnproved)) {
-            self.primary.block();
-        }
-        self.check_access(db, access, audience, installation?.authority_epoch).await
+        let installation = self.primary.check_identity(db, Lane::Read).await?;
+        self.check_access(db, access, audience, installation.authority_epoch).await
     }
 
     pub async fn check_access(
