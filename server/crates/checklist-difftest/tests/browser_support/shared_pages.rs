@@ -25,6 +25,7 @@ pub(crate) async fn read_examples(suite: &str, http: &Http, owner: &str, project
             let body: Value = serde_json::from_str(&text).unwrap();
             assert!(has_content(&body["data"]), "{address} is empty: {text}");
             check(&address, &body);
+            page_names::kept(suite, &address, project, &body);
         }
     }
 }

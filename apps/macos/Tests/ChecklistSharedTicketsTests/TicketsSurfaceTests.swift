@@ -83,7 +83,6 @@ final class TicketsSurfaceTests: XCTestCase {
         let allowed = [
             "/v1/tickets?limit=50&filter=\(filter)",
             "/v1/projects/p1_70/tickets?ids=t1,t2&facets=none",
-            "/v1/projects?state=archived",
             "/v1/projects/p1_70?more=1",
             "/v1/projects/p1_70/triages?state=past&text=release",
             "/v1/projects/p1_70/triages/g1/stays?state=current&limit=50",

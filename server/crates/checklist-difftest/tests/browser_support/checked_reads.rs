@@ -10,7 +10,7 @@ use serde_json::Value;
 
 #[path = "page_names.rs"]
 mod page_names;
-pub(crate) use page_names::{check, examples};
+pub(crate) use page_names::{check, examples, kept};
 
 pub(crate) async fn read(http: &Http, reader: &Reader, path: &str) -> Value {
     let reply = body(http.browser_request(&http.gateway, Method::GET, path, reader)).await;

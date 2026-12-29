@@ -51,7 +51,7 @@ struct DesktopProjection {
     mutating func project(_ data: Data, query: ProjectionQuery, owners: Set<OpaqueID>, epoch: Int,
                           fields: Set<String>? = nil) throws -> WatchValue {
         let value = try JSONDecoder().decode(WatchValue.self, from: data)["data"]
-        guard case .object = value else { throw WatchIssue.changed }
+        guard case .object = value else { throw PageRefusal() }
         var masks: [String: Continuation] = [:]
         let result = try checked(value, path: [], fields ?? self.fields) { name, child in
             guard name != "project_id" || child == .null || owners.contains(child.string.opaqueID ?? .init("")) else {
@@ -68,6 +68,12 @@ struct DesktopProjection {
         return result
     }
 
+    /// A name is listed alone, with the record that holds it, or with that and the one above, such as `needs_pickup.rows.title`.
+    private static func lists(_ fields: Set<String>, _ name: String, in path: [String]) -> Bool {
+        let parent = path.last ?? "", above = path.dropLast().last ?? ""
+        return fields.contains(name) || fields.contains(parent + "." + name) || fields.contains(above + "." + parent + "." + name)
+    }
+
     /// Only a listed name reaches the page. Any other is left out with all below it: a newer server may send more, and
     /// that must not end a page.
     private func checked(_ value: WatchValue, path: [String], _ fields: Set<String>,
@@ -76,7 +82,7 @@ struct DesktopProjection {
         case .object(let members):
             var result: [String: WatchValue] = [:]
             for (name, child) in members {
-                guard fields.contains(name) || fields.contains((path.last ?? "") + "." + name) else {
+                guard Self.lists(fields, name, in: path) else {
                     leftOut(name)
                     continue
                 }

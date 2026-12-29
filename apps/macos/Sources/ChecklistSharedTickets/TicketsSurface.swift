@@ -22,7 +22,6 @@ package final class TicketsSurface: PageSurface {
     package let start: [String: String]
     package let routes = TicketsReads.routes
     package let replyFields = TicketsReads.fields
-    package let unusedFields = TicketsReads.unused
     package let cursorNames = TicketsReads.cursorNames
     package let reader: any PageReader
     private weak var sink: (any TicketIntentSink)?

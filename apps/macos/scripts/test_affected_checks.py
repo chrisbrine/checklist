@@ -33,7 +33,8 @@ class AffectedChecksTests(unittest.TestCase):
     def test_page_names_run_the_comparison_with_the_app(self):
         name = "ChecklistWorkspacePagesTests"
         manifest = {"targets": [{"name": name, "type": "test", "dependencies": []}]}
-        self.assertEqual(affected_checks.affected_tests(manifest, {"Tests/Shared/page-names.json"}), [name])
+        for file in ("page-names", "page-answers"):
+            self.assertEqual(affected_checks.affected_tests(manifest, {f"Tests/Shared/{file}.json"}), [name])
 
     def test_workspace_fixtures_select_their_surface_and_registry(self):
         manifest = {"targets": [

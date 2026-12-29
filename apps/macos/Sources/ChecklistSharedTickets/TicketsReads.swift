@@ -14,7 +14,6 @@ package enum TicketsReads {
         return [
             PageRoute("tickets", query: ticketList),
             PageRoute(project + "/tickets", query: ticketList),
-            PageRoute("projects", query: ["state": .words(["archived"]), "cursor": .cursor], required: ["state"]),
             PageRoute(project, query: ["more": .words(["1"])]),
             PageRoute(project + "/policy"),
             PageRoute(project + "/taxonomy"),
@@ -157,9 +156,6 @@ package enum TicketsReads {
         "has_playtest", "decision", "checks", "measures", "playtest", "attachment_id", "result", "detail",
         "unit", "before", "after", "limit", "scenario", "build", "platform", "machine_id",
     ]
-
-    /// Archived projects are not in the scope of the page. The sidebar of the app lists them.
-    package static let unused: Set<String> = ["projects"]
 
     private static let allClasses = ["projects", "tickets", "triages", "epics", "policy", "taxonomy", "history", "agents"]
     private static let ticketOnly = ["tickets"]

@@ -1,4 +1,4 @@
-use super::checked_reads::{examples, read, read_native};
+use super::checked_reads::{examples, kept, read, read_native};
 use super::fixtures::{Fixture, OTHER_PROJECT, PROJECT};
 use super::net::Http;
 use super::reader::{self, Reader};
@@ -21,6 +21,7 @@ pub(super) async fn check_seven_routes_parity_and_no_private_fields(
             browser_val, owner_val,
             "browser vs owner-web parity on {path}"
         );
+        kept("browser_media_review", &path, sel, &owner_val);
         let raw = browser_val.to_string();
         assert!(!raw.contains("\"rows\":[]"), "{path} is empty");
         for secret in [

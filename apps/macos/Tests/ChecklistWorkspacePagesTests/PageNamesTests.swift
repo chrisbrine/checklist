@@ -36,7 +36,7 @@ final class PageNamesTests: XCTestCase {
     private func app() throws -> [String: Shown] {
         var pages = ["media": Shown(MediaSurface(project: project)),
                      "needs_you": Shown(NeedsYouReads.fields, NeedsYouReads.unused, NeedsYouReads.routes),
-                     "tickets": Shown(TicketsReads.fields, TicketsReads.unused, TicketsReads.routes)]
+                     "tickets": Shown(TicketsReads.fields, [], TicketsReads.routes)]
         let desk = WorkspaceDeskBridge(handlers: .init())
         for reader in [WorkspaceReader.overview, .agents, .activity, .projectInfo(project)] {
             let registry = reader.registry(projects: [project], desk: desk, selected: nil)

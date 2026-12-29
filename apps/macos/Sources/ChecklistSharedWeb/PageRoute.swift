@@ -45,7 +45,7 @@ package struct PageRoute: Sendable {
     let required: Set<String>
     let plainText: Bool
     /// The names of this answer, when its rows are of another kind than those of the other answers. Nothing: the names of the page.
-    let fields: Set<String>?
+    package let fields: Set<String>?
     var path: String { parts.joined(separator: "/") }
 
     /// - `path`: the segments after `/v1`, such as `projects/{project}/requests/{id}/answers`.

@@ -35,7 +35,10 @@ assembled-3i = []
 browser-gateway-fixture = []
 
 [dependencies]
+checklist-domain = { path = "../checklist-domain" }
 checklist-quality-compiler.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 checklist-api = { path = "../checklist-api-http", features = ["difftest-fixture"] }
@@ -86,13 +89,11 @@ checklist-web-core = { path = "../checklist-web-core" }
 ring.workspace = true
 object_store.workspace = true
 jsonschema = { version = "=0.66.0", default-features = false }
-serde_json.workspace = true
 serde_jcs.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 futures-util.workspace = true
 rcgen.workspace = true
-reqwest.workspace = true
 tokio = { workspace = true, features = ["process"] }
 time.workspace = true
 
