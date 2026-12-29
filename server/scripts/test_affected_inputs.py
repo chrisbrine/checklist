@@ -269,12 +269,12 @@ class ServiceGateSyncLinkTests(unittest.TestCase):
                     member.size = len(data)
                     snapshot.addfile(member, io.BytesIO(data))
 
-    def sync(self, source=None, quality=None, external=None):
+    def sync(self, source=None, quality=None, external=None, *, script=SYNC):
         self.archive(self.source, source or {})
         self.archive(self.quality, quality or {}, external)
         return subprocess.run(
             ["python3", "-B", "-", self.lane, self.source, self.work, self.trash],
-            input=SYNC, capture_output=True, text=True, timeout=12,
+            input=script, capture_output=True, text=True, timeout=12,
         )
 
     def plant(self, destination, placement, contents=None):
@@ -452,11 +452,11 @@ class ServiceGateSyncLinkTests(unittest.TestCase):
                 self.assertEqual(self.inventory(), before)
 
     def test_mount_roots_refuse_links(self):
-        (self.lane / "docs").symlink_to(self.outside, target_is_directory=True)
-        before = self.inventory()
-        result = self.sync(quality={"docs/server/architecture.md": b"arch"})
+        before, guarded = self.inventory(), SYNC.replace("audit_files = {", 'audit_files = {"top.txt", ', 1)
+        result = self.sync(quality={"top.txt": str(self.outside)}, script=guarded)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(os.readlink(self.lane / "docs"), str(self.outside))
+        self.assertIn("Linked service-gate mount source: top.txt", result.stderr)
+        self.assertEqual(os.readlink(self.lane / "top.txt"), str(self.outside))
         self.assertEqual(self.inventory(), before)
 
     def test_bundle_retirement_does_not_follow_trash_leaf(self):
