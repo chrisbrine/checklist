@@ -87,6 +87,7 @@ pub(crate) struct ConsumedMaterial {
     pub kind: CredentialKind,
     pub host: String,
     pub expires_at: Option<OffsetDateTime>,
+    pub oauth_client_id: Option<String>,
 }
 
 pub(crate) async fn execute_edge(
@@ -141,6 +142,7 @@ pub(crate) async fn consume_staged_handle(
         kind: c.credential_kind,
         host: c.host,
         expires_at: c.expires_at,
+        oauth_client_id: c.oauth_client_id,
     })
 }
 

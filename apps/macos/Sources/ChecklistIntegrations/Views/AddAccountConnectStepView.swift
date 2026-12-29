@@ -28,6 +28,9 @@ struct AddAccountConnectStepView: View {
             Text(service.permissions).checklistFont(.callout).fixedSize(horizontal: false, vertical: true)
             if model.needsDeviceClientID && model.deviceTask == nil && !model.inputsDisabled {
                 clientRegistration(service)
+            } else if model.canReplaceSavedDeviceClientID && model.deviceTask == nil && !model.inputsDisabled {
+                Button("Use a different Client ID") { model.chooseDifferentDeviceClientID() }
+                    .accessibilityIdentifier("integrations.addAccount.replaceClientID")
             }
             if let code = model.deviceCode {
                 Text("Enter this code on \(provider.displayName) to approve access. Keep it private.")
@@ -50,7 +53,7 @@ struct AddAccountConnectStepView: View {
                 Link(registration.title, destination: registration.url).checklistFont(.caption)
             }
             TextField("Public OAuth client ID", text: $model.deviceClientID).textFieldStyle(.roundedBorder)
-            Text("Use only the client ID for this sign-in. Never paste a secret or token.").checklistFont(.caption)
+            Text("Saved for future sign-ins and reauthorization. Never paste a secret or token.").checklistFont(.caption)
             if !model.deviceClientID.isEmpty { OwnerStepHint(text: model.deviceBlockedReason) }
         }
     }

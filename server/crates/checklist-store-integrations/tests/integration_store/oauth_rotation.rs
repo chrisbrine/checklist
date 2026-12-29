@@ -1,7 +1,9 @@
 //! Disposable PostgreSQL 19 tests for atomic CAS OAuth credential rotation (`CL-1031`).
 
 use checklist_integration_core::{CredentialKind, SetupMethodKind};
-use checklist_store_integrations::{CredentialStorage, EditConnectionInput};
+use checklist_store_integrations::{
+    CredentialStorage, EditConnectionInput, RotateOAuthCredentialInput,
+};
 use time::OffsetDateTime;
 
 use super::fixture::{PgFixture, sample_connection_input};
@@ -195,5 +197,154 @@ async fn assert_revoked_and_vault_return_none(fx: &PgFixture, conn_id: &str, rev
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn cl1041_saved_oauth_clients_persist_across_disconnect_and_backfill_on_rotation() {
+    let fx = PgFixture::open().await;
+    assert_eq!(fx.store.get_oauth_client_id("github").await.unwrap(), None);
+    for invalid in ["short", "ghp_secret_12345", "bad space id", &"a".repeat(65)] {
+        assert!(
+            fx.store
+                .upsert_oauth_client_id("github", invalid, "owner:test")
+                .await
+                .is_err()
+        );
+    }
+
+    let ct1 = b"OAUTH-GH-CT-1".to_vec();
+    let (conn1_id, conn1_rev, conn2_id, conn2_rev) = seed_two_github_oauth_rows(&fx, &ct1).await;
+    assert_rotation_backfill_and_seed_guard(&fx, &conn1_id, &ct1).await;
+    assert_upsert_and_survival_after_revoke(&fx, (&conn1_id, conn1_rev), (&conn2_id, conn2_rev))
+        .await;
+    fx.teardown().await;
+}
+
+async fn seed_two_github_oauth_rows(fx: &PgFixture, ct1: &[u8]) -> (String, i64, String, i64) {
+    let mut input = sample_connection_input("github", "api.github.com");
+    input.setup_method = SetupMethodKind::Token;
+    input.credential_kind = CredentialKind::OauthToken;
+    input.credential = CredentialStorage::Ciphertext {
+        ciphertext: ct1.to_vec(),
+        key_version: 1,
+    };
+    let conn1 = fx.store.create_connection(&input).await.unwrap();
+    input.credential = CredentialStorage::Ciphertext {
+        ciphertext: b"OAUTH-GH-CT-OLDER".to_vec(),
+        key_version: 1,
+    };
+    let conn2 = fx.store.create_connection(&input).await.unwrap();
+    let preferred = fx
+        .store
+        .load_provider_oauth_ciphertext("github", Some(&conn1.id))
+        .await
+        .unwrap()
+        .expect("preferred connection ciphertext");
+    assert_eq!(
+        (preferred.connection_id, preferred.ciphertext),
+        (conn1.id.clone(), ct1.to_vec())
+    );
+    assert!(
+        fx.store
+            .load_provider_oauth_ciphertext("sentry", Some(&conn1.id))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    (conn1.id, conn1.revision, conn2.id, conn2.revision)
+}
+
+async fn assert_rotation_backfill_and_seed_guard(fx: &PgFixture, conn1_id: &str, ct1: &[u8]) {
+    assert!(
+        fx.store
+            .rotate_oauth_credential(&RotateOAuthCredentialInput {
+                connection_id: conn1_id,
+                provider_id: "github",
+                expected_ciphertext: ct1,
+                new_ciphertext: b"OAUTH-GH-CT-2",
+                new_key_version: 2,
+                new_expires_at: None,
+                oauth_client_id: Some("Ov23liBackfilled1"),
+            })
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fx.store
+            .get_oauth_client_id("github")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Ov23liBackfilled1")
+    );
+    assert!(
+        !fx.store
+            .seed_oauth_client_id_if_absent("github", "Ov23liShouldNotWin", "service:oauth-refresh")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fx.store
+            .get_oauth_client_id("github")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Ov23liBackfilled1")
+    );
+}
+
+async fn assert_upsert_and_survival_after_revoke(
+    fx: &PgFixture,
+    (conn1_id, conn1_rev): (&str, i64),
+    (conn2_id, conn2_rev): (&str, i64),
+) {
+    let sentry_hex = "0123456789abcdef".repeat(4);
+    fx.store
+        .upsert_oauth_client_id("sentry", &sentry_hex, "owner:test")
+        .await
+        .unwrap();
+    fx.store
+        .upsert_oauth_client_id("github", "Ov23liReplaced02", "owner:test")
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.store
+            .get_oauth_client_id("github")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Ov23liReplaced02")
+    );
+    assert_eq!(
+        fx.store
+            .get_oauth_client_id("sentry")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(sentry_hex.as_str())
+    );
+    fx.store
+        .revoke_connection(conn1_id, conn1_rev)
+        .await
+        .unwrap();
+    fx.store
+        .revoke_connection(conn2_id, conn2_rev)
+        .await
+        .unwrap();
+    assert!(
+        fx.store
+            .load_provider_oauth_ciphertext("github", Some(conn1_id))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fx.store
+            .get_oauth_client_id("github")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Ov23liReplaced02")
     );
 }

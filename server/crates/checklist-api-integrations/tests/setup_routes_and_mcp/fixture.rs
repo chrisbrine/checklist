@@ -48,6 +48,12 @@ pub(crate) struct TestHarness {
 
 impl TestHarness {
     pub(crate) async fn open() -> Self {
+        Self::open_with_edge(None).await
+    }
+
+    pub(crate) async fn open_with_edge(
+        edge_override: Option<Arc<checklist_integration_edge::IntegrationEdgeClient>>,
+    ) -> Self {
         let (pool, admin_url, db_name, identity) = open_disposable_db().await;
         seed_project(&pool, "proj-a", "Alpha", "ALP", "allowed").await;
         seed_project(&pool, "proj-b", "Beta", "BET", "owner_only").await;
@@ -63,7 +69,10 @@ impl TestHarness {
         let id_svc = Arc::new(id_svc);
 
         let registry = build_fake_registry();
-        let (edge_client, edge_handle) = spawn_fake_edge(identity, registry.clone()).await;
+        let (edge_client, edge_handle) = match edge_override {
+            Some(client) => (client, Handle::<SocketAddr>::new()),
+            None => spawn_fake_edge(identity, registry.clone()).await,
+        };
         let service = IntegrationApiService::new(store, id_svc, edge_client, registry);
 
         let (owner_token, owner_key) = seed_owner_with_key(

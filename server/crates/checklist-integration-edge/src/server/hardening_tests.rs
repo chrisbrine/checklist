@@ -235,17 +235,10 @@ async fn rate_limited_user_response() -> axum::response::Response {
 }
 
 fn stage_req(method_kind: StageMethodKind, payload: &str) -> StageCredentialRequest {
-    StageCredentialRequest {
-        correlation_id: "corr-oauth".into(),
-        caller_principal: "owner:test".into(),
-        provider_id: "github".into(),
-        method_kind,
-        credential_kind: CredentialKind::OauthToken,
-        secret_payload: payload.into(),
-        host: None,
-        account_hint: None,
-        expires_at: None,
-    }
+    let mut req = super::oauth::tests::request(method_kind, payload);
+    req.correlation_id = "corr-oauth".into();
+    req.caller_principal = "owner:test".into();
+    req
 }
 
 pub(super) async fn build_edge_with_hosts(

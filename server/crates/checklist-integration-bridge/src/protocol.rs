@@ -13,8 +13,9 @@ pub use http_helpers::{
     simple_edge_error,
 };
 pub use oauth_bundle::{
-    OAUTH_RENEWAL_MARGIN_SECONDS, OAuthDeviceReply, OAuthProviderSpec, OAuthTokenBundle,
-    ResolvedEdgeCred, is_refreshable_auth_error, is_valid_oauth_client_id, oauth_provider_spec,
+    OAUTH_RENEWAL_MARGIN_SECONDS, OAuthDeviceReply, OAuthProgress, OAuthProviderSpec,
+    OAuthTokenBundle, ResolvedEdgeCred, SavedOAuthCiphertext, is_refreshable_auth_error,
+    is_valid_oauth_client_id, is_valid_public_device_client_id, oauth_provider_spec,
     oauth_registration_error, oauth_start_error, resolve_ciphertext_credential,
 };
 pub use oauth_reply::{
@@ -104,28 +105,18 @@ pub struct StageCredentialRequest {
     pub account_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_rfc3339")]
     pub expires_at: Option<OffsetDateTime>,
-}
-
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum OAuthProgress {
-    Unavailable,
-    DeviceFlowDisabled,
-    InvalidClient,
-    RegistrationRejected,
-    Denied,
-    Expired,
-    Pending {
-        poll_handle: String,
-        user_code: String,
-        interval: i64,
-    },
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_oauth_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_oauth_ciphertext: Option<SavedOAuthCiphertext>,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageCredentialResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<OAuthProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable_client_id: Option<bool>,
     pub credential_handle: String,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
@@ -147,6 +138,7 @@ pub struct ConsumeHandleRequest {
 }
 
 redacted_debug!(
+    SavedOAuthCiphertext => "SavedOAuthCiphertext([REDACTED])",
     StageCredentialRequest => "StageCredentialRequest([REDACTED])",
     OAuthProgress => "OAuthProgress([REDACTED])",
     StageCredentialResponse => "StageCredentialResponse([REDACTED])",
@@ -163,6 +155,8 @@ pub struct ConsumeHandleResponse {
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client_id: Option<String>,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]

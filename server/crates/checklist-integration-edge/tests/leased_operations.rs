@@ -93,6 +93,8 @@ async fn stage_and_consume_token(
             host: None,
             account_hint: None,
             expires_at: None,
+            saved_oauth_client_id: None,
+            saved_oauth_ciphertext: None,
         })
         .await
         .expect("stage token");
@@ -407,6 +409,8 @@ async fn verify_app_flow_stage(client: &IntegrationEdgeClient) {
             host: None,
             account_hint: None,
             expires_at: None,
+            saved_oauth_client_id: None,
+            saved_oauth_ciphertext: None,
         })
         .await
         .expect("app-flow code exchange stages handle");

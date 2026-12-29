@@ -5,13 +5,16 @@ mod attachment_refresh_fixture;
 mod attachment_refresh_tests;
 #[cfg(test)]
 mod bundle_tests;
+mod client_id;
 mod device;
 mod refresh;
 #[cfg(test)]
 mod refresh_tests;
+#[cfg(test)]
+mod saved_client_tests;
 use device::{DeviceReply, Grant};
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -48,20 +51,6 @@ pub(super) struct DeviceFlows {
     grants: Mutex<HashMap<String, Grant>>,
 }
 impl DeviceFlows {
-    fn client_for_start<'a>(&'a self, provider: &str, payload: &'a str) -> Result<Option<&'a str>> {
-        let cfg = self.clients.get(provider).map(String::as_str);
-        if payload == "start" {
-            return Ok(cfg);
-        }
-        let ok = |b: u8| b.is_ascii_alphanumeric() || b"-.".contains(&b);
-        let client = payload
-            .strip_prefix("start:")
-            .filter(|id| (8..=64).contains(&id.len()) && id.bytes().all(ok));
-        match (cfg, client) {
-            (None, Some(id)) => Ok(Some(id)),
-            _ => Err(EdgeError::BadRequest("invalid authorization start")),
-        }
-    }
     pub(super) fn configured_client(&self, provider: &str) -> Option<&str> {
         self.clients.get(provider).map(String::as_str)
     }
@@ -89,7 +78,7 @@ impl DeviceFlows {
         error: &str,
         now: OffsetDateTime,
     ) -> Result<StageCredentialResponse> {
-        let expires = grant.expires;
+        let (expires, from_saved) = (grant.expires, grant.from_saved);
         let status = match error {
             "authorization_pending" | "slow_down" => {
                 grant.interval += 5 * i64::from(error == "slow_down");
@@ -103,7 +92,8 @@ impl DeviceFlows {
             "expired_token" | "token_expired" => OAuthProgress::Expired,
             _ => return Err(INVALID),
         };
-        Ok(progress(host, status, expires))
+        let editable = from_saved && status.is_registration_failure();
+        Ok(progress(host, status, expires, editable))
     }
     fn save(&self, grant: Grant, now: OffsetDateTime) -> Result<OAuthProgress> {
         let mut gs = self.grants.lock().map_err(|_| INVALID)?;
@@ -148,9 +138,11 @@ fn progress(
     host: String,
     oauth: OAuthProgress,
     expires_at: OffsetDateTime,
+    editable_client_id: bool,
 ) -> StageCredentialResponse {
     StageCredentialResponse {
         oauth: Some(oauth),
+        editable_client_id: editable_client_id.then_some(true),
         credential_handle: String::new(),
         expires_at,
         host,
@@ -174,8 +166,8 @@ impl EdgeService {
             return self.start_grant(&req, manifest, host, &spec).await;
         }
         let grant = match self.oauth.take(&req, now)? {
-            Poll::Expired => return Ok(progress(host, OAuthProgress::Expired, now)),
-            Poll::Wait(st, exp) => return Ok(progress(host, st, exp)),
+            Poll::Expired => return Ok(progress(host, OAuthProgress::Expired, now, false)),
+            Poll::Wait(st, exp) => return Ok(progress(host, st, exp, false)),
             Poll::Ready(g) => g,
         };
         let form = [
@@ -206,23 +198,26 @@ impl EdgeService {
         host: String,
         spec: &OAuthProviderSpec,
     ) -> Result<StageCredentialResponse> {
-        let Some(id) = self.oauth.client_for_start(&m.id, &req.secret_payload)? else {
+        let Some(client) = self.resolve_start_client(&m.id, req)? else {
             return Ok(progress(
                 host,
                 OAuthProgress::Unavailable,
                 OffsetDateTime::now_utc(),
+                false,
             ));
         };
-        let form = [("client_id", id), ("scope", spec.scope)];
+        let form = [("client_id", client.id()), ("scope", spec.scope)];
         let (status, raw) = self.oauth_post(m, req, spec.start, &form).await?;
         let now = OffsetDateTime::now_utc();
         if let Some(reason) = device::start_error(status, &raw)? {
-            return Ok(progress(host, reason, now));
+            let editable = client.is_saved() && reason.is_registration_failure();
+            return Ok(progress(host, reason, now, editable));
         }
         let reply: DeviceReply = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
-        let grant = Grant::new(req, id.to_owned(), reply, now)?;
+        let from_saved = client.is_saved();
+        let grant = Grant::new(req, (client.id().to_owned(), from_saved), reply, now)?;
         let expires = grant.expires;
-        Ok(progress(host, self.oauth.save(grant, now)?, expires))
+        Ok(progress(host, self.oauth.save(grant, now)?, expires, false))
     }
     fn finish_grant(
         &self,
@@ -233,7 +228,7 @@ impl EdgeService {
         now: OffsetDateTime,
     ) -> Result<StageCredentialResponse> {
         if grant.expires <= now {
-            return Ok(progress(host, OAuthProgress::Expired, now));
+            return Ok(progress(host, OAuthProgress::Expired, now, false));
         }
         if let Some(error) = reply.error.as_deref() {
             return self.oauth.provider_status(grant, host, error, now);

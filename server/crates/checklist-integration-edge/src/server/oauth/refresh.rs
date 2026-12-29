@@ -7,8 +7,8 @@ use crate::credentials::CredentialAad;
 use crate::error::EdgeError;
 use crate::protocol::{
     OAuthTokenBundle, RefreshOAuthRequest, RefreshOAuthResponse, decode_ciphertext_b64,
-    decode_oauth_refresh_response, encode_ciphertext_b64, map_oauth_refresh_egress_err,
-    oauth_provider_spec,
+    decode_oauth_refresh_response, encode_ciphertext_b64, is_valid_public_device_client_id,
+    map_oauth_refresh_egress_err, oauth_provider_spec,
 };
 use crate::server::EdgeService;
 
@@ -51,6 +51,8 @@ impl EdgeService {
             credential_ciphertext_b64: encode_ciphertext_b64(&encrypted.ciphertext),
             credential_key_version: encrypted.key_version,
             expires_at: updated.refresh_expires_at,
+            oauth_client_id: is_valid_public_device_client_id(client_id)
+                .then(|| client_id.to_owned()),
         })
     }
 

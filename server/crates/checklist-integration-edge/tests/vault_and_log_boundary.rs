@@ -208,6 +208,8 @@ async fn exercise_rejected_token_and_http_errors(client: &IntegrationEdgeClient,
             host: None,
             account_hint: None,
             expires_at: None,
+            saved_oauth_client_id: None,
+            saved_oauth_ciphertext: None,
         })
         .await
         .expect("stage canary token");

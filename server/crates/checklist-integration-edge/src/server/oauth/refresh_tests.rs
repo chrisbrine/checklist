@@ -112,6 +112,7 @@ async fn proactive_github_refresh_rotates_before_upstream_call() {
     let ref_req = refresh_req_from("github", &cred);
     assert!(!format!("{ref_req:?}").contains("conn-gh-pro"));
     let gh_ref = svc.refresh_oauth(ref_req).await.unwrap();
+    assert_eq!(gh_ref.oauth_client_id.as_deref(), Some("gh-pub-client"));
     assert!(gh_ref.expires_at.unwrap() > now + Duration::days(150));
     let gh_ok = svc
         .execute(validate_req(

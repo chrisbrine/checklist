@@ -35,6 +35,12 @@ extension AddAccountViewModel {
         clearDeviceCode()
     }
 
+    func chooseDifferentDeviceClientID() {
+        needsDeviceClientID = true
+        canReplaceSavedDeviceClientID = false
+        outcome = .idle
+    }
+
     private func clearDeviceCode() {
         expiryTask?.cancel()
         expiryTask = nil
@@ -66,8 +72,10 @@ extension AddAccountViewModel {
         let suppliedID = needsDeviceClientID ? deviceClientID : ""
         let start = suppliedID.isEmpty ? "start" : "start:" + suppliedID
         deviceClientID = ""
-        var request = CredentialStageRequest(providerID: providerID, methodKind: .oauthStart,
-                                             secretPayload: start, host: effectiveHost)
+        let targetID = editingConnection?.state == .revoked ? nil : editingConnection?.id
+        var request = CredentialStageRequest(
+            providerID: providerID, methodKind: .oauthStart, secretPayload: start, host: effectiveHost, connectionID: targetID
+        )
         var deadline = Date.distantFuture
         while true {
             try Task.checkCancellation()
@@ -76,9 +84,10 @@ extension AddAccountViewModel {
             try Task.checkCancellation()
             guard Date.now < deadline else { throw DeviceFailure.expired }
             guard let oauth = reply.oauth else {
+                canReplaceSavedDeviceClientID = false
                 return try validatedHandle(reply, for: request)
             }
-            if oauth.status == "device_flow_disabled" { deviceClientID = suppliedID }
+            updateEditableClientID(oauth: oauth, reply: reply, suppliedID: suppliedID)
             let pending = try pendingAuthorization(oauth, reply: reply)
             deadline = min(deadline, pending.expiry)
             scheduleExpiry(deadline)
@@ -86,7 +95,22 @@ extension AddAccountViewModel {
             if request.methodKind == .oauthStart { openURL(service.verificationURL) }
             request.methodKind = .oauthPoll
             request.secretPayload = pending.handle
+            request.connectionID = nil
             try await waitForPoll(pending.interval)
+        }
+    }
+
+    private func updateEditableClientID(oauth: DeviceAuthorizationReply, reply: CredentialStageResponse, suppliedID: String) {
+        if oauth.status == "device_flow_disabled" { deviceClientID = suppliedID }
+        guard reply.editableClientID == true else {
+            if oauth.status == "pending" { canReplaceSavedDeviceClientID = false }
+            return
+        }
+        if oauth.status == "device_flow_disabled" {
+            canReplaceSavedDeviceClientID = !needsDeviceClientID
+        } else if oauth.status == "invalid_client" || oauth.status == "registration_rejected" {
+            needsDeviceClientID = true
+            canReplaceSavedDeviceClientID = false
         }
     }
 
@@ -141,7 +165,7 @@ extension AddAccountViewModel {
 
     private func registrationGuidance(_ error: Error) -> String {
         let provider = selectedProvider?.displayName ?? "The provider"
-        guard needsDeviceClientID, let service = deviceProvider else {
+        guard needsDeviceClientID || canReplaceSavedDeviceClientID, let service = deviceProvider else {
             return "\(provider) rejected the server’s OAuth registration. Check its client ID and device flow settings."
         }
         if case DeviceFailure.invalidClient = error, let guidance = service.invalidClient { return guidance }

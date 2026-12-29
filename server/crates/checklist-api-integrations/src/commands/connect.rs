@@ -7,7 +7,7 @@ use checklist_integration_core::{
 use checklist_integration_edge::{EdgeCredentialInput as Eci, validate_vault_secret_name};
 use checklist_store_admission::Receipt;
 use checklist_store_integrations::{
-    ConnectionState as Cs, CreateConnectionInput, CredentialStorage,
+    ConnectionState as Cs, CreateConnectionInput, CredentialStorage, connections,
 };
 use checklist_store_projects::new_id;
 use serde::Deserialize;
@@ -66,13 +66,18 @@ pub(crate) async fn integration_connect(svc: &Svc, input: CommandInput<'_>) -> A
 async fn apply_connect(
     db: &mut PgConnection,
     cid: &str,
-    res: ApiRes<CreateConnectionInput>,
+    res: ApiRes<(CreateConnectionInput, Option<String>)>,
     actor: &str,
     proof: Option<Uuid>,
 ) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
-    let mut create = res?;
+    let (mut create, oauth_client_id) = res?;
     create.created_by = actor.to_owned();
     let conn = create_connection_with_id(db, cid, &create).await?;
+    if conn.credential_kind == Ck::OauthToken
+        && let Some(client_id) = oauth_client_id.as_deref()
+    {
+        connections::upsert_oauth_client_id(db, &conn.provider_id, client_id, actor).await?;
+    }
     Ok(connection_event_reply(
         conn,
         "integration_connection_created",
@@ -86,7 +91,7 @@ async fn resolve_connect(
     a: &ConnectArgs,
     principal: &str,
     cid: &str,
-) -> ApiRes<CreateConnectionInput> {
+) -> ApiRes<(CreateConnectionInput, Option<String>)> {
     if !m.setup_methods.iter().any(|s| s.kind == a.setup_method) {
         let d = json!({ "provider_id": m.id });
         return Err(ApiError::refusal(
@@ -99,9 +104,10 @@ async fn resolve_connect(
         Sm::VaultReference => resolve_vault_material(m, a)?,
         Sm::Token | Sm::AppFlow => resolve_handle_material(svc, m, a, principal, cid).await?,
     };
+    let oauth_client_id = mat.oauth_client_id.clone();
     match validate_via_edge(svc, &m.id, mat.edge_cred.clone()).await {
-        Ok(acct) => build_input(m, a, mat, Some(acct)),
-        Err(Evo::InstallationMissing) => build_input(m, a, mat, None),
+        Ok(acct) => Ok((build_input(m, a, mat, Some(acct))?, oauth_client_id)),
+        Err(Evo::InstallationMissing) => Ok((build_input(m, a, mat, None)?, oauth_client_id)),
         Err(Evo::Fatal(err)) => Err(err),
     }
 }
@@ -127,6 +133,7 @@ fn resolve_vault_material(m: &Manifest, a: &ConnectArgs) -> ApiRes<ConsumedMater
         kind: Ck::VaultReference,
         host,
         expires_at: None,
+        oauth_client_id: None,
     })
 }
 async fn resolve_handle_material(

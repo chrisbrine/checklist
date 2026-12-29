@@ -141,6 +141,7 @@ pub(super) async fn spawn_mock_edge(counters: MockEdgeCounters) -> (String, Brid
                         credential_ciphertext_b64: c.rotated_ct_b64.clone(),
                         credential_key_version: 2,
                         expires_at: Some(OffsetDateTime::now_utc() + time::Duration::days(180)),
+                        oauth_client_id: None,
                     })
                 }
             }),

@@ -80,6 +80,7 @@ public final class AddAccountViewModel {
     @ObservationIgnored var accountCommandGeneration: Int?
     var organizations: AccountOrganizations = .idle
     var needsDeviceClientID = false
+    var canReplaceSavedDeviceClientID = false
     var deviceClientID = ""
     var deviceCode: String?
     var deviceTask: Task<Void, Never>?
@@ -184,6 +185,7 @@ public final class AddAccountViewModel {
         cancelDeviceAuthorization()
         deviceClientID = ""
         needsDeviceClientID = false
+        canReplaceSavedDeviceClientID = false
         // A lock leaves the sheet and its signed command alive. Its original receipt
         // may be retired by the in-flight lookup, so let that result settle once.
         if !dismissing, accountCommandGeneration == generation {

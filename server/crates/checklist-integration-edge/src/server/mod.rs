@@ -164,6 +164,7 @@ impl EdgeService {
             host: c.host,
             account_hint: c.account_hint,
             expires_at: c.expires_at,
+            oauth_client_id: c.oauth_client_id,
         })
     }
     pub async fn execute(&self, req: EdgeExecuteRequest) -> Result<EdgeExecuteResponse, EdgeError> {

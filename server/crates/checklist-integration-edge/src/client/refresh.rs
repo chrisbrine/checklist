@@ -78,8 +78,12 @@ impl IntegrationEdgeClient {
         let refreshed = self
             .refresh_oauth(&build_refresh_request(req, conn_id, host, &loaded))
             .await?;
-        let update =
-            RotatedCiphertextUpdate::from_refresh(conn_id, loaded.ciphertext_b64, &refreshed);
+        let update = RotatedCiphertextUpdate::from_refresh(
+            &req.provider_id,
+            conn_id,
+            loaded.ciphertext_b64,
+            &refreshed,
+        );
         if store.persist_rotated(update).await? {
             return Ok(with_updated_ciphertext(
                 req,

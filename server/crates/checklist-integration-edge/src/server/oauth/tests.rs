@@ -2,7 +2,10 @@ use super::*;
 use checklist_integration_core::CredentialKind;
 use serde_json::json;
 
-pub(super) fn request(method_kind: StageMethodKind, payload: &str) -> StageCredentialRequest {
+pub(in crate::server) fn request(
+    method_kind: StageMethodKind,
+    payload: &str,
+) -> StageCredentialRequest {
     StageCredentialRequest {
         correlation_id: "offline".into(),
         caller_principal: "owner".into(),
@@ -13,6 +16,8 @@ pub(super) fn request(method_kind: StageMethodKind, payload: &str) -> StageCrede
         host: None,
         account_hint: None,
         expires_at: None,
+        saved_oauth_client_id: None,
+        saved_oauth_ciphertext: None,
     }
 }
 
@@ -29,7 +34,7 @@ fn grant_is_single_use_bound_and_backed_off() {
     let store = DeviceFlows::default();
     let mut req = request(StageMethodKind::OauthStart, "start");
     let now = OffsetDateTime::now_utc();
-    let grant = Grant::new(&req, "client".into(), requested(), now).unwrap();
+    let grant = Grant::new(&req, ("client".into(), false), requested(), now).unwrap();
     let progress = store.save(grant, now).unwrap();
     let wire = serde_json::to_value(&progress).unwrap();
     assert!(wire.get("device_code").is_none());
@@ -57,8 +62,8 @@ fn reject_expired_or_malformed_grants() {
     let mut req = request(StageMethodKind::OauthStart, "start");
     let mut bad = requested();
     bad.user_code = "bad\ncode".into();
-    assert!(Grant::new(&req, "client".into(), bad, now).is_err());
-    let grant = Grant::new(&req, "client".into(), requested(), now).unwrap();
+    assert!(Grant::new(&req, ("client".into(), false), bad, now).is_err());
+    let grant = Grant::new(&req, ("client".into(), false), requested(), now).unwrap();
     req.secret_payload = grant.handle.clone();
     let store = DeviceFlows::default();
     store.save(grant, now).unwrap();
@@ -316,7 +321,7 @@ async fn device_setup_failures_are_safe_and_never_create_grants() {
     }
 }
 
-fn rejected_registration(status: StatusCode, error: &'static str) -> Router {
+pub(super) fn rejected_registration(status: StatusCode, error: &'static str) -> Router {
     Router::new().route("/login/device/code", post(move || async move {
         let body = json!({
             "error": error, "error_description": "private", "error_uri": "https://wrong.invalid",
@@ -351,6 +356,7 @@ async fn sentry_confidential_client_refusal_during_poll_does_not_issue_a_handle(
     req.secret_payload = poll_handle;
     let result = service.stage_credential(req).await.unwrap();
     assert_eq!(result.oauth, Some(OAuthProgress::InvalidClient));
+    assert_eq!(result.editable_client_id, None);
     assert!(result.credential_handle.is_empty());
     assert!(service.oauth.grants.lock().unwrap().is_empty());
 }

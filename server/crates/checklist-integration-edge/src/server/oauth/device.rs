@@ -4,7 +4,8 @@ use crate::credentials::{SecretString, StagedSecretInput};
 use crate::error::EdgeError;
 pub(super) use crate::protocol::{
     OAuthDeviceReply as DeviceReply, OAuthProgress, OAuthTokenReply, StageCredentialRequest,
-    oauth_registration_error as registration_error, oauth_start_error as start_error,
+    is_valid_public_device_client_id, oauth_registration_error as registration_error,
+    oauth_start_error as start_error,
 };
 use checklist_integration_core::{CredentialKind, IntegrationProviderManifest};
 use time::{Duration, OffsetDateTime};
@@ -15,6 +16,7 @@ pub(super) struct Grant {
     pub(super) owner: String,
     pub(super) provider: String,
     pub(super) client: String,
+    pub(super) from_saved: bool,
     pub(super) device_code: SecretString,
     pub(super) user_code: String,
     pub(super) expires: OffsetDateTime,
@@ -24,7 +26,7 @@ pub(super) struct Grant {
 impl Grant {
     pub(super) fn new(
         req: &StageCredentialRequest,
-        client: String,
+        (client, from_saved): (String, bool),
         r: DeviceReply,
         now: OffsetDateTime,
     ) -> Result<Self> {
@@ -34,6 +36,7 @@ impl Grant {
             owner: req.caller_principal.clone(),
             provider: req.provider_id.clone(),
             client,
+            from_saved,
             user_code: r.user_code,
             device_code: SecretString::new(r.device_code),
             expires: now + Duration::seconds(r.expires_in),
@@ -57,12 +60,15 @@ pub(super) fn staged_oauth_secret(
     now: OffsetDateTime,
 ) -> Result<StagedSecretInput> {
     let (encoded, expires_at) = reply.into_device_secret(provider_id, client_id, now)?;
+    let persisted_client_id =
+        is_valid_public_device_client_id(client_id).then(|| client_id.to_owned());
     Ok(StagedSecretInput {
         credential_kind: CredentialKind::OauthToken,
         host,
         expires_at,
         account_hint: None,
         secret: SecretString::new((*encoded).clone()),
+        oauth_client_id: persisted_client_id,
     })
 }
 pub(super) fn authorization_host(

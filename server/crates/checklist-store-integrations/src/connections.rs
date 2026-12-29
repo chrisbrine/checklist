@@ -1,4 +1,5 @@
 //! CRUD, health and revocation transactions for `checklist.integration_connections` (§2.1 #1).
+mod oauth_clients;
 mod queries;
 mod row;
 use crate::{
@@ -9,6 +10,11 @@ use crate::{
 };
 use checklist_integration_core::{CredentialKind, IntegrationReasonCode, SetupMethodKind};
 use checklist_store_projects::new_id;
+pub use oauth_clients::{
+    ProviderOAuthCiphertext, RotateOAuthCredentialInput, get_oauth_client_id,
+    load_provider_oauth_ciphertext, rotate_oauth_credential, seed_oauth_client_id_if_absent,
+    upsert_oauth_client_id,
+};
 pub(crate) use queries::decode_credential_storage;
 pub use queries::{
     StoredCiphertextMeta, get_connection, get_connections_by_ids, has_eligible_active_link,

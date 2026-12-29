@@ -2,12 +2,13 @@
 
 use axum::http::HeaderMap;
 use checklist_api_base::headers::{field, owner_headers};
-use checklist_domain::identity::{Audience as A, Digest};
+use checklist_domain::identity::{Audience as A, Digest, identifier_valid};
 use checklist_integration_core::{
     CredentialKind as Ck, IntegrationProviderManifest, IntegrationRefusalCode as R,
 };
 use checklist_integration_edge::{
-    StageCredentialRequest, StageCredentialResponse, StageMethodKind as Smk,
+    SavedOAuthCiphertext, StageCredentialRequest, StageCredentialResponse, StageMethodKind as Smk,
+    encode_ciphertext_b64,
 };
 use checklist_store_admission::{CommandDigest, CommandId};
 use checklist_store_core::{Error as StoreError, Lane, OwnerHeaders};
@@ -34,6 +35,7 @@ struct StageInput {
     method_kind: Smk,
     secret_payload: String,
     host: Option<String>,
+    connection_id: Option<String>,
     credential_kind: Option<Ck>,
     account_hint: Option<String>,
     #[serde(default, with = "opt_rfc3339")]
@@ -51,21 +53,7 @@ pub(crate) async fn stage_credential(
     h: &HeaderMap,
     raw: Value,
 ) -> ApiRes<StageCredentialResponse> {
-    let caller = match parse_client_audience(access)? {
-        A::Owner => {
-            verify_owner_ephemeral_proof(svc, access, h, STAGE_CREDENTIAL_METHOD, &raw).await?
-        }
-        A::Agent => {
-            let ms = &["integration_connect", "integration_connection_edit"];
-            require_integration_setup_authority(&svc.identity, access, ms)
-                .await?
-                .caller
-                .subject
-                .principal()
-                .to_owned()
-        }
-        A::Machine | A::Browser => return Err(ApiError::browser_forbidden()),
-    };
+    let caller = resolve_stage_caller(svc, access, h, &raw).await?;
     let mut i: StageInput =
         serde_json::from_value(raw).map_err(|_| bad_req("invalid staging payload"))?;
     if matches!(i.method_kind, Smk::OauthStart | Smk::OauthPoll) {
@@ -74,6 +62,8 @@ pub(crate) async fn stage_credential(
     validate_meta(&i)?;
     let m = svc.registry.require_enabled(&i.provider_id)?;
     let kind = resolve_kind(m, i.method_kind, i.credential_kind)?;
+    let (saved_oauth_client_id, saved_oauth_ciphertext) =
+        load_saved_oauth_hint(svc, &m.id, &i).await?;
     let cid = Uuid::new_v4().to_string();
     tracing::info!(route = "stage_credential", provider_id = %i.provider_id, correlation_id = %cid, "staging");
     let mut req = StageCredentialRequest {
@@ -86,10 +76,37 @@ pub(crate) async fn stage_credential(
         host: i.host.take(),
         account_hint: i.account_hint.take(),
         expires_at: i.expires_at,
+        saved_oauth_client_id,
+        saved_oauth_ciphertext,
     };
     let res = svc.edge.stage_credential(&req).await;
     zeroize_string(&mut req.secret_payload);
     res.map_err(ApiError::from)
+}
+
+async fn resolve_stage_caller(
+    svc: &Svc,
+    access: &str,
+    h: &HeaderMap,
+    raw: &Value,
+) -> ApiRes<String> {
+    match parse_client_audience(access)? {
+        A::Owner => {
+            verify_owner_ephemeral_proof(svc, access, h, STAGE_CREDENTIAL_METHOD, raw).await
+        }
+        A::Agent => {
+            let ms = &["integration_connect", "integration_connection_edit"];
+            Ok(
+                require_integration_setup_authority(&svc.identity, access, ms)
+                    .await?
+                    .caller
+                    .subject
+                    .principal()
+                    .to_owned(),
+            )
+        }
+        A::Machine | A::Browser => Err(ApiError::browser_forbidden()),
+    }
 }
 
 pub(crate) async fn verify_owner_ephemeral_proof(
@@ -149,10 +166,19 @@ fn validate_meta(i: &StageInput) -> ApiRes<()> {
     for (k, v) in [
         ("provider_id", Some(i.provider_id.as_str())),
         ("host", i.host.as_deref()),
+        ("connection_id", i.connection_id.as_deref()),
         ("account_hint", i.account_hint.as_deref()),
     ] {
         if let Some(s) = v {
             reject_raw_credential_str(k, s)?;
+        }
+    }
+    if let Some(conn_id) = i.connection_id.as_deref() {
+        if i.method_kind != Smk::OauthStart {
+            return Err(bad("connection_id", "only supported for oauth_start"));
+        }
+        if !identifier_valid(conn_id) || conn_id.bytes().any(|b| !b.is_ascii_graphic()) {
+            return Err(bad("connection_id", "invalid"));
         }
     }
     let len = i.secret_payload.trim().len();
@@ -160,6 +186,29 @@ fn validate_meta(i: &StageInput) -> ApiRes<()> {
         return Err(bad("secret_payload", "1..=32768 bytes"));
     }
     Ok(())
+}
+
+async fn load_saved_oauth_hint(
+    svc: &Svc,
+    provider_id: &str,
+    input: &StageInput,
+) -> ApiRes<(Option<String>, Option<SavedOAuthCiphertext>)> {
+    if input.method_kind != Smk::OauthStart || input.secret_payload != "start" {
+        return Ok((None, None));
+    }
+    let store = svc.store.integrations();
+    if let Some(client_id) = store.get_oauth_client_id(provider_id).await? {
+        return Ok((Some(client_id), None));
+    }
+    let fallback = store
+        .load_provider_oauth_ciphertext(provider_id, input.connection_id.as_deref())
+        .await?
+        .map(|meta| SavedOAuthCiphertext {
+            connection_id: meta.connection_id,
+            ciphertext_b64: encode_ciphertext_b64(&meta.ciphertext),
+            key_version: meta.key_version,
+        });
+    Ok((None, fallback))
 }
 
 fn resolve_kind(m: &IntegrationProviderManifest, mk: Smk, explicit: Option<Ck>) -> ApiRes<Ck> {

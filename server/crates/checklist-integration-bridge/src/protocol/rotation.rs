@@ -44,6 +44,8 @@ pub struct RefreshOAuthResponse {
     pub credential_key_version: i16,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_rfc3339")]
     pub expires_at: Option<OffsetDateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client_id: Option<String>,
 }
 
 /// Latest persisted ciphertext metadata loaded before or after single-flight OAuth rotation.
@@ -57,11 +59,13 @@ pub struct StoredCiphertext {
 /// Compare-and-swap update persisted atomically before releasing the single-flight refresh lock.
 #[derive(Clone, Eq, PartialEq)]
 pub struct RotatedCiphertextUpdate {
+    pub provider_id: String,
     pub connection_id: String,
     expected_ciphertext_b64: String,
     new_ciphertext_b64: String,
     pub new_key_version: i16,
     pub new_expires_at: Option<OffsetDateTime>,
+    pub oauth_client_id: Option<String>,
 }
 
 impl StoredCiphertext {
@@ -76,16 +80,19 @@ impl StoredCiphertext {
 
 impl RotatedCiphertextUpdate {
     pub fn from_refresh(
+        provider_id: &str,
         connection_id: &str,
         expected_ciphertext_b64: String,
         resp: &RefreshOAuthResponse,
     ) -> Self {
         Self {
+            provider_id: provider_id.to_owned(),
             connection_id: connection_id.to_owned(),
             expected_ciphertext_b64,
             new_ciphertext_b64: resp.credential_ciphertext_b64.clone(),
             new_key_version: resp.credential_key_version,
             new_expires_at: resp.expires_at,
+            oauth_client_id: resp.oauth_client_id.clone(),
         }
     }
 
@@ -157,12 +164,16 @@ macro_rules! integration_store_rotation {
                 Box::pin(async move {
                     let (expected, rotated) = update.decode_ciphertexts()?;
                     self.0
-                        .rotate_connection_credential(
-                            &update.connection_id,
-                            &expected,
-                            &rotated,
-                            update.new_key_version,
-                            update.new_expires_at,
+                        .rotate_oauth_credential(
+                            &checklist_store_integrations::RotateOAuthCredentialInput {
+                                connection_id: &update.connection_id,
+                                provider_id: &update.provider_id,
+                                expected_ciphertext: &expected,
+                                new_ciphertext: &rotated,
+                                new_key_version: update.new_key_version,
+                                new_expires_at: update.new_expires_at,
+                                oauth_client_id: update.oauth_client_id.as_deref(),
+                            },
                         )
                         .await
                         .map_err(|_| $crate::error::EdgeClientError::TransportUnavailable)

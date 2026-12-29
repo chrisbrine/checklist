@@ -110,6 +110,8 @@ pub(crate) fn stage_req(
         host: host.map(str::to_owned),
         account_hint: None,
         expires_at: None,
+        saved_oauth_client_id: None,
+        saved_oauth_ciphertext: None,
     }
 }
 

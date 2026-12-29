@@ -6,12 +6,17 @@ public enum CredentialStageMethod: String, Codable, Equatable, Hashable, Sendabl
 
 /// Non-journaled, redacted request for `POST /v1/integrations/credentials/stage` (§7.1).
 public struct CredentialStageRequest: Encodable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    public var providerID: String, methodKind: CredentialStageMethod, secretPayload: String, host: String?
+    public var providerID: String, methodKind: CredentialStageMethod, secretPayload: String, host: String?, connectionID: String?
     enum CodingKeys: String, CodingKey {
         case providerID = "provider_id", methodKind = "method_kind", secretPayload = "secret_payload", host
+        case connectionID = "connection_id"
     }
-    public init(providerID: String, methodKind: CredentialStageMethod, secretPayload: String, host: String? = nil) {
-        self.providerID = providerID; self.methodKind = methodKind; self.secretPayload = secretPayload; self.host = host
+    public init(
+        providerID: String, methodKind: CredentialStageMethod, secretPayload: String,
+        host: String? = nil, connectionID: String? = nil
+    ) {
+        self.providerID = providerID; self.methodKind = methodKind; self.secretPayload = secretPayload
+        self.host = host; self.connectionID = connectionID
     }
     public var description: String {
         "CredentialStageRequest(providerID: \(providerID), methodKind: \(methodKind.rawValue), secretPayload: [REDACTED])"
@@ -31,7 +36,11 @@ struct DeviceAuthorizationReply: Decodable, Hashable, Sendable, CustomStringConv
 public struct CredentialStageResponse: Decodable, Equatable, Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public var credentialHandle: String, expiresAt: Date?
     var oauth: DeviceAuthorizationReply?
-    enum CodingKeys: String, CodingKey { case credentialHandle = "credential_handle", expiresAt = "expires_at", oauth }
+    var editableClientID: Bool?
+    enum CodingKeys: String, CodingKey {
+        case credentialHandle = "credential_handle", expiresAt = "expires_at", oauth
+        case editableClientID = "editable_client_id"
+    }
     public init(credentialHandle: String, expiresAt: Date? = nil) {
         self.credentialHandle = credentialHandle; self.expiresAt = expiresAt
     }

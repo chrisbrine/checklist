@@ -91,17 +91,14 @@ fn stage_device_bundle(
     client_id: &str,
     (access_expires_at, refresh_expires_at): (Option<OffsetDateTime>, Option<OffsetDateTime>),
 ) -> Result<(Zeroizing<String>, Option<OffsetDateTime>), EdgeError> {
-    let has_refresh = refresh_token.is_some();
-    if !has_refresh && !access_token.starts_with('{') {
-        return Ok((access_token, access_expires_at));
-    }
-    if has_refresh && !is_valid_oauth_client_id(client_id) {
+    if !is_valid_oauth_client_id(client_id) {
         return Err(DEVICE_INVALID);
     }
+    let has_refresh = refresh_token.is_some();
     let bundle = OAuthTokenBundle {
         access_token: std::mem::take(&mut *access_token),
         refresh_token: refresh_token.as_mut().map(|rt| std::mem::take(&mut **rt)),
-        client_id: has_refresh.then(|| client_id.to_owned()),
+        client_id: Some(client_id.to_owned()),
         access_expires_at,
         refresh_expires_at: has_refresh.then_some(refresh_expires_at).flatten(),
     };

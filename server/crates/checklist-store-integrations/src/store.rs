@@ -2,7 +2,8 @@
 //! `integration_pool` (`docs/external-integrations.md` §2.2).
 mod runtime_ops;
 use crate::connections::{
-    self, CreateConnectionInput, EditConnectionInput, RevokeConnectionOutcome, StoredCiphertextMeta,
+    self, CreateConnectionInput, EditConnectionInput, ProviderOAuthCiphertext,
+    RevokeConnectionOutcome, RotateOAuthCredentialInput, StoredCiphertextMeta,
 };
 use crate::error::IntegrationStoreError;
 use crate::intake::{self, AtomicIntakeInput, IntakeOutcome};
@@ -87,6 +88,11 @@ impl IntegrationStore {
         pub async fn load_connection_credential(&self, id: &str) -> Option<CredentialStorage> => Lane::Read, connections::load_connection_credential;
         pub async fn load_connection_ciphertext_meta(&self, id: &str) -> Option<StoredCiphertextMeta> => Lane::Read, connections::load_connection_ciphertext_meta;
         pub async fn rotate_connection_credential(&self, id: &str, expected_ciphertext: &[u8], new_ciphertext: &[u8], new_key_version: i16, new_expires_at: Option<OffsetDateTime>) -> bool => Lane::Write, connections::rotate_connection_credential;
+        pub async fn rotate_oauth_credential(&self, input: &RotateOAuthCredentialInput<'_>) -> bool => Lane::Write, connections::rotate_oauth_credential;
+        pub async fn get_oauth_client_id(&self, provider_id: &str) -> Option<String> => Lane::Read, connections::get_oauth_client_id;
+        pub async fn upsert_oauth_client_id(&self, provider_id: &str, client_id: &str, updated_by: &str) -> () => Lane::Write, connections::upsert_oauth_client_id;
+        pub async fn seed_oauth_client_id_if_absent(&self, provider_id: &str, client_id: &str, updated_by: &str) -> bool => Lane::Write, connections::seed_oauth_client_id_if_absent;
+        pub async fn load_provider_oauth_ciphertext(&self, provider_id: &str, preferred_connection_id: Option<&str>) -> Option<ProviderOAuthCiphertext> => Lane::Read, connections::load_provider_oauth_ciphertext;
         pub async fn get_connections_by_ids(&self, ids: &[String]) -> Vec<ConnectionRecord> => Lane::Read, connections::get_connections_by_ids;
         pub async fn list_connections(&self, provider_id: Option<&str>, state: Option<ConnectionState>, limit: i64) -> Vec<ConnectionRecord> => Lane::Read, connections::list_connections;
         pub async fn list_all_connections(&self, provider_id: Option<&str>, state: Option<ConnectionState>) -> Vec<ConnectionRecord> => Lane::Read, connections::list_all_connections;

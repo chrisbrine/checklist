@@ -18,6 +18,8 @@ mod global_check_poll;
 mod handle_precheck;
 #[path = "setup_routes_and_mcp/mcp_helper.rs"]
 mod mcp_helper;
+#[path = "setup_routes_and_mcp/oauth_saved_clients.rs"]
+mod oauth_saved_clients;
 #[path = "setup_routes_and_mcp/review_regressions.rs"]
 mod review_regressions;
 #[path = "setup_routes_and_mcp/setup_connections.rs"]

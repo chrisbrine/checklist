@@ -27,6 +27,7 @@ pub struct StagedSecretInput {
     pub host: String,
     pub account_hint: Option<String>,
     pub expires_at: Option<OffsetDateTime>,
+    pub oauth_client_id: Option<String>,
 }
 #[derive(Clone, Eq, PartialEq)]
 pub struct StagedHandleReceipt {
@@ -45,6 +46,7 @@ pub struct ConsumedCredential {
     pub host: String,
     pub account_hint: Option<String>,
     pub expires_at: Option<OffsetDateTime>,
+    pub oauth_client_id: Option<String>,
 }
 struct StagedRecord {
     binding: HandleBinding,
@@ -53,6 +55,7 @@ struct StagedRecord {
     host: String,
     account_hint: Option<String>,
     credential_expires_at: Option<OffsetDateTime>,
+    oauth_client_id: Option<String>,
     handle_expires_at: OffsetDateTime,
 }
 #[derive(Default)]
@@ -92,6 +95,7 @@ impl CredentialHandleStore {
             host: input.host,
             account_hint: input.account_hint,
             credential_expires_at: input.expires_at,
+            oauth_client_id: input.oauth_client_id,
             handle_expires_at: expires_at,
         };
         let mut guard = self.lock_entries(now)?;
@@ -125,6 +129,7 @@ impl CredentialHandleStore {
             host: rec.host,
             account_hint: rec.account_hint,
             expires_at: rec.credential_expires_at,
+            oauth_client_id: rec.oauth_client_id,
         })
     }
     fn lock_entries(

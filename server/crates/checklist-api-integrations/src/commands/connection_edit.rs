@@ -72,16 +72,21 @@ pub(crate) async fn integration_connection_edit(
 async fn apply_edit(
     db: &mut PgConnection,
     auth: &SetupAuthority,
-    prep: ApiRes<(EditConnectionInput, bool)>,
+    prep: ApiRes<(EditConnectionInput, bool, Option<String>)>,
     actor: &str,
     proof: Option<Uuid>,
 ) -> ApiRes<(Value, Vec<checklist_store_events::EventDraft>)> {
-    let (edit, activate) = prep?;
+    let (edit, activate, oauth_client_id) = prep?;
     let cur = connections::get_connection(db, &edit.id).await?;
     check_connection_manage_access(db, auth, &cur).await?;
     let mut conn = connections::edit_connection(db, &edit).await?;
     if activate && (conn.state != Cs::Active || conn.reason_code.is_some()) {
         conn = connections::set_connection_health(db, &conn.id, Cs::Active, None, &[]).await?;
+    }
+    if conn.credential_kind == CredentialKind::OauthToken
+        && let Some(client_id) = oauth_client_id.as_deref()
+    {
+        connections::upsert_oauth_client_id(db, &conn.provider_id, client_id, actor).await?;
     }
     Ok(connection_event_reply(
         conn,
@@ -95,7 +100,7 @@ async fn resolve_edit(
     cur: &ConnectionRecord,
     a: &EditArgs,
     principal: &str,
-) -> ApiRes<ApiRes<(EditConnectionInput, bool)>> {
+) -> ApiRes<ApiRes<(EditConnectionInput, bool, Option<String>)>> {
     if cur.state == Cs::Revoked {
         return Ok(Err(conflict("revoked", json!({ "connection_id": cur.id }))));
     }
@@ -113,7 +118,7 @@ async fn prepare_edit(
     cur: &ConnectionRecord,
     a: &EditArgs,
     principal: &str,
-) -> ApiRes<(EditConnectionInput, bool)> {
+) -> ApiRes<(EditConnectionInput, bool, Option<String>)> {
     if let Some(h) = a.credential_handle.as_deref() {
         let mat = consume_staged_handle(svc, &cur.provider_id, &cur.id, h, principal).await?;
         let acct = require_valid_account(svc, &cur.provider_id, mat.edge_cred, false).await?;
@@ -124,6 +129,7 @@ async fn prepare_edit(
                 Some((acct, mat.expires_at)),
             ),
             true,
+            mat.oauth_client_id,
         ));
     }
     if let Some(v) = a.vault_secret_name.as_deref() {
@@ -141,14 +147,14 @@ async fn prepare_edit(
                 vault_secret_name: name,
             },
         );
-        return Ok((build_edit(a, Some(storage), Some((acct, None))), true));
+        return Ok((build_edit(a, Some(storage), Some((acct, None))), true, None));
     }
     if a.validate_only {
         let (_, cred) = load_usable_connection_credential(svc, &cur.id).await?;
         let acct = require_valid_account(svc, &cur.provider_id, cred, true).await?;
-        return Ok((build_edit(a, None, Some((acct, None))), true));
+        return Ok((build_edit(a, None, Some((acct, None))), true, None));
     }
-    Ok((build_edit(a, None, None), false))
+    Ok((build_edit(a, None, None), false, None))
 }
 fn build_edit(
     a: &EditArgs,

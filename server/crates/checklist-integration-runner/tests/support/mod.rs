@@ -113,6 +113,8 @@ impl TestHarness {
                 host: Some(TEST_HOST.into()),
                 account_hint: Some(display.into()),
                 expires_at: None,
+                saved_oauth_client_id: None,
+                saved_oauth_ciphertext: None,
             })
             .await
             .expect("stage credential");

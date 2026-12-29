@@ -27,11 +27,13 @@ pub use checklist_integration_core::{
 };
 pub use codec::deterministic_intake_command_id;
 pub use connections::{
-    CreateConnectionInput, EditConnectionInput, RevokeConnectionOutcome, StoredCiphertextMeta,
-    create_connection, create_connection_with_id, edit_connection, get_connection,
-    get_connections_by_ids, has_eligible_active_link, list_all_connections, list_connections,
-    load_connection_ciphertext_meta, load_connection_credential, revoke_connection,
-    rotate_connection_credential, set_connection_health,
+    CreateConnectionInput, EditConnectionInput, ProviderOAuthCiphertext, RevokeConnectionOutcome,
+    RotateOAuthCredentialInput, StoredCiphertextMeta, create_connection, create_connection_with_id,
+    edit_connection, get_connection, get_connections_by_ids, get_oauth_client_id,
+    has_eligible_active_link, list_all_connections, list_connections,
+    load_connection_ciphertext_meta, load_connection_credential, load_provider_oauth_ciphertext,
+    revoke_connection, rotate_connection_credential, rotate_oauth_credential,
+    seed_oauth_client_id_if_absent, set_connection_health, upsert_oauth_client_id,
 };
 pub use error::IntegrationStoreError;
 pub use intake::{

@@ -32,3 +32,48 @@ fn oauth_uses_dedicated_credential_kind_without_changing_token_defaults() {
         }
     }
 }
+
+#[test]
+fn stage_input_restricts_connection_id_to_oauth_start_and_refuses_internal_fields() {
+    let ok: StageInput = serde_json::from_value(json!({
+        "provider_id": "github",
+        "method_kind": "oauth_start",
+        "secret_payload": "start",
+        "connection_id": "04dc55bf-1b5f-45fd-bbfd-dc1a5c0a058a"
+    }))
+    .expect("valid oauth_start with connection_id");
+    assert!(validate_meta(&ok).is_ok());
+
+    for bad_method in ["oauth_poll", "token", "app_flow_code"] {
+        let bad: StageInput = serde_json::from_value(json!({
+            "provider_id": "github",
+            "method_kind": bad_method,
+            "secret_payload": "opaque",
+            "connection_id": "04dc55bf-1b5f-45fd-bbfd-dc1a5c0a058a"
+        }))
+        .unwrap();
+        assert!(
+            validate_meta(&bad).is_err(),
+            "{bad_method} must reject connection_id"
+        );
+    }
+
+    let bad_id: StageInput = serde_json::from_value(json!({
+        "provider_id": "github",
+        "method_kind": "oauth_start",
+        "secret_payload": "start",
+        "connection_id": "bad id with spaces"
+    }))
+    .unwrap();
+    assert!(validate_meta(&bad_id).is_err());
+
+    for forbidden in ["saved_oauth_client_id", "saved_oauth_ciphertext"] {
+        let res: Result<StageInput, _> = serde_json::from_value(json!({
+            "provider_id": "github",
+            "method_kind": "oauth_start",
+            "secret_payload": "start",
+            forbidden: "Ov23liClient0001"
+        }));
+        assert!(res.is_err(), "client StageInput must reject {forbidden}");
+    }
+}

@@ -45,8 +45,8 @@ pub use protocol::{
     ProvisionWebhookSecretResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
     ROUTE_HEALTH_LIVE, ROUTE_HEALTH_READY, ROUTE_REFRESH_OAUTH, ROUTE_STAGE_CREDENTIAL,
     ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY, RefreshOAuthRequest,
-    RefreshOAuthResponse, StageCredentialRequest, StageCredentialResponse, StageMethodKind,
-    VerifyWebhookNudgeRequest, VerifyWebhookNudgeResponse, decode_ciphertext_b64,
+    RefreshOAuthResponse, SavedOAuthCiphertext, StageCredentialRequest, StageCredentialResponse,
+    StageMethodKind, VerifyWebhookNudgeRequest, VerifyWebhookNudgeResponse, decode_ciphertext_b64,
     encode_ciphertext_b64,
 };
 pub use rate_limit::{

@@ -1,16 +1,14 @@
 //! Row projection, decoding and validation helpers for `checklist.integration_links`.
-
-use checklist_integration_core::{IntegrationRefusalCode, StartMode};
-use sqlx::{FromRow, PgConnection, postgres::PgRow};
-use time::OffsetDateTime;
-
 use crate::codec::{
     col_enum, col_json, col_opt_enum, normalize_host, require_non_empty, validate_provider_id,
 };
 use crate::error::{IntegrationStoreError, unique_violation_constraint};
 use crate::links::{CreateLinkInput, EditLinkInput};
 use crate::types::{ConnectionState, EpicMode, IntegrationLinkRecord};
-
+use checklist_integration_core::{IntegrationRefusalCode, StartMode};
+use sqlx::{FromRow, PgConnection, postgres::PgRow};
+use time::OffsetDateTime;
+type StoreRes<T> = Result<T, IntegrationStoreError>;
 macro_rules! link_columns {
     () => {
         "id::text, connection_id::text, provider_id, host, external_scope, scope_display,
@@ -23,7 +21,6 @@ macro_rules! link_columns {
     };
 }
 pub(crate) use link_columns;
-
 #[derive(FromRow)]
 struct LinkCore {
     id: String,
@@ -49,7 +46,6 @@ struct LinkCore {
     updated_at: OffsetDateTime,
     removed_at: Option<OffsetDateTime>,
 }
-
 impl<'r> FromRow<'r, PgRow> for IntegrationLinkRecord {
     fn from_row(r: &'r PgRow) -> Result<Self, sqlx::Error> {
         let c = LinkCore::from_row(r)?;
@@ -89,12 +85,11 @@ impl<'r> FromRow<'r, PgRow> for IntegrationLinkRecord {
         })
     }
 }
-
 pub(super) fn validate_link_fields(
     epic_mode: EpicMode,
     epic_id: Option<&str>,
     per_run_cap: i32,
-) -> Result<(), IntegrationStoreError> {
+) -> StoreRes<()> {
     if !(1..=100).contains(&per_run_cap) {
         return Err(IntegrationStoreError::invalid(
             "per_run_cap must be in 1..=100",
@@ -107,11 +102,10 @@ pub(super) fn validate_link_fields(
     }
     Ok(())
 }
-
 pub(super) async fn validate_create_link(
     db: &mut PgConnection,
     input: &CreateLinkInput,
-) -> Result<(), IntegrationStoreError> {
+) -> StoreRes<()> {
     validate_provider_id(&input.provider_id)?;
     require_non_empty(&input.host, "host", 255)?;
     require_non_empty(&input.external_scope, "external_scope", 512)?;
@@ -129,11 +123,10 @@ pub(super) async fn validate_create_link(
     }
     Ok(())
 }
-
 pub(super) fn validate_edit_preconditions(
     current: &IntegrationLinkRecord,
     input: &EditLinkInput,
-) -> Result<(), IntegrationStoreError> {
+) -> StoreRes<()> {
     if current.removed_at.is_some() {
         return Err(IntegrationStoreError::NotFound);
     }
@@ -150,11 +143,10 @@ pub(super) fn validate_edit_preconditions(
     }
     Ok(())
 }
-
 pub(super) fn map_scope_conflict(
     res: Result<IntegrationLinkRecord, sqlx::Error>,
     input: &CreateLinkInput,
-) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
+) -> StoreRes<IntegrationLinkRecord> {
     match res {
         Ok(rec) => Ok(rec),
         Err(err)
@@ -173,57 +165,36 @@ pub(super) fn map_scope_conflict(
         Err(err) => Err(err.into()),
     }
 }
-
 pub async fn list_links_for_projects(
     db: &mut PgConnection,
     project_ids: &[String],
     provider_id: Option<&str>,
-) -> Result<Vec<IntegrationLinkRecord>, IntegrationStoreError> {
+) -> StoreRes<Vec<IntegrationLinkRecord>> {
     if project_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = match provider_id {
-        Some(provider) => {
-            sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
-                "SELECT ",
-                link_columns!(),
-                " FROM checklist.integration_links WHERE project_id = ANY($1) AND provider_id = $2 AND removed_at IS NULL ORDER BY project_id, id"
-            ))
-            .bind(project_ids)
-            .bind(provider)
-            .fetch_all(db)
-            .await?
-        }
-        None => {
-            sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
-                "SELECT ",
-                link_columns!(),
-                " FROM checklist.integration_links WHERE project_id = ANY($1) AND removed_at IS NULL ORDER BY project_id, id"
-            ))
-            .bind(project_ids)
-            .fetch_all(db)
-            .await?
-        }
+    let q = match provider_id {
+        Some(p) => sqlx::query_as(concat!(
+            "SELECT ", link_columns!(),
+            " FROM checklist.integration_links WHERE project_id = ANY($1) AND provider_id = $2 AND removed_at IS NULL ORDER BY project_id, id"
+        )).bind(project_ids).bind(p),
+        None => sqlx::query_as(concat!(
+            "SELECT ", link_columns!(),
+            " FROM checklist.integration_links WHERE project_id = ANY($1) AND removed_at IS NULL ORDER BY project_id, id"
+        )).bind(project_ids),
     };
-    Ok(rows)
+    Ok(q.fetch_all(db).await?)
 }
-
-pub async fn list_active_links(
-    db: &mut PgConnection,
-) -> Result<Vec<IntegrationLinkRecord>, IntegrationStoreError> {
-    Ok(sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
-        "SELECT ",
-        link_columns!(),
+pub async fn list_active_links(db: &mut PgConnection) -> StoreRes<Vec<IntegrationLinkRecord>> {
+    Ok(sqlx::query_as(concat!(
+        "SELECT ", link_columns!(),
         " FROM checklist.integration_links WHERE state = 'active' AND removed_at IS NULL ORDER BY project_id, id"
-    ))
-    .fetch_all(db)
-    .await?)
+    )).fetch_all(db).await?)
 }
-
 pub async fn list_all_non_removed_links(
     db: &mut PgConnection,
-) -> Result<Vec<IntegrationLinkRecord>, IntegrationStoreError> {
-    Ok(sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
+) -> StoreRes<Vec<IntegrationLinkRecord>> {
+    Ok(sqlx::query_as(concat!(
         "SELECT ",
         link_columns!(),
         " FROM checklist.integration_links WHERE removed_at IS NULL ORDER BY project_id, id"
@@ -231,33 +202,23 @@ pub async fn list_all_non_removed_links(
     .fetch_all(db)
     .await?)
 }
-
 pub async fn set_link_webhook_secret(
     db: &mut PgConnection,
     id: &str,
     ciphertext: Option<&[u8]>,
-) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
-    sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
-        "UPDATE checklist.integration_links SET webhook_secret_ciphertext = $2, updated_at = clock_timestamp()
-         WHERE id = $1 AND removed_at IS NULL RETURNING ",
-        link_columns!()
+) -> StoreRes<IntegrationLinkRecord> {
+    sqlx::query_as(concat!(
+        "UPDATE checklist.integration_links SET webhook_secret_ciphertext = $2, updated_at = clock_timestamp() \
+         WHERE id = $1 AND removed_at IS NULL RETURNING ", link_columns!()
     ))
-    .bind(id)
-    .bind(ciphertext)
-    .fetch_optional(db)
-    .await?
-    .ok_or(IntegrationStoreError::NotFound)
+    .bind(id).bind(ciphertext).fetch_optional(db).await?.ok_or(IntegrationStoreError::NotFound)
 }
-
 pub async fn load_link_webhook_secret(
     db: &mut PgConnection,
     id: &str,
-) -> Result<Option<Vec<u8>>, IntegrationStoreError> {
+) -> StoreRes<Option<Vec<u8>>> {
     let row: Option<(Option<Vec<u8>>,)> = sqlx::query_as(
         "SELECT webhook_secret_ciphertext FROM checklist.integration_links WHERE id = $1 AND removed_at IS NULL",
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await?;
+    ).bind(id).fetch_optional(db).await?;
     Ok(row.and_then(|(ct,)| ct).filter(|b| !b.is_empty()))
 }

@@ -8,7 +8,6 @@ use time::{Duration, OffsetDateTime, serde::rfc3339::option as opt_rfc3339};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::EdgeError;
-use crate::protocol::OAuthProgress;
 
 /// Proactive renewal margin before short-lived access token expiry (5 minutes).
 pub const OAUTH_RENEWAL_MARGIN_SECONDS: i64 = 300;
@@ -49,6 +48,14 @@ pub fn is_valid_oauth_client_id(raw: &str) -> bool {
         && raw
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+/// Strict format check for owner-supplied and persisted public device-flow client IDs (`CL-1041`).
+pub fn is_valid_public_device_client_id(raw: &str) -> bool {
+    (8..=64).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
 }
 
 /// Encrypted OAuth credential bundle stored inside `credential_ciphertext` (zero SQL migration).
@@ -218,6 +225,38 @@ impl OAuthDeviceReply {
             return Err(DEVICE_INVALID);
         }
         Ok(interval)
+    }
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedOAuthCiphertext {
+    pub connection_id: String,
+    pub ciphertext_b64: String,
+    pub key_version: i16,
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OAuthProgress {
+    Unavailable,
+    DeviceFlowDisabled,
+    InvalidClient,
+    RegistrationRejected,
+    Denied,
+    Expired,
+    Pending {
+        poll_handle: String,
+        user_code: String,
+        interval: i64,
+    },
+}
+impl OAuthProgress {
+    pub const fn is_registration_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::DeviceFlowDisabled | Self::InvalidClient | Self::RegistrationRejected
+        )
     }
 }
 

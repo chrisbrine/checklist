@@ -38,6 +38,7 @@ impl EdgeService {
                 .stage(&self.key_ring, binding, staged, OffsetDateTime::now_utc())?;
         Ok(StageCredentialResponse {
             oauth: None,
+            editable_client_id: None,
             credential_handle: r.handle,
             expires_at: r.expires_at,
             host,
@@ -63,6 +64,7 @@ impl EdgeService {
                     host,
                     account_hint: req.account_hint,
                     expires_at: req.expires_at,
+                    oauth_client_id: None,
                 };
                 Ok((input, None, None))
             }
@@ -87,6 +89,7 @@ impl EdgeService {
                     host,
                     account_hint: out.account_display.clone().or(req.account_hint),
                     expires_at: out.expires_at.or(req.expires_at),
+                    oauth_client_id: None,
                 };
                 Ok((input, out.account_display, out.install_url))
             }

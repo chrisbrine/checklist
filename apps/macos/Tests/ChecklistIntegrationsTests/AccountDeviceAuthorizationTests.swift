@@ -343,4 +343,58 @@ extension AccountDeviceAuthorizationTests {
             XCTAssertTrue(wire.commands.values.isEmpty)
         }
     }
+
+    func testReconnectPassesConnectionIDOnlyOnStartAndSavedClientRejectionAllowsReplacement() async throws {
+        let wire = AuthorizationWire(), urls = Record<URL>()
+        let client = wire.client("github") { step in
+            switch step {
+            case 1: return Data(#"{"credential_handle":"","oauth":{"status":"invalid_client"},"editable_client_id":true}"#.utf8)
+            case 2: return AuthorizationWire.pending()
+            default: return AuthorizationWire.success
+            }
+        }
+        var account = IntegrationConnection(id: "conn-gh-1", providerID: "github", accountDisplay: "@chris", state: .needsAttention)
+        account.credentialKind = "oauth_token"; account.setupMethod = .token; account.revision = 4
+        let model = AddAccountViewModel(client: client, providers: [IntegrationTestFixtures.githubManifest()],
+                                        config: .init(editing: account, openURL: { urls.add($0) }))
+        model.waitForPoll = { _ in }
+        await model.submitCredential()
+        XCTAssertTrue(model.needsDeviceClientID)
+        guard case .failed(let firstMsg) = model.outcome else { return XCTFail("Expected client ID rejection") }
+        XCTAssertTrue(firstMsg.contains("rejected the client ID"))
+        model.deviceClientID = "Ov23liReplacement1"
+        await model.submitCredential()
+        XCTAssertEqual(wire.stages.values.map { $0["connection_id"] }, ["conn-gh-1", "conn-gh-1", nil])
+        XCTAssertEqual(wire.stages.values.compactMap { $0["secret_payload"] }, ["start", "start:Ov23liReplacement1", "opaque"])
+        XCTAssertEqual(urls.values.map(\.absoluteString), ["https://github.com/login/device"])
+        XCTAssertEqual(wire.commands.values.map(\.method), ["integration_connection_edit"])
+    }
+
+    func testSavedDeviceFlowDisabledOffersRetryAndReplacementWhileEnvPinnedStaysLocked() async {
+        let editableWire = AuthorizationWire()
+        let editableClient = editableWire.client("github") { _ in
+            Data(#"{"credential_handle":"","oauth":{"status":"device_flow_disabled"},"editable_client_id":true}"#.utf8)
+        }
+        let editableModel = AddAccountViewModel(client: editableClient, providers: [IntegrationTestFixtures.githubManifest()])
+        await editableModel.submitCredential()
+        XCTAssertFalse(editableModel.needsDeviceClientID)
+        XCTAssertTrue(editableModel.canReplaceSavedDeviceClientID)
+        XCTAssertNil(editableModel.connectBlockedReason)
+        guard case .failed(let flowMsg) = editableModel.outcome else { return XCTFail("Expected device flow guidance") }
+        XCTAssertTrue(flowMsg.contains("flow is off"))
+        editableModel.chooseDifferentDeviceClientID()
+        XCTAssertTrue(editableModel.needsDeviceClientID)
+        XCTAssertFalse(editableModel.canReplaceSavedDeviceClientID)
+
+        let pinnedWire = AuthorizationWire()
+        let pinnedClient = pinnedWire.client("github") { _ in
+            Data(#"{"credential_handle":"","oauth":{"status":"invalid_client"}}"#.utf8)
+        }
+        let pinnedModel = AddAccountViewModel(client: pinnedClient, providers: [IntegrationTestFixtures.githubManifest()])
+        await pinnedModel.submitCredential()
+        XCTAssertFalse(pinnedModel.needsDeviceClientID)
+        XCTAssertFalse(pinnedModel.canReplaceSavedDeviceClientID)
+        guard case .failed(let pinnedMsg) = pinnedModel.outcome else { return XCTFail("Expected server registration error") }
+        XCTAssertTrue(pinnedMsg.contains("server’s OAuth registration"))
+    }
 }

@@ -114,6 +114,7 @@ fn stage_test_secret(
                 host: "fake.example.test".to_owned(),
                 account_hint: None,
                 expires_at: None,
+                oauth_client_id: None,
             },
             now,
         )
