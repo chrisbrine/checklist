@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{error::Error as StdError, fmt, io};
 
+mod scope;
+pub use scope::{ExcludedEdits, SourceRelevance, check_source_selection_limits, valid_source_path};
+
 /// Owner and service bounds for native Git source capture.
 pub const MAX_SOURCE_FILES: usize = 50_000;
 pub const MAX_SOURCE_BYTES: u64 = 1024 * 1024 * 1024;
@@ -29,17 +32,6 @@ const ALLOWED_GIT_COMMANDS: &[&str] = &[
 
 fn is_false(value: &bool) -> bool {
     !*value
-}
-
-/// Lexical rules shared by the broker, server registration, and capture helper.
-pub fn valid_source_path(path: &str) -> bool {
-    !(path.is_empty()
-        || path.len() > 1024
-        || path.contains(['\\', ':'])
-        || path.chars().any(char::is_control)
-        || path
-            .split('/')
-            .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git")))
 }
 
 /// Structured refusal details for every `SOURCE_LIMIT_EXCEEDED` dimension.
@@ -129,9 +121,10 @@ impl SourceLimitDetails {
 
     /// Validate an untrusted limit report and recompute static guidance on the trusted side.
     pub fn canonicalize(&self) -> Option<Self> {
-        let (expected_unit, expected_at_least, allow_zero) = dimension_spec(&self.dimension)?;
-        let valid_measure = self.limit > 0
-            && (self.measured > self.limit || (allow_zero && self.measured == 0));
+        let (expected_unit, expected_limit, expected_at_least, allow_zero) =
+            dimension_spec(&self.dimension)?;
+        let valid_measure = self.limit == expected_limit
+            && (self.measured > expected_limit || (allow_zero && self.measured == 0));
         if self.unit != expected_unit
             || self.measured_at_least != expected_at_least
             || !valid_measure
@@ -143,7 +136,7 @@ impl SourceLimitDetails {
             dimension: self.dimension.clone(),
             unit: expected_unit.into(),
             measured: self.measured,
-            limit: self.limit,
+            limit: expected_limit,
             measured_at_least: expected_at_least,
             git_command,
             next_action: dimension_next_action(&self.dimension).into(),
@@ -184,18 +177,19 @@ fn canonical_git_command(cmd: Option<&str>, required: bool) -> Option<Option<Str
     }
 }
 
-fn dimension_spec(dimension: &str) -> Option<(&'static str, bool, bool)> {
+fn dimension_spec(dimension: &str) -> Option<(&'static str, u64, bool, bool)> {
     match dimension {
-        "archive_bytes" => Some(("bytes", false, true)),
-        "git_index_bytes" | "instruction_refs_bytes" | "scope_metadata_bytes" => {
-            Some(("bytes", false, false))
-        }
-        "git_stdout_bytes" | "git_stderr_bytes" => Some(("bytes", true, false)),
+        "archive_bytes" => Some(("bytes", MAX_SOURCE_BYTES, false, true)),
+        "git_index_bytes" => Some(("bytes", MAX_GIT_INDEX_BYTES, false, false)),
+        "instruction_refs_bytes" => Some(("bytes", MAX_INSTRUCTION_REFS_BYTES as u64, false, false)),
+        "scope_metadata_bytes" => Some(("bytes", MAX_RELEVANCE_BYTES as u64, false, false)),
+        "git_stdout_bytes" => Some(("bytes", MAX_GIT_STDOUT_BYTES as u64, true, false)),
+        "git_stderr_bytes" => Some(("bytes", MAX_GIT_STDERR_BYTES as u64, true, false)),
         "file_count"
         | "tracked_files_count"
         | "untracked_files_count"
-        | "additional_paths_count"
-        | "include_paths_count" => Some(("files", false, false)),
+        | "additional_paths_count" => Some(("files", MAX_SOURCE_FILES as u64, false, false)),
+        "include_paths_count" => Some(("files", MAX_INCLUDE_PATHS as u64, false, false)),
         _ => None,
     }
 }
@@ -232,60 +226,6 @@ fn dimension_next_action(dimension: &str) -> &'static str {
         }
         _ => "Narrow the capture with include_paths or reduce captured size and retry.",
     }
-}
-
-/// Honest disclosure of dirty/untracked edits outside a scoped capture.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExcludedEdits {
-    pub tracked_changed_count: u64,
-    pub untracked_count: u64,
-    pub total_count: u64,
-    pub sample_paths: Vec<String>,
-    pub sample_truncated: bool,
-}
-
-/// Machine-signed relevance descriptor attached to scoped source captures.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SourceRelevance {
-    pub mode: String,
-    pub include_paths: Vec<String>,
-    pub captured_file_count: u64,
-    pub excluded_unrelated_edits: ExcludedEdits,
-}
-
-impl SourceRelevance {
-    pub fn validate(&self) -> bool {
-        let excluded = &self.excluded_unrelated_edits;
-        let counts_ok = excluded
-            .tracked_changed_count
-            .checked_add(excluded.untracked_count)
-            == Some(excluded.total_count);
-        let sample_len = excluded.sample_paths.len() as u64;
-        self.mode == "scoped"
-            && !self.include_paths.is_empty()
-            && self.include_paths.len() <= MAX_INCLUDE_PATHS
-            && strictly_sorted_valid_paths(&self.include_paths)
-            && (1..=MAX_SOURCE_FILES as u64).contains(&self.captured_file_count)
-            && counts_ok
-            && excluded.sample_paths.len() <= MAX_EXCLUDED_SAMPLE_PATHS
-            && sample_len <= excluded.total_count
-            && excluded.sample_truncated == (sample_len < excluded.total_count)
-            && strictly_sorted_valid_paths(&excluded.sample_paths)
-            && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= MAX_RELEVANCE_BYTES)
-    }
-}
-
-fn strictly_sorted_valid_paths(paths: &[String]) -> bool {
-    let mut previous: Option<&str> = None;
-    for path in paths {
-        if !valid_source_path(path) || previous.is_some_and(|prev| path.as_str() <= prev) {
-            return false;
-        }
-        previous = Some(path.as_str());
-    }
-    true
 }
 
 /// Typed `io::Error` payload carrying structured refusal details while keeping
@@ -354,30 +294,15 @@ mod tests {
             SourceLimitDetails::git_output("git_stdout_bytes", MAX_GIT_STDOUT_BYTES as u64 + 1, MAX_GIT_STDOUT_BYTES as u64, "ls-tree");
         bad_cmd.git_command = Some("rm -rf /".into());
         assert!(bad_cmd.canonicalize().is_none());
-    }
 
-    #[test]
-    fn relevance_validation_enforces_order_counts_and_truncation() {
-        let valid = SourceRelevance {
-            mode: "scoped".into(),
-            include_paths: vec!["a.rs".into(), "b".into()],
-            captured_file_count: 3,
-            excluded_unrelated_edits: ExcludedEdits {
-                tracked_changed_count: 1,
-                untracked_count: 2,
-                total_count: 3,
-                sample_paths: vec!["other/a.rs".into(), "other/b.rs".into()],
-                sample_truncated: true,
-            },
-        };
-        assert!(valid.validate());
+        let mut spoofed_limit = SourceLimitDetails::archive_bytes(MAX_SOURCE_BYTES + 1, 8);
+        assert!(spoofed_limit.canonicalize().is_none());
+        spoofed_limit.limit = MAX_SOURCE_BYTES;
+        assert_eq!(spoofed_limit.canonicalize().unwrap().limit, MAX_SOURCE_BYTES);
 
-        let mut bad_trunc = valid.clone();
-        bad_trunc.excluded_unrelated_edits.sample_truncated = false;
-        assert!(!bad_trunc.validate());
-
-        let mut unsorted = valid.clone();
-        unsorted.include_paths = vec!["b".into(), "a.rs".into()];
-        assert!(!unsorted.validate());
+        let bad_scope = SourceLimitDetails::file_count("include_paths_count", MAX_SOURCE_FILES as u64 + 1, MAX_SOURCE_FILES as u64);
+        assert!(bad_scope.canonicalize().is_none());
+        let ok_scope = SourceLimitDetails::file_count("include_paths_count", MAX_INCLUDE_PATHS as u64 + 1, MAX_INCLUDE_PATHS as u64);
+        assert_eq!(ok_scope.canonicalize().unwrap().limit, MAX_INCLUDE_PATHS as u64);
     }
 }

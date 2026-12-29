@@ -3,7 +3,7 @@
 
 use super::{
     ArchiveWriter, CaptureSelection, Catalog, Entry, MAGIC, MAX_BYTES, MAX_FILES, Paths,
-    git_boundary, hash_file, insert_untracked, instructions::instructions, records_with_dim,
+    git_boundary, hash_file, instructions::instructions, record_untracked, records_with_dim,
     scope::inventory_scoped, sha, tracked, under_regular_file,
 };
 use crate::source_capture::{
@@ -38,16 +38,14 @@ pub(super) struct CapturePlan {
     pub(super) additional_paths: Vec<String>,
     pub(super) include_paths: Vec<String>,
     pub(super) relevance: Option<SourceRelevance>,
-    pub(super) tracked_keys: BTreeSet<String>,
-    pub(super) untracked: Vec<String>,
+    pub(super) untracked_snapshot: BTreeSet<String>,
     pub(super) extra_dirs: BTreeSet<String>,
     pub(super) entries: Vec<PlannedFile>,
 }
 
 struct CollectedInventory {
     paths: Paths,
-    tracked_keys: BTreeSet<String>,
-    untracked: Vec<String>,
+    untracked_snapshot: BTreeSet<String>,
     include_paths: Vec<String>,
     extra_dirs: BTreeSet<String>,
     relevance: Option<SourceRelevance>,
@@ -77,8 +75,7 @@ pub(super) fn build_plan(
         additional_paths: additional_set.into_iter().collect(),
         include_paths: inv.include_paths,
         relevance: inv.relevance,
-        tracked_keys: inv.tracked_keys,
-        untracked: inv.untracked,
+        untracked_snapshot: inv.untracked_snapshot,
         extra_dirs: inv.extra_dirs,
         entries,
     };
@@ -94,14 +91,13 @@ fn collect_inventory(
     additional_set: &BTreeSet<String>,
 ) -> io::Result<CollectedInventory> {
     if selection.include_paths.is_empty() {
-        let (mut paths, tracked_keys, untracked) = inventory_whole(root, git, base_revision)?;
+        let (mut paths, untracked_snapshot) = inventory_whole(root, git, base_revision)?;
         for path in additional_set {
             paths.insert(path.clone(), false);
         }
         return Ok(CollectedInventory {
             paths,
-            tracked_keys,
-            untracked,
+            untracked_snapshot,
             include_paths: Vec::new(),
             extra_dirs: BTreeSet::new(),
             relevance: None,
@@ -116,8 +112,7 @@ fn collect_inventory(
     )?;
     Ok(CollectedInventory {
         paths: scoped.paths,
-        tracked_keys: scoped.tracked_keys,
-        untracked: scoped.untracked,
+        untracked_snapshot: scoped.untracked_snapshot,
         include_paths: scoped.include_paths,
         extra_dirs: scoped.extra_dirs,
         relevance: Some(scoped.relevance),
@@ -289,7 +284,7 @@ fn inventory_whole(
     root: &File,
     git: &Git,
     base_revision: Option<&str>,
-) -> io::Result<(Paths, BTreeSet<String>, Vec<String>)> {
+) -> io::Result<(Paths, BTreeSet<String>)> {
     let mut paths = BTreeMap::new();
     if let Some(base) = base_revision {
         let tree = git.run(root, &["ls-tree", "-rz", base])?;
@@ -297,9 +292,13 @@ fn inventory_whole(
     }
     let index = git.run(root, &["ls-files", "--stage", "-z"])?;
     tracked(root, &mut paths, &index, true)?;
-    let tracked_keys = paths.keys().cloned().collect();
+    let mut untracked_snapshot = BTreeSet::new();
     let untracked = git.run(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    insert_untracked(root, &mut paths, records_with_dim(&untracked, "untracked_files_count")?)?;
-    let untracked_paths = paths.iter().filter(|(_, is_tracked)| !**is_tracked).map(|(p, _)| p.clone()).collect();
-    Ok((paths, tracked_keys, untracked_paths))
+    record_untracked(
+        root,
+        Some(&mut paths),
+        &mut untracked_snapshot,
+        records_with_dim(&untracked, "untracked_files_count")?,
+    )?;
+    Ok((paths, untracked_snapshot))
 }

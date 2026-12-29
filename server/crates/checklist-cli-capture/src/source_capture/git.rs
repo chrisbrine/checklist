@@ -59,19 +59,31 @@ impl Git {
     }
 
     pub(super) fn run(&self, root: &File, args: &[&str]) -> io::Result<Vec<u8>> {
-        let output = self.execute(root, args, false)?;
+        self.run_checked(root, args, false)
+    }
+
+    pub(super) fn run_literal(&self, root: &File, args: &[&str]) -> io::Result<Vec<u8>> {
+        self.run_checked(root, args, true)
+    }
+
+    fn run_checked(&self, root: &File, args: &[&str], literal: bool) -> io::Result<Vec<u8>> {
+        let output = self.execute(root, args, literal)?;
         if !output.status.success() || output.warned {
             return Err(refused("SOURCE_GIT_FAILED"));
         }
         Ok(output.stdout)
     }
 
-    pub(super) fn run_literal(&self, root: &File, args: &[&str]) -> io::Result<Vec<u8>> {
-        let output = self.execute(root, args, true)?;
-        if !output.status.success() || output.warned {
-            return Err(refused("SOURCE_GIT_FAILED"));
+    pub(super) fn has_index_entry(&self, root: &File, path: &str) -> io::Result<bool> {
+        let spec = format!(":0:{path}");
+        let out = self.execute(root, &["rev-parse", "--verify", "--quiet", &spec], false)?;
+        if out.status.success() && !out.warned {
+            return Ok(true);
         }
-        Ok(output.stdout)
+        if out.status.code() == Some(1) && out.stdout.is_empty() && !out.warned {
+            return Ok(false);
+        }
+        Err(refused("SOURCE_GIT_FAILED"))
     }
 
     pub(super) fn head(&self, root: &File) -> io::Result<Option<String>> {
@@ -147,30 +159,23 @@ impl Git {
         let mut command = Command::new(&self.path);
         command
             .env_clear()
-            .env("LC_ALL", "C")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_NO_LAZY_FETCH", "1")
+            .envs([
+                ("LC_ALL", "C"),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                ("GIT_OPTIONAL_LOCKS", "0"),
+                ("GIT_NO_LAZY_FETCH", "1"),
+            ])
             .args([
-                "--no-replace-objects",
-                "--git-dir=.git",
-                "--work-tree=.",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.untrackedCache=false",
+                "--no-replace-objects", "--git-dir=.git", "--work-tree=.",
+                "-c", "core.fsmonitor=false",
+                "-c", "core.hooksPath=/dev/null",
+                "-c", "core.untrackedCache=false",
             ]);
         if literal_pathspecs {
             command.arg("--literal-pathspecs");
         }
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // SAFETY: the callback only invokes prctl, getppid, fchdir and the Landlock syscall.
         unsafe {
             command.pre_exec(move || {

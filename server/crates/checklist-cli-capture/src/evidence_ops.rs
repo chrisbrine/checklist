@@ -37,7 +37,7 @@ mod linux {
     };
     use checklist_client::commands::mcp::channel::StagedFile;
     pub use checklist_domain::source_capture::{
-        SourceLimitDetails, extract_limit_details, limit_error,
+        SourceLimitDetails, check_source_selection_limits, extract_limit_details, limit_error,
     };
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
@@ -49,6 +49,7 @@ mod linux {
     };
 
     pub const LINUX_FRAME_LIMIT: u64 = 64 * 1024;
+    pub const LINUX_SOURCE_REPORT_FRAME_LIMIT: u64 = 128 * 1024;
     pub const LINUX_FILE_LIMIT: u64 = 500 * 1024 * 1024;
     const CODES: [&str; 19] = [
         "FILE_ACCESS_REQUIRED", "FILE_TOO_LARGE", "SOURCE_CHANGED", "SOURCE_PATH_OUTSIDE_SCOPE",

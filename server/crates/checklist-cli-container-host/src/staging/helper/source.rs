@@ -1,6 +1,8 @@
 //! The source job: capture a Git workspace as the provider user via Landlock host Git.
 
-use super::{Job, Report, access, budget, credentials_match, exchange, refused};
+use super::{
+    Job, Report, access, budget, check_source_selection_limits, credentials_match, exchange, refused,
+};
 use checklist_cli_capture::{BoundWorkspace, CaptureSelection, CapturedSource, stage_into};
 use checklist_client::commands::mcp::channel::StagedFile;
 use serde::{Deserialize, Serialize};
@@ -8,6 +10,8 @@ use std::{fs::File, io::{self, Seek}, path::Path, sync::{Arc, LazyLock}};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 static CAPTURE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
+#[cfg(test)]
+pub(crate) static SOURCE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn reserve_source() -> io::Result<OwnedSemaphorePermit> {
     Arc::clone(&CAPTURE).try_acquire_owned().map_err(|_| refused("SOURCE_CAPTURE_IN_PROGRESS"))
@@ -25,7 +29,9 @@ pub(crate) struct SourceRequest {
     pub(crate) budget_ms: u64,
 }
 
-pub(crate) fn invoke_source(request: SourceRequest, reservation: OwnedSemaphorePermit) -> io::Result<(StagedFile, CapturedSource)> {
+pub(crate) fn invoke_source(mut request: SourceRequest, reservation: OwnedSemaphorePermit) -> io::Result<(StagedFile, CapturedSource)> {
+    request.include_paths =
+        check_source_selection_limits(&request.include_paths, &request.additional_paths)?;
     let (report, mut output) = exchange(&Job::Source(request), None, reservation)?;
     let Report::Captured(capture) = report else { return Err(access()); };
     let reported = serde_json::to_value(&capture).map_err(|_| access())?["bytes"].as_u64();

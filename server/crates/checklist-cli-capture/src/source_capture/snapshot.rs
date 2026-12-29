@@ -1,18 +1,18 @@
 use super::{
     git::Git,
     paths::{Leaf, Observation, refused, relative},
-    provenance::{insert_untracked, is_broker_attachment},
+    provenance::{is_broker_attachment, record_untracked},
     workspace::{BoundWorkspace, unnamed_stage},
 };
 use checklist_domain::source_capture::{
-    MAX_INCLUDE_PATHS, MAX_SOURCE_BYTES as MAX_BYTES, MAX_SOURCE_FILES as MAX_FILES,
-    SourceLimitDetails, SourceRelevance, limit_error,
+    MAX_SOURCE_BYTES as MAX_BYTES, MAX_SOURCE_FILES as MAX_FILES, SourceLimitDetails,
+    SourceRelevance, check_source_selection_limits, limit_error,
 };
 use ring::digest::{Context, SHA256, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read, Seek, Write},
     time::SystemTime,
@@ -172,33 +172,12 @@ fn capture(
         git_version,
         instruction_refs,
         relevance: plan.relevance,
-        warnings: capture_warnings(&plan.untracked),
+        warnings: capture_warnings(&plan.untracked_snapshot),
     })
 }
 
 fn validate_selection(selection: CaptureSelection<'_>) -> io::Result<()> {
-    if selection.additional_paths.len() > MAX_FILES {
-        return Err(limit_error(SourceLimitDetails::file_count(
-            "additional_paths_count",
-            selection.additional_paths.len() as u64,
-            MAX_FILES as u64,
-        )));
-    }
-    if selection.include_paths.len() > MAX_INCLUDE_PATHS {
-        return Err(limit_error(SourceLimitDetails::file_count(
-            "include_paths_count",
-            selection.include_paths.len() as u64,
-            MAX_INCLUDE_PATHS as u64,
-        )));
-    }
-    for path in selection
-        .include_paths
-        .iter()
-        .chain(selection.additional_paths.iter())
-    {
-        relative(path)?;
-    }
-    Ok(())
+    check_source_selection_limits(selection.include_paths, selection.additional_paths).map(|_| ())
 }
 
 fn read_git_version(root: &File, git: &Git) -> io::Result<String> {
@@ -211,7 +190,7 @@ fn read_git_version(root: &File, git: &Git) -> io::Result<String> {
         .ok_or_else(|| refused("SOURCE_GIT_FAILED"))
 }
 
-fn capture_warnings(untracked: &[String]) -> Vec<Value> {
+fn capture_warnings(untracked: &BTreeSet<String>) -> Vec<Value> {
     let paths: Vec<&str> = untracked.iter().map(String::as_str).collect();
     crate::evidence_workspace::detect_accidental_ticket_outputs(&paths)
 }

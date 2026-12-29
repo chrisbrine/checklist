@@ -63,4 +63,10 @@ fn accidental_ticket_outputs_warn_without_flagging_normal_sources() {
     let warns = detect_accidental_ticket_outputs(&["src/main.rs", "README.md", "run.log", "shot.png", "qa-report.md", "tmp/out.txt", "artifacts/b.bin", "evidence/a.txt", ".checklist-tmp"]);
     let flagged: Vec<&str> = warns.iter().filter_map(|w| w["path"].as_str()).collect();
     assert_eq!(flagged, ["run.log", "shot.png", "qa-report.md", "tmp/out.txt", "artifacts/b.bin", "evidence/a.txt", ".checklist-tmp"]);
+
+    let long_paths: Vec<String> = (0..50).map(|i| format!("evidence/{i:02}/{}.log", "x".repeat(900))).collect();
+    let refs: Vec<&str> = long_paths.iter().map(String::as_str).collect();
+    let bounded = detect_accidental_ticket_outputs(&refs);
+    assert!(!bounded.is_empty() && bounded.len() < 50);
+    assert!(serde_json::to_vec(&bounded).unwrap().len() <= 16 * 1024);
 }

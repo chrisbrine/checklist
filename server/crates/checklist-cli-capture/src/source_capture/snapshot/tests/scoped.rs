@@ -2,6 +2,7 @@ use super::{Fixture, catalog};
 use crate::source_capture::{
     git::Git,
     paths::{Observation, open_git_root as open_root},
+    provenance::mark_broker_attachment,
     snapshot::{
         ArchiveWriter, CaptureSelection, CapturedSource, MAX_BYTES,
         scan::{CapturePlan, build_plan, write_plan},
@@ -10,14 +11,16 @@ use crate::source_capture::{
     },
     workspace::{BoundWorkspace, identity, unnamed_stage},
 };
+use checklist_client::commands::mcp::channel::WORKSPACE_ATTACHMENT_PREFIX;
 use checklist_domain::source_capture::{MAX_EXCLUDED_SAMPLE_PATHS, extract_limit_details};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read, Seek},
+    io::{self, Read, Seek, Write},
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     time::{Duration, SystemTime},
 };
+use uuid::Uuid;
 
 pub(super) fn pinned(repo: &Path) -> BoundWorkspace {
     let pin = identity(&open_root(repo).unwrap()).unwrap();
@@ -205,4 +208,122 @@ fn scoped_capture_preserves_literal_pathspecs_deleted_instructions_and_path_safe
     symlink("../../outside.txt", fixture.repo.join("claim/escape")).unwrap();
     let esc = ["claim/escape".to_owned()];
     assert_eq!(run_stage_into(&workspace, CaptureSelection { include_paths: &esc, additional_paths: &[] }).err().unwrap().to_string(), "SOURCE_PATH_OUTSIDE_SCOPE");
+}
+
+fn create_broker_file(repo: &Path, bytes: &[u8]) -> String {
+    let id = Uuid::new_v4();
+    let name = format!("{WORKSPACE_ATTACHMENT_PREFIX}{}", id.hyphenated());
+    let mut file = OpenOptions::new().create_new(true).write(true).open(repo.join(&name)).unwrap();
+    file.write_all(bytes).unwrap();
+    file.sync_data().unwrap();
+    mark_broker_attachment(&file, id).unwrap();
+    name
+}
+
+fn assert_scoped_outside(workspace: &BoundWorkspace, include: &str) {
+    let inc = [include.to_owned()];
+    let err = run_stage_into(workspace, CaptureSelection { include_paths: &inc, additional_paths: &[] }).err().expect("outside scope");
+    assert_eq!(err.to_string(), "SOURCE_PATH_OUTSIDE_SCOPE", "{include}");
+}
+
+#[test]
+fn scoped_symlink_expansion_enforces_gitignore_broker_provenance_and_submodules() {
+    let fixture = Fixture::new();
+    fixture.git(&["init", "-q"]);
+    fixture.put(".gitignore", b".env\nignored_dir/\nignored_hop\n");
+    fixture.put("claim/keep.txt", b"ok\n");
+    fixture.put("tracked.txt", b"tracked\n");
+    fixture.git(&["add", ".gitignore", "claim/keep.txt", "tracked.txt"]);
+    fixture.git(&["commit", "-qm", "base"]);
+    let head = std::process::Command::new("/usr/bin/git").args(["rev-parse", "HEAD"]).current_dir(&fixture.repo).output().unwrap();
+    let sha_hex = String::from_utf8(head.stdout).unwrap().trim().to_owned();
+    let workspace = pinned(&fixture.repo);
+
+    // 1. AGENTS.md -> .env (ignored) refuses unless .env is explicit additional_path.
+    fixture.put(".env", b"SECRET=1\n");
+    symlink(".env", fixture.repo.join("AGENTS.md")).unwrap();
+    assert_scoped_outside(&workspace, "claim/keep.txt");
+    let (_, cap) = run_stage_into(&workspace, CaptureSelection { include_paths: &["claim/keep.txt".into()], additional_paths: &[".env".into()] }).unwrap();
+    assert_eq!(cap.instruction_refs[0]["resolved_path"], ".env");
+    fs::rename(fixture.repo.join("AGENTS.md"), fixture.base.join("old-agents")).unwrap();
+
+    // 2. Ignored target and ignored intermediate symlink hop refuse.
+    fixture.put("ignored_dir/secret.txt", b"no\n");
+    symlink("../ignored_dir/secret.txt", fixture.repo.join("claim/to_ignored")).unwrap();
+    assert_scoped_outside(&workspace, "claim/to_ignored");
+    symlink("tracked.txt", fixture.repo.join("ignored_hop")).unwrap();
+    symlink("../ignored_hop", fixture.repo.join("claim/via_ignored_hop")).unwrap();
+    assert_scoped_outside(&workspace, "claim/via_ignored_hop");
+
+    // 3. Broker attachment target refuses unless explicitly passed in additional_paths.
+    let broker = create_broker_file(&fixture.repo, b"unpublished broker bytes");
+    symlink(format!("../{broker}"), fixture.repo.join("claim/to_broker")).unwrap();
+    assert_scoped_outside(&workspace, "claim/to_broker");
+    let (_, _) = run_stage_into(&workspace, CaptureSelection { include_paths: &["claim/to_broker".into()], additional_paths: &[broker] }).unwrap();
+
+    // 4. 160000 submodule (both uninitialized and initialized with .git) and files inside refuse.
+    fs::create_dir_all(fixture.repo.join("submod")).unwrap();
+    fixture.put("submod/secret.txt", b"inside submod\n");
+    fixture.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{sha_hex},submod")]);
+    symlink("../submod", fixture.repo.join("claim/to_submod")).unwrap();
+    symlink("../submod/secret.txt", fixture.repo.join("claim/to_submod_file")).unwrap();
+    assert_scoped_outside(&workspace, "claim/to_submod");
+    assert_scoped_outside(&workspace, "claim/to_submod_file");
+    fixture.put("submod_init/.git/HEAD", b"ref: refs/heads/main\n");
+    fixture.put("submod_init/secret.txt", b"nested repo\n");
+    symlink("../submod_init", fixture.repo.join("claim/to_submod_init")).unwrap();
+    assert_scoped_outside(&workspace, "claim/to_submod_init");
+}
+
+#[test]
+fn scoped_directory_symlinks_handle_dot_and_parent_segments_safely() {
+    let fixture = Fixture::new();
+    fixture.git(&["init", "-q"]);
+    fixture.put(".gitignore", b"ignored_dir/\nother/ignored_sub/\n");
+    fixture.put("claim/ok.txt", b"ok\n");
+    fixture.put("other/sub/keep.txt", b"keep\n");
+    fixture.git(&["add", ".gitignore", "claim/ok.txt", "other/sub/keep.txt"]);
+    fixture.git(&["commit", "-qm", "base"]);
+    fixture.put("ignored_dir/secret.txt", b"secret\n");
+    fixture.put("other/ignored_sub/secret.txt", b"secret\n");
+    symlink("../other/.", fixture.repo.join("claim/dir_dot")).unwrap();
+    symlink("../other/sub/..", fixture.repo.join("claim/dir_dotdot")).unwrap();
+    let workspace = pinned(&fixture.repo);
+
+    let (archive, _) = run_stage_into(&workspace, CaptureSelection { include_paths: &["claim".into()], additional_paths: &[] }).unwrap();
+    let (_, index) = catalog(&archive);
+    assert_eq!(index["files"]["claim/dir_dot"]["target"], "../other/.");
+    assert_eq!(index["files"]["claim/dir_dotdot"]["target"], "../other/sub/..");
+
+    symlink("../ignored_dir/.", fixture.repo.join("claim/bad_dot")).unwrap();
+    assert_scoped_outside(&workspace, "claim/bad_dot");
+    fs::rename(fixture.repo.join("claim/bad_dot"), fixture.base.join("bad_dot")).unwrap();
+
+    symlink("../other/ignored_sub/..", fixture.repo.join("claim/bad_sub")).unwrap();
+    assert_scoped_outside(&workspace, "claim/bad_sub");
+}
+
+#[test]
+fn git_rm_cached_files_remaining_on_disk_capture_cleanly_in_whole_and_scoped_modes() {
+    let fixture = Fixture::new();
+    fixture.git(&["init", "-q"]);
+    fixture.put("AGENTS.md", b"rules v1\n");
+    fixture.put("claim/kept.txt", b"working tree bytes\n");
+    fixture.put("other/other.txt", b"other\n");
+    fixture.git(&["add", "."]);
+    fixture.git(&["commit", "-qm", "base"]);
+    fixture.git(&["rm", "--cached", "-q", "claim/kept.txt", "AGENTS.md"]);
+    let workspace = pinned(&fixture.repo);
+
+    let (whole_archive, whole_cap) = run_stage_into(&workspace, CaptureSelection::default()).unwrap();
+    let (_, whole_idx) = catalog(&whole_archive);
+    assert_eq!(whole_idx["files"]["claim/kept.txt"]["sha256"], sha(b"working tree bytes\n"));
+    assert_eq!(whole_idx["files"]["AGENTS.md"]["sha256"], sha(b"rules v1\n"));
+    assert_eq!(whole_cap.instruction_refs[0]["path"], "AGENTS.md");
+
+    let (scoped_archive, scoped_cap) = run_stage_into(&workspace, CaptureSelection { include_paths: &["claim".into()], additional_paths: &[] }).unwrap();
+    let (_, scoped_idx) = catalog(&scoped_archive);
+    assert_eq!(scoped_idx["files"]["claim/kept.txt"]["sha256"], sha(b"working tree bytes\n"));
+    assert_eq!(scoped_idx["files"]["AGENTS.md"]["sha256"], sha(b"rules v1\n"));
+    assert_eq!(scoped_cap.instruction_refs[0]["path"], "AGENTS.md");
 }

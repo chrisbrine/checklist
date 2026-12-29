@@ -2,7 +2,7 @@
 //! observations instead of re-hashing every unchanged file a second time (CL-994).
 
 use super::{
-    Catalog, Entry, hash_file, insert_untracked, records_with_dim,
+    Catalog, Entry, hash_file, record_untracked, records_with_dim,
     scan::{CapturePlan, PlannedKind},
     scope::scoped_untracked,
     under_regular_file,
@@ -11,12 +11,7 @@ use crate::source_capture::{
     git::Git,
     paths::{Leaf, Observation, refused},
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs::File,
-    io,
-    time::SystemTime,
-};
+use std::{collections::BTreeSet, fs::File, io, time::SystemTime};
 
 pub(super) fn verify_unchanged(
     root: &File,
@@ -62,11 +57,7 @@ fn verify_untracked(root: &File, git: &Git, plan: &CapturePlan) -> io::Result<()
     } else {
         scoped_untracked(root, git, &plan.include_paths)?
     };
-    let filtered: Vec<String> = current
-        .into_iter()
-        .filter(|path| !plan.tracked_keys.contains(path))
-        .collect();
-    if filtered != plan.untracked {
+    if current != plan.untracked_snapshot {
         return Err(refused("SOURCE_CHANGED"));
     }
     Ok(())
@@ -74,13 +65,14 @@ fn verify_untracked(root: &File, git: &Git, plan: &CapturePlan) -> io::Result<()
 
 fn whole_untracked(root: &File, git: &Git) -> io::Result<BTreeSet<String>> {
     let raw = git.run(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let mut paths = BTreeMap::new();
-    insert_untracked(
+    let mut snapshot = BTreeSet::new();
+    record_untracked(
         root,
-        &mut paths,
+        None,
+        &mut snapshot,
         records_with_dim(&raw, "untracked_files_count")?,
     )?;
-    Ok(paths.into_keys().collect())
+    Ok(snapshot)
 }
 
 fn verify_entries(
