@@ -43,6 +43,8 @@ enum NeedsYouReads {
         "epics", "triages", "ticket.key", "status_id", "status_name", "status_category", "readiness", "priority", "epic_id", "triage_id",
         "planned_assignee", "actual_assignee", "waiting_for_resource", "active_progress", "active_progress_truncated", "color", "archived",
         "updated_at", "order",
+        // The server puts the Triage of a ticket before the ticket. The page draws none, but its decoder needs the whole record.
+        "triage", "triage.key", "status_state", "member_count", "orchestrator", "provider", "current",
     ]
 
     private static let ticket = ["tickets", "needs_you"], note = ["history", "needs_you"], names = ["tickets", "taxonomy"]
@@ -119,7 +121,7 @@ struct NeedsYouShown {
             requests.insert(.init(project: project, id: id))
             if let ticket = row["task_id"].id { tickets.insert(.init(project: project, id: ticket)) }
         }
-        for unit in reply["tickets_page"]["units"].rows {
+        for unit in reply["tickets_page"]["units"].rows where unit["kind"].text != "triage" {
             guard let project = unit["ticket"]["project_id"].id, let id = unit["ticket"]["id"].id else { throw PageRefusal() }
             tickets.insert(.init(project: project, id: id))
         }
