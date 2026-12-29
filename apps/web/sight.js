@@ -151,14 +151,25 @@ export class Sight {
   #rested() {
     if (!this.#isOn) return;
     if (this.#isPressed) return this.#wait();
-    const {keys, quick, rounds: {currentId}} = this.page, isFree = this.#isStirred && !this.#isBusy(), next = isFree ? this.#next() : currentId;
+    const {keys, rounds: {currentId}} = this.page, isFree = this.#isStirred && !this.#isBusy(), next = isFree ? this.#next() : currentId;
     if (this.#isStirred) this.#owed = !isFree && keys.hasMenu ? "menu" : null;
     this.#isStirred = false;
-    // Quick details of a take that the owner has passed. The focus goes back to where it was before, as with Escape, and the page stays where it is.
-    if (next !== currentId) quick.close();
+    if (next !== currentId) this.#passQuick(currentId, next);
     this.#stay();
     if (next && next !== currentId) return void this.#follow(next);
     this.look();
+  }
+
+  /** Closes Quick details of a take that the owner has passed. The platform gives the focus back to the title of that take, where Space or Return would bring it
+   * back. So the focus goes along to the heading of the next take, or to nothing. One that stands elsewhere stays, and the page never moves. */
+  #passQuick(passed, next) {
+    const {quick} = this.page;
+    if (!quick.isOpen) return;
+    quick.close();
+    const {activeElement} = document;
+    if (!partOf(passed)?.contains(activeElement)) return;
+    activeElement.blur();
+    partOf(next)?.querySelector('[data-key^="card:"]')?.focus({preventScroll: true});
   }
 
   #isBusy() {
