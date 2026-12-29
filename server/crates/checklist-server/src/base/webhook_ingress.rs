@@ -113,6 +113,10 @@ mod tests {
         resp
     }
 
+    async fn unbudgeted_handler() -> (StatusCode, &'static str) {
+        (StatusCode::OK, "raw")
+    }
+
     #[tokio::test]
     async fn raw_non_json_webhook_bytes_pass_hmac_without_pre_parse_and_enforce_limits() {
         let app = webhook_ingress(
@@ -121,7 +125,7 @@ mod tests {
                     "/v1/integrations/webhooks/gitea/{link_id}",
                     post(fake_gitea_handler),
                 )
-                .route("/unbudgeted", post(|| async { (StatusCode::OK, "raw") })),
+                .route("/unbudgeted", post(unbudgeted_handler)),
             FrameBudget::default(),
         );
         let raw_non_json = b"\xff\xfe not-json {{{";

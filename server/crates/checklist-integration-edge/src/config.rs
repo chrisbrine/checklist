@@ -5,7 +5,7 @@ use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use clap::Parser;
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use uuid::Uuid;
 
 use crate::error::KeyFileError;
@@ -16,44 +16,86 @@ pub const MAX_SECRET_FILE_BYTES: usize = 16 * 1024;
 pub const MAX_PEM_FILE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Command-line flags for the `checklist-integration-edge` executable.
-#[derive(Clone, Debug, Parser)]
-#[command(
-    name = "checklist-integration-edge",
-    about = "Isolated external-integration credential custody and egress edge"
-)]
+#[derive(Clone, Debug)]
 pub struct CliArgs {
-    #[arg(long)]
     pub version: bool,
-    #[arg(long)]
     pub probe_health: Option<String>,
-    #[arg(long)]
     listen: Option<SocketAddr>,
-    #[arg(long)]
     server_id: Option<Uuid>,
-    #[arg(long)]
     store_incarnation: Option<Uuid>,
-    #[arg(long)]
     integration_key_file: Option<PathBuf>,
-    #[arg(long)]
     pub bridge_secret_file: Option<PathBuf>,
-    #[arg(long)]
     tls_cert_file: Option<PathBuf>,
-    #[arg(long)]
     tls_key_file: Option<PathBuf>,
-    #[arg(long)]
     public_ca_bundle_file: Option<PathBuf>,
-    #[arg(long)]
     pub fleet_ca_file: Option<PathBuf>,
-    #[arg(long)]
     vault_base_url: Option<String>,
-    #[arg(long)]
     vault_token_file: Option<PathBuf>,
-    #[arg(long)]
     gitea_host: Option<String>,
-    #[arg(long)]
     gitea_ip: Option<IpAddr>,
-    #[arg(long)]
     gitea_port: Option<u16>,
+}
+
+impl CliArgs {
+    pub fn parse() -> Self {
+        Self::from_matches(Self::command().get_matches())
+    }
+
+    fn command() -> Command {
+        let mut cmd = Command::new("checklist-integration-edge")
+            .about("Isolated external-integration credential custody and egress edge")
+            .arg(
+                Arg::new("version")
+                    .long("version")
+                    .action(ArgAction::SetTrue),
+            )
+            .arg(typed_arg("listen", value_parser!(SocketAddr)))
+            .arg(typed_arg("gitea-ip", value_parser!(IpAddr)))
+            .arg(typed_arg("gitea-port", value_parser!(u16)));
+        for name in ["probe-health", "vault-base-url", "gitea-host"] {
+            cmd = cmd.arg(typed_arg(name, value_parser!(String)));
+        }
+        for name in ["server-id", "store-incarnation"] {
+            cmd = cmd.arg(typed_arg(name, value_parser!(Uuid)));
+        }
+        for name in [
+            "integration-key-file",
+            "bridge-secret-file",
+            "tls-cert-file",
+            "tls-key-file",
+            "public-ca-bundle-file",
+            "fleet-ca-file",
+            "vault-token-file",
+        ] {
+            cmd = cmd.arg(typed_arg(name, value_parser!(PathBuf)));
+        }
+        cmd
+    }
+
+    fn from_matches(mut m: ArgMatches) -> Self {
+        Self {
+            version: m.get_flag("version"),
+            probe_health: m.remove_one("probe-health"),
+            listen: m.remove_one("listen"),
+            server_id: m.remove_one("server-id"),
+            store_incarnation: m.remove_one("store-incarnation"),
+            integration_key_file: m.remove_one("integration-key-file"),
+            bridge_secret_file: m.remove_one("bridge-secret-file"),
+            tls_cert_file: m.remove_one("tls-cert-file"),
+            tls_key_file: m.remove_one("tls-key-file"),
+            public_ca_bundle_file: m.remove_one("public-ca-bundle-file"),
+            fleet_ca_file: m.remove_one("fleet-ca-file"),
+            vault_base_url: m.remove_one("vault-base-url"),
+            vault_token_file: m.remove_one("vault-token-file"),
+            gitea_host: m.remove_one("gitea-host"),
+            gitea_ip: m.remove_one("gitea-ip"),
+            gitea_port: m.remove_one("gitea-port"),
+        }
+    }
+}
+
+fn typed_arg(name: &'static str, parser: impl Into<clap::builder::ValueParser>) -> Arg {
+    Arg::new(name).long(name).value_parser(parser)
 }
 
 /// TLS certificate and private key paths for the private bridge listener.
@@ -98,16 +140,24 @@ impl EdgeConfig {
     /// Validate parsed CLI arguments (falling back to `CHECKLIST_INTEGRATION_EDGE_*` env vars).
     pub fn from_cli(args: &CliArgs) -> Result<Self, &'static str> {
         let (listen, server_id, store_incarnation) = parse_identity_args(args)?;
-        let (integration_key_file, bridge_secret_file) = parse_required_secret_paths(args)?;
-        let tls = parse_tls_paths(
-            &env_path(&args.tls_cert_file, "TLS_CERT_FILE"),
-            &env_path(&args.tls_key_file, "TLS_KEY_FILE"),
-        )?;
+        let integration_key_file = env_opt(&args.integration_key_file, "KEY_FILE")
+            .ok_or("--integration-key-file is required")?;
+        let bridge_secret_file = env_opt(&args.bridge_secret_file, "BRIDGE_SECRET_FILE")
+            .ok_or("--bridge-secret-file is required")?;
+        let tls = opt_pair(
+            &env_opt(&args.tls_cert_file, "TLS_CERT_FILE"),
+            &env_opt(&args.tls_key_file, "TLS_KEY_FILE"),
+            "--tls-cert-file and --tls-key-file must be supplied together",
+        )?
+        .map(|(cert_file, key_file)| TlsPaths {
+            cert_file,
+            key_file,
+        });
         if tls.is_none() && !listen.ip().is_loopback() {
             return Err("non-loopback edge listener requires TLS certificate and key files");
         }
-        let fleet_ca = env_path(&args.fleet_ca_file, "FLEET_CA_FILE");
-        let (vault, pinned_gitea) = parse_optional_endpoints(args, &fleet_ca)?;
+        let fleet_ca_file = env_opt(&args.fleet_ca_file, "FLEET_CA_FILE");
+        let (vault, pinned_gitea) = parse_optional_endpoints(args, &fleet_ca_file)?;
         Ok(Self {
             listen,
             server_id,
@@ -115,8 +165,8 @@ impl EdgeConfig {
             integration_key_file,
             bridge_secret_file,
             tls,
-            public_ca_bundle_file: env_path(&args.public_ca_bundle_file, "PUBLIC_CA_FILE"),
-            fleet_ca_file: fleet_ca,
+            public_ca_bundle_file: env_opt(&args.public_ca_bundle_file, "PUBLIC_CA_FILE"),
+            fleet_ca_file,
             vault,
             pinned_gitea,
         })
@@ -132,28 +182,28 @@ fn parse_identity_args(args: &CliArgs) -> Result<(SocketAddr, Uuid, Uuid), &'sta
     Ok((listen, server_id, store_incarnation))
 }
 
-fn parse_required_secret_paths(args: &CliArgs) -> Result<(PathBuf, PathBuf), &'static str> {
-    let key = env_path(&args.integration_key_file, "KEY_FILE")
-        .ok_or("--integration-key-file is required")?;
-    let bridge = env_path(&args.bridge_secret_file, "BRIDGE_SECRET_FILE")
-        .ok_or("--bridge-secret-file is required")?;
-    Ok((key, bridge))
-}
-
 fn parse_optional_endpoints(
     args: &CliArgs,
     fleet_ca: &Option<PathBuf>,
 ) -> Result<(Option<VaultClientConfig>, Option<PinnedGiteaTarget>), &'static str> {
-    let vault = parse_vault_config(
-        &env_str(&args.vault_base_url, "VAULT_URL"),
-        &env_path(&args.vault_token_file, "VAULT_TOKEN_FILE"),
-        fleet_ca,
-    )?;
-    let pinned_gitea = parse_pinned_gitea(
-        &env_str(&args.gitea_host, "GITEA_HOST"),
-        env_parse(args.gitea_ip, "GITEA_IP")?,
-        env_parse(args.gitea_port, "GITEA_PORT")?.unwrap_or(443),
-    )?;
+    let vault = opt_pair(
+        &env_opt(&args.vault_base_url, "VAULT_URL"),
+        &env_opt(&args.vault_token_file, "VAULT_TOKEN_FILE"),
+        "--vault-base-url and --vault-token-file must be supplied together",
+    )?
+    .map(|(base_url, token_file)| VaultClientConfig {
+        base_url,
+        token_file,
+        fleet_ca_file: fleet_ca.clone(),
+    });
+    let gitea_port = env_parse(args.gitea_port, "GITEA_PORT")?.unwrap_or(443);
+    let pinned_gitea = opt_pair(
+        &env_opt(&args.gitea_host, "GITEA_HOST"),
+        &env_parse(args.gitea_ip, "GITEA_IP")?,
+        "--gitea-host and --gitea-ip must be supplied together",
+    )?
+    .map(|(h, ip)| parse_pinned_gitea(&h, ip, gitea_port))
+    .transpose()?;
     Ok((vault, pinned_gitea))
 }
 
@@ -179,60 +229,32 @@ fn env_parse<T: std::str::FromStr>(
         .transpose()
 }
 
-fn env_path(cli: &Option<PathBuf>, suffix: &str) -> Option<PathBuf> {
-    cli.clone()
-        .or_else(|| env_nonempty(suffix).map(PathBuf::from))
+fn env_opt<T: Clone + From<String>>(cli: &Option<T>, suffix: &str) -> Option<T> {
+    cli.clone().or_else(|| env_nonempty(suffix).map(T::from))
 }
 
-fn env_str(cli: &Option<String>, suffix: &str) -> Option<String> {
-    cli.clone().or_else(|| env_nonempty(suffix))
-}
-
-fn parse_tls_paths(
-    cert: &Option<PathBuf>,
-    key: &Option<PathBuf>,
-) -> Result<Option<TlsPaths>, &'static str> {
-    match (cert, key) {
-        (Some(c), Some(k)) => Ok(Some(TlsPaths {
-            cert_file: c.clone(),
-            key_file: k.clone(),
-        })),
+fn opt_pair<A: Clone, B: Clone>(
+    a: &Option<A>,
+    b: &Option<B>,
+    err: &'static str,
+) -> Result<Option<(A, B)>, &'static str> {
+    match (a, b) {
+        (Some(a), Some(b)) => Ok(Some((a.clone(), b.clone()))),
         (None, None) => Ok(None),
-        _ => Err("--tls-cert-file and --tls-key-file must be supplied together"),
-    }
-}
-
-fn parse_vault_config(
-    url: &Option<String>,
-    token: &Option<PathBuf>,
-    fleet_ca: &Option<PathBuf>,
-) -> Result<Option<VaultClientConfig>, &'static str> {
-    match (url, token) {
-        (Some(u), Some(t)) => Ok(Some(VaultClientConfig {
-            base_url: u.clone(),
-            token_file: t.clone(),
-            fleet_ca_file: fleet_ca.clone(),
-        })),
-        (None, None) => Ok(None),
-        _ => Err("--vault-base-url and --vault-token-file must be supplied together"),
+        _ => Err(err),
     }
 }
 
 fn parse_pinned_gitea(
-    host: &Option<String>,
-    ip: Option<IpAddr>,
+    host: &str,
+    ip: IpAddr,
     port: u16,
-) -> Result<Option<PinnedGiteaTarget>, &'static str> {
-    match (host, ip) {
-        (Some(h), Some(ip)) if !h.trim().is_empty() && port != 0 => Ok(Some(PinnedGiteaTarget {
-            host: h.trim().to_ascii_lowercase(),
-            ip,
-            port,
-        })),
-        (Some(_), Some(_)) => Err("pinned Gitea host and nonzero port are required"),
-        (None, None) => Ok(None),
-        _ => Err("--gitea-host and --gitea-ip must be supplied together"),
+) -> Result<PinnedGiteaTarget, &'static str> {
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() || port == 0 {
+        return Err("pinned Gitea host and nonzero port are required");
     }
+    Ok(PinnedGiteaTarget { host, ip, port })
 }
 
 /// Read a private secret/key file enforcing regular-file type, size bound and mode 0600 on Unix.

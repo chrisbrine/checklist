@@ -107,6 +107,11 @@ impl SharedEnrollment {
                 && source::source_refresh_needed(request, self.refresh_at))
     }
 
+    fn cancel_renewal(&mut self, request: &Value) -> BrokerReply {
+        self.apply_renewal();
+        (cancelled(request["id"].clone()), Disposition::Continue)
+    }
+
     pub async fn exchange(
         &mut self,
         machine: &mut Machine,
@@ -122,11 +127,7 @@ impl SharedEnrollment {
             match io.before_renewal(&request["id"], deadline, renewal).await? {
                 BeforeDispatch::Closed => return Ok(None),
                 BeforeDispatch::Finished(Ok(())) => self.apply_renewal(),
-                BeforeDispatch::Cancelled => {
-                    self.apply_renewal();
-                    let reply = cancelled(request["id"].clone());
-                    return Ok(Some((reply, Disposition::Continue)));
-                }
+                BeforeDispatch::Cancelled => return Ok(Some(self.cancel_renewal(&request))),
                 _ => return Ok(Some((refresh_failure(&request), Disposition::Revoked))),
             }
         }

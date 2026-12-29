@@ -1,14 +1,19 @@
 //! Dedicated `checklist-integration-edge` executable holding external integration
 //! credentials and performing all outbound external HTTP calls (§7–§8).
 
-use std::net::{SocketAddr, TcpListener};
-use std::{collections::BTreeMap, path::Path, process::ExitCode, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
+#[cfg(not(test))]
+use std::{
+    net::{SocketAddr, TcpListener},
+    process::ExitCode,
+    time::Duration,
+};
 
+#[cfg(not(test))]
 use axum_server::Handle;
 use checklist_integration_core::CredentialKind;
 use checklist_integration_edge as edge;
 use checklist_integration_github::{GITHUB_DEFAULT_API_BASE_URL, GITHUB_PROVIDER_ID};
-use clap::Parser;
 
 #[cfg(test)]
 mod main_test_support;
@@ -19,8 +24,10 @@ mod main_tests;
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+#[cfg(not(test))]
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
+#[cfg(not(test))]
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = edge::CliArgs::parse();
@@ -35,6 +42,7 @@ async fn main() -> ExitCode {
     finish(run_server(&args).await, "exited")
 }
 
+#[cfg(not(test))]
 fn finish(res: Result<(), String>, label: &str) -> ExitCode {
     if let Err(msg) = res {
         eprintln!("checklist-integration-edge {label}: {msg}");
@@ -53,6 +61,7 @@ fn load_opt_pem(path: Option<&Path>) -> Result<Option<Vec<u8>>, String> {
         .map_err(str_err)
 }
 
+#[cfg(not(test))]
 async fn run_health_probe(args: &edge::CliArgs, target_url: &str) -> Result<(), String> {
     let path = args
         .bridge_secret_file
@@ -73,6 +82,7 @@ async fn run_health_probe(args: &edge::CliArgs, target_url: &str) -> Result<(), 
         .ok_or_else(|| "edge is draining".into())
 }
 
+#[cfg(not(test))]
 async fn run_server(args: &edge::CliArgs) -> Result<(), String> {
     let cfg = edge::EdgeConfig::from_cli(args).map_err(str::to_owned)?;
     let tls = match &cfg.tls {
@@ -135,6 +145,7 @@ fn build_edge_service(cfg: &edge::EdgeConfig) -> Result<Arc<edge::EdgeService>, 
     .map_err(|e| e.safe_message().to_owned())
 }
 
+#[cfg(not(test))]
 fn spawn_shutdown_watcher(service: Arc<edge::EdgeService>, handle: Handle<SocketAddr>) {
     tokio::spawn(async move {
         #[cfg(unix)]

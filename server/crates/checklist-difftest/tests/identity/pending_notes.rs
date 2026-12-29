@@ -196,11 +196,11 @@ async fn bounded_read(c: &Case) {
     assert_eq!(pending["items"], json!([]), "{seen}");
     assert_eq!(pending["has_more"], true);
     assert_eq!(pending["count_system"], 81);
-    assert!(
-        seen["content"][1]["text"]
-            .as_str()
-            .unwrap()
-            .contains("may be waiting")
+    assert_eq!(pending["observation_state"], "incomplete");
+    assert_eq!(pending["coverage_complete"], false);
+    assert_eq!(
+        seen["content"][1]["text"],
+        "Checklist checked part of the inbox. Use session_inbox for remaining coverage."
     );
     newest_eight_of_a_burst(c, (holder, generation)).await;
 }

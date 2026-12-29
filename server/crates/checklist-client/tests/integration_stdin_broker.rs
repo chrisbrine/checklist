@@ -218,13 +218,7 @@ async fn integration_stdin_rechecks_between_stage_and_submit() {
     .await;
 
     let calls = AtomicUsize::new(0);
-    let mut fail_second = async || {
-        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::other("second verify failed"))
-        }
-    };
+    let mut fail_second = async || verify_once(&calls);
     let second_failed =
         execute_integration_stdin(&session, connect_request(12), &mut fail_second).await;
     assert_eq!(
@@ -244,6 +238,13 @@ async fn integration_stdin_rechecks_between_stage_and_submit() {
         err_reply["result"]["error"]["code"],
         "CHANNEL_VERIFICATION_FAILED"
     );
+}
+
+fn verify_once(calls: &AtomicUsize) -> io::Result<()> {
+    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+        return Ok(());
+    }
+    Err(io::Error::other("second verify failed"))
 }
 
 fn connect_request(id: i64) -> Value {

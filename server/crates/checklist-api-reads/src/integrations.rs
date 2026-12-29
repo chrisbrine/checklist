@@ -32,6 +32,10 @@ pub(crate) fn ensure_provider_meta_synced() {
 
 struct CoreObjectPrefixReader(ObjectServices);
 
+fn managed_prefix_err(code: impl std::fmt::Display) -> IntakeError {
+    IntakeError::EdgeUnavailable(format!("managed object read failed: {code}"))
+}
+
 impl ObjectPrefixReader for CoreObjectPrefixReader {
     fn read_prefix<'a>(
         &'a self,
@@ -44,9 +48,7 @@ impl ObjectPrefixReader for CoreObjectPrefixReader {
             self.0
                 .read_managed_prefix(bucket, object_key, size, limit)
                 .await
-                .map_err(|code| {
-                    IntakeError::EdgeUnavailable(format!("managed object read failed: {code}"))
-                })
+                .map_err(managed_prefix_err)
         })
     }
 }

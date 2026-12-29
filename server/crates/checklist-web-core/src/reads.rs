@@ -188,6 +188,18 @@ mod tests {
         );
     }
 
+    fn assert_archive_state(decode: fn(&str) -> Result<String>, mut check: serde_json::Value) {
+        use serde_json::{Value, json};
+        let first: Value = serde_json::from_str(&decode(&check.to_string()).unwrap()).unwrap();
+        assert!(first["projects"][0].get("archived").is_none());
+        for flag in [true, false] {
+            check["data"]["projects"][0]["archived"] = json!(flag);
+            let page: Value = serde_json::from_str(&decode(&check.to_string()).unwrap()).unwrap();
+            assert_eq!(page["projects"][0]["archived"], flag);
+            assert_eq!(page["projects"][0]["writable_actions"], json!([]));
+        }
+    }
+
     #[test]
     fn optional_archive_state_survives_bootstrap_and_project_refresh() {
         use serde_json::{Value, json};
@@ -196,16 +208,7 @@ mod tests {
             "events_covered":true,"event_cursor":"view_1"
         });
         for decode in [projects, bootstrap] {
-            let mut check = reply.clone();
-            let first: Value = serde_json::from_str(&decode(&check.to_string()).unwrap()).unwrap();
-            assert!(first["projects"][0].get("archived").is_none());
-            for flag in [true, false] {
-                check["data"]["projects"][0]["archived"] = json!(flag);
-                let page: Value =
-                    serde_json::from_str(&decode(&check.to_string()).unwrap()).unwrap();
-                assert_eq!(page["projects"][0]["archived"], flag);
-                assert_eq!(page["projects"][0]["writable_actions"], json!([]));
-            }
+            assert_archive_state(decode, reply.clone());
         }
         for invalid in [Value::Null, json!("false"), json!(1)] {
             reply["data"]["projects"][0]["archived"] = invalid;

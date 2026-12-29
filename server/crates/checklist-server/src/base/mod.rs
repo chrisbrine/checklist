@@ -146,7 +146,7 @@ async fn serve(
             }
         }
     }
-    tracing::info!("server stopped");
+    log_stopped();
     Ok(())
 }
 
@@ -186,8 +186,12 @@ fn log_interrupt(result: std::io::Result<()>) {
     if result.is_ok() {
         tracing::info!(signal = "SIGINT", "shutting down");
     } else {
-        tracing::error!("could not listen for SIGINT");
+        log_interrupt_error();
     }
+}
+
+fn log_interrupt_error() {
+    tracing::error!("could not listen for SIGINT");
 }
 
 fn initialize_process() {
@@ -303,24 +307,23 @@ async fn serve_client(
 
 fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
     if migrate {
-        let probes = probes.clone();
-        tokio::spawn(async move {
-            if matches!(
-                timeout(
-                    Duration::from_secs(60),
-                    Store::migrate(&postgres, checklist_store_migrations::migrator())
-                )
-                .await,
-                Ok(Ok(()))
-            ) {
-                probes.finish_starting();
-            } else {
-                tracing::error!("startup migration did not complete");
-            }
-        });
+        tokio::spawn(run_startup_migration(probes.clone(), postgres));
+    }
+}
+
+async fn run_startup_migration(probes: Probes, postgres: sqlx::PgPool) {
+    let run = Store::migrate(&postgres, checklist_store_migrations::migrator());
+    if matches!(timeout(Duration::from_secs(60), run).await, Ok(Ok(()))) {
+        probes.finish_starting();
+    } else {
+        tracing::error!("startup migration did not complete");
     }
 }
 
 fn log_listening() {
     tracing::info!("server listening");
+}
+
+fn log_stopped() {
+    tracing::info!("server stopped");
 }

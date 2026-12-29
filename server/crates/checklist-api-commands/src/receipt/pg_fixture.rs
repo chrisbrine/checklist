@@ -100,16 +100,17 @@ impl PgFixture {
         self.cache_advances.load(Ordering::Relaxed)
     }
 
+    async fn poll_until_parked(&self, target: u64) {
+        while self.tx_count() < target
+            || !usize::try_from(self.reader_pool.size())
+                .is_ok_and(|sz| sz > 0 && self.reader_pool.num_idle() == sz)
+        {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
     pub(super) async fn wait_until_parked(&self, target: u64) {
-        let poll = async {
-            while self.tx_count() < target
-                || !usize::try_from(self.reader_pool.size())
-                    .is_ok_and(|sz| sz > 0 && self.reader_pool.num_idle() == sz)
-            {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), poll)
+        tokio::time::timeout(Duration::from_secs(5), self.poll_until_parked(target))
             .await
             .expect("timed out waiting for initial receipt wait checks");
         tokio::task::yield_now().await;
