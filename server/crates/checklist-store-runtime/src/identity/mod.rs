@@ -28,7 +28,7 @@ pub use assembly::{
     ActivityAuthority, ApprovalAttachment, BoundReceiptQuery, CommunicationProjection,
     CommunicationRead, CompatibilityRequest, ReceiptAddress, ReceiptLocator,
 };
-pub use checklist_store_identity::browser::{BrowserApproval, BrowserRevoke, BrowserScopeChange};
+pub use checklist_store_identity::browser::{BrowserApproval, BrowserRevoke};
 pub use checklist_store_identity::{
     ApprovedEnrollment, Challenge, Credentials, OperatorAuthority, PairFinish, PairStart,
     ReauthenticateFinish, RefreshFinish,

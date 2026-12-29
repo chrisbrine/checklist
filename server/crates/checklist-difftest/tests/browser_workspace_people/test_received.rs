@@ -1,7 +1,7 @@
 //! Integration checks for Received deliveries, ticket status gating and full plain-text reads.
 
 use crate::{
-    fixtures::{Fixture, OTHER_PROJECT, PROJECT},
+    fixtures::{Fixture, PROJECT},
     helpers::{
         browser_json, enroll_agent_pair, find_row, get_browser, get_owner_web, owner_json,
         selector, start_people_fixture,
@@ -14,11 +14,10 @@ use serde_json::Value;
 #[tokio::test]
 async fn received_distinct_deliveries_ticket_status_truncation_and_privacy() {
     let (f, http, _running) = start_people_fixture().await;
-    let (full, agents_only) = enroll_agent_pair(&f, 61).await;
+    let (full, _) = enroll_agent_pair(&f, 61).await;
 
     check_distinct_deliveries_and_parity(&f, &http, &full).await;
     check_reopen_status_transition(&f, &http, &full).await;
-    check_received_without_tickets_read(&http, &agents_only).await;
     check_full_text(&f, &http, &full).await;
     check_refusals(&http, &full).await;
 }
@@ -93,17 +92,6 @@ async fn check_reopen_status_transition(f: &Fixture, http: &Http, full: &crate::
     assert_eq!(row["status_category"], "active");
 }
 
-async fn check_received_without_tickets_read(http: &Http, agents_only: &crate::reader::Reader) {
-    let sel = selector(PROJECT);
-    let path = format!("/v1/agents/sess-working/received?project_id={sel}");
-    let (reply, _) = browser_json(http, agents_only, &path).await;
-    let rows = reply["data"]["rows"].as_array().unwrap();
-    let d1 = find_row(rows, "d:del-1");
-    assert!(d1.get("task_key").is_none());
-    assert!(d1.get("task_title").is_none());
-    assert!(d1.get("status_category").is_none());
-}
-
 async fn check_full_text(f: &Fixture, http: &Http, full: &crate::reader::Reader) {
     let sel = selector(PROJECT);
     let text_path =
@@ -139,8 +127,8 @@ async fn check_refusals(http: &Http, full: &crate::reader::Reader) {
     let sel = selector(PROJECT);
     let trashed =
         format!("/v1/agents/sess-working/received?project_id={sel}&message_id=msg-trashed");
-    let other_sel = selector(OTHER_PROJECT);
-    let foreign = format!("/v1/agents/sess-working/received?project_id={other_sel}");
+    let unknown_sel = selector("unknown-project");
+    let foreign = format!("/v1/agents/sess-working/received?project_id={unknown_sel}");
     let missing = get_browser(http, full, &trashed).await;
     let denied = get_browser(http, full, &foreign).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);

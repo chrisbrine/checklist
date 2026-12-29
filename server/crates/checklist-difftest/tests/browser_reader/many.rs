@@ -5,10 +5,9 @@
 use super::fixtures::{Fixture, PROJECT};
 use super::net::{Http, body};
 use super::reader::{self, Reader};
-use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability};
+use checklist_domain::identity::BROWSER_PROJECT_LIMIT;
 use checklist_domain::protocol::PAGE_BYTES;
 use checklist_store_events::{EventDraft, finish_transaction};
-use checklist_store_identity::browser::BrowserGrantChange;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -32,23 +31,6 @@ pub(super) async fn seed_projects(f: &Fixture, ids: &[String], names: &[String])
     ] {
         sqlx::query(sql).bind(ids).execute(&f.pool).await.unwrap();
     }
-}
-
-/// Grant the reader every capability on `ids` through the operator command.
-pub(super) async fn grant_all(f: &Fixture, reader: &Reader, ids: &[String]) {
-    let mut scope = reader.set_scope(1);
-    scope.projects = ids
-        .iter()
-        .map(|id| BrowserGrantChange {
-            project_id: id.clone(),
-            capabilities: BrowserCapability::ALL.to_vec(),
-            expected_generation: None,
-        })
-        .collect();
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
 }
 
 fn project_ids(value: &Value) -> Vec<String> {
@@ -99,7 +81,6 @@ async fn reader_with_more_than_32_projects_reads_every_surface() {
     seed_projects(&f, &ids, &ids).await;
     let last = ids.last().unwrap().as_str();
     seed_ticket(&f, last).await;
-    grant_all(&f, &reader, &ids).await;
     let (http, _running) = Http::start(&f).await;
     let get = |path: &str| http.browser_request(&http.gateway, Method::GET, path, &reader);
     let listed = body(get("/v1/projects")).await;
@@ -144,7 +125,6 @@ async fn reader_at_the_bound_pages_its_whole_project_list() {
         .collect();
     let names = vec!["\u{1F4CB}".repeat(256); ids.len()];
     seed_projects(&f, &ids, &names).await;
-    grant_all(&f, &reader, &ids).await;
     let (http, _running) = Http::start(&f).await;
     let get = |path: &str| http.browser_request(&http.gateway, Method::GET, path, &reader);
     let mut seen = BTreeSet::new();

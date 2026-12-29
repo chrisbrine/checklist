@@ -1,19 +1,17 @@
-//! CL-591 and CL-592: the web's live-project bound (2,048), and pairing that
-//! races project creation.
+//! CL-591, CL-592, and CL-1032: unified owner-derived browser project visibility
+//! (zero separate browser_reader project_grants), the 2,048 live-project bound,
+//! and live parity with projects created before or after pairing.
 
 use super::fixtures::{Fixture, PROJECT, sign_command};
 use super::net::{self, Http, body};
 use super::reader;
-use checklist_domain::identity::encode_secret;
-use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability};
-use checklist_store_core::Error;
-use checklist_store_identity::browser::BrowserGrantChange;
+use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability, encode_secret};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 async fn seed_project(db: &mut PgConnection, id: &str) {
     for sql in [
@@ -26,16 +24,6 @@ async fn seed_project(db: &mut PgConnection, id: &str) {
     ] {
         sqlx::query(sql).bind(id).execute(&mut *db).await.unwrap();
     }
-}
-
-fn grants(ids: &[String], capabilities: &[BrowserCapability]) -> Vec<BrowserGrantChange> {
-    ids.iter()
-        .map(|id| BrowserGrantChange {
-            project_id: id.clone(),
-            capabilities: capabilities.to_vec(),
-            expected_generation: None,
-        })
-        .collect()
 }
 
 async fn seed_projects(f: &Fixture, prefix: &str, count: usize) -> Vec<String> {
@@ -57,84 +45,48 @@ async fn visible(f: &Fixture, reader: &reader::Reader) -> Vec<(String, Vec<Brows
         .collect()
 }
 
-/// One operator request names at most 2,048 projects, but a reader may hold
-/// more: the web reads its newest 2,048 instead of refusing the reader.
+/// When the installation holds more than 2,048 active projects, the web reads
+/// its newest 2,048 with full owner capabilities and zero separate browser rows.
 #[tokio::test]
-async fn reader_with_more_live_grants_than_the_bound_still_reads() {
+async fn reader_with_more_live_projects_than_the_bound_still_reads() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
     let reader = reader::enroll(&f).await;
-    let ids = seed_projects(&f, "bound-project", BROWSER_PROJECT_LIMIT + 1).await;
-    let mut scope = reader.set_scope(1);
-    scope.projects = grants(&ids, &BrowserCapability::ALL);
-    let refused = f.service.set_browser_reader_scope(&f.operator, scope).await;
-    assert!(
-        matches!(refused, Err(Error::InvalidInput)),
-        "2,049 projects in one request"
-    );
-    let mut scope = reader.set_scope(1);
-    scope.projects = grants(&ids[1..], &BrowserCapability::ALL);
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
-    assert_eq!(
-        visible(&f, &reader).await.len(),
-        BROWSER_PROJECT_LIMIT,
-        "2,049 live grants, 2,048 read"
-    );
-}
-
-/// Newer projects without `events_read` never push the reader's streamable
-/// project out of the visible 2,048, so its event stream keeps its scope.
-#[tokio::test]
-async fn streamable_projects_stay_within_the_visible_bound() {
-    let f = Fixture::new().await;
-    f.store.prepare_event_window().await.unwrap();
-    let reader = reader::enroll(&f).await;
-    let ids = seed_projects(&f, "newer-project", BROWSER_PROJECT_LIMIT).await;
-    let mut scope = reader.set_scope(1);
-    scope.projects = grants(&ids, &[BrowserCapability::ProjectsRead]);
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
+    let _ids = seed_projects(&f, "bound-project", BROWSER_PROJECT_LIMIT + 1).await;
     let grants = visible(&f, &reader).await;
     assert_eq!(grants.len(), BROWSER_PROJECT_LIMIT);
-    let kept = grants.iter().find(|(id, _)| id == PROJECT);
-    assert!(kept.is_some_and(|(_, caps)| caps.contains(&BrowserCapability::EventsRead)));
+    assert!(
+        grants
+            .iter()
+            .all(|(_, caps)| caps == &BrowserCapability::ALL)
+    );
 }
 
-/// Pairing takes the project creation lock, so it waits for a creation in
-/// flight and then grants that project too.
+/// A project inserted directly or concurrently becomes visible to an already
+/// paired reader as soon as its transaction commits, with zero browser_reader
+/// rows in `checklist.project_grants`.
 #[tokio::test]
-async fn pairing_waits_for_a_concurrent_project_creation() {
+async fn newly_committed_project_is_immediately_visible_without_separate_grant() {
     let f = Fixture::new().await;
-    let mut creation = f.pool.begin().await.unwrap();
-    sqlx::query("SELECT checklist.lock_container_project_grants()")
-        .execute(&mut *creation)
-        .await
-        .unwrap();
-    seed_project(&mut creation, "racing-project").await;
-    let commit_later = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        creation.commit().await.unwrap();
-        Instant::now()
-    };
-    let pair = async { (reader::enroll_all(&f).await, Instant::now()) };
-    let (committed_at, (reader, paired_at)) = tokio::join!(commit_later, pair);
+    let reader = reader::enroll_all(&f).await;
+    let mut tx = f.pool.begin().await.unwrap();
+    seed_project(&mut tx, "racing-project").await;
+    tx.commit().await.unwrap();
+
+    let grants = visible(&f, &reader).await;
     assert!(
-        paired_at >= committed_at,
-        "pairing finished while the creation held the lock"
+        grants
+            .iter()
+            .any(|(id, caps)| id == "racing-project" && caps == &BrowserCapability::ALL)
     );
-    let granted: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.project_grants WHERE issuer_id=$1 AND project_id='racing-project')",
+    let separate_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1",
     )
     .bind(&reader.credentials.issuer_id)
     .fetch_one(&f.pool)
     .await
     .unwrap();
-    assert!(granted);
+    assert_eq!(separate_rows, 0);
 }
 
 /// The owner's signed project_create, sent to the native command route.
@@ -184,7 +136,8 @@ async fn owner_create(f: &Fixture, name: &str) -> String {
         .to_owned()
 }
 
-/// A project the owner creates appears in an earlier reader's GET /v1/projects.
+/// A project the owner creates appears in an earlier reader's GET /v1/projects
+/// and matches /v1/owner/web/v1/projects identically.
 #[tokio::test]
 async fn owner_created_project_appears_in_the_readers_project_list() {
     let f = Fixture::new().await;
@@ -194,14 +147,24 @@ async fn owner_created_project_appears_in_the_readers_project_list() {
     let project = owner_create(&f, "Owner web parity").await;
     let request = http.browser_request(&http.gateway, Method::GET, "/v1/projects", &reader);
     let listed = body(request).await;
-    let ids: Vec<&str> = listed["data"]["projects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|project| project["id"].as_str())
-        .collect();
+    let owner_listed = body(
+        http.native
+            .get(format!("{}/v1/owner/web/v1/projects", http.url))
+            .bearer_auth(&f.owner.access_token),
+    )
+    .await;
+    let ids = |doc: &Value| -> Vec<String> {
+        doc["data"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|project| project["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let web_ids = ids(&listed);
     assert!(
-        ids.contains(&project.as_str()) && ids.contains(&PROJECT),
+        web_ids.iter().any(|id| id == &project) && web_ids.iter().any(|id| id == PROJECT),
         "{listed}"
     );
+    assert_eq!(web_ids, ids(&owner_listed));
 }

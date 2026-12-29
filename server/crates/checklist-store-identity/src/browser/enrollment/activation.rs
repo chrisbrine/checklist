@@ -1,5 +1,4 @@
-use super::{Approval, BrowserApproval, SIGNING, scope};
-use crate::broker::lock_container_project_grants;
+use super::{Approval, BrowserApproval, SIGNING};
 use crate::pairing::{check_key_purpose, insert_issuer, install_key, owner_state};
 use checklist_domain::identity::{Audience, PublicKey};
 use checklist_store_core::Error;
@@ -25,14 +24,7 @@ pub(super) async fn approve_target(
     {
         return Err(Error::Conflict);
     }
-    scope::check_projects(
-        db,
-        request
-            .projects
-            .iter()
-            .map(|grant| grant.project_id.as_str()),
-    )
-    .await
+    Ok(())
 }
 
 pub(super) async fn activate_reader(
@@ -41,8 +33,6 @@ pub(super) async fn activate_reader(
     key: PublicKey,
 ) -> Result<(), Error> {
     let request = &approval.request;
-    // Use the same order as machine pairing, before the owner-state row.
-    lock_container_project_grants(db).await?;
     approve_target(db, request).await?;
     let consumed = sqlx::query(
         "UPDATE checklist.auth_enrollments SET used_at=clock_timestamp()
@@ -68,5 +58,5 @@ pub(super) async fn activate_reader(
     .bind(approval.approval_id)
     .execute(&mut *db)
     .await?;
-    scope::grant_all_projects(db, id).await
+    Ok(())
 }

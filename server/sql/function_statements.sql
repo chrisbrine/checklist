@@ -422,8 +422,8 @@ SELECT 1 FROM checklist.retired_epic_targets WHERE target=ANY($1::text[]);
 -- @migration_hash: 6bcc4d589da5da90
 -- @prosrc_hash: 14ff2d141ce50931
 -- @function: object_authority/7
--- @migration_hash: a7f2a3d3570c314d
--- @prosrc_hash: f2797720cfbc661f
+-- @migration_hash: 8db149728adc402d
+-- @prosrc_hash: 5c27580078923a62
 -- @function: object_sealed_backup_exists/3
 -- @migration_hash: 34b203919be148d8
 -- @prosrc_hash: 805d65a2e133f59e

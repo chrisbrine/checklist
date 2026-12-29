@@ -189,7 +189,7 @@ impl IdentityService {
             .credentials
             .check_browser_session(db, access, peer, epoch)
             .await?;
-        let grants = browser_grants(db, &identity.id, include_archived).await?;
+        let grants = browser_grants(db, include_archived).await?;
         Ok(BrowserRead {
             audience: Audience::Browser,
             id: identity.id,

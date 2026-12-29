@@ -72,7 +72,7 @@ async fn created_project_joins_live_readers_but_not_revoked_ones() {
     let revoked = reader::enroll_all(&case.fixture).await;
     case.fixture
         .service
-        .revoke_browser_reader(&case.fixture.operator, revoked.revoke(None))
+        .revoke_browser_reader(&case.fixture.operator, revoked.revoke())
         .await
         .unwrap();
     let project = &create_project(&case, "Web parity fixture", "WPF").await;
@@ -151,16 +151,24 @@ async fn reader_beyond_the_web_bound_reads_its_newest_projects() {
             .iter()
             .any(|(id, _, caps)| id == "beyond-newest" && caps == &BrowserCapability::ALL)
     );
-    let held: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1 AND revoked_at IS NULL",
-    )
-    .bind(&reader.credentials.issuer_id)
-    .fetch_one(&case.fixture.pool)
-    .await
-    .unwrap();
+    let held: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1")
+            .bind(&reader.credentials.issuer_id)
+            .fetch_one(&case.fixture.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        held, 0,
+        "browser_reader derives scope directly from checklist.projects without project_grants rows"
+    );
+    let live_projects: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM checklist.projects WHERE NOT archived")
+            .fetch_one(&case.fixture.pool)
+            .await
+            .unwrap();
     assert!(
-        held > BROWSER_PROJECT_LIMIT as i64,
-        "every project is granted; reads show the bound"
+        live_projects > BROWSER_PROJECT_LIMIT as i64,
+        "every live project is visible; reads show the bound"
     );
 }
 

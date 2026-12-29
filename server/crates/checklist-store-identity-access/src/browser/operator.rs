@@ -2,32 +2,11 @@ use crate::{ApprovedEnrollment, IdentityService, OperatorAuthority};
 use checklist_domain::identity::Origin;
 use checklist_store_core::Error;
 use checklist_store_events::{EventDraft, finish_transaction};
-use checklist_store_identity::browser::{BrowserApproval, BrowserRevoke, BrowserScopeChange};
+use checklist_store_identity::browser::{BrowserApproval, BrowserRevoke};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 impl IdentityService {
-    pub async fn set_browser_reader_scope(
-        &self,
-        operator: &OperatorAuthority,
-        request: BrowserScopeChange,
-    ) -> Result<Value, Error> {
-        let (tx, projects) = self
-            .credentials()
-            .prepare_browser_reader_scope(operator, &request)
-            .await?;
-        let event = operator_event(
-            "browser_reader_scope_set",
-            &request.issuer_id,
-            json!({
-                "expected_issuer_generation": request.expected_issuer_generation,
-                "reason": request.reason, "projects": projects,
-            }),
-        );
-        finish_transaction(tx, vec![event], false).await?;
-        Ok(json!({"projects":projects}))
-    }
-
     pub async fn revoke_browser_reader(
         &self,
         operator: &OperatorAuthority,
@@ -42,7 +21,7 @@ impl IdentityService {
             &request.issuer_id,
             json!({
                 "expected_issuer_generation": request.expected_issuer_generation,
-                "reason": request.reason, "grant": request.grant, "generation": generation,
+                "reason": request.reason, "generation": generation,
             }),
         );
         finish_transaction(tx, vec![event], false).await?;

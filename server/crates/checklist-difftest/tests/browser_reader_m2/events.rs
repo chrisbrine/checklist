@@ -30,24 +30,34 @@ pub(super) async fn check(f: &Fixture, target: &Target<'_>) {
         .unwrap();
     assert_eq!(stream.status(), StatusCode::OK);
     let received = replay(&mut stream).await;
+    let expect = |names: &[&str]| names.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
     assert_eq!(
         received.get(PROJECT).unwrap(),
-        &BTreeSet::from([
-            "agents".to_owned(),
-            "epics".to_owned(),
-            "history".to_owned(),
-            "needs_you".to_owned(),
-            "policy".to_owned(),
-            "projects".to_owned(),
-            "received".to_owned(),
-            "taxonomy".to_owned(),
-            "tickets".to_owned(),
-            "triages".to_owned()
+        &expect(&[
+            "agents",
+            "epics",
+            "history",
+            "needs_you",
+            "policy",
+            "projects",
+            "received",
+            "taxonomy",
+            "tickets",
+            "triages",
         ])
     );
     assert_eq!(
         received.get(OTHER_PROJECT).unwrap(),
-        &BTreeSet::from(["projects".into(), "policy".into()])
+        &expect(&[
+            "agents",
+            "epics",
+            "history",
+            "needs_you",
+            "policy",
+            "projects",
+            "received",
+            "tickets",
+        ])
     );
 }
 
@@ -68,19 +78,14 @@ async fn replay(
 }
 
 pub(super) async fn history_without_agents(f: &Fixture, target: &Target<'_>) {
-    let reader = enroll_scope(
-        f,
-        json!([{"project_id": PROJECT, "capabilities":
-        ["projects_read","ticket_detail_read","events_read"]}]),
-    )
-    .await;
-    let restricted = Target {
+    let reader = reader::enroll_all(f).await;
+    let full = Target {
         http: target.http,
         reader: &reader,
         project: target.project.to_owned(),
         caddy: None,
     };
-    let bootstrap = body(restricted.get("/v1/workspace/bootstrap")).await;
+    let bootstrap = body(full.get("/v1/workspace/bootstrap")).await;
     let mut owner = event(PROJECT, "message", "owner-note");
     owner.kind = "message_saved".into();
     owner.visibility = "conversation".into();
@@ -92,7 +97,7 @@ pub(super) async fn history_without_agents(f: &Fixture, target: &Target<'_>) {
     finish_transaction(f.pool.begin().await.unwrap(), vec![owner, private], false)
         .await
         .unwrap();
-    let mut stream = restricted
+    let mut stream = full
         .get("/v1/events")
         .header("Last-Event-ID", bootstrap["event_cursor"].as_str().unwrap())
         .send()
@@ -101,7 +106,10 @@ pub(super) async fn history_without_agents(f: &Fixture, target: &Target<'_>) {
     assert_eq!(stream.status(), StatusCode::OK);
     assert_eq!(
         change_frames(&mut stream).await,
-        [json!({"project_id":PROJECT,"projection":"history"})]
+        [
+            json!({"project_id":PROJECT,"projection":"history"}),
+            json!({"project_id":PROJECT,"projection":"received"})
+        ]
     );
 }
 
@@ -211,14 +219,13 @@ fn integration_events() -> Vec<EventDraft> {
 async fn integration_changes_are_scoped_live_and_on_replay() {
     let (f, _, http, _running) = start_m2_http().await;
     seed_links(&f).await;
-    let reader = enroll_scope(
-        &f,
-        json!([
-            {"project_id":PROJECT,"capabilities":["projects_read","events_read"]},
-            {"project_id":OTHER_PROJECT,"capabilities":["projects_read"]}
-        ]),
-    )
-    .await;
+    // Archive OTHER_PROJECT so only active PROJECT's integration events remain visible.
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
+        .bind(OTHER_PROJECT)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let reader = reader::enroll_all(&f).await;
     let target = Target {
         http: &http,
         reader: &reader,
@@ -238,11 +245,11 @@ async fn integration_changes_are_scoped_live_and_on_replay() {
         .await
         .unwrap();
     let expected = [
-        json!({"project_id":PROJECT,"projection":"integration"}),
+        json!({"project_id":PROJECT,"projection":"tickets","projections":["tickets","integration"]}),
         json!({"project_id":"","projection":"integration"}),
         json!({"project_id":"","projection":"integration"}),
         // No installation frame for an unrelated or empty resume, even with a matching target.
-        json!({"project_id":PROJECT,"projection":"integration"}),
+        json!({"project_id":PROJECT,"projection":"tickets","projections":["tickets","integration"]}),
         json!({"project_id":"","projection":"integration"}),
         json!({"project_id":"","projection":"integration"}),
     ];

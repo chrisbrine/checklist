@@ -13,13 +13,16 @@ from native `checklist.nalgrove.home.arpa:8443`. Native ingress discards all
 cookies out of logs. The gateway's verified private API bridge and
 `Audience::Browser` select the separate browser router on the existing TLS listener.
 The operator uses the [root-only local socket](web-client.md#local-reader-operator)
-to approve `browser_reader` issuers and manage their explicit project capabilities.
+to approve or revoke `browser_reader` issuers. Per owner direction (29 December 2026;
+CL-1032), `browser_reader` issuers hold no separate per-project `project_grants` rows
+and derive identical full owner project visibility directly from `checklist.projects`,
+matching desktop `owner_device` issuers.
 Pairing and refresh prove possession of `browser_gateway_signing` (P-256).
 The audience constraint belongs to `auth_tokens`. Token families bind the issuer,
 epoch, incarnation and revocation state. [Browser reader authority](web-client.md#milestone-1--browser-reader-enrollment-and-authority)
 
 When enabled on both the gateway and server, [basic browser writes](web-client.md#routes-and-grants)
-use the Authelia session, an origin check, CSRF protection and project grants.
+use the Authelia session, an origin check, CSRF protection and live active project checks.
 The gateway signs the request and the service records `browser_authelia_session`
 as the proof. [Exact replay](web-client.md#gateway-signing-and-exact-replay)
 can recover a receipt after a lost reply. These grants cover answering, snoozing

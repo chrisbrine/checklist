@@ -5,7 +5,6 @@ mod icon;
 mod settings;
 use super::*;
 use agent::create_by_agent;
-use checklist_domain::identity::BrowserCapability;
 pub(super) use edit::edit;
 pub(super) use icon::save_icon;
 pub use icon::{ProjectIcon, icon_upload};
@@ -114,7 +113,6 @@ async fn insert_project(
         sqlx::query(query).bind(id).execute(&mut *db).await?;
     }
     grant_creator(db, id, actor, creator).await?;
-    grant_browser_readers(db, id).await?;
     sqlx::query("SELECT checklist.add_all_project_machine_grants(NULL,$1,false)")
         .bind(id)
         .execute(&mut *db)
@@ -132,42 +130,39 @@ async fn grant_creator(
     actor: &Actor,
     creator: Creator,
 ) -> Result<(), Error> {
-    let query = match creator {
-        Creator::Issuer => sqlx::query(
-            "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
-            SELECT $1,$2,$3,'{}'
-            WHERE NOT EXISTS (SELECT FROM checklist.identity_machines WHERE issuer_id=$2 AND all_projects)",
-        )
-        .bind(id)
-        .bind(&actor.issuer)
-        .bind(actor.generation),
+    match creator {
+        Creator::Issuer => {
+            sqlx::query(
+                "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
+                SELECT $1,$2,$3,'{}'
+                WHERE NOT EXISTS (SELECT FROM checklist.identity_machines WHERE issuer_id=$2 AND all_projects)
+                ON CONFLICT (project_id,issuer_id) DO NOTHING",
+            )
+            .bind(id)
+            .bind(&actor.issuer)
+            .bind(actor.generation)
+            .execute(&mut *db)
+            .await?;
+            // Every live owner device sees every installation project (CL-1032).
+            if actor.proof.is_some() {
+                grant_live_owner_devices(db, id).await?;
+            }
+        }
         // The installation's one owner principal sees every project it did not create too.
-        Creator::AgentSession => sqlx::query(
-            "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
-            SELECT $1,i.id,1,'{}' FROM checklist.issuer_bindings i
-            JOIN checklist.identity_owner_state s ON s.principal=i.principal AND s.initialized
-            WHERE i.kind='owner_device' AND i.revoked_at IS NULL",
-        )
-        .bind(id),
-    };
-    query.execute(db).await?;
+        Creator::AgentSession => grant_live_owner_devices(db, id).await?,
+    }
     Ok(())
 }
 
-/// Checklist web sees every project the Mac app sees (owner direction, 13
-/// December 2026): each live browser reader gets every browser capability.
-/// Creation and pairing share the cross-project grant lock. Pairing also grants
-/// archived projects, so either order of pairing and restore covers the project.
-async fn grant_browser_readers(db: &mut PgConnection, id: &str) -> Result<(), Error> {
-    let capabilities = serde_json::to_value(BrowserCapability::ALL).map_err(|_| Error::Conflict)?;
+async fn grant_live_owner_devices(db: &mut PgConnection, id: &str) -> Result<(), Error> {
     sqlx::query(
-        "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,workspace_id,capabilities)
-        SELECT $1,r.issuer_id,1,NULL,$2 FROM checklist.identity_browser_readers r
-        JOIN checklist.issuer_bindings i ON i.id=r.issuer_id AND i.revoked_at IS NULL
+        "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
+        SELECT $1,i.id,1,'{}' FROM checklist.issuer_bindings i
+        JOIN checklist.identity_owner_state s ON s.principal=i.principal AND s.initialized
+        WHERE i.kind='owner_device' AND i.revoked_at IS NULL
         ON CONFLICT (project_id,issuer_id) DO NOTHING",
     )
     .bind(id)
-    .bind(capabilities)
     .execute(db)
     .await?;
     Ok(())

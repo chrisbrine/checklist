@@ -13,15 +13,12 @@ use checklist_api_identity::browser::BrowserRoute;
 use checklist_api_registry::registry::Registry;
 use checklist_domain::{
     browser_selector,
-    identity::encode_secret,
     protocol::{ReadKind, ReadPath, ReadQuery},
 };
-use checklist_store_runtime::identity::BrowserPeer;
-use fixtures::{Fixture, Key, PROJECT};
+use fixtures::{Fixture, PROJECT};
 use net::Http;
 use reader::{LOGIN, ORIGIN, Reader};
 use serde_json::json;
-use uuid::Uuid;
 
 #[test]
 fn workspace_routes_register_once_for_browser_and_owner_web() {
@@ -145,37 +142,12 @@ async fn live_workspace_routes_preserve_moved_reads_and_enforce_f_boundaries() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
     let full = reader::enroll_all(&f).await;
-    let projects_only = enroll_projects_only(&f).await;
     let (http, _running) = Http::start(&f).await;
     let sel = browser_selector::encode(PROJECT).unwrap();
 
     assert_moved_reads_ok(&http, &f, &full, &sel).await;
     assert_shared_reads(&http, &f, &full, &sel).await;
-    assert_capability_refusals(&http, &projects_only, &sel).await;
-}
-
-async fn enroll_projects_only(f: &Fixture) -> Reader {
-    let issuer = Uuid::new_v4().to_string();
-    let session = encode_secret(&[9; 16]);
-    let peer = BrowserPeer {
-        login: LOGIN,
-        origin: ORIGIN,
-        session: &session,
-    };
-    let key = Key::new();
-    let approved = reader::approve_projects(
-        f,
-        &issuer,
-        &key,
-        json!([{"project_id": PROJECT, "capabilities": ["projects_read"]}]),
-    )
-    .await;
-    let credentials = reader::pair(f, &approved, &issuer, &key, peer).await;
-    Reader {
-        credentials,
-        key,
-        session,
-    }
+    assert_unknown_project_refusals(&http, &full).await;
 }
 
 async fn send_browser(http: &Http, path: &str, reader: &Reader) -> reqwest::Response {
@@ -267,12 +239,13 @@ async fn assert_project_info(http: &Http, f: &Fixture, full: &Reader, sel: &str)
     }
 }
 
-async fn assert_capability_refusals(http: &Http, projects_only: &reader::Reader, sel: &str) {
+async fn assert_unknown_project_refusals(http: &Http, full: &reader::Reader) {
+    let unknown = browser_selector::encode("unknown-project").unwrap();
     for path in [
-        format!("/v1/workspace/activity?project_id={sel}"),
-        "/v1/workspace/overview/summary".to_owned(),
+        format!("/v1/workspace/activity?project_id={unknown}"),
+        format!("/v1/workspace/overview/summary?project_id={unknown}"),
     ] {
-        let resp = send_browser(http, &path, projects_only).await;
+        let resp = send_browser(http, &path, full).await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{path}");
     }
 }

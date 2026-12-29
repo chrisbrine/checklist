@@ -1,5 +1,4 @@
 use super::*;
-use checklist_domain::identity::BrowserCapability::{self, *};
 
 impl CredentialsStore {
     pub(super) async fn browser_owner_authority(
@@ -13,24 +12,16 @@ impl CredentialsStore {
         let reader = self
             .check_browser_owner_session(db, access, peer, epoch)
             .await?;
-        let (grant_generation, caps): (i64, Value) = sqlx::query_as(
-            "SELECT g.generation::bigint,g.capabilities::jsonb
-             FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id
-             WHERE g.issuer_id=$1 AND g.project_id=$2 AND g.revoked_at IS NULL
-               AND g.workspace_id IS NULL AND NOT p.archived FOR SHARE OF g,p",
+        let grant_generation: i64 = sqlx::query_scalar(
+            "SELECT 1::bigint FROM checklist.projects p
+             WHERE p.id=$1 AND NOT p.archived FOR SHARE OF p",
         )
-        .bind(&reader.id)
         .bind(intent.project)
         .fetch_optional(&mut *db)
         .await?
         .ok_or(Error::CapabilityForbidden)?;
-        let caps: Vec<BrowserCapability> =
-            serde_json::from_value(caps).map_err(|_| Error::CapabilityForbidden)?;
-        if !BrowserCapability::allows_write(&caps, intent.action) {
-            return Err(Error::CapabilityForbidden.into());
-        }
         if intent.action == BrowserAction::MessageSend {
-            message_scope(intent.args, &caps)?;
+            message_scope(intent.args)?;
         }
         let principal = sqlx::query_scalar(
             "SELECT principal::text FROM checklist.identity_owner_state WHERE initialized FOR SHARE",
@@ -46,7 +37,7 @@ impl CredentialsStore {
     }
 }
 
-fn message_scope(args: &Value, caps: &[BrowserCapability]) -> Result<(), Error> {
+fn message_scope(args: &Value) -> Result<(), Error> {
     let ticket = match args.get("task_id").filter(|value| !value.is_null()) {
         Some(value) if value.as_str().is_some_and(identifier_valid) => true,
         Some(_) => return Err(Error::InvalidInput),
@@ -55,9 +46,6 @@ fn message_scope(args: &Value, caps: &[BrowserCapability]) -> Result<(), Error> 
     let explicit = args.get("recipient").is_some();
     if !ticket && !explicit {
         return Err(Error::InvalidInput);
-    }
-    if (ticket && !caps.contains(&TicketDetailRead)) || (explicit && !caps.contains(&AgentsRead)) {
-        return Err(Error::CapabilityForbidden);
     }
     if [
         "triage_id",
@@ -157,11 +145,17 @@ async fn check_request(
         .as_i64()
         .filter(|revision| *revision > 0)
         .ok_or(Error::InvalidInput)?;
-    let (revision, form_revision, state, form, protected): (i64, i64, String, Value, bool) = sqlx::query_as(
-        concat!("SELECT revision::bigint,form_revision::bigint,state,form::jsonb,",
+    let (revision, form_revision, state, form, protected): (i64, i64, String, Value, bool) =
+        sqlx::query_as(concat!(
+            "SELECT revision::bigint,form_revision::bigint,state,form::jsonb,",
             include_str!("../../../../checklist-store-core/src/protected_request.sql"),
-            " FROM checklist.human_requests WHERE project_id=$1 AND id=$2"),
-    ).bind(intent.project).bind(request).fetch_optional(db).await?.ok_or(Error::NotFound)?;
+            " FROM checklist.human_requests WHERE project_id=$1 AND id=$2"
+        ))
+        .bind(intent.project)
+        .bind(request)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::NotFound)?;
     if protected
         || intent
             .args

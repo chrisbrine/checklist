@@ -15,12 +15,11 @@ pub mod net;
 pub mod reader;
 #[path = "browser_reader/seed.rs"]
 pub mod seed;
-use reader::{LOGIN, ORIGIN, Reader, approve, approve_projects, enroll, pair};
+use reader::{LOGIN, ORIGIN, Reader, approve, enroll, pair};
 
-use checklist_domain::identity::{Audience, encode_secret};
+use checklist_domain::identity::{Audience, BrowserCapability, encode_secret};
 use checklist_store_activity_service::events::{Wake, WakeListener};
-use checklist_store_core::{AuthError, Error};
-use checklist_store_identity::browser::BrowserGrantRevocation;
+use checklist_store_core::AuthError;
 use checklist_store_runtime::identity::{BrowserPeer, Credentials, RefreshFinish};
 use fixtures::{Fixture, Key, OWNER_ID, PROJECT};
 use uuid::Uuid;
@@ -130,44 +129,39 @@ async fn browser_scope_revoke_and_authority_epoch_fence_credentials() {
 
 async fn assert_scope_and_issuer_revocation(f: &Fixture, reader: &Reader) {
     let mut wakes = WakeListener::connect_browser_pool(&f.pool).await.unwrap();
-    let scope = f
-        .service
-        .set_browser_reader_scope(&f.operator, reader.set_scope(1))
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&f.pool)
         .await
         .unwrap();
-    assert_eq!(scope["projects"].as_array().unwrap().len(), 1);
-    assert_wake(&mut wakes).await;
-    assert!(matches!(
-        f.service
-            .set_browser_reader_scope(&f.operator, reader.set_scope(1))
-            .await,
-        Err(Error::Conflict)
-    ));
-    let revocation = BrowserGrantRevocation {
-        project_id: PROJECT.into(),
-        expected_generation: 2,
-    };
-    let result = f
-        .service
-        .revoke_browser_reader(&f.operator, reader.revoke(Some(revocation)))
-        .await
-        .unwrap();
-    assert_eq!(result["generation"], 3);
     assert_wake(&mut wakes).await;
     let (tx, read) = f
         .service
         .browser_snapshot(&reader.credentials.access_token, reader.peer())
         .await
         .unwrap();
-    assert!(read.grants().is_empty());
+    let archived = read
+        .grants()
+        .iter()
+        .find(|grant| grant.project_id == PROJECT)
+        .unwrap();
+    assert!(archived.project_archived);
+    assert_eq!(archived.capabilities, BrowserCapability::ALL);
     tx.commit().await.unwrap();
+
+    sqlx::query("UPDATE checklist.projects SET archived=false WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_wake(&mut wakes).await;
 
     assert_issuer_revoked(f, reader, &mut wakes).await;
 }
 
 async fn assert_issuer_revoked(f: &Fixture, reader: &Reader, wakes: &mut WakeListener) {
     f.service
-        .revoke_browser_reader(&f.operator, reader.revoke(None))
+        .revoke_browser_reader(&f.operator, reader.revoke())
         .await
         .unwrap();
     assert_wake(wakes).await;

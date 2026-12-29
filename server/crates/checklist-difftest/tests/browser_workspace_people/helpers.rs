@@ -1,7 +1,7 @@
 //! Shared HTTP, enrollment, header, privacy and JCS helpers for `browser_workspace_people`.
 
 pub(crate) use crate::{
-    browser_support::enroll_projects,
+    browser_support::reader::enroll_projects,
     reads::{enroll_single, get_browser, get_browser_inm, get_owner_web},
 };
 use crate::{

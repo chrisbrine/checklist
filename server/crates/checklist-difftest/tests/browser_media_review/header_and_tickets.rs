@@ -4,7 +4,7 @@ use super::net::Http;
 use super::reader::{self, Reader};
 use super::seed;
 use axum::http::{StatusCode, header};
-use checklist_domain::{browser_selector, identity::BrowserCapability};
+use checklist_domain::browser_selector;
 use checklist_store_media_authoring as media;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -18,31 +18,13 @@ pub(super) async fn run_header_and_tickets() {
     seed_51_fixture(&f).await;
 
     let full = reader::enroll_all(&f).await;
-    let no_tickets = reader_without_tickets(&f).await;
     let (http, _run) = Http::start(&f).await;
     let sel = browser_selector::encode(PROJECT).unwrap();
 
     let (dir_cur, tkt_cur) = check_51_pages(&http, &full, &sel).await;
     check_swapped_cursors(&http, &full, &sel, &dir_cur, &tkt_cur).await;
-    check_no_tickets_capability(&http, &no_tickets, &sel).await;
     check_trashed_receipt_destinations_and_etag(&f, &http, &full, &sel).await;
     check_closed_round_unsent_and_relinked_item(&f, &http, &full, &sel).await;
-}
-
-async fn reader_without_tickets(f: &Fixture) -> Reader {
-    let reader = reader::enroll_all(f).await;
-    let mut scope = reader.set_scope(1);
-    scope.projects[0].capabilities = vec![
-        BrowserCapability::ProjectsRead,
-        BrowserCapability::MediaRead,
-        BrowserCapability::NeedsYouRead,
-        BrowserCapability::EventsRead,
-    ];
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
-    reader
 }
 
 async fn seed_51_fixture(f: &Fixture) {
@@ -207,22 +189,6 @@ async fn check_swapped_cursors(
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::CONFLICT, "{query}");
-    }
-}
-
-async fn check_no_tickets_capability(http: &Http, reader: &Reader, sel: &str) {
-    let base = format!("/v1/projects/{sel}/media/rounds/round-51");
-    let hdr = read(http, reader, &base).await;
-    let item = &hdr["data"]["item"];
-    assert!(item["summary"]["task"].is_null());
-    assert_eq!(item["result"]["ticket_count"], "0");
-    assert_eq!(item["result"]["tickets"], json!([]));
-    assert!(item["result"]["more_tickets"].is_null());
-
-    let path = format!("{base}/items?limit=5");
-    let items = read(http, reader, &path).await;
-    for row in items["data"]["rows"].as_array().unwrap() {
-        assert!(row["task"].is_null());
     }
 }
 

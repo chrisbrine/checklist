@@ -1,6 +1,6 @@
 use super::fixtures::{Fixture, PROJECT};
 use super::helpers::{
-    emit_event, enroll_scope, get_browser, get_with_etag, replay_sse, setup_seeded, start_env,
+    emit_event, get_browser, get_with_etag, replay_sse, setup_seeded, start_env,
 };
 use super::net::Http;
 use super::reader;
@@ -160,24 +160,12 @@ async fn emit_all_sse_families(f: &Fixture) {
 }
 
 async fn verify_sse_deltas_and_batch_50_cap(f: &Fixture, http: &Http, reader: &reader::Reader) {
-    let no_needs = enroll_scope(
-        f,
-        json!([{"project_id": PROJECT, "capabilities": ["projects_read", "tickets_read", "events_read"]}]),
-    )
-    .await;
     let cur_all = get_browser(http, reader, "/v1/workspace/bootstrap").await["event_cursor"]
-        .as_str().unwrap().to_owned();
-    let cur_no = get_browser(http, &no_needs, "/v1/workspace/bootstrap").await["event_cursor"]
         .as_str().unwrap().to_owned();
     emit_all_sse_families(f).await;
 
     let frames = replay_sse(http, reader, &cur_all).await;
     assert_sse_frame_expectations(&frames);
-    let restricted = replay_sse(http, &no_needs, &cur_no).await;
-    assert!(!restricted.iter().any(|ev| {
-        ev["projections"].as_array().is_some_and(|p| p.iter().any(|x| x == "needs_you"))
-            || ev["projection"] == "needs_you"
-    }));
 }
 
 fn assert_sse_frame_expectations(frames: &[Value]) {

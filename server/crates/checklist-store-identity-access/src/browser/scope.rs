@@ -1,55 +1,44 @@
 use super::{BrowserProjectGrant, BrowserRead};
-use checklist_domain::identity::{
-    Audience, BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid,
-};
+use checklist_domain::identity::{Audience, BROWSER_PROJECT_LIMIT, BrowserCapability};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_identity_service::activity::{ActivitySubject, Coverage};
-use serde_json::Value;
 use sqlx::PgConnection;
 
-type GrantRow = (String, i64, Option<String>, Value, i64, i64, i64, bool);
+type ProjectRow = (String, i64, i64, i64, bool);
 
+/// Every live browser reader derives the same full owner project scope directly
+/// from `checklist.projects` (owner direction, 29 December 2026; CL-1032).
 pub(super) async fn browser_grants(
     db: &mut PgConnection,
-    issuer: &str,
     include_archived: bool,
 ) -> Result<Vec<BrowserProjectGrant>, AuthError> {
-    let rows: Vec<GrantRow> = sqlx::query_as(include_str!("browser_grants.sql"))
-        .bind(issuer)
+    let rows: Vec<ProjectRow> = sqlx::query_as(include_str!("browser_grants.sql"))
         .bind(BROWSER_PROJECT_LIMIT as i64)
         .bind(include_archived)
         .fetch_all(db)
         .await?;
-    rows.into_iter().map(decode_grant).collect()
-}
-
-fn decode_grant(row: GrantRow) -> Result<BrowserProjectGrant, AuthError> {
-    let (
-        project_id,
-        generation,
-        workspace_id,
-        encoded,
-        project_revision,
-        policy_revision,
-        taxonomy_revision,
-        project_archived,
-    ) = row;
-    let capabilities: Vec<_> = serde_json::from_value(encoded).map_err(|_| Error::Unauthorized)?;
-    if workspace_id.is_some()
-        || !browser_capabilities_valid(&capabilities)
-        || capabilities.windows(2).any(|pair| pair[0] >= pair[1])
-    {
-        return Err(Error::Unauthorized.into());
-    }
-    Ok(BrowserProjectGrant {
-        project_id,
-        generation,
-        capabilities,
-        project_revision,
-        policy_revision,
-        taxonomy_revision,
-        project_archived,
-    })
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                project_id,
+                project_revision,
+                policy_revision,
+                taxonomy_revision,
+                project_archived,
+            )| {
+                BrowserProjectGrant {
+                    project_id,
+                    generation: 1,
+                    capabilities: BrowserCapability::ALL.to_vec(),
+                    project_revision,
+                    policy_revision,
+                    taxonomy_revision,
+                    project_archived,
+                }
+            },
+        )
+        .collect())
 }
 
 pub fn coverage(
@@ -122,15 +111,17 @@ mod tests {
             family_id: Uuid::nil(),
             grants: grants
                 .into_iter()
-                .map(|(project_id, capabilities, project_archived)| BrowserProjectGrant {
-                    project_id: project_id.into(),
-                    generation: 1,
-                    capabilities,
-                    project_revision: 1,
-                    policy_revision: 1,
-                    taxonomy_revision: 1,
-                    project_archived,
-                })
+                .map(
+                    |(project_id, capabilities, project_archived)| BrowserProjectGrant {
+                        project_id: project_id.into(),
+                        generation: 1,
+                        capabilities,
+                        project_revision: 1,
+                        policy_revision: 1,
+                        taxonomy_revision: 1,
+                        project_archived,
+                    },
+                )
                 .collect(),
             remaining_millis: 0,
         }

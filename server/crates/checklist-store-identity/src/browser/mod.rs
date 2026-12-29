@@ -4,9 +4,7 @@ pub use owner::{BrowserOwnerChallenge, BrowserOwnerIntent, BrowserOwnerSubmissio
 mod scope;
 
 pub use enrollment::{BrowserApproval, BrowserPairFinish, BrowserPairStart};
-pub use scope::{
-    BrowserGrant, BrowserGrantChange, BrowserGrantRevocation, BrowserRevoke, BrowserScopeChange,
-};
+pub use scope::{BrowserGrant, BrowserRevoke};
 
 use checklist_domain::identity::{Digest, browser_login_valid, decode_secret};
 use checklist_store_core::Error;

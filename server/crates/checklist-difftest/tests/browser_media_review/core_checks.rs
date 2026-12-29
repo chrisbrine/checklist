@@ -186,20 +186,20 @@ async fn assert_bad_filters_refused(
 }
 
 pub(super) async fn check_scope_refusals_and_revocation(f: &Fixture, http: &Http, sel: &str) {
-    let no_media = reader::enroll(f).await;
+    let full = reader::enroll_all(f).await;
+    let unknown_sel = browser_selector::encode("unknown-media-project").unwrap();
     let forbidden = http
         .browser_request(
             &http.gateway,
             Method::GET,
-            &format!("/v1/projects/{sel}/media/types"),
-            &no_media,
+            &format!("/v1/projects/{unknown_sel}/media/types"),
+            &full,
         )
         .send()
         .await
         .unwrap();
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 
-    let full = reader::enroll_all(f).await;
     let other_sel = browser_selector::encode(OTHER_PROJECT).unwrap();
     for path in [
         format!("/v1/projects/{other_sel}/media/rounds/r-1"),
@@ -215,7 +215,7 @@ pub(super) async fn check_scope_refusals_and_revocation(f: &Fixture, http: &Http
     }
 
     f.service
-        .revoke_browser_reader(&f.operator, full.revoke(None))
+        .revoke_browser_reader(&f.operator, full.revoke())
         .await
         .unwrap();
     let revoked = http

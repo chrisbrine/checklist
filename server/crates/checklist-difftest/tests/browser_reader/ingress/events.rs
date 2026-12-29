@@ -5,7 +5,7 @@ use std::time::Duration;
 pub(super) async fn assert_quiet_scope_wake(f: &Fixture, http: &Http, reader: &Reader) {
     let mut response = replay_scoped_events(f, http, reader).await;
     f.service
-        .set_browser_reader_scope(&f.operator, reader.set_scope(1))
+        .revoke_browser_reader(&f.operator, reader.revoke())
         .await
         .unwrap();
     let next = tokio::time::timeout(Duration::from_secs(5), response.chunk())
@@ -32,14 +32,16 @@ async fn replay_scoped_events(f: &Fixture, http: &Http, reader: &Reader) -> reqw
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let data = response.chunk().await.unwrap().unwrap();
-    let text = std::str::from_utf8(&data).unwrap();
-    assert!(text.starts_with("event: change\n"));
-    assert!(text.contains(r#"{"project_id":"project-identity","projection":"tickets"}"#));
+    let mut text = String::new();
+    while !text.contains("event: ready\n") {
+        let data = response.chunk().await.unwrap().unwrap();
+        text.push_str(std::str::from_utf8(&data).unwrap());
+    }
+    assert!(text.contains("event: change\n"));
+    assert!(text.contains("\"project_id\":\"project-identity\""));
+    assert!(text.contains("\"tickets\""));
+    assert!(text.contains(super::super::fixtures::OTHER_PROJECT));
     assert!(!text.contains("hidden-fixture"));
-    assert!(!text.contains(super::super::fixtures::OTHER_PROJECT));
-    let first = response.chunk().await.unwrap().unwrap();
-    assert!(first.starts_with(b"event: ready\n"));
     response
 }
 

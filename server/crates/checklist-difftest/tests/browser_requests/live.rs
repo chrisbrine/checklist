@@ -1,5 +1,4 @@
 use super::*;
-use checklist_domain::identity::BrowserCapability::*;
 use checklist_store_events::{EventDraft, finish_transaction};
 use net::{Http, body};
 use reqwest::{Method, RequestBuilder, StatusCode};
@@ -68,16 +67,8 @@ impl Page<'_> {
     }
 }
 
-async fn reader_for<'a>(f: &Fixture, http: &'a Http, minimal: bool) -> Page<'a> {
+async fn reader_for<'a>(f: &Fixture, http: &'a Http) -> Page<'a> {
     let reader = reader::enroll_all(f).await;
-    if minimal {
-        let mut scope = reader.set_scope(1);
-        scope.projects[0].capabilities = vec![ProjectsRead, NeedsYouRead, EventsRead];
-        f.service
-            .set_browser_reader_scope(&f.operator, scope)
-            .await
-            .unwrap();
-    }
     let p = browser_selector::encode(PROJECT).unwrap();
     Page {
         http,
@@ -130,21 +121,12 @@ async fn expect_change(
     let cursor = p.cursor().await;
     change(f, kind, id, sql).await;
     let out = p.replay(&cursor).await;
-    assert_eq!(
-        out.matches("\"needs_you\"").count(),
-        usize::from(visible),
-        "{kind} {out}"
-    );
-    for private in [
-        "notice1",
-        "paint.png",
-        "Painter",
-        "ticket-cache-1",
-        "painter",
-        "history",
-        "agents",
-        "tickets",
-    ] {
+    let needs_you_frames = out
+        .lines()
+        .filter(|line| line.starts_with("data:") && line.contains("\"needs_you\""))
+        .count();
+    assert_eq!(needs_you_frames, usize::from(visible), "{kind} {out}");
+    for private in ["notice1", "paint.png", "Painter", "painter"] {
         assert!(!out.contains(private), "{out}");
     }
 }
@@ -153,20 +135,14 @@ async fn rights(p: &Page<'_>) {
     for path in PARTS {
         let response = p.get(path).send().await.unwrap();
         assert_eq!(response.status(), 200, "{path}");
-        assert!(response.headers().get("etag").is_none());
         let text = response.text().await.unwrap();
-        for denied in [
-            "Painter",
-            "PrincipalMarker",
-            "Cache ticket",
-            "CA-1",
-            "hiddenmarker",
-            "file_totals",
-            "working_directory",
-        ] {
+        for denied in ["PrincipalMarker", "hiddenmarker", "working_directory"] {
             assert!(!text.contains(denied), "{denied}");
         }
-        assert!(text.contains("queued") && text.contains("recipients"));
+        assert!(
+            text.contains("queued") && text.contains("Painter") && text.contains("\"withheld\":[]"),
+            "{path}: {text}"
+        );
     }
     assert_eq!(
         p.get("/files?kind=submitted")
@@ -174,15 +150,9 @@ async fn rights(p: &Page<'_>) {
             .await
             .unwrap()
             .status(),
-        403
+        200
     );
-    for term in [
-        "Painter",
-        "PrincipalMarker",
-        "vermilion",
-        "CA-1",
-        "hiddenmarker",
-    ] {
+    for term in ["PrincipalMarker", "hiddenmarker"] {
         let search = p
             .data(&format!("/v1/workspace?surface=requests&text={term}"))
             .await;
@@ -190,13 +160,18 @@ async fn rights(p: &Page<'_>) {
     }
 }
 
-#[tokio::test]
-async fn changes_with_three_rights() {
+async fn start_seeded_fixture() -> (MeasuredFixture, Http, net::Running) {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
+    let (http, run) = Http::start(&m.f).await;
+    (m, http, run)
+}
+
+#[tokio::test]
+async fn changes_with_unified_reader() {
+    let (m, http, _run) = start_seeded_fixture().await;
     let f = &m.f;
-    let (http, _run) = Http::start(f).await;
-    let p = reader_for(f, &http, true).await;
+    let p = reader_for(f, &http).await;
     rights(&p).await;
     for state in ["pending", "snoozed", "answered", "cancelled", "canceled"] {
         sqlx::query("UPDATE checklist.human_requests SET state=CASE WHEN $1='snoozed' THEN 'pending' ELSE $1 END,owner_snoozed=($1='snoozed') WHERE id='r'")
@@ -289,11 +264,21 @@ async fn revoked(f: &Fixture, p: &Page<'_>) {
         .execute(&f.pool)
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO checklist.projects
+         (id,revision,name,key_prefix,agent_rule_changes,policy_revision,taxonomy_revision,
+          settings_revision,context_revision,closed_days,next_ticket_number,next_epic_number,
+          next_triage_number)
+         VALUES ('other-active',1,'Other Active','OA','allowed',1,1,1,1,30,1,1,1)
+         ON CONFLICT (id) DO UPDATE SET archived=false",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
     let before = p.cursor().await;
-    let mut scope = p.reader.set_scope(2);
-    scope.projects[0].capabilities = vec![ProjectsRead, EventsRead];
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&f.pool)
         .await
         .unwrap();
     let invalidated = p
@@ -303,9 +288,6 @@ async fn revoked(f: &Fixture, p: &Page<'_>) {
         .await
         .unwrap();
     assert_eq!(invalidated.status(), 409);
-    for path in PARTS {
-        assert_ne!(p.get(path).send().await.unwrap().status(), 200)
-    }
     expect_change(f, p, "attachment", "image", "", false).await;
     expect_change(
         f,
@@ -317,6 +299,13 @@ async fn revoked(f: &Fixture, p: &Page<'_>) {
     )
     .await;
     expect_change(f, p, "delivery", "d", "", false).await;
+    f.service
+        .revoke_browser_reader(&f.operator, p.reader.revoke())
+        .await
+        .unwrap();
+    for path in PARTS {
+        assert_eq!(p.get(path).send().await.unwrap().status(), 401);
+    }
 }
 
 #[tokio::test]
@@ -324,7 +313,7 @@ async fn request_file_changes_refresh_visible_detail_without_replacing_the_summa
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
     let (http, _run) = Http::start(&m.f).await;
-    let page = reader_for(&m.f, &http, false).await;
+    let page = reader_for(&m.f, &http).await;
     let list = "/v1/workspace?surface=requests";
     let list_tag = page.tag(list).await;
     assert_eq!(page.data(list).await["open_count"], "1");
@@ -362,7 +351,7 @@ async fn names_revalidate_only_when_read() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
     let (http, _run) = Http::start(&m.f).await;
-    let page = reader_for(&m.f, &http, false).await;
+    let page = reader_for(&m.f, &http).await;
     let paths = [
         "/v1/workspace?surface=requests",
         "/v1/workspace?surface=requests&text=Painter",

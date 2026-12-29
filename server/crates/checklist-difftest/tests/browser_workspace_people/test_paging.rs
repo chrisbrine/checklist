@@ -46,17 +46,9 @@ async fn ticket_change(f: &Fixture, project: &str, ticket: &str) {
 }
 
 #[tokio::test]
-async fn mixed_grants_ignore_only_hidden_work_changes() {
+async fn unified_reader_resets_cursor_on_visible_work_changes() {
     let (f, http, _running) = start_people_fixture().await;
-    let reader = enroll_projects(
-        &f,
-        json!([
-            {"project_id":PROJECT,"capabilities":["projects_read","agents_read","tickets_read"]},
-            {"project_id":OTHER_PROJECT,"capabilities":["projects_read","agents_read"]}
-        ]),
-        91,
-    )
-    .await;
+    let reader = enroll_projects(&f, json!([]), 91).await;
     let mut pages = Vec::new();
     for path in [
         "/v1/agents/roster?view=work&limit=1",
@@ -65,15 +57,9 @@ async fn mixed_grants_ignore_only_hidden_work_changes() {
         let (first, _) = browser_json(&http, &reader, path).await;
         let other = &first["data"]["rows"][0];
         assert_eq!(other["project_id"], OTHER_PROJECT);
-        assert!(!other.to_string().contains("\"work\""));
         pages.push(continuation(path, &first, "next_cursor"));
     }
     ticket_change(&f, OTHER_PROJECT, "outside").await;
-    for path in &pages {
-        let (second, _) = browser_json(&http, &reader, path).await;
-        assert_eq!(second["data"]["rows"][0]["project_id"], PROJECT);
-    }
-    ticket_change(&f, PROJECT, "task-impl").await;
     for path in &pages {
         reset(get_browser(&http, &reader, path).await).await;
     }
@@ -85,6 +71,8 @@ async fn quiet_transition_resets_roster_and_sessions_without_an_event() {
     let (reader, _) = enroll_agent_pair(&f, 93).await;
     let roster = "/v1/agents/roster?view=work&limit=1";
     let sessions = "/v1/agents?view=work&limit=1";
+    sqlx::query("UPDATE checklist.sessions SET last_seen=clock_timestamp()-interval '3 hours' WHERE id='sess-other'")
+        .execute(&f.pool).await.unwrap();
     sqlx::query("UPDATE checklist.sessions SET last_seen=clock_timestamp()-interval '2 hours'+interval '3 seconds' WHERE id='sess-recent'")
         .execute(&f.pool).await.unwrap();
     let (first, _) = browser_json(&http, &reader, roster).await;

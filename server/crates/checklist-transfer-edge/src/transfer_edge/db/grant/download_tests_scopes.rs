@@ -33,8 +33,6 @@ async fn seed_browser_reader(fx: &DbFixture) -> (String, Uuid) {
         .bind(&issuer).bind(approval).execute(&fx.pool).await.unwrap();
     sqlx::query("INSERT INTO checklist.identity_token_families(id,issuer_id,incarnation,authority_epoch) VALUES($1,$2,$3,1)")
         .bind(family).bind(&issuer).bind(fx.incarnation).execute(&fx.pool).await.unwrap();
-    sqlx::query("INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities) VALUES($1,$2,1,'[\"projects_read\",\"media_read\"]')")
-        .bind(&fx.project).bind(&issuer).execute(&fx.pool).await.unwrap();
     (issuer, family)
 }
 

@@ -6,9 +6,7 @@ use super::caching_fixture::MeasuredFixture;
 use super::fixtures::{PROJECT, sign_command};
 use checklist_domain::identity::{Audience, BrowserCapability};
 use checklist_store_core::{AuthError, Error};
-use checklist_store_identity::browser::{
-    BrowserGrantChange, BrowserGrantRevocation, BrowserRevoke, BrowserScopeChange,
-};
+use checklist_store_identity::browser::BrowserRevoke;
 use checklist_store_projects::{Read, ReadError};
 use checklist_store_runtime::{
     activity::CursorKey,
@@ -211,7 +209,7 @@ async fn assert_narrowed_grants_enforced(m: &MeasuredFixture) {
 }
 
 #[tokio::test]
-async fn invalidation_after_browser_scope_change_and_revocation() {
+async fn invalidation_after_browser_archive_and_revocation() {
     let m = MeasuredFixture::new().await;
     let breq = m.browser_request();
     let key = CursorKey::new(1, [77; 32]);
@@ -225,63 +223,48 @@ async fn invalidation_after_browser_scope_change_and_revocation() {
         .await
         .unwrap();
 
-    // Narrow browser scope: keep projects_read, remove epics_read.
-    let change = BrowserScopeChange {
-        issuer_id: m.browser_issuer.clone(),
-        expected_issuer_generation: 1,
-        projects: vec![BrowserGrantChange {
-            project_id: PROJECT.into(),
-            capabilities: vec![BrowserCapability::ProjectsRead],
-            expected_generation: Some(1),
-        }],
-        reason: "narrow scope".into(),
-    };
-    m.f.service
-        .set_browser_reader_scope(&m.f.operator, change)
+    // Archiving the project immediately removes it from active browser_snapshot grants
+    // while explicit archived reads still invalidate cached ETags on revision bump.
+    sqlx::query("UPDATE checklist.projects SET archived=true, revision=revision+1 WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&m.f.pool)
         .await
         .unwrap();
 
-    let epics_err = m
+    let (tx, active_reader) = m
         .f
         .service
-        .project_access()
-        .browser_rich(breq.clone(), &key, browser_spec(ReadKind::Epics, &selector, &epics_q, BrowserCapability::EpicsRead))
-        .await;
-    assert!(matches!(epics_err, Err(AuthError::Store(Error::Unauthorized))));
+        .browser_snapshot(&breq.access, breq.peer())
+        .await
+        .unwrap();
+    assert!(
+        active_reader
+            .grants()
+            .iter()
+            .any(|g| g.project_id == PROJECT && g.project_archived)
+    );
+    tx.commit().await.unwrap();
 
-    // Remaining capability still succeeds and reflects generation 2.
+    // Restoring the project immediately restores it to active browser_snapshot without any scope command.
+    sqlx::query("UPDATE checklist.projects SET archived=false, revision=revision+1 WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&m.f.pool)
+        .await
+        .unwrap();
     m.f.service
         .project_access()
         .browser_rich(breq.clone(), &key, browser_spec(ReadKind::Policy, &selector, &policy_q, BrowserCapability::ProjectsRead))
         .await
         .unwrap();
 
-    assert_browser_grant_and_issuer_revocation(&m).await;
+    assert_browser_issuer_revocation(&m).await;
 }
 
-async fn assert_browser_grant_and_issuer_revocation(m: &MeasuredFixture) {
+async fn assert_browser_issuer_revocation(m: &MeasuredFixture) {
     let breq = m.browser_request();
-    let revoke_project = BrowserRevoke {
-        issuer_id: m.browser_issuer.clone(),
-        expected_issuer_generation: 1,
-        grant: Some(BrowserGrantRevocation {
-            project_id: PROJECT.into(),
-            expected_generation: 2,
-        }),
-        reason: "revoke project".into(),
-    };
-    m.f.service
-        .revoke_browser_reader(&m.f.operator, revoke_project)
-        .await
-        .unwrap();
-    let (tx, reader) = m.f.service.browser_snapshot(&breq.access, breq.peer()).await.unwrap();
-    assert!(reader.grants().is_empty());
-    tx.commit().await.unwrap();
-
     let revoke_issuer = BrowserRevoke {
         issuer_id: m.browser_issuer.clone(),
         expected_issuer_generation: 1,
-        grant: None,
         reason: "revoke reader".into(),
     };
     m.f.service

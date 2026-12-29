@@ -40,7 +40,7 @@ const CANCEL: BrowserAction = BrowserAction::HumanRequestCancel;
 const MESSAGE: BrowserAction = BrowserAction::MessageSend;
 
 #[tokio::test]
-async fn disabled_switch_and_missing_capabilities_leave_no_mutations() {
+async fn disabled_switch_and_archived_project_leave_no_mutations() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
     let reader = reader::enroll(&f).await;
@@ -60,7 +60,12 @@ async fn disabled_switch_and_missing_capabilities_leave_no_mutations() {
 
     let (enabled, _server) = Http::with_options(&f, None, true).await;
     let enabled = Browser(&enabled, &reader);
-    enabled.actions(&[]).await;
+    enabled.actions(&BROWSER_WRITES).await;
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&f.pool)
+        .await
+        .unwrap();
     for action in BrowserAction::ALL {
         refused(
             enabled.challenge(action, &json!({}), None),
@@ -69,26 +74,11 @@ async fn disabled_switch_and_missing_capabilities_leave_no_mutations() {
         )
         .await;
     }
-    let mut scope = reader.set_scope(1);
-    scope.projects[0]
-        .capabilities
-        .push(BrowserCapability::HumanRequestAnswer);
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
-    enabled.actions(&[]).await;
-    refused(
-        enabled.challenge(ANSWER, &request_args("request"), None),
-        StatusCode::FORBIDDEN,
-        Some("CAPABILITY_FORBIDDEN"),
-    )
-    .await;
     assert_eq!(counts(&f).await, before);
 }
 
 #[tokio::test]
-async fn expired_challenges_and_grants_changed_after_issue_are_refused() {
+async fn expired_challenges_and_archived_project_after_issue_are_refused() {
     let (f, reader, http, _server) = writer_http_fixture().await;
     let browser = Browser(&http, &reader);
     let args = request_args("answer");
@@ -108,13 +98,9 @@ async fn expired_challenges_and_grants_changed_after_issue_are_refused() {
 
     let challenge = body(browser.challenge(ANSWER, &args, None)).await;
     let before = counts(&f).await;
-    let mut scope = reader.set_scope(2);
-    scope.projects[0].capabilities.extend([
-        BrowserCapability::NeedsYouRead,
-        BrowserCapability::MessageSend,
-    ]);
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&f.pool)
         .await
         .unwrap();
     refused(
@@ -123,7 +109,6 @@ async fn expired_challenges_and_grants_changed_after_issue_are_refused() {
         Some("CAPABILITY_FORBIDDEN"),
     )
     .await;
-    browser.actions(&[]).await;
     assert_eq!(counts(&f).await, before);
 }
 
@@ -317,9 +302,7 @@ async fn check_forbidden_routes(browser: &Browser<'_>) {
 }
 
 async fn writer(f: &Fixture) -> Reader {
-    let reader = reader::enroll(f).await;
-    assert_eq!(replace_writer_scope(f, &reader, 1).await, 2);
-    reader
+    reader::enroll_all(f).await
 }
 
 async fn writer_http_fixture() -> (Fixture, Reader, Http, net::Running) {
@@ -327,25 +310,6 @@ async fn writer_http_fixture() -> (Fixture, Reader, Http, net::Running) {
     let reader = writer(&f).await;
     let (http, server) = Http::with_options(&f, None, true).await;
     (f, reader, http, server)
-}
-
-async fn replace_writer_scope(f: &Fixture, reader: &Reader, expected: i64) -> i64 {
-    let mut scope = reader.set_scope(expected);
-    scope.projects[0].capabilities.extend([
-        BrowserCapability::NeedsYouRead,
-        BrowserCapability::TicketDetailRead,
-        BrowserCapability::AgentsRead,
-        BrowserCapability::HumanRequestAnswer,
-        BrowserCapability::HumanRequestSnooze,
-        BrowserCapability::HumanRequestCancel,
-        BrowserCapability::MessageSend,
-    ]);
-    let replaced = f
-        .service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
-    replaced["projects"][0]["generation"].as_i64().unwrap()
 }
 
 async fn seed_write_fixture() -> (Fixture, String) {

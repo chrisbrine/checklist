@@ -1,7 +1,7 @@
 //! Browser and owner-web GETs. Suites check their own cache and privacy policies.
 
 use crate::{
-    browser_support::enroll_projects,
+    browser_support::reader::enroll_projects,
     fixtures::{Fixture, PROJECT},
     net::Http,
     reader::Reader,

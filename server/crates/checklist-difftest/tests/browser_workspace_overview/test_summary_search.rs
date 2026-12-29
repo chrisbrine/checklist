@@ -1,12 +1,10 @@
-use crate::fixtures::Fixture;
+use crate::fixtures::{Fixture, OTHER_PROJECT, PROJECT};
 use crate::helpers::{
-    browser_get, enroll_scoped, get_error, get_json_with_etag, get_no_store_data, owner_web_get,
-    p1, revoke_project_grant,
+    browser_get, get_error, get_json_with_etag, get_no_store_data, owner_web_get, p1,
 };
 use crate::net::Http;
-use crate::reader::Reader;
+use crate::reader::{self, Reader};
 use crate::seed::{PROJ_ALPHA, PROJ_ARCHIVED, PROJ_BETA, PROJ_HIDDEN, seed_parity_fixture};
-use checklist_domain::identity::BrowserCapability::*;
 use checklist_store_runtime::projects::Read;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -15,24 +13,18 @@ pub(crate) async fn run_parity_fixture() {
     let fixture = Fixture::new().await;
     fixture.store.prepare_event_window().await.unwrap();
     seed_parity_fixture(&fixture).await;
-    let all_caps = [ProjectsRead, TicketsRead, TicketDetailRead, NeedsYouRead];
-    let reader = enroll_scoped(
-        &fixture,
-        &[
-            (PROJ_ALPHA, &all_caps),
-            (PROJ_BETA, &all_caps),
-            (PROJ_ARCHIVED, &all_caps),
-        ],
-    )
-    .await;
-    let (http, _run) = Http::start(&fixture).await;
-
-    // Grant while active, then archive. A previously visible grant must stop contributing.
-    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
+    // Archive fixture baseline/hidden projects so only Alpha and Beta are active.
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id IN ($1, $2, $3, $4)")
+        .bind(PROJECT)
+        .bind(OTHER_PROJECT)
+        .bind(PROJ_HIDDEN)
         .bind(PROJ_ARCHIVED)
         .execute(&fixture.pool)
         .await
         .unwrap();
+    let reader = reader::enroll_all(&fixture).await;
+    let (http, _run) = Http::start(&fixture).await;
+
     assert_parity_overview_and_requests(&http, &fixture, &reader).await;
     assert_parity_search_and_revocation(&http, &fixture, &reader).await;
 }
@@ -149,7 +141,11 @@ async fn verify_revoked_access(http: &Http, fixture: &Fixture, reader: &Reader) 
     ))
     .await;
     let cursor = before["tickets_page"]["next_cursor"].as_str().unwrap();
-    revoke_project_grant(fixture, reader, PROJ_ALPHA, 1).await;
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
+        .bind(PROJ_ALPHA)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
     let (_, code) = get_error(browser_get(
         http,
         reader,
@@ -186,18 +182,20 @@ pub(crate) async fn run_search_and_isolation() {
     let fixture = Fixture::new().await;
     seed_parity_fixture(&fixture).await;
     seed_notes_and_triage(&fixture).await;
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id IN ($1, $2, $3, $4, $5)")
+        .bind(PROJECT)
+        .bind(OTHER_PROJECT)
+        .bind(PROJ_BETA)
+        .bind(PROJ_HIDDEN)
+        .bind(PROJ_ARCHIVED)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
     let (http, _run) = Http::start(&fixture).await;
 
-    verify_ticket_note_search_gating(&http, &fixture).await;
-    verify_request_only_and_denied_readers(&http, &fixture).await;
-
-    let with_detail = enroll_scoped(
-        &fixture,
-        &[(PROJ_ALPHA, &[ProjectsRead, TicketsRead, TicketDetailRead])],
-    )
-    .await;
-    verify_detail_search(&http, &with_detail).await;
-    verify_summary_paging(&http, &with_detail).await;
+    let reader = reader::enroll_all(&fixture).await;
+    verify_detail_search(&http, &reader).await;
+    verify_summary_paging(&http, &reader).await;
 }
 
 async fn seed_notes_and_triage(fixture: &Fixture) {
@@ -236,42 +234,6 @@ async fn seed_notes_and_triage(fixture: &Fixture) {
     .unwrap();
 }
 
-async fn verify_ticket_note_search_gating(http: &Http, fixture: &Fixture) {
-    let tickets_only = enroll_scoped(fixture, &[(PROJ_ALPHA, &[ProjectsRead, TicketsRead])]).await;
-    let sum_t = get_no_store_data(browser_get(
-        http,
-        &tickets_only,
-        "/v1/workspace/overview/summary?text=VisibleNoteNeedle",
-    ))
-    .await;
-    assert_eq!(sum_t["tickets_page"]["tickets_available"], true);
-    assert_eq!(sum_t["tickets_page"]["requests_available"], false);
-    assert_eq!(sum_t["tickets_page"]["matched_count"], "0");
-    assert!(
-        sum_t["tickets_page"]
-            .get("overview_snoozed_count")
-            .is_none()
-    );
-
-    verify_ticket_only_decoder(http, &tickets_only).await;
-    let brief = get_no_store_data(browser_get(
-        http,
-        &tickets_only,
-        "/v1/workspace/overview/summary?text=HiddenBriefNeedle",
-    ))
-    .await;
-    assert_eq!(brief["tickets_page"]["matched_count"], "0");
-}
-
-async fn verify_ticket_only_decoder(http: &Http, reader: &Reader) {
-    let data = get_no_store_data(browser_get(http, reader, "/v1/workspace/overview/summary")).await;
-    let scope = json!({"project_id": PROJ_ALPHA}).to_string();
-    let mut body = json!({"data": data});
-    assert!(checklist_web_core::decode_workspace_summary(&body.to_string(), &scope).is_ok());
-    body["data"]["tickets_page"]["tasks"][0]["request_count"] = json!("1");
-    assert!(checklist_web_core::decode_workspace_summary(&body.to_string(), &scope).is_err());
-}
-
 async fn verify_detail_search(http: &Http, with_detail: &Reader) {
     let vis = get_no_store_data(browser_get(
         http,
@@ -290,7 +252,6 @@ async fn verify_detail_search(http: &Http, with_detail: &Reader) {
     .await;
     assert_eq!(brief["tickets_page"]["matched_count"], "1");
     assert_eq!(brief["tickets_page"]["tasks"][0]["id"], "a-2");
-    assert!(brief["tickets_page"]["tasks"][0]["request_count"].is_null());
     let priv_res = get_no_store_data(browser_get(
         http,
         with_detail,
@@ -298,44 +259,6 @@ async fn verify_detail_search(http: &Http, with_detail: &Reader) {
     ))
     .await;
     assert_eq!(priv_res["tickets_page"]["matched_count"], "0");
-}
-
-async fn verify_request_only_and_denied_readers(http: &Http, fixture: &Fixture) {
-    let req_only = enroll_scoped(fixture, &[(PROJ_ALPHA, &[ProjectsRead, NeedsYouRead])]).await;
-    let sum_r = get_no_store_data(browser_get(
-        http,
-        &req_only,
-        "/v1/workspace/overview/summary",
-    ))
-    .await;
-    assert_eq!(sum_r["tickets_page"]["tickets_available"], false);
-    assert_eq!(sum_r["tickets_page"]["requests_available"], true);
-    assert_eq!(sum_r["tickets_page"]["overview_request_count"], "4");
-    assert!(
-        sum_r["tickets_page"]["overview_requests"][0]
-            .get("task_key")
-            .is_none()
-    );
-
-    let key_probe = get_no_store_data(browser_get(
-        http,
-        &req_only,
-        "/v1/workspace/overview/summary?text=AL-1",
-    ))
-    .await;
-    assert_eq!(key_probe["tickets_page"]["overview_request_count"], "0");
-
-    let proj_only = enroll_scoped(fixture, &[(PROJ_ALPHA, &[ProjectsRead])]).await;
-    let (status, code) = get_error(browser_get(
-        http,
-        &proj_only,
-        "/v1/workspace/overview/summary",
-    ))
-    .await;
-    assert_eq!(
-        (status, code.as_str()),
-        (StatusCode::FORBIDDEN, "CAPABILITY_FORBIDDEN")
-    );
 }
 
 async fn verify_summary_paging(http: &Http, reader: &Reader) {

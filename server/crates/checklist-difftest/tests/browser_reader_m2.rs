@@ -97,7 +97,7 @@ async fn enroll(f: &Fixture) -> Reader {
 }
 
 async fn enroll_scope(f: &Fixture, scope: serde_json::Value) -> Reader {
-    crate::browser_support::enroll_projects(f, scope, 22).await
+    crate::browser_support::reader::enroll_projects(f, scope, 22).await
 }
 
 const ROUTES: &[(&str, &str)] = &[
@@ -192,7 +192,7 @@ async fn assert_review_continuation(target: &Target<'_>) {
 }
 
 async fn assert_communication(target: &Target<'_>) {
-    let inbox = body(target.get("/v1/workspace?surface=requests")).await;
+    let inbox = body(target.get("/v1/workspace?surface=requests&project_id={p}")).await;
     let rows = inbox["data"]["rows"].as_array().unwrap();
     assert_eq!(inbox["data"]["open_count"], rows.len().to_string());
     assert!(rows.iter().any(|row| row["id"] == "ask"));
@@ -235,7 +235,7 @@ async fn assert_scope_and_validators(f: &Fixture, target: &Target<'_>) {
     let path = "/v1/projects/{p}/tickets?text=&limit=1";
     let tag = m2_bounds::unchanged_page(target, path).await;
     f.service
-        .set_browser_reader_scope(&f.operator, target.reader.set_scope(1))
+        .revoke_browser_reader(&f.operator, target.reader.revoke())
         .await
         .unwrap();
     let reply = target
@@ -244,15 +244,15 @@ async fn assert_scope_and_validators(f: &Fixture, target: &Target<'_>) {
         .send()
         .await
         .unwrap();
-    assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+    assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
 }
 
 async fn assert_path_refusals(target: &Target<'_>) {
-    let other = browser_selector::encode(OTHER_PROJECT).unwrap();
+    let unknown = browser_selector::encode("unknown-project").unwrap();
     for (path, status) in [
-        (format!("/v1/projects/{other}/epics"), StatusCode::FORBIDDEN),
+        (format!("/v1/projects/{unknown}/epics"), StatusCode::FORBIDDEN),
         (
-            format!("/v1/agents/agent/received?project_id={other}"),
+            format!("/v1/agents/agent/received?project_id={unknown}"),
             StatusCode::FORBIDDEN,
         ),
         (

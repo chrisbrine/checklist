@@ -1,9 +1,8 @@
 //! CL-825: what the Media review page gets beside the files of a take, and who gets it.
 
-use super::{Browser, Fixture, Method, PROJECT, net, objects, reader};
+use super::{Browser, Fixture, Method, PROJECT, net, objects};
 use crate::fixtures::OTHER_PROJECT;
-use checklist_domain::identity::Digest;
-use checklist_store_identity::browser::BrowserGrantChange;
+use checklist_domain::{browser_selector, identity::Digest};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -15,7 +14,9 @@ pub(super) async fn check(f: &Fixture, browser: &Browser<'_>) {
     for project in [PROJECT, OTHER_PROJECT] {
         files.push(seed(f, project).await);
     }
-    let rows = rows(browser).await;
+    let project_sel = browser_selector::encode(PROJECT).unwrap();
+    let other_sel = browser_selector::encode(OTHER_PROJECT).unwrap();
+    let rows = project_rows(browser, &project_sel).await;
     assert!(rows.iter().all(|row| row["project_id"] == PROJECT));
     assert_whole(&rows, &files[0]);
     assert_own_slot(&rows, &files[0]);
@@ -23,13 +24,16 @@ pub(super) async fn check(f: &Fixture, browser: &Browser<'_>) {
     assert_choice(&rows, &files[0]);
     assert_twice(&rows, &files[0]);
     assert_kept(&rows, &files[0]);
-    assert_counts(browser).await;
-    assert_readers(f, browser).await;
+    assert_counts(browser, &project_sel).await;
+    let other_rows = project_rows(browser, &other_sel).await;
+    assert_eq!(other_rows.len(), 6);
+    assert!(other_rows.iter().all(|row| row["project_id"] == OTHER_PROJECT));
+    assert_eq!(&find(&other_rows, "whole")["review"]["suggestion"]["note"], MARKUP);
 }
 
 /// CL-877: the tab of the project counts the rounds that wait, not their items, and the types that are turned on.
-async fn assert_counts(browser: &Browser<'_>) {
-    let page = net::body(browser.request(Method::GET, ROUTE)).await;
+async fn assert_counts(browser: &Browser<'_>, project_sel: &str) {
+    let page = net::body(browser.request(Method::GET, &format!("{ROUTE}&project_id={project_sel}"))).await;
     let rows = page["data"]["rows"].as_array().unwrap();
     let rounds: std::collections::BTreeSet<_> = rows
         .iter()
@@ -114,57 +118,8 @@ fn assert_kept(rows: &[Value], [_, sheet, .., first, _]: &[Uuid; 5]) {
     assert_eq!(kept["originals"][0]["take"], true);
 }
 
-/// The same capabilities that open the files open the review. Another project's reader gets neither.
-async fn assert_readers(f: &Fixture, browser: &Browser<'_>) {
-    let media = ["projects_read", "needs_you_read", "media_read"];
-    let without = reader(f, PROJECT, &media[..2]).await;
-    let page = rows(&Browser {
-        http: browser.http,
-        reader: &without,
-    })
-    .await;
-    let whole = find(&page, "whole");
-    assert!(whole.get("review").is_none() && whole.get("originals").is_none());
-    let other = reader(f, OTHER_PROJECT, &media).await;
-    let page = rows(&Browser {
-        http: browser.http,
-        reader: &other,
-    })
-    .await;
-    assert_eq!(page.len(), 6);
-    assert!(page.iter().all(|row| row["project_id"] == OTHER_PROJECT));
-    let note = &find(&page, "whole")["review"]["suggestion"]["note"];
-    assert_eq!(note, MARKUP);
-}
-
-async fn reader(f: &Fixture, project: &str, capabilities: &[&str]) -> reader::Reader {
-    let mut reader = reader::enroll_all(f).await;
-    let mut scope = reader.set_scope(1);
-    scope.projects = [PROJECT, OTHER_PROJECT]
-        .iter()
-        .map(|id| BrowserGrantChange {
-            project_id: (*id).into(),
-            capabilities: serde_json::from_value(if *id == project {
-                json!(capabilities)
-            } else {
-                json!(["projects_read"])
-            })
-            .unwrap(),
-            expected_generation: Some(1),
-        })
-        .collect();
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
-    reader.session = checklist_domain::identity::encode_secret(
-        &Digest::hash(reader.credentials.issuer_id.as_bytes()).as_bytes()[..16],
-    );
-    reader
-}
-
-async fn rows(browser: &Browser<'_>) -> Vec<Value> {
-    let page = net::body(browser.request(Method::GET, ROUTE)).await;
+async fn project_rows(browser: &Browser<'_>, project_sel: &str) -> Vec<Value> {
+    let page = net::body(browser.request(Method::GET, &format!("{ROUTE}&project_id={project_sel}"))).await;
     let rows = page["data"]["rows"].as_array().unwrap();
     let seeded = |row: &&Value| row["title"].as_str().unwrap().starts_with("review ");
     rows.iter().filter(seeded).cloned().collect()

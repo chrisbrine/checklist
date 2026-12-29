@@ -1,14 +1,12 @@
 use super::{
-    Fixture, Key, LOGIN, ORIGIN, PROJECT, Reader, approve_projects,
+    Fixture, Key, LOGIN, ORIGIN, PROJECT, Reader, approve,
     ingress::{Http, body},
     pair,
 };
-use axum::http::StatusCode;
 use checklist_domain::{browser_selector, identity::encode_secret};
 use reqwest::Method;
-use serde_json::json;
 
-pub(super) async fn assert_partial_grants(f: &Fixture, http: &Http) {
+pub(super) async fn assert_dotted_project_parity(f: &Fixture, http: &Http) {
     let dotted = format!("project.dotted/v1 {}", "a".repeat(512 - 18));
     assert_eq!(dotted.len(), 512);
     let dotted_sel = browser_selector::encode(&dotted).unwrap();
@@ -17,62 +15,45 @@ pub(super) async fn assert_partial_grants(f: &Fixture, http: &Http) {
     let issuer = uuid::Uuid::new_v4().to_string();
     let session = encode_secret(&[11; 16]);
     let key = Key::new();
-    let approved = approve_projects(
-        f,
-        &issuer,
-        &key,
-        json!([
-            {"project_id":PROJECT,"capabilities":["projects_read"]},
-            {"project_id":dotted,"capabilities":["projects_read","tickets_read"]},
-        ]),
-    )
-    .await;
+    let approved = approve(f, &issuer, &key).await;
     let peer = checklist_store_runtime::identity::BrowserPeer {
         login: LOGIN,
         origin: ORIGIN,
         session: &session,
     };
     let credentials = pair(f, &approved, &issuer, &key, peer).await;
-    let partial = Reader {
+    let reader = Reader {
         credentials,
         key,
         session,
     };
-    assert_partial_bootstrap(http, &partial, &dotted, &dotted_sel, &project_sel).await;
-    assert_dotted_pagination(http, &partial, &dotted, &dotted_sel).await;
+    assert_dotted_bootstrap(http, &reader, &dotted, &dotted_sel, &project_sel).await;
+    assert_dotted_pagination(http, &reader, &dotted, &dotted_sel).await;
 }
 
-async fn assert_partial_bootstrap(
+async fn assert_dotted_bootstrap(
     http: &Http,
-    partial: &Reader,
+    reader: &Reader,
     dotted: &str,
     dotted_sel: &str,
     project_sel: &str,
 ) {
-    let request = |path: &str| http.browser_request(&http.gateway, Method::GET, path, partial);
+    let request = |path: &str| http.browser_request(&http.gateway, Method::GET, path, reader);
     let bootstrap = body(request("/v1/workspace/bootstrap")).await;
-    assert_eq!(bootstrap["events_covered"], false);
-    assert!(bootstrap["event_cursor"].is_null());
-    assert_eq!(
-        bootstrap["data"]["projects"],
-        json!([
-            {"id":dotted,"selector":dotted_sel,"name":"Dotted Project","tickets_readable":true,"writable_actions":[]},
-            {"id":PROJECT,"selector":project_sel,"name":PROJECT,"tickets_readable":false,"writable_actions":[]},
-        ])
-    );
-    for path in [
-        format!("/v1/projects/{project_sel}/tickets"),
-        "/v1/events".to_owned(),
-    ] {
-        assert_eq!(
-            request(&path).send().await.unwrap().status(),
-            StatusCode::FORBIDDEN
-        );
-    }
+    assert_eq!(bootstrap["events_covered"], true);
+    assert!(bootstrap["event_cursor"].is_string());
+    let projects = bootstrap["data"]["projects"].as_array().unwrap();
+    let has = |id: &str, sel: &str| {
+        projects
+            .iter()
+            .any(|p| p["id"] == id && p["selector"] == sel && p["tickets_readable"] == true)
+    };
+    assert!(has(dotted, dotted_sel), "{bootstrap}");
+    assert!(has(PROJECT, project_sel), "{bootstrap}");
 }
 
-async fn assert_dotted_pagination(http: &Http, partial: &Reader, dotted: &str, dotted_sel: &str) {
-    let request = |path: &str| http.browser_request(&http.gateway, Method::GET, path, partial);
+async fn assert_dotted_pagination(http: &Http, reader: &Reader, dotted: &str, dotted_sel: &str) {
+    let request = |path: &str| http.browser_request(&http.gateway, Method::GET, path, reader);
     let dotted_path = format!("/v1/projects/{dotted_sel}/tickets");
     let first = body(request(&format!("{dotted_path}?limit=1"))).await;
     assert_eq!(first["data"]["tasks"][0]["id"], "ticket-dotted-1");

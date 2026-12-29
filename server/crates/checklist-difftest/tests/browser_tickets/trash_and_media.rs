@@ -1,6 +1,6 @@
-use super::fixtures::{Fixture, OTHER_PROJECT, PROJECT};
+use super::fixtures::{Fixture, PROJECT};
 use super::helpers::{
-    assert_parity, encode_filter, enroll_scope, get_browser, get_with_etag, setup_seeded, start_env,
+    assert_parity, encode_filter, get_browser, get_with_etag, setup_seeded, start_env,
 };
 use super::m2_seed;
 use super::net::Http;
@@ -156,43 +156,17 @@ async fn verify_media_more_compat(
     assert_eq!(more_row["is_reference"], false);
 }
 
-fn assert_requests_hidden(item: &Value) {
-    let known = item["step"]["known"].as_array().unwrap();
-    assert!(!known.iter().any(|k| k == "owner_requests"));
-    assert!(item["step"]["owner_requests"].is_null());
-    assert!(item["summary"].get("request_count").is_none());
-}
-
 async fn verify_missing_rights_foreign_and_revoked(f: &Fixture, http: &Http, sel: &str) {
-    let narrow = enroll_scope(
-        f,
-        json!([{"project_id": PROJECT, "capabilities": ["projects_read", "tickets_read", "ticket_detail_read"]}]),
-    )
-    .await;
+    let reader = reader::enroll_all(f).await;
     let detail_path = format!("/v1/projects/{sel}/tickets/ticket-one");
-    let (status, etag, body) = get_with_etag(http, &narrow, &detail_path, None).await;
+    let (status, etag, _body) = get_with_etag(http, &reader, &detail_path, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_requests_hidden(&body.unwrap()["data"]["item"]);
 
-    let review = get_browser(
-        http,
-        &narrow,
-        &format!("/v1/projects/{sel}/tickets/ticket-one/review"),
-    )
-    .await;
-    let gate = review["data"]["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["kind"] == "gate")
-        .unwrap();
-    assert!(gate.get("reviewer").is_none(), "reviewer leaked without agents_read");
-
-    let foreign_sel = browser_selector::encode(OTHER_PROJECT).unwrap();
+    let unknown_sel = browser_selector::encode("unknown-project").unwrap();
     let (f_status, f_etag, _) = get_with_etag(
         http,
-        &narrow,
-        &format!("/v1/projects/{foreign_sel}/tickets/outside"),
+        &reader,
+        &format!("/v1/projects/{unknown_sel}/tickets/outside"),
         etag.as_deref(),
     )
     .await;
@@ -200,11 +174,11 @@ async fn verify_missing_rights_foreign_and_revoked(f: &Fixture, http: &Http, sel
     assert!(f_etag.is_none());
 
     f.service
-        .revoke_browser_reader(&f.operator, narrow.revoke(None))
+        .revoke_browser_reader(&f.operator, reader.revoke())
         .await
         .unwrap();
     let (r_status, r_etag, r_body) =
-        get_with_etag(http, &narrow, &detail_path, etag.as_deref()).await;
+        get_with_etag(http, &reader, &detail_path, etag.as_deref()).await;
     assert_eq!(r_status, StatusCode::UNAUTHORIZED);
     assert!(r_etag.is_none());
     assert!(!r_body.unwrap_or(Value::Null).to_string().contains("First"));

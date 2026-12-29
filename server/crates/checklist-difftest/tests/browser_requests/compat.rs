@@ -42,11 +42,9 @@ async fn unavailable(p: &Page<'_>, label: &str) {
 
 #[tokio::test]
 async fn legacy_and_protected_detail() {
-    let m = MeasuredFixture::with_connections(5).await;
-    seed(&m, 2).await;
+    let (m, http, _run) = start_seeded_fixture().await;
     let f = &m.f;
-    let (http, _run) = Http::start(f).await;
-    let p = reader_for(f, &http, false).await;
+    let p = reader_for(f, &http).await;
     let original = p.data("").await;
     let fields = original["item"]["fields"].as_array().unwrap();
     assert_eq!(fields.len(), 30);
@@ -96,7 +94,7 @@ async fn recipient_and_file_cursors_bind_all_selectors() {
         .await
         .unwrap();
     let (http, _run) = Http::start(f).await;
-    let p = reader_for(f, &http, false).await;
+    let p = reader_for(f, &http).await;
     for (path, wrong) in [
         (RECEIVERS, "/recipients?answer=a2"),
         ("/files?kind=submitted", "/files?kind=earlier_review"),
@@ -136,7 +134,7 @@ async fn all_shared_change_classes() {
     let m = review_fixture().await;
     let f = &m.f;
     let (http, _run) = Http::start(f).await;
-    let p = reader_for(f, &http, false).await;
+    let p = reader_for(f, &http).await;
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../../apps/macos/Tests/Shared/live-classes.json"
     ))

@@ -5,9 +5,7 @@ use super::reader::{self, Reader};
 use super::seed;
 use axum::http::{StatusCode, header};
 use checklist_domain::{
-    browser_media as wire, browser_selector,
-    identity::{BrowserCapability, Digest},
-    media_authoring::sha256,
+    browser_media as wire, browser_selector, identity::Digest, media_authoring::sha256,
 };
 use checklist_store_events::{EventDraft, finish_transaction};
 use reqwest::Method;
@@ -20,13 +18,12 @@ pub(super) async fn run_originals_and_sse() {
     let ids = seed_picture_states(&f).await;
     let stub = ObjectStub::start().await;
     let reader = reader::enroll_all(&f).await;
-    let no_media = reader_without_media(&f).await;
     let (http, _run) = Http::with_objects(&f, Some(stub.services(&f))).await;
     let sel = browser_selector::encode(PROJECT).unwrap();
 
     check_allowed_pictures(&http, &reader, &sel, &ids).await;
     check_refused_pictures(&http, &reader, &sel, &ids).await;
-    check_sse_media_notifications(&f, &http, &reader, &no_media).await;
+    check_sse_media_notifications(&f, &http, &reader).await;
 }
 
 async fn check_allowed_pictures(http: &Http, reader: &Reader, sel: &str, ids: &PictureIds) {
@@ -134,34 +131,11 @@ async fn check_refused_pictures(http: &Http, reader: &Reader, sel: &str, ids: &P
     }
 }
 
-async fn reader_without_media(f: &Fixture) -> Reader {
-    let reader = reader::enroll_all(f).await;
-    let mut scope = reader.set_scope(1);
-    scope.projects[0].capabilities = vec![
-        BrowserCapability::ProjectsRead,
-        BrowserCapability::NeedsYouRead,
-        BrowserCapability::EventsRead,
-    ];
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
-    reader
-}
-
-async fn check_sse_media_notifications(f: &Fixture, http: &Http, full: &Reader, no_media: &Reader) {
+async fn check_sse_media_notifications(f: &Fixture, http: &Http, full: &Reader) {
     let boot_full =
         body(http.browser_request(&http.gateway, Method::GET, "/v1/workspace/bootstrap", full))
             .await;
     let cur_full = boot_full["event_cursor"].as_str().unwrap();
-    let boot_no = body(http.browser_request(
-        &http.gateway,
-        Method::GET,
-        "/v1/workspace/bootstrap",
-        no_media,
-    ))
-    .await;
-    let cur_no = boot_no["event_cursor"].as_str().unwrap();
 
     let kinds = [
         ("media_review_type", "project"),
@@ -195,16 +169,6 @@ async fn check_sse_media_notifications(f: &Fixture, http: &Http, full: &Reader, 
     assert!(
         text_full.contains("\"projections\":[\"needs_you\",\"media\"]"),
         "media_review_type/round/item pair needs_you + media: {text_full}"
-    );
-    let text_no = read_sse_replay(http, no_media, cur_no).await;
-    assert!(
-        !text_no.contains("\"media\""),
-        "reader without MediaRead must not get media: {text_no}"
-    );
-    assert_eq!(
-        text_no.matches("\"needs_you\"").count(),
-        3,
-        "needs_you gets 3 media kinds: {text_no}"
     );
 }
 

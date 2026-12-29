@@ -29,6 +29,7 @@ pub struct BrowserApproval {
     pub login: String,
     web_origin: String,
     pub fingerprint: Digest,
+    #[serde(default)]
     pub projects: Vec<BrowserGrant>,
     pub reason: String,
 }
@@ -85,7 +86,8 @@ impl CredentialsStore {
         self.require_operator(operator)?;
         validate_approval_request(&request, origin)?;
         scope::check_reason(&request.reason)?;
-        scope::sort_grants(&mut request.projects)?;
+        // Per-project browser grants are retired (CL-1032); ignore any legacy list.
+        request.projects.clear();
         let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
         approve_target(&mut tx, &request).await?;
         let id = Uuid::new_v4();

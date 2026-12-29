@@ -4,7 +4,7 @@ pub use client::run_browser_admin_client;
 
 use checklist_domain::{identity::Origin, json_input::decode};
 use checklist_store_runtime::identity::{
-    BrowserApproval, BrowserRevoke, BrowserScopeChange, IdentityService, OperatorAuthority,
+    BrowserApproval, BrowserRevoke, IdentityService, OperatorAuthority,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,8 +52,6 @@ struct Versioned {
 enum Command {
     #[serde(rename = "reader-approve")]
     Approve(BrowserApproval),
-    #[serde(rename = "reader-set-scope")]
-    SetScope(BrowserScopeChange),
     #[serde(rename = "reader-revoke")]
     Revoke(BrowserRevoke),
 }
@@ -108,11 +106,6 @@ impl Admin {
                     .approve_browser_reader(&self.operator, input, &self.origin)
                     .await?;
                 serde_json::to_value(approved).map_err(|_| checklist_store_core::Error::Conflict)
-            }
-            Command::SetScope(input) => {
-                self.identity
-                    .set_browser_reader_scope(&self.operator, input)
-                    .await
             }
             Command::Revoke(input) => {
                 self.identity
@@ -247,28 +240,25 @@ mod tests {
         );
     }
 
-    /// A scope change for every project the web reads, with the longest IDs
-    /// and every capability, fits one admin frame.
+    /// Legacy `reader-set-scope` is retired (CL-1032) and rejected as unknown;
+    /// `reader-approve` works without per-project grants.
     #[test]
-    fn a_scope_change_for_every_web_project_fits_one_frame() {
-        use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability};
-        let projects: Vec<_> = (0..BROWSER_PROJECT_LIMIT)
-            .map(|n| {
-                json!({"project_id": format!("{n:04}{}", "\"".repeat(508)),
-                       "capabilities": BrowserCapability::ALL,
-                       "expected_generation": i64::MAX})
-            })
-            .collect();
-        let frame = json!({"version":1,"request":{"command":"reader-set-scope","input":{
-            "issuer_id": uuid::Uuid::nil().to_string(), "expected_issuer_generation": i64::MAX,
-            "projects": projects, "reason": "r".repeat(512)}}})
+    fn retired_scope_command_is_rejected_and_approve_needs_no_projects() {
+        let retired = br#"{"version":1,"request":{"command":"reader-set-scope","input":{
+            "issuer_id":"reader","expected_issuer_generation":1,"projects":[],"reason":"test"}}}"#;
+        assert!(decode::<Versioned>(retired).is_err());
+        let approve = json!({"version":1,"request":{"command":"reader-approve","input":{
+            "issuer_id": uuid::Uuid::nil().to_string(),
+            "login": "owner",
+            "web_origin": "https://checklist-web.nalgrove.home.arpa",
+            "fingerprint": "0".repeat(64),
+            "reason": "pair reader"}}})
         .to_string();
-        assert!(frame.len() as u64 <= FRAME_BYTES, "{} bytes", frame.len());
         assert!(matches!(
-            decode(frame.as_bytes()),
+            decode(approve.as_bytes()),
             Ok(Versioned {
                 version: 1,
-                request: Command::SetScope(_)
+                request: Command::Approve(_)
             })
         ));
     }

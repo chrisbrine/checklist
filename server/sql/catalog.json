@@ -980,18 +980,6 @@
       ]
     },
     {
-      "id": "0a9690219a6e",
-      "sql": "SELECT archived FROM checklist.projects WHERE id=$1 FOR UPDATE",
-      "sites": [
-        {
-          "crate": "checklist-store-project-service",
-          "file": "server/crates/checklist-store-project-service/src/projects/records/edit.rs",
-          "function": "persist_project",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "0adaf4562367",
       "sql": "SELECT pg_advisory_xact_lock_shared($1)",
       "sites": [
@@ -3654,12 +3642,6 @@
           "crate": "checklist-store-identity",
           "file": "server/crates/checklist-store-identity/src/broker/enrollment.rs",
           "function": "grant_setup_project",
-          "kind": "query"
-        },
-        {
-          "crate": "checklist-store-project-service",
-          "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
-          "function": "grant_creator",
           "kind": "query"
         }
       ]
@@ -8452,6 +8434,18 @@
       ]
     },
     {
+      "id": "5062a57eae35",
+      "sql": "SELECT project_id, project_revision, policy_revision, taxonomy_revision, project_archived FROM ( SELECT project_id, project_revision, policy_revision, taxonomy_revision, project_archived FROM ( SELECT p.id::text AS project_id, p.revision::bigint AS project_revision, p.policy_revision::bigint, p.taxonomy_revision::bigint, p.archived AS project_archived FROM checklist.projects p WHERE NOT p.archived ORDER BY p.created_at DESC, p.id LIMIT $1 ) active_projects UNION ALL SELECT project_id, project_revision, policy_revision, taxonomy_revision, project_archived FROM ( SELECT p.id::text AS project_id, p.revision::bigint AS project_revision, p.policy_revision::bigint, p.taxonomy_revision::bigint, p.archived AS project_archived FROM checklist.projects p WHERE $2::boolean AND p.archived ORDER BY p.created_at DESC, p.id LIMIT $1 ) archived_projects ) combined ORDER BY project_id",
+      "sites": [
+        {
+          "crate": "checklist-store-identity-access",
+          "file": "server/crates/checklist-store-identity-access/src/browser/scope.rs",
+          "function": "browser_grants",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "508f5b77b351",
       "sql": "SELECT id::text,state FROM checklist.media_records WHERE project_id=$1 AND family='media_review_type' AND (details->>'starter_id'=$2 OR lower(details->>'title') IN (lower($3),lower($4))) ORDER BY storage_order LIMIT 1",
       "sites": [
@@ -8669,18 +8663,6 @@
           "crate": "checklist-object-recovery",
           "file": "server/crates/checklist-object-recovery/src/backups/portable/projection.rs",
           "function": "seal_projection",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "539306348778",
-      "sql": "SELECT id::text FROM checklist.projects WHERE id::text=ANY($1) AND NOT archived ORDER BY id FOR SHARE",
-      "sites": [
-        {
-          "crate": "checklist-store-identity",
-          "file": "server/crates/checklist-store-identity/src/browser/scope.rs",
-          "function": "check_projects",
           "kind": "query_scalar"
         }
       ]
@@ -9918,18 +9900,6 @@
           "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
           "function": "insert_project",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "5ffdda68ae60",
-      "sql": "SELECT g.generation::bigint FROM checklist.projects p JOIN checklist.project_grants g ON g.project_id=p.id WHERE p.id=$1 AND NOT p.archived AND g.issuer_id=$2 AND g.generation=$3 AND g.revoked_at IS NULL AND g.workspace_id IS NULL FOR SHARE OF p,g",
-      "sites": [
-        {
-          "crate": "checklist-store-media-service",
-          "file": "server/crates/checklist-store-media-service/src/browser_media/selection.rs",
-          "function": "lock_scope",
-          "kind": "query_scalar"
         }
       ]
     },
@@ -11519,18 +11489,6 @@
       ]
     },
     {
-      "id": "6dc4def16254",
-      "sql": "SELECT generation::bigint FROM checklist.project_grants WHERE issuer_id=$1 AND project_id=$2 FOR UPDATE",
-      "sites": [
-        {
-          "crate": "checklist-store-identity",
-          "file": "server/crates/checklist-store-identity/src/browser/scope.rs",
-          "function": "grant_generation",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "6de3f13c4f47",
       "sql": "SELECT task_id FROM checklist.media_terminal_links WHERE project_id=$1 AND round_id=$2 AND task_id>$3 AND linked_at<=$4 AND (unlinked_at IS NULL OR unlinked_at>$4) ORDER BY task_id LIMIT $5",
       "sites": [
@@ -11953,18 +11911,6 @@
           "file": "server/crates/checklist-store-identity-service/src/assembly/compatibility_reads.rs",
           "function": "table_counts",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "71afcd500fb1",
-      "sql": "SELECT g.generation::bigint,g.capabilities::jsonb FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id WHERE g.issuer_id=$1 AND g.project_id=$2 AND g.revoked_at IS NULL AND g.workspace_id IS NULL AND NOT p.archived FOR SHARE OF g,p",
-      "sites": [
-        {
-          "crate": "checklist-store-identity",
-          "file": "server/crates/checklist-store-identity/src/browser/owner/scope.rs",
-          "function": "browser_owner_authority",
-          "kind": "query_as"
         }
       ]
     },
@@ -13268,18 +13214,6 @@
           "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
           "function": "query_latest_check_run",
           "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "7c9f04fd4367",
-      "sql": "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,workspace_id,capabilities) SELECT p.id,$1,1,NULL,$2 FROM checklist.projects p ORDER BY p.id ON CONFLICT (project_id,issuer_id) DO NOTHING",
-      "sites": [
-        {
-          "crate": "checklist-store-identity",
-          "file": "server/crates/checklist-store-identity/src/browser/scope.rs",
-          "function": "grant_all_projects",
-          "kind": "query"
         }
       ]
     },
@@ -14847,6 +14781,18 @@
           "file": "server/crates/checklist-store-media-authoring/src/lists/query.rs",
           "function": "sql_variants",
           "kind": "sql_variants"
+        }
+      ]
+    },
+    {
+      "id": "8b2a1f00bcf9",
+      "sql": "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities) SELECT $1,i.id,1,'{}' FROM checklist.issuer_bindings i JOIN checklist.identity_owner_state s ON s.principal=i.principal AND s.initialized WHERE i.kind='owner_device' AND i.revoked_at IS NULL ON CONFLICT (project_id,issuer_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-store-project-service",
+          "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
+          "function": "grant_live_owner_devices",
+          "kind": "query"
         }
       ]
     },
@@ -17014,6 +16960,18 @@
       ]
     },
     {
+      "id": "9e92703b4e8b",
+      "sql": "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities) SELECT $1,$2,$3,'{}' WHERE NOT EXISTS (SELECT FROM checklist.identity_machines WHERE issuer_id=$2 AND all_projects) ON CONFLICT (project_id,issuer_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-store-project-service",
+          "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
+          "function": "grant_creator",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "9e99272e8bf7",
       "sql": "SELECT jsonb_strip_nulls(jsonb_build_object( 'project_id',sp.project_id,'task_id',t.id,'session_id',s.id,'installation',s.native_installation, 'authorization_generation',s.authorization_generation::text,'revision',s.revision,'provider',s.provider, 'proof_level',checklist.native_proof_level(s.conversation_proof_location,b.attestation->>'binding_scope'), 'readiness',CASE WHEN route.configured THEN 'unknown' ELSE 'unavailable' END, 'missing_capability',CASE WHEN route.configured THEN 'current_host_readiness' ELSE 'desktop_host_binding' END, 'last_host_observation',observation.value )) FROM checklist.session_projects sp JOIN checklist.tickets t ON t.project_id=sp.project_id AND t.id=$2 AND NOT t.purged AND NOT t.trashed JOIN checklist.sessions s ON s.id=sp.session_id JOIN checklist.issuer_bindings i ON i.id=s.id AND i.kind='agent_session' JOIN checklist.identity_broker_sessions b ON b.session_id=s.id AND b.workspace_id=sp.workspace_id JOIN checklist.issuer_bindings machine ON machine.id=s.machine_id AND machine.kind='machine' JOIN checklist.identity_machines host ON host.issuer_id=machine.id JOIN checklist.project_grants sg ON sg.issuer_id=s.id AND sg.project_id=sp.project_id JOIN checklist.project_grants mg ON mg.issuer_id=s.machine_id AND mg.project_id=sp.project_id JOIN checklist.workspace_grants w ON w.id=b.workspace_id AND w.machine_id=s.machine_id AND w.project_id=sp.project_id AND w.id=sg.workspace_id CROSS JOIN LATERAL ( SELECT s.provider IN ('codex','claude') AND s.provider || '_desktop'=w.binding_scope AND host.providers ? s.provider AND checklist.capability_allows(sg.capabilities,'session_inbox',true) AS configured ) route LEFT JOIN LATERAL ( SELECT jsonb_build_object('delivery_id',d.id,'message_id',d.message_id, 'status',COALESCE(d.details->>'host_status',d.details#>>'{desktop_relay_result,kind}'), 'observed_at',COALESCE(d.details->'host_status_at',d.details->'desktop_relay_recorded_at')) AS value FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id AND m.task_id=t.id WHERE route.configured AND d.project_id=sp.project_id AND d.recipient_session_id=s.id AND d.recipient_generation=$5 AND EXISTS (SELECT FROM checklist.delivery_effect_attempts e JOIN checklist.worker_jobs j ON j.id=e.job_id WHERE e.project_id=d.project_id AND e.delivery_id=d.id AND e.recipient_generation=d.recipient_generation AND j.kind='desktop_delivery' AND j.project_id=d.project_id AND j.target_id=s.id AND j.machine_id=s.machine_id) AND ( (s.provider='claude' AND d.details->>'host_status' IN ('held','refused','expired') AND jsonb_typeof(d.details->'host_status_at')='string') OR (d.details->'host_status' IS NULL AND d.details#>>'{desktop_relay_result,kind}' IN ('provider_accepted','transport_written','refused','uncertain') AND jsonb_typeof(d.details->'desktop_relay_recorded_at')='string') ) ORDER BY COALESCE(d.details->>'host_status_at',d.details->>'desktop_relay_recorded_at') DESC, d.storage_order DESC LIMIT 1 ) observation ON true WHERE sp.project_id=$1 AND sp.session_id=$3 AND s.native_installation=$4 AND s.authorization_generation=$5 AND s.revision=$6 AND i.generation=$5 AND sp.generation=$5 AND i.principal=s.principal AND i.revoked_at IS NULL AND machine.revoked_at IS NULL AND machine.generation=b.machine_generation AND mg.generation=b.machine_grant_generation AND mg.revoked_at IS NULL AND sg.revoked_at IS NULL AND w.revoked_at IS NULL AND w.revision=b.workspace_revision AND w.binding_scope=b.attestation->>'binding_scope' AND b.attestation->'roles' ? 'worker' AND s.state IN ('active','connected') AND s.ended_at IS NULL AND sp.status='active' AND ( EXISTS (SELECT FROM checklist.workflow_records link WHERE link.project_id=sp.project_id AND link.task_id=t.id AND link.family='task_session' AND link.parent_id=s.id AND link.state='linked' AND link.details->>'session_authorization_generation'=$5::bigint::text) OR EXISTS (SELECT FROM checklist.attempts a WHERE a.project_id=sp.project_id AND a.task_id=t.id AND a.session_id=s.id AND a.authorization_generation=$5) )",
       "sites": [
@@ -18630,18 +18588,6 @@
           "crate": "checklist-store-media-decisions",
           "file": "server/crates/checklist-store-media-decisions/src/engine/deletion/history.rs",
           "function": "retire_operations",
-          "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "ae44d5a281ae",
-      "sql": "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities) SELECT $1,$2,$3,'{}' WHERE NOT EXISTS (SELECT FROM checklist.identity_machines WHERE issuer_id=$2 AND all_projects)",
-      "sites": [
-        {
-          "crate": "checklist-store-project-service",
-          "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
-          "function": "grant_creator",
           "kind": "query"
         }
       ]
@@ -20713,18 +20659,6 @@
           "crate": "checklist-store-identity",
           "file": "server/crates/checklist-store-identity/src/browser/enrollment.rs",
           "function": "browser_approval",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "c19c9ed7fd40",
-      "sql": "SELECT project_id, generation, workspace_id, capabilities, project_revision, policy_revision, taxonomy_revision, project_archived FROM ( SELECT project_id, generation, workspace_id, capabilities, project_revision, policy_revision, taxonomy_revision, project_archived FROM ( SELECT g.project_id::text, g.generation::bigint, g.workspace_id::text, g.capabilities::jsonb, p.revision::bigint AS project_revision, p.policy_revision::bigint, p.taxonomy_revision::bigint, p.archived AS project_archived FROM checklist.project_grants g JOIN checklist.projects p ON p.id = g.project_id WHERE g.issuer_id = $1 AND g.revoked_at IS NULL AND NOT p.archived ORDER BY g.capabilities ? 'events_read' DESC, p.created_at DESC, p.id LIMIT $2 ) active_grants UNION ALL SELECT project_id, generation, workspace_id, capabilities, project_revision, policy_revision, taxonomy_revision, project_archived FROM ( SELECT g.project_id::text, g.generation::bigint, g.workspace_id::text, g.capabilities::jsonb, p.revision::bigint AS project_revision, p.policy_revision::bigint, p.taxonomy_revision::bigint, p.archived AS project_archived FROM checklist.project_grants g JOIN checklist.projects p ON p.id = g.project_id WHERE $3::boolean AND g.issuer_id = $1 AND g.revoked_at IS NULL AND p.archived ORDER BY p.created_at DESC, p.id LIMIT $2 ) archived_grants ) combined ORDER BY project_id",
-      "sites": [
-        {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/browser/scope.rs",
-          "function": "browser_grants",
           "kind": "query_as"
         }
       ]
@@ -22839,6 +22773,24 @@
           "file": "server/crates/checklist-store-integrations/src/runs/settings.rs",
           "function": "get_installation_settings",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "d4bb01fc76ec",
+      "sql": "SELECT 1::bigint FROM checklist.projects p WHERE p.id=$1 AND NOT p.archived FOR SHARE OF p",
+      "sites": [
+        {
+          "crate": "checklist-store-identity",
+          "file": "server/crates/checklist-store-identity/src/browser/owner/scope.rs",
+          "function": "browser_owner_authority",
+          "kind": "query_scalar"
+        },
+        {
+          "crate": "checklist-store-media-service",
+          "file": "server/crates/checklist-store-media-service/src/browser_media/selection.rs",
+          "function": "lock_scope",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -25424,18 +25376,6 @@
       ]
     },
     {
-      "id": "eccb875abb75",
-      "sql": "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,workspace_id,capabilities) SELECT $1,r.issuer_id,1,NULL,$2 FROM checklist.identity_browser_readers r JOIN checklist.issuer_bindings i ON i.id=r.issuer_id AND i.revoked_at IS NULL ON CONFLICT (project_id,issuer_id) DO NOTHING",
-      "sites": [
-        {
-          "crate": "checklist-store-project-service",
-          "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
-          "function": "grant_browser_readers",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "ececfcf366f4",
       "sql": "UPDATE checklist.clear_schedules SET applied_job_id=$2 WHERE id=$1",
       "sites": [
@@ -26732,18 +26672,6 @@
       ]
     },
     {
-      "id": "f9a52cab91da",
-      "sql": "UPDATE checklist.project_grants SET generation=$4,revoked_at=clock_timestamp() WHERE issuer_id=$1 AND project_id=$2 AND generation=$3 AND revoked_at IS NULL",
-      "sites": [
-        {
-          "crate": "checklist-store-identity",
-          "file": "server/crates/checklist-store-identity/src/browser/scope.rs",
-          "function": "revoke_grant",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "f9c086d30b94",
       "sql": "SELECT jsonb_build_object('summary',jsonb_build_object('id',r.id,'project_id',r.project_id,'task_id',r.task_id, 'revision',r.revision::text,'form_revision',r.form_revision::text,'blocking',r.blocking, 'title',COALESCE(NULLIF(r.form->>'title',''),CASE WHEN scope.tickets THEN NULLIF(t.title,'') END,'Human Request'), 'status',CASE WHEN r.state IN ('answered','resolved') THEN 'answered' WHEN r.state IN ('canceled','cancelled') THEN 'canceled' WHEN r.owner_snoozed THEN 'snoozed' ELSE 'open' END,'created_at',r.created_at, 'kind','request','target_id',NULL,'round_id',NULL) || CASE WHEN scope.more THEN jsonb_build_object( 'purpose',CASE WHEN v.id IS NOT NULL THEN 'review' WHEN r.task_id IS NULL THEN 'notice' ELSE 'question' END, 'task_key',CASE WHEN scope.tickets THEN t.key END, 'requester',CASE WHEN scope.agents THEN CASE WHEN r.requester_session_id IS NULL AND r.task_id IS NULL THEN r.requester_label ELSE COALESCE(NULLIF(s.details->>'label',''),'Agent') END END, 'withheld',array_remove(ARRAY[CASE WHEN NOT scope.agents THEN 'requester' END, CASE WHEN NOT scope.tickets AND t.id IS NOT NULL THEN 'ticket' END],NULL)) ELSE '{}'::jsonb END ,'form',r.form,'state',r.state,'snoozed',r.owner_snoozed,'title',CASE WHEN scope.tickets THEN t.title END, 'protected',(SELECT (target_attachment_id IS NOT NULL OR target_manifest_id IS NOT NULL OR details ? 'review_request_id' OR form->>'target_attachment_id' IS NOT NULL OR form->>'target_manifest_id' IS NOT NULL OR form->>'review_request_id' IS NOT NULL) FROM checklist.human_requests WHERE project_id=$1 AND id=$2), 'evidence',m.details->'evidence','manifest_digest',encode(m.digest,'hex'), 'target',CASE WHEN r.target_digest IS NOT NULL AND (r.target_attachment_id IS NOT NULL OR r.target_manifest_id IS NOT NULL) AND (r.target_attachment_id IS NULL OR EXISTS (WITH target AS (SELECT r.project_id,r.task_id,r.target_attachment_id,r.target_digest) SELECT jsonb_build_object('attachment_id',a.id,'attachment_revision',a.revision, 'object_version',o.object_version,'sha256',encode(o.sha256,'hex'),'name',o.display_name, 'project_id',h.project_id,'task_id',h.task_id) FROM target h JOIN checklist.attachments a ON (a.project_id,a.task_id,a.id)=(h.project_id,h.task_id,h.target_attachment_id) JOIN checklist.object_references r ON (r.project_id,r.ticket_id,r.ref_id)=(a.project_id,a.task_id,a.id) AND r.ref_kind='attachment' AND r.representation='original' AND r.active JOIN checklist.objects o ON o.id=r.object_id AND (o.project_id,o.ticket_id)=(a.project_id,a.task_id) WHERE a.mode='managed' AND a.availability='available' AND NOT a.unlinked AND o.state='available' AND o.bucket_role='managed' AND o.provider_version IS NULL AND (a.size,a.sha256)=(o.size,o.sha256) AND h.target_digest=o.sha256 )) THEN jsonb_build_object('manifest_id',r.target_manifest_id,'attachment_id',r.target_attachment_id, 'sha256',encode(r.target_digest,'hex')) END) FROM checklist.human_requests r LEFT JOIN checklist.tickets t ON (t.project_id,t.id)=(r.project_id,r.task_id) LEFT JOIN checklist.sessions s ON s.id=r.requester_session_id LEFT JOIN checklist.review_requests v ON (v.project_id,v.task_id,v.id,v.manifest_id)= (r.project_id,t.id,r.details->>'review_request_id',r.target_manifest_id) AND v.gate='human_approval' AND v.state='human_pending' AND v.details->>'human_request_id'=r.id AND t.current_manifest_id=v.manifest_id LEFT JOIN checklist.manifests m ON (m.project_id,m.task_id,m.id)=(r.project_id,r.task_id,r.target_manifest_id) AND (r.state IN ('answered','resolved','canceled','cancelled') OR (t.current_manifest_id=m.id AND (r.target_attachment_id IS NULL OR v.id IS NOT NULL) AND m.acceptance_revision::text=coalesce(t.details->>'acceptance_revision','1'))) CROSS JOIN (SELECT $3::bool AS owner,$4::bool AS tickets,$5::bool AS agents,$6::bool AS more) scope WHERE r.project_id=$1 AND r.id=$2 AND (scope.more OR r.state NOT IN ('canceled','cancelled')) AND (r.task_id IS NULL OR EXISTS (SELECT FROM checklist.tickets rt WHERE (rt.project_id,rt.id)=(r.project_id,r.task_id) AND NOT rt.trashed AND NOT rt.purged)) AND r.state IN ('open','pending','answered','resolved','canceled','cancelled') AND (scope.owner OR COALESCE(r.details->>'kind',r.form->>'kind','') NOT IN ('backup','recovery','owner_admission','configuration'))",
       "sites": [
@@ -26942,6 +26870,18 @@
       ]
     },
     {
+      "id": "fba1d4197cf3",
+      "sql": "SELECT 1 FROM checklist.projects WHERE id = $1 AND NOT archived FOR SHARE",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/authority.rs",
+          "function": "check_browser_project",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "fbbdd1538a39",
       "sql": "SELECT a.id::text,min(m.id::text) AS message_id FROM checklist.request_responses a JOIN checklist.messages m ON m.project_id=a.project_id AND m.details->>'human_response_id'=a.id AND m.details->>'human_request_id'=a.request_id WHERE a.project_id=$1 AND a.request_id=$2 AND m.conversation_id IS NULL AND m.kind='note' AND m.details->>'form_revision'=a.form_revision::text AND ( (a.origin='owner_verified' AND m.origin='owner_verified' AND m.owner_proof_id=a.proof_id AND m.details->>'protected_notice'='human_request_answer') OR (a.origin='legacy_human' AND m.origin='legacy_human' AND m.author_kind='owner') ) AND m.task_id=$3 GROUP BY a.id HAVING count(*)=1",
       "sites": [
@@ -27010,18 +26950,6 @@
           "file": "server/crates/checklist-store-communication-service/src/communication/designation/phases.rs",
           "function": "load_answer",
           "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "fcca49cfcfbd",
-      "sql": "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,workspace_id,capabilities) VALUES ($1,$2,$3,NULL,$4) ON CONFLICT (project_id,issuer_id) DO UPDATE SET generation=EXCLUDED.generation, workspace_id=NULL,capabilities=EXCLUDED.capabilities,revoked_at=NULL",
-      "sites": [
-        {
-          "crate": "checklist-store-identity",
-          "file": "server/crates/checklist-store-identity/src/browser/scope.rs",
-          "function": "apply_grant",
-          "kind": "query"
         }
       ]
     },

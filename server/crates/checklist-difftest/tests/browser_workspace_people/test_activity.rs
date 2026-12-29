@@ -1,7 +1,7 @@
 //! Integration checks for `/v1/workspace/activity` visibility, search, head-freeze and resets.
 
 use crate::{
-    fixtures::{Fixture, OTHER_PROJECT, PROJECT},
+    fixtures::{Fixture, PROJECT},
     helpers::{
         ARCHIVED_PROJECT, HIDDEN_PAYLOAD_MARKER, PRIVATE_EVENT_MARKER, assert_status_code,
         browser_json, enroll_single, get_browser, get_browser_inm, get_owner_web, owner_json,
@@ -203,18 +203,27 @@ async fn check_archived_and_capability_refusals(
     let (owner, _) = owner_json(http, f, all).await;
     let (browser, _) = browser_json(http, reader, all).await;
     assert!(!owner["data"].to_string().contains(ARCHIVED_PROJECT));
-    assert_eq!(browser["data"]["total"], "4");
-    assert!(!browser["data"].to_string().contains(OTHER_PROJECT));
+    assert!(!browser["data"].to_string().contains(ARCHIVED_PROJECT));
+    // Under CL-1032 unified project scope, browser sees PROJECT (4) + OTHER_PROJECT (1) = 5;
+    // owner additionally includes non-ticket/trashed rows (8) until CL-1034 unifies is_owner().
+    assert_eq!(browser["data"]["total"], "5");
+    assert_eq!(owner["data"]["total"], "8");
     let explicit = |id| format!("{all}?project_id={}", selector(id));
     let (archived, _) = owner_json(http, f, &explicit(ARCHIVED_PROJECT)).await;
     assert_eq!(archived["data"]["total"], "1");
-    for project in [ARCHIVED_PROJECT, OTHER_PROJECT] {
-        let resp = get_browser(http, reader, &explicit(project)).await;
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{project}");
-    }
-    for (cap, seed) in [("events_read", 72), ("ticket_detail_read", 73)] {
-        let denied = enroll_single(f, json!(["projects_read", cap]), seed).await;
-        let resp = get_browser(http, &denied, all).await;
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{cap}");
-    }
+    let (archived_browser, _) = browser_json(http, reader, &explicit(ARCHIVED_PROJECT)).await;
+    assert_eq!(archived_browser["data"]["total"], "0");
+    let unknown = get_browser(http, reader, &explicit("unknown-project")).await;
+    assert_eq!(unknown.status(), StatusCode::FORBIDDEN);
+    check_revoked_reader(f, http, all).await;
+}
+
+async fn check_revoked_reader(f: &Fixture, http: &Http, path: &str) {
+    let revoked = crate::reader::enroll_all(f).await;
+    f.service
+        .revoke_browser_reader(&f.operator, revoked.revoke())
+        .await
+        .unwrap();
+    let resp = get_browser(http, &revoked, path).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }

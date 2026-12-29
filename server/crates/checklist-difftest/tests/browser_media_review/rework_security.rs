@@ -9,9 +9,7 @@ use super::rework_security_seed::{EdgeBox, HeldFixtures, seed_held_and_approval_
 use super::seed;
 use axum::http::{StatusCode, header};
 use checklist_domain::{
-    browser_media as wire, browser_selector,
-    identity::{BrowserCapability, Digest},
-    media_authoring::sha256,
+    browser_media as wire, browser_selector, identity::Digest, media_authoring::sha256,
 };
 use checklist_store_media_authoring as media;
 use reqwest::Method;
@@ -31,15 +29,15 @@ struct ReworkEnv {
     _run: Running,
     held: HeldFixtures,
     sel: String,
-    media_only: Reader,
+    revokable: Reader,
     full: Reader,
 }
 
 pub(super) async fn run_rework_security() {
     let env = setup_rework_env().await;
     let ctx = TestCtx { f: &env.f, http: &env.http, sel: &env.sel };
-    check_retained_holds_and_no_leak(&ctx, &env.media_only, &env.held).await;
-    check_media_only_pictures_and_edge_delivery(&ctx, &env.edge, &env.media_only, &env.held).await;
+    check_retained_holds_and_no_leak(&ctx, &env.revokable, &env.held).await;
+    check_media_only_pictures_and_edge_delivery(&ctx, &env.edge, &env.revokable, &env.held).await;
     check_project_approval_direction_strips_private(&ctx, &env.full).await;
     check_hidden_tickets_unsent_and_etag(&ctx, &env.full).await;
     check_escape_heavy_item_detail(&ctx, &env.full).await;
@@ -55,17 +53,9 @@ async fn setup_rework_env() -> ReworkEnv {
     let edge = EdgeBox::start(&f, &stub, stub.addr()).await;
     let (http, run) = Http::with_options(&f, Some(stub.services(&f)), true).await;
     let sel = browser_selector::encode(PROJECT).unwrap();
-    let media_only = reader_with_caps(&f, vec![BrowserCapability::ProjectsRead, BrowserCapability::MediaRead]).await;
+    let revokable = reader::enroll_all(&f).await;
     let full = reader::enroll_all(&f).await;
-    ReworkEnv { f, _stub: stub, edge, http, _run: run, held, sel, media_only, full }
-}
-
-async fn reader_with_caps(f: &Fixture, caps: Vec<BrowserCapability>) -> Reader {
-    let reader = reader::enroll_all(f).await;
-    let mut scope = reader.set_scope(1);
-    scope.projects[0].capabilities = caps;
-    f.service.set_browser_reader_scope(&f.operator, scope).await.unwrap();
-    reader
+    ReworkEnv { f, _stub: stub, edge, http, _run: run, held, sel, revokable, full }
 }
 
 async fn get_parity(ctx: &TestCtx<'_>, reader: &Reader, route: &str) -> Value {
@@ -159,11 +149,9 @@ async fn check_bad_holds_and_revocation(
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
     let active_lease = resolve_and_lease(ctx.http, media_only, ctx.sel, held.active_obj, digest, 8).await;
-    let mut reduced = media_only.set_scope(2);
-    reduced.projects[0].capabilities = vec![BrowserCapability::ProjectsRead];
-    ctx.f.service.set_browser_reader_scope(&ctx.f.operator, reduced).await.unwrap();
+    ctx.f.service.revoke_browser_reader(&ctx.f.operator, media_only.revoke()).await.unwrap();
     let denied = post_json(ctx.http, media_only, wire::RESOLVE, &make_req(held.active_obj)).await;
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(edge.fetch_range(&active_lease).await.status(), StatusCode::FORBIDDEN);
 }
 
@@ -247,7 +235,6 @@ async fn seed_hidden_ticket_items(db: &mut sqlx::PgConnection) -> Vec<(media::Re
 }
 
 struct HeaderTags {
-    no_tickets: String,
     full: String,
     owner: String,
 }
@@ -273,47 +260,38 @@ async fn decode_conditional(resp: reqwest::Response) -> (StatusCode, Option<Stri
 
 async fn assert_all_304(
     ctx: &TestCtx<'_>,
-    no_tickets: &Reader,
     full: &Reader,
     route: &str,
     tags: &HeaderTags,
     label: &str,
 ) {
-    let (s_nt, _, _) = get_header_browser(ctx.http, no_tickets, route, Some(&tags.no_tickets)).await;
     let (s_fl, _, _) = get_header_browser(ctx.http, full, route, Some(&tags.full)).await;
     let (s_ow, _, _) = get_header_owner(ctx, route, Some(&tags.owner)).await;
-    assert_eq!(s_nt, StatusCode::NOT_MODIFIED, "{label}: no_tickets");
     assert_eq!(s_fl, StatusCode::NOT_MODIFIED, "{label}: full");
     assert_eq!(s_ow, StatusCode::NOT_MODIFIED, "{label}: owner");
 }
 
 async fn check_hidden_tickets_unsent_and_etag(ctx: &TestCtx<'_>, full: &Reader) {
-    let no_tickets = reader_with_caps(ctx.f, vec![BrowserCapability::ProjectsRead, BrowserCapability::MediaRead]).await;
     let route = format!("/v1/projects/{}/media/rounds/r-ht", ctx.sel);
-    let tags = assert_initial_header_counts(ctx, &no_tickets, full, &route).await;
-    assert_all_304(ctx, &no_tickets, full, &route, &tags, "unchanged").await;
-    assert_unrelated_and_hidden_mutations_keep_304(ctx, &no_tickets, full, &route, &tags).await;
-    let (t_fl2, t_ow2) = assert_trash_invalidates_etag(ctx, &no_tickets, full, &route, &tags).await;
+    let tags = assert_initial_header_counts(ctx, full, &route).await;
+    assert_all_304(ctx, full, &route, &tags, "unchanged").await;
+    assert_unrelated_and_hidden_mutations_keep_304(ctx, full, &route, &tags).await;
+    let (t_fl2, t_ow2) = assert_trash_invalidates_etag(ctx, full, &route, &tags).await;
     assert_restore_invalidates_etag(ctx, full, &route, &t_fl2, &t_ow2).await;
 }
 
-async fn assert_initial_header_counts(ctx: &TestCtx<'_>, no_tickets: &Reader, full: &Reader, route: &str) -> HeaderTags {
-    let (s_nt, t_nt, b_nt) = get_header_browser(ctx.http, no_tickets, route, None).await;
-    assert_eq!(s_nt, StatusCode::OK);
-    let j_nt = b_nt.unwrap();
-    assert_eq!((&j_nt["data"]["item"]["result"]["unsent"], &j_nt["data"]["item"]["result"]["without_ticket"]), (&json!("0"), &json!("4")));
+async fn assert_initial_header_counts(ctx: &TestCtx<'_>, full: &Reader, route: &str) -> HeaderTags {
     let (s_fl, t_fl, b_fl) = get_header_browser(ctx.http, full, route, None).await;
     let (s_ow, t_ow, b_ow) = get_header_owner(ctx, route, None).await;
     assert_eq!((s_fl, s_ow), (StatusCode::OK, StatusCode::OK));
     let j_fl = b_fl.unwrap();
     assert_eq!(j_fl, b_ow.unwrap());
     assert_eq!((&j_fl["data"]["item"]["result"]["unsent"], &j_fl["data"]["item"]["result"]["without_ticket"]), (&json!("2"), &json!("3")));
-    HeaderTags { no_tickets: t_nt.unwrap(), full: t_fl.unwrap(), owner: t_ow.unwrap() }
+    HeaderTags { full: t_fl.unwrap(), owner: t_ow.unwrap() }
 }
 
 async fn assert_unrelated_and_hidden_mutations_keep_304(
     ctx: &TestCtx<'_>,
-    no_tickets: &Reader,
     full: &Reader,
     route: &str,
     tags: &HeaderTags,
@@ -324,20 +302,17 @@ async fn assert_unrelated_and_hidden_mutations_keep_304(
         ("purging already-trashed ticket", "UPDATE checklist.tickets SET purged=true, revision=revision+1 WHERE project_id=$1 AND id='tk-trash'"),
     ] {
         sqlx::query(sql).bind(PROJECT).execute(&ctx.f.pool).await.unwrap();
-        assert_all_304(ctx, no_tickets, full, route, tags, label).await;
+        assert_all_304(ctx, full, route, tags, label).await;
     }
 }
 
 async fn assert_trash_invalidates_etag(
     ctx: &TestCtx<'_>,
-    no_tickets: &Reader,
     full: &Reader,
     route: &str,
     tags: &HeaderTags,
 ) -> (String, String) {
     seed::set_ticket_trashed(&ctx.f.pool, PROJECT, "tk-vis", true).await;
-    let (s_nt, _, _) = get_header_browser(ctx.http, no_tickets, route, Some(&tags.no_tickets)).await;
-    assert_eq!(s_nt, StatusCode::NOT_MODIFIED, "media-only reader stays 304 on trash");
     let (s_fl, t_fl2, b_fl2) = get_header_browser(ctx.http, full, route, Some(&tags.full)).await;
     let (s_ow, t_ow2, b_ow2) = get_header_owner(ctx, route, Some(&tags.owner)).await;
     assert_eq!((s_fl, s_ow), (StatusCode::OK, StatusCode::OK));

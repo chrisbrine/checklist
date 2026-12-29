@@ -1,7 +1,5 @@
-use crate::fixtures::{Fixture, OTHER_PROJECT, OWNER_ID, PROJECT};
-use crate::helpers::{
-    browser_get, get_error, get_no_store_data, owner_web_get, revoke_project_grant,
-};
+use crate::fixtures::{Fixture, OTHER_PROJECT, PROJECT};
+use crate::helpers::{browser_get, get_error, get_no_store_data, owner_web_get};
 use crate::net::{Http, Running, body};
 use crate::reader::{Reader, enroll_all};
 use crate::seed::{insert_open_ticket, seed_projects_bulk};
@@ -147,7 +145,7 @@ fn check_rows(route: Route, page: &Value, expected: &[Count], offset: usize, lim
 }
 
 #[tokio::test]
-async fn project_rank_at_preview_boundary_survives_archive_and_grant_loss() {
+async fn project_rank_at_preview_boundary_survives_archive_and_reset() {
     let (reads, mut expected) = Reads::start(21).await;
     let cursors = reads.check_pages(&expected, 20).await;
     sqlx::query("UPDATE checklist.projects SET archived=true WHERE id='p02'")
@@ -157,14 +155,10 @@ async fn project_rank_at_preview_boundary_survives_archive_and_grant_loss() {
     reads.check_reset(&cursors, 20).await;
     expected.remove(1);
     let cursors = reads.check_pages(&expected, 10).await;
-    revoke_project_grant(&reads.fixture, &reads.reader, "p01", 1).await;
-    let query = "surface=project_counts&limit=50";
-    let reduced = reads.read(Route::Browser, query).await;
-    check_rows(Route::Browser, &reduced, &expected[1..], 0, 50);
-    let original = reads.read(Route::Native, query).await;
-    check_rows(Route::Native, &original, &expected, 0, 50);
-    sqlx::query("UPDATE checklist.project_grants SET revoked_at=now() WHERE project_id='p01' AND issuer_id=$1")
-        .bind(OWNER_ID).execute(&reads.fixture.pool).await.unwrap();
+    sqlx::query("UPDATE checklist.projects SET archived=true WHERE id='p01'")
+        .execute(&reads.fixture.pool)
+        .await
+        .unwrap();
     reads.check_reset(&cursors, 10).await;
     expected.remove(0);
     reads.check_pages(&expected, 10).await;

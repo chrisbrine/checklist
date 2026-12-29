@@ -1,5 +1,5 @@
 use super::fixtures::{Fixture, PROJECT};
-use super::helpers::{TestEnv, assert_parity, enroll_scope, get_browser, setup_seeded, start_env};
+use super::helpers::{TestEnv, assert_parity, get_browser, setup_seeded, start_env};
 use super::net::Http;
 use super::{reader, seed};
 use checklist_domain::{browser_selector, identity::BrowserCapability};
@@ -24,14 +24,9 @@ async fn step_record_covers_all_states_gates_and_claims() {
         .execute(&f.pool)
         .await
         .unwrap();
-    let no_needs_you = enroll_scope(
-        &f,
-        json!([{"project_id": PROJECT, "capabilities": ["projects_read", "tickets_read", "ticket_detail_read"]}]),
-    )
-    .await;
     let env = start_env(f).await;
 
-    verify_four_draft_request_cases(&env.f, &env.http, &env.reader, &no_needs_you, &env.sel).await;
+    verify_four_draft_request_cases(&env.f, &env.http, &env.reader, &env.sel).await;
     verify_life_and_prerequisites(&env).await;
     verify_claims(&env).await;
     verify_gates_earlier_manifest_and_complete(&env.http, &env.f, &env.reader, &env.sel).await;
@@ -42,21 +37,9 @@ async fn verify_four_draft_request_cases(
     f: &Fixture,
     http: &Http,
     reader: &reader::Reader,
-    no_needs_you: &reader::Reader,
     sel: &str,
 ) {
     let path = format!("/v1/projects/{sel}/tickets/s-draft");
-    let without_right = get_browser(http, no_needs_you, &path).await;
-    let st0 = &without_right["data"]["item"]["step"];
-    assert!(
-        !st0["known"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|k| k == "owner_requests")
-    );
-    assert!(st0["owner_requests"].is_null());
-
     let zero_reqs = assert_parity(http, f, reader, &path).await;
     let st1 = &zero_reqs["data"]["item"]["step"];
     assert!(

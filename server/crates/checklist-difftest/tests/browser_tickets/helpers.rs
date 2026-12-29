@@ -85,10 +85,6 @@ pub(crate) async fn get_with_etag(
     (status, out_etag, parsed)
 }
 
-pub(crate) async fn enroll_scope(f: &Fixture, scope: Value) -> Reader {
-    crate::browser_support::enroll_projects(f, scope, 29).await
-}
-
 fn command_router(f: &Fixture) -> axum::Router {
     use axum::{Json, http::HeaderValue, response::IntoResponse};
     use checklist_api_registry::registry::{Config, Registry};

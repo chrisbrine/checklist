@@ -2,9 +2,9 @@
 //! ETag/304 vs no-store, capability gates, scope refusals, target 404s, and pagination.
 
 use crate::{
-    fixtures::{Fixture, OTHER_PROJECT},
+    fixtures::Fixture,
     helpers::{
-        all_eleven_paths, assert_cacheable_roundtrip, assert_no_store_never_304, enroll_caps,
+        all_eleven_paths, assert_cacheable_roundtrip, assert_no_store_never_304,
         get_browser, get_browser_inm, get_json_browser, get_json_owner, start_seeded_env,
     },
     net::Http,
@@ -13,30 +13,17 @@ use crate::{
 };
 use axum::http::{StatusCode, header};
 use checklist_domain::browser_selector;
-use serde_json::json;
 
 pub(crate) async fn run() {
     let env = start_seeded_env().await;
-    let other = browser_selector::encode(OTHER_PROJECT).unwrap();
+    let unknown = browser_selector::encode("unknown-project").unwrap();
 
     assert_all_eleven_browser_and_owner_web(&env.http, &env.f, &env.full, &env.sel).await;
     let owner = &env.f.owner.access_token;
     shared_pages::read_examples("browser_ticket_records", &env.http, owner, &env.sel).await;
     assert_caching_rules(&env.http, &env.full, &env.sel).await;
     assert_missing_and_trashed_targets_404(&env.http, &env.full, &env.sel).await;
-    let project_only = enroll_caps(
-        &env.f,
-        json!([
-            "projects_read",
-            "tickets_read",
-            "ticket_detail_read",
-            "needs_you_read",
-            "agents_read"
-        ]),
-    )
-    .await;
-    assert_foreign_project_403(&env.http, &project_only, &other).await;
-    assert_capability_gates(&env.f, &env.http, &env.sel).await;
+    assert_unknown_project_403(&env.http, &env.full, &unknown).await;
     assert_pagination_and_request_owner_visibility(&env.http, &env.f, &env.full, &env.sel).await;
 }
 
@@ -116,38 +103,10 @@ async fn assert_missing_and_trashed_targets_404(http: &Http, reader: &Reader, se
     }
 }
 
-async fn assert_foreign_project_403(http: &Http, reader: &Reader, other: &str) {
-    for path in all_eleven_paths(other, "outside") {
+async fn assert_unknown_project_403(http: &Http, reader: &Reader, unknown: &str) {
+    for path in all_eleven_paths(unknown, "outside") {
         let reply = get_browser(http, reader, &path).await;
-        assert_eq!(reply.status(), StatusCode::FORBIDDEN, "foreign {path}");
-    }
-}
-
-async fn assert_capability_gates(f: &Fixture, http: &Http, sel: &str) {
-    let tickets_only = enroll_caps(f, json!(["projects_read", "tickets_read"])).await;
-    for (idx, path) in all_eleven_paths(sel, "ticket-one").iter().enumerate() {
-        let status = get_browser(http, &tickets_only, path).await.status();
-        let expected = if idx == 0 {
-            StatusCode::OK
-        } else {
-            StatusCode::FORBIDDEN
-        };
-        assert_eq!(status, expected, "tickets_only {path}");
-    }
-
-    let no_needs_you = enroll_caps(
-        f,
-        json!(["projects_read", "tickets_read", "ticket_detail_read"]),
-    )
-    .await;
-    for (idx, path) in all_eleven_paths(sel, "ticket-one").iter().enumerate() {
-        let status = get_browser(http, &no_needs_you, path).await.status();
-        let expected = if idx == 3 {
-            StatusCode::FORBIDDEN
-        } else {
-            StatusCode::OK
-        };
-        assert_eq!(status, expected, "no_needs_you {path}");
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN, "unknown {path}");
     }
 }
 

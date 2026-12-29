@@ -5,7 +5,6 @@ use crate::shared_pages;
 use checklist_api_identity::owner_workspace;
 use checklist_domain::browser_selector;
 use checklist_domain::identity::BrowserCapability;
-use checklist_store_identity::browser::BrowserGrantRevocation;
 use reqwest::{Method, RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -92,23 +91,6 @@ pub(crate) async fn enroll_scoped(
         key,
         session,
     }
-}
-
-pub(crate) async fn revoke_project_grant(
-    fixture: &Fixture,
-    reader: &Reader,
-    project_id: &str,
-    expected_generation: i64,
-) {
-    let revoke = reader.revoke(Some(BrowserGrantRevocation {
-        project_id: project_id.to_owned(),
-        expected_generation,
-    }));
-    fixture
-        .service
-        .revoke_browser_reader(&fixture.operator, revoke)
-        .await
-        .expect("revoke browser project grant");
 }
 
 pub(crate) async fn fetch_native_overview(

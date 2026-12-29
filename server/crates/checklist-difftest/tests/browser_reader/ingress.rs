@@ -24,7 +24,7 @@ async fn browser_tls_ingress_denies_native_dispatch_and_projects_only_its_scope(
     assert_denials(&f, &http, &reader).await;
     seed_tickets(&f).await;
     assert_reader(&http, &reader).await;
-    super::partial::assert_partial_grants(&f, &http).await;
+    super::partial::assert_dotted_project_parity(&f, &http).await;
     assert_http_pair_and_refresh(&f, &http).await;
     assert_quiet_scope_wake(&f, &http, &reader).await;
     assert_stream_limit(&f, &http).await;
@@ -117,7 +117,10 @@ async fn assert_reader(http: &Http, reader: &Reader) {
     let projects = body(request("/v1/projects")).await;
     assert_eq!(
         projects["data"]["projects"],
-        json!([{"id":PROJECT,"selector":project_sel,"name":PROJECT,"tickets_readable":true,"writable_actions":[]}])
+        json!([
+            {"id":super::fixtures::OTHER_PROJECT,"selector":other_sel,"name":super::fixtures::OTHER_PROJECT,"tickets_readable":true,"writable_actions":[]},
+            {"id":PROJECT,"selector":project_sel,"name":PROJECT,"tickets_readable":true,"writable_actions":[]}
+        ])
     );
     let bootstrap = body(request("/v1/workspace/bootstrap")).await;
     assert_eq!(bootstrap["data"], projects["data"]);
@@ -127,15 +130,11 @@ async fn assert_reader(http: &Http, reader: &Reader) {
     assert_ticket_page(http, reader, &project_sel).await;
     for (path, status) in [
         (
-            format!("/v1/projects/{other_sel}/tickets"),
-            StatusCode::FORBIDDEN,
-        ),
-        (
             format!("/v1/projects/{unknown_sel}/tickets"),
             StatusCode::FORBIDDEN,
         ),
         (
-            format!("/v1/events?project_id={other_sel}"),
+            format!("/v1/events?project_id={unknown_sel}"),
             StatusCode::FORBIDDEN,
         ),
         (

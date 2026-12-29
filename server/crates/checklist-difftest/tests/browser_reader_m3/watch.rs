@@ -40,7 +40,7 @@ pub(super) async fn check(f: &Fixture, browser: &Browser<'_>, selector: &Value, 
 }
 
 async fn check_other_revocations(f: &Fixture, http: &net::Http, selector: &Value) {
-    for revoke_issuer in [false, true] {
+    for archive_project in [false, true] {
         let reader = media_reader(f).await;
         let browser = Browser {
             http,
@@ -49,17 +49,27 @@ async fn check_other_revocations(f: &Fixture, http: &net::Http, selector: &Value
         let lease = browser.lease(wire::ATTACHMENT, selector.clone()).await;
         let mut live = open(&browser, selector, &lease).await;
         assert_eq!(live.chunk().await.unwrap().unwrap(), "ok\n");
-        let grant =
-            (!revoke_issuer).then_some(checklist_store_identity::browser::BrowserGrantRevocation {
-                project_id: PROJECT.into(),
-                expected_generation: 2,
-            });
-        f.service
-            .revoke_browser_reader(&f.operator, reader.revoke(grant))
-            .await
-            .unwrap();
+        if archive_project {
+            sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")
+                .bind(PROJECT)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        } else {
+            f.service
+                .revoke_browser_reader(&f.operator, reader.revoke())
+                .await
+                .unwrap();
+        }
         expect_end(live).await;
         assert_release(&browser, selector, &lease).await;
+        if archive_project {
+            sqlx::query("UPDATE checklist.projects SET archived=false WHERE id=$1")
+                .bind(PROJECT)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
     }
 }
 

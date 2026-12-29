@@ -1,12 +1,9 @@
-use super::fixtures::{Fixture, Key, PROJECT};
-use checklist_domain::identity::{Audience, BrowserCapability, Origin, encode_secret};
+use super::fixtures::{Fixture, Key};
+use checklist_domain::identity::{Audience, Origin, encode_secret};
 use checklist_store_core::Error;
-use checklist_store_identity::browser::{
-    BrowserGrantChange, BrowserGrantRevocation, BrowserPairFinish, BrowserPairStart,
-};
+use checklist_store_identity::browser::{BrowserPairFinish, BrowserPairStart};
 use checklist_store_runtime::identity::{
-    ApprovedEnrollment, BrowserApproval, BrowserPeer, BrowserRevoke, BrowserScopeChange,
-    Credentials,
+    ApprovedEnrollment, BrowserApproval, BrowserPeer, BrowserRevoke, Credentials,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -30,39 +27,38 @@ impl Reader {
         }
     }
 
-    pub fn set_scope(&self, expected: i64) -> BrowserScopeChange {
-        BrowserScopeChange {
-            issuer_id: self.credentials.issuer_id.clone(),
-            expected_issuer_generation: 1,
-            projects: vec![BrowserGrantChange {
-                project_id: PROJECT.into(),
-                capabilities: vec![BrowserCapability::ProjectsRead],
-                expected_generation: Some(expected),
-            }],
-            reason: REASON.into(),
-        }
-    }
-
-    pub fn revoke(&self, grant: Option<BrowserGrantRevocation>) -> BrowserRevoke {
+    pub fn revoke(&self) -> BrowserRevoke {
         BrowserRevoke {
             issuer_id: self.credentials.issuer_id.clone(),
             expected_issuer_generation: 1,
-            grant,
             reason: REASON.into(),
         }
     }
 }
 
 pub async fn enroll(f: &Fixture) -> Reader {
-    enroll_with(f, true).await
+    enroll_all(f).await
 }
 
-/// A reader exactly as pairing leaves it: every project, every capability.
+pub async fn enroll_projects(f: &Fixture, projects: serde_json::Value, seed_byte: u8) -> Reader {
+    let issuer = Uuid::new_v4().to_string();
+    let key = Key::new();
+    let approved = approve_projects(f, &issuer, &key, projects).await;
+    let session = encode_secret(&[seed_byte; 16]);
+    let peer = BrowserPeer {
+        login: LOGIN,
+        origin: ORIGIN,
+        session: &session,
+    };
+    Reader {
+        credentials: pair(f, &approved, &issuer, &key, peer).await,
+        key,
+        session,
+    }
+}
+
+/// A paired reader holds full installation owner authority on every project (CL-1032).
 pub async fn enroll_all(f: &Fixture) -> Reader {
-    enroll_with(f, false).await
-}
-
-async fn enroll_with(f: &Fixture, narrow: bool) -> Reader {
     let issuer = Uuid::new_v4().to_string();
     let session = encode_secret(&[7; 16]);
     let peer = BrowserPeer {
@@ -72,10 +68,7 @@ async fn enroll_with(f: &Fixture, narrow: bool) -> Reader {
     };
     let key = Key::new();
     let approved = approve(f, &issuer, &key).await;
-    let credentials = match narrow {
-        true => pair(f, &approved, &issuer, &key, peer).await,
-        false => pair_all(f, &approved, &issuer, &key, peer).await,
-    };
+    let credentials = pair(f, &approved, &issuer, &key, peer).await;
     assert_eq!(credentials.audience, Audience::Browser);
     assert_eq!(credentials.expires_in, 600);
     Reader {
@@ -86,13 +79,7 @@ async fn enroll_with(f: &Fixture, narrow: bool) -> Reader {
 }
 
 pub async fn approve(f: &Fixture, issuer: &str, key: &Key) -> ApprovedEnrollment {
-    approve_projects(
-        f,
-        issuer,
-        key,
-        json!([{"project_id":PROJECT,"capabilities":["tickets_read","events_read","projects_read"]}]),
-    )
-    .await
+    approve_projects(f, issuer, key, json!([])).await
 }
 
 pub async fn approve_projects(
@@ -112,35 +99,8 @@ pub async fn approve_projects(
         .unwrap()
 }
 
-/// Pair, then narrow the reader to exactly its approval, as an operator can with
-/// reader-set-scope. Scope enforcement tests use this narrowed reader.
+/// Pair a reader; CL-1032 derives full owner scope directly from `checklist.projects`.
 pub async fn pair(
-    f: &Fixture,
-    approved: &ApprovedEnrollment,
-    issuer: &str,
-    key: &Key,
-    peer: BrowserPeer<'_>,
-) -> Credentials {
-    let credentials = pair_all(f, approved, issuer, key, peer).await;
-    sqlx::query(
-        "WITH approved AS (SELECT g->>'project_id' AS project_id, g->'capabilities' AS caps
-           FROM checklist.auth_enrollments e,
-                jsonb_array_elements(e.authorized_scope->'request'->'projects') g WHERE e.id=$1),
-         dropped AS (DELETE FROM checklist.project_grants WHERE issuer_id=$2
-           AND project_id::text NOT IN (SELECT project_id FROM approved))
-         UPDATE checklist.project_grants g SET capabilities=a.caps FROM approved a
-         WHERE g.issuer_id=$2 AND g.project_id::text=a.project_id",
-    )
-    .bind(approved.approval_id)
-    .bind(issuer)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-    credentials
-}
-
-/// Pair a reader; CL-591 grants it every project with every capability.
-async fn pair_all(
     f: &Fixture,
     approved: &ApprovedEnrollment,
     issuer: &str,
@@ -181,6 +141,11 @@ async fn pair_all(
     ));
     let replay = store.browser_pair_finish(finish(key), peer);
     assert!(refused(replay.await), "the approval must be spent");
+    assert_paired_state(f, issuer).await;
+    credentials
+}
+
+async fn assert_paired_state(f: &Fixture, issuer: &str) {
     let families: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM checklist.identity_token_families WHERE issuer_id=$1",
     )
@@ -189,7 +154,16 @@ async fn pair_all(
     .await
     .unwrap();
     assert_eq!(families, 1, "one approval must issue one credential family");
-    credentials
+    let separate_grants: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1")
+            .bind(issuer)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        separate_grants, 0,
+        "browser_reader must never create separate project_grants rows (CL-1032)"
+    );
 }
 
 type Finish = Result<Credentials, Error>;

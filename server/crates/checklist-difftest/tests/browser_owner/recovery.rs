@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn receipt_retry_requires_the_original_grant_generation() {
+async fn receipt_retry_requires_the_original_reader_issuer() {
     let (f, reader, http, _server) = writer_http_fixture().await;
     let browser = Browser(&http, &reader);
     let args = request_args("answer");
@@ -11,13 +11,14 @@ async fn receipt_retry_requires_the_original_grant_generation() {
 
     assert_fresh_retry(&f, &browser, &args, &done).await;
     assert_eq!(f.count_responses().await, 1);
-    assert_eq!(replace_writer_scope(&f, &reader, 2).await, 3);
-    browser
+    let other_reader = reader::enroll_all(&f).await;
+    let other_browser = Browser(&http, &other_reader);
+    other_browser
         .actions(&BrowserAction::ALL.map(BrowserAction::method))
         .await;
     let before = counts(&f).await;
     refused(
-        browser.challenge(ANSWER, &args, done["command_id"].as_str()),
+        other_browser.challenge(ANSWER, &args, done["command_id"].as_str()),
         StatusCode::CONFLICT,
         Some("IDEMPOTENCY_CONFLICT"),
     )

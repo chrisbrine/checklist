@@ -1,27 +1,26 @@
 //! Integration checks for Agents `view=work` roster and sessions reads (CL-905).
 
 use crate::{
-    fixtures::{Fixture, OTHER_PROJECT, PROJECT},
+    fixtures::{Fixture, PROJECT},
     helpers::{
-        ARCHIVED_PROJECT, assert_status_code, browser_json, enroll_agent_pair, enroll_projects,
-        find_row, get_browser, get_browser_inm, owner_json, selector, start_people_fixture,
+        ARCHIVED_PROJECT, assert_status_code, browser_json, enroll_agent_pair, find_row,
+        get_browser, get_browser_inm, owner_json, selector, start_people_fixture,
     },
     net::Http,
     seed_people::{MACHINE_REPORTED, MACHINE_REVOKED, MACHINE_VERIFIED},
     shared_pages,
 };
 use axum::http::StatusCode;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[tokio::test]
 async fn agents_work_view_parity_boundaries_unknown_computer_and_ticket_gate() {
     let (f, http, _running) = start_people_fixture().await;
-    let (full, agents_only) = enroll_agent_pair(&f, 51).await;
+    let (full, _) = enroll_agent_pair(&f, 51).await;
 
     check_parity_and_boundaries(&f, &http, &full).await;
     check_quiet_and_ended_separation(&f, &http, &full).await;
     check_unknown_computer_expansion(&f, &http, &full).await;
-    check_agents_without_tickets_read(&http, &agents_only).await;
     check_non_cacheable_and_refusals(&f, &http, &full).await;
     let (owner, sel) = (&f.owner.access_token, selector(PROJECT));
     shared_pages::read_examples("browser_workspace_people", &http, owner, &sel).await;
@@ -150,29 +149,9 @@ async fn check_unknown_computer_expansion(f: &Fixture, http: &Http, full: &crate
     assert!(rows.iter().all(|s| s["machine_id"].is_null()));
 }
 
-async fn check_agents_without_tickets_read(http: &Http, agents_only: &crate::reader::Reader) {
-    let sel = selector(PROJECT);
-    let active_only = format!("/v1/agents/roster?project_id={sel}&view=work");
-    let (roster, _) = browser_json(http, agents_only, &active_only).await;
-    let rows = roster["data"]["rows"].as_array().unwrap();
-    // sess-working (180m old) and sess-orch (240m old) MUST NOT appear active without TicketsRead
-    assert!(rows.iter().all(|c| c["label"] != "Verified Mac"));
-    assert!(rows.iter().all(|c| c["id"] != "unknown"));
-
-    let with_quiet = format!("/v1/agents/roster?project_id={sel}&view=work&include_quiet=true");
-    let (quiet_roster, _) = browser_json(http, agents_only, &with_quiet).await;
-    let verified = &quiet_roster["data"]["rows"][1];
-    let worker = find_row(verified["sessions"].as_array().unwrap(), "sess-working");
-    assert_eq!(worker["activity"], "quiet");
-    assert!(
-        worker.get("work").is_none(),
-        "work must be omitted without TicketsRead"
-    );
-}
-
 async fn check_non_cacheable_and_refusals(f: &Fixture, http: &Http, full: &crate::reader::Reader) {
     let sel = selector(PROJECT);
-    let other_sel = selector(OTHER_PROJECT);
+    let unknown_sel = selector("unknown-project");
     let work_path = format!("/v1/agents/roster?project_id={sel}&view=work");
     let inm = get_browser_inm(http, full, &work_path, "\"deadbeef\"").await;
     assert_eq!(inm.status(), StatusCode::OK, "view=work must never 304");
@@ -182,25 +161,24 @@ async fn check_non_cacheable_and_refusals(f: &Fixture, http: &Http, full: &crate
     let (_, legacy_etag) = browser_json(http, full, &legacy).await;
     assert!(legacy_etag.is_some());
 
-    // Forbidden explicit project rejected
-    let other = format!("/v1/agents/roster?project_id={other_sel}&view=work");
+    // Unknown explicit project rejected
+    let unknown = format!("/v1/agents/roster?project_id={unknown_sel}&view=work");
     assert_eq!(
-        get_browser(http, full, &other).await.status(),
+        get_browser(http, full, &unknown).await.status(),
         StatusCode::FORBIDDEN
     );
 
-    // Reader without AgentsRead refused
-    let no_agents = enroll_projects(
-        f,
-        json!([{"project_id": PROJECT, "capabilities": ["projects_read", "tickets_read"]}]),
-        53,
-    )
-    .await;
+    // Revoked reader refused
+    let revoked = crate::reader::enroll_all(f).await;
+    f.service
+        .revoke_browser_reader(&f.operator, revoked.revoke())
+        .await
+        .unwrap();
     assert_status_code(
-        get_browser(http, &no_agents, &work_path).await,
-        StatusCode::FORBIDDEN,
+        get_browser(http, &revoked, &work_path).await,
+        StatusCode::UNAUTHORIZED,
         None,
-        "missing agents_read",
+        "revoked reader",
     )
     .await;
 }

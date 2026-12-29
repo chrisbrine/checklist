@@ -147,11 +147,6 @@ async fn persist_project(
     patch: ProjectPatch<'_>,
     context_revision: Option<i64>,
 ) -> Result<i64, Error> {
-    let was_archived: bool =
-        sqlx::query_scalar("SELECT archived FROM checklist.projects WHERE id=$1 FOR UPDATE")
-            .bind(project)
-            .fetch_one(&mut *db)
-            .await?;
     // A policy applied in this transaction already advanced both project revisions.
     let revision: i64 = sqlx::query_scalar(
         "UPDATE checklist.projects SET name=$2, key_prefix=$3, archived=$4,
@@ -171,10 +166,6 @@ async fn persist_project(
     .bind(context_revision)
     .fetch_one(&mut *db)
     .await?;
-    // A restored project joins every live web reader, as a new one does (CL-591).
-    if was_archived && !patch.archived {
-        super::grant_browser_readers(db, project).await?;
-    }
     Ok(revision)
 }
 

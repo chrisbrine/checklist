@@ -9,9 +9,8 @@ use super::start_m2_http;
 use axum::http::{StatusCode, header};
 use checklist_domain::browser_selector;
 use checklist_domain::identity::BrowserCapability;
-use checklist_store_core::{AuthError, Error};
+use checklist_store_core::AuthError;
 use checklist_store_events::{EventDraft, finish_transaction};
-use checklist_store_identity::browser::{BrowserGrantChange, BrowserScopeChange};
 use checklist_store_projects::{Read, ReadError};
 use checklist_store_runtime::{
     activity::CursorKey,
@@ -136,23 +135,26 @@ async fn assert_project_policy_invalidation(m: &MeasuredFixture, key: &CursorKey
 }
 
 async fn assert_scope_and_restart_invalidation(m: &MeasuredFixture, key: &CursorKey, selector: &str) {
-    let epics_q = ReadQuery::parse(ReadKind::Epics, None).unwrap();
-    let pol_q = ReadQuery::parse(ReadKind::Policy, None).unwrap();
-    let epics_tag = read_rich(m, key, rich_spec(ReadKind::Epics, selector, None, &epics_q, BrowserCapability::EpicsRead, None)).await.unwrap().etag.unwrap();
-    let pol_tag = read_rich(m, key, rich_spec(ReadKind::Policy, selector, None, &pol_q, BrowserCapability::ProjectsRead, None)).await.unwrap().etag.unwrap();
+    let proj_q = ReadQuery::parse(ReadKind::Project, None).unwrap();
+    let proj_tag = read_rich(m, key, rich_spec(ReadKind::Project, selector, None, &proj_q, BrowserCapability::ProjectsRead, None)).await.unwrap().etag.unwrap();
 
-    m.f.service.set_browser_reader_scope(&m.f.operator, BrowserScopeChange {
-        issuer_id: m.browser_issuer.clone(),
-        expected_issuer_generation: 1,
-        projects: vec![BrowserGrantChange { project_id: PROJECT.into(), capabilities: vec![BrowserCapability::ProjectsRead], expected_generation: Some(1) }],
-        reason: "narrow scope".into(),
-    }).await.unwrap();
-    let revoked = read_rich(m, key, rich_spec(ReadKind::Epics, selector, None, &epics_q, BrowserCapability::EpicsRead, Some(&epics_tag))).await;
-    let after_gen = read_rich(m, key, rich_spec(ReadKind::Policy, selector, None, &pol_q, BrowserCapability::ProjectsRead, Some(&pol_tag))).await.unwrap();
-    let pol_tag_gen2 = after_gen.etag.unwrap();
+    sqlx::query("UPDATE checklist.projects SET archived=true, revision=revision+1 WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&m.f.pool)
+        .await
+        .unwrap();
+    let archived = read_rich(m, key, rich_spec(ReadKind::Project, selector, None, &proj_q, BrowserCapability::ProjectsRead, Some(&proj_tag))).await.unwrap();
+    let archived_tag = archived.etag.unwrap();
+    sqlx::query("UPDATE checklist.projects SET archived=false, revision=revision+1 WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&m.f.pool)
+        .await
+        .unwrap();
+    let after_restore = read_rich(m, key, rich_spec(ReadKind::Project, selector, None, &proj_q, BrowserCapability::ProjectsRead, Some(&archived_tag))).await.unwrap();
+    let restored_tag = after_restore.etag.unwrap();
     let restarted_key = CursorKey::new(1, [77; 32]);
-    let after_restart = read_rich(m, &restarted_key, rich_spec(ReadKind::Policy, selector, None, &pol_q, BrowserCapability::ProjectsRead, Some(&pol_tag_gen2))).await.unwrap();
-    assert!(matches!(revoked, Err(AuthError::Store(Error::Unauthorized))) && !after_gen.not_modified && after_restart.not_modified);
+    let after_restart = read_rich(m, &restarted_key, rich_spec(ReadKind::Project, selector, None, &proj_q, BrowserCapability::ProjectsRead, Some(&restored_tag))).await.unwrap();
+    assert!(!archived.not_modified && !after_restore.not_modified && after_restart.not_modified);
 }
 
 async fn assert_epoch_bump_invalidation(m: &MeasuredFixture, key: &CursorKey, selector: &str) {

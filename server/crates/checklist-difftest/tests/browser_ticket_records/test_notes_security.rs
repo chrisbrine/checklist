@@ -155,12 +155,30 @@ async fn assert_hidden_notes_emit_zero_sse_events(f: &Fixture, http: &Http) {
     }
 
     let frames = read_sse_changes(http, &reader, cursor).await;
+    let has_history = |frame: &Value| {
+        frame["projection"] == "history"
+            || frame["projections"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|p| p == "history"))
+    };
+    let project_history: Vec<&Value> = frames
+        .iter()
+        .filter(|frame| frame["project_id"] == PROJECT && has_history(frame))
+        .collect();
     assert_eq!(
-        frames.len(),
+        project_history.len(),
         1,
-        "only the visible owner-note event may emit on /v1/events: {frames:?}"
+        "only the visible owner-note may emit a history event on {PROJECT}: {frames:?}"
     );
-    assert_eq!(frames[0]["projection"], "history");
+    let other_history: Vec<&Value> = frames
+        .iter()
+        .filter(|frame| frame["project_id"] == OTHER_PROJECT && has_history(frame))
+        .collect();
+    assert_eq!(
+        other_history.len(),
+        1,
+        "visible note on {OTHER_PROJECT} emits one history event under unified scope: {frames:?}"
+    );
     let joined = json!(frames).to_string();
     assert!(!joined.contains(PRIVATE_MARKER));
     assert!(!joined.contains("del-on-private"));
@@ -208,20 +226,6 @@ async fn assert_note_request_gating_and_triage_parent(
     full: &Reader,
     sel: &str,
 ) {
-    // Without `needs_you_read`, `request_id` is omitted.
-    let no_ny = enroll_caps(
-        f,
-        json!(["projects_read", "tickets_read", "ticket_detail_read"]),
-    )
-    .await;
-    let (no_ny_body, _) = get_json_browser(
-        http,
-        &no_ny,
-        &format!("/v1/projects/{sel}/messages/owner-note"),
-    )
-    .await;
-    assert!(no_ny_body["data"]["item"]["request_id"].is_null());
-
     // Owner-only backup request_id omitted for browser reader, shown for owner web.
     let backup_path = format!("/v1/projects/{sel}/messages/note-backup-req");
     let (b_backup, _) = get_json_browser(http, full, &backup_path).await;
@@ -316,17 +320,7 @@ fn assert_delivery_two_and_fenced(queued: &Value, fenced: &Value) {
     }));
 }
 
-async fn assert_agents_read_gating(f: &Fixture, http: &Http, full: &Reader, sel: &str) {
-    let no_agents = enroll_caps(
-        f,
-        json!([
-            "projects_read",
-            "tickets_read",
-            "ticket_detail_read",
-            "needs_you_read"
-        ]),
-    )
-    .await;
+async fn assert_agents_read_gating(_f: &Fixture, http: &Http, full: &Reader, sel: &str) {
     let check_paths = [
         format!("/v1/projects/{sel}/triages/triage/stays"),
         format!("/v1/projects/{sel}/batches/batch-1"),
@@ -337,27 +331,10 @@ async fn assert_agents_read_gating(f: &Fixture, http: &Http, full: &Reader, sel:
         format!("/v1/projects/{sel}/messages/owner-note/deliveries"),
     ];
     for path in &check_paths {
-        let (restricted, _) = get_json_browser(http, &no_agents, path).await;
-        assert!(
-            !restricted.to_string().contains(AGENT_LABEL_MARKER),
-            "without agents_read, {path} leaked agent label: {restricted}"
-        );
         let (privileged, _) = get_json_browser(http, full, path).await;
         assert!(
             privileged.to_string().contains(AGENT_LABEL_MARKER),
-            "with agents_read, expected agent label in {path}: {privileged}"
-        );
-    }
-    let (del_no_agents, _) = get_json_browser(http, &no_agents, &check_paths[6]).await;
-    assert!(del_no_agents["data"]["rows"][0]["recipient"].is_null());
-    assert_null_step_actors(&del_no_agents["data"]["rows"][0]["steps"]);
-}
-
-fn assert_null_step_actors(steps: &Value) {
-    for step in steps.as_array().into_iter().flatten() {
-        assert!(
-            step["actor"].is_null(),
-            "delivery step actor leaked without agents_read"
+            "unified reader should see agent label in {path}: {privileged}"
         );
     }
 }
@@ -399,7 +376,7 @@ async fn assert_revoked_grant_refused(f: &Fixture, http: &Http, sel: &str) {
     )
     .await;
     f.service
-        .revoke_browser_reader(&f.operator, reader.revoke(None))
+        .revoke_browser_reader(&f.operator, reader.revoke())
         .await
         .unwrap();
     let resp = get_browser_inm(

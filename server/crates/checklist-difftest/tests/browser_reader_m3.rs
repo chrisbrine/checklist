@@ -87,20 +87,8 @@ impl Browser<'_> {
 }
 
 async fn media_reader(f: &Fixture) -> Reader {
-    let mut reader = reader::enroll(f).await;
+    let mut reader = reader::enroll_all(f).await;
     let id = reader.credentials.issuer_id.clone();
-    let mut scope = reader.set_scope(1);
-    scope.projects[0].capabilities = serde_json::from_value(json!([
-        "projects_read",
-        "ticket_detail_read",
-        "needs_you_read",
-        "media_read"
-    ]))
-    .unwrap();
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
     reader.session = checklist_domain::identity::encode_secret(
         Digest::hash(id.as_bytes()).as_bytes().get(..16).unwrap(),
     );
@@ -214,12 +202,20 @@ async fn verify_refusals(f: &Fixture, browser: &Browser<'_>, selector: &Value) {
         StatusCode::BAD_REQUEST,
     )
     .await;
-    let m1 = reader::enroll(f).await;
-    let m1 = Browser {
+    let revoked = reader::enroll_all(f).await;
+    f.service
+        .revoke_browser_reader(&f.operator, revoked.revoke())
+        .await
+        .unwrap();
+    let revoked_browser = Browser {
         http: browser.http,
-        reader: &m1,
+        reader: &revoked,
     };
-    assert_status(m1.post(wire::RESOLVE, selector), StatusCode::FORBIDDEN).await;
+    assert_status(
+        revoked_browser.post(wire::RESOLVE, selector),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
     let native = browser.http.browser_request(
         &browser.http.native,
         Method::POST,

@@ -9,7 +9,7 @@ async fn review_attachment_has_its_own_digest() {
     let m = review_fixture().await;
     let f = &m.f;
     let (http, _run) = Http::start(f).await;
-    let p = reader_for(f, &http, false).await;
+    let p = reader_for(f, &http).await;
     let expected =
         json!({"manifest_id":"manifest","attachment_id":"image","sha256":"ab".repeat(32)});
     let old = p.get("").send().await.unwrap();
@@ -47,7 +47,7 @@ async fn search_with_null_text_options() {
     update(f,r#"UPDATE checklist.human_requests SET form=jsonb_set(form,'{questions,1,options}','null') WHERE id='r';
         UPDATE checklist.request_responses SET payload=jsonb_set(payload,'{answers}','[{"question_id":"t1","text":"ochre"}]')"#).await;
     let (http, _run) = Http::start(f).await;
-    let p = reader_for(f, &http, false).await;
+    let p = reader_for(f, &http).await;
     let path = "/v1/workspace?surface=requests&text=ochre";
     assert_eq!(p.data(path).await["rows"][0]["id"], "r");
     update(f,"UPDATE checklist.human_requests SET details=jsonb_set(details,'{form_history}','null');
@@ -63,7 +63,7 @@ async fn file_questions_keep_browser_actions() {
     let f = &m.f;
     update(f,r#"UPDATE checklist.human_requests SET form=form||'{"file_requests":[{"id":"photo","prompt":"Photo","kind":"file"}]}'::jsonb WHERE id='r'"#).await;
     let (http, _run) = Http::start(f).await;
-    let p = reader_for(f, &http, false).await;
+    let p = reader_for(f, &http).await;
     for action in ["snooze", "unsnooze"] {
         let detail = p.data("?more=1").await;
         assert_eq!(detail["item"]["protected"], false);
@@ -95,7 +95,7 @@ async fn command_reason_is_public_and_directory_is_private() {
         '{questions,1}','{"id":"t1","type":"check","prompt":"Check","command":{"text":"inspect","working_directory":"hiddenmarker","reason":"Check shade"}}')
         WHERE id='r'"#).await;
     let (http, _run) = Http::start(f).await;
-    let p = reader_for(f, &http, false).await;
+    let p = reader_for(f, &http).await;
     let item = &p.data("?more=1").await["item"];
     assert_eq!(item["command"]["reason"], "Match colour");
     assert_eq!(item["fields"][1]["command"]["reason"], "Check shade");
@@ -104,19 +104,12 @@ async fn command_reason_is_public_and_directory_is_private() {
 }
 
 #[tokio::test]
-async fn media_validators_include_files_without_ticket_detail() {
+async fn media_validators_include_files_for_unified_reader() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
     let f = &m.f;
     let (http, _run) = Http::start(f).await;
-    let p = reader_for(f, &http, false).await;
-    media_filters(f, &p).await;
-    let mut scope = p.reader.set_scope(1);
-    scope.projects[0].capabilities = vec![ProjectsRead, NeedsYouRead, EventsRead, MediaRead];
-    f.service
-        .set_browser_reader_scope(&f.operator, scope)
-        .await
-        .unwrap();
+    let p = reader_for(f, &http).await;
     media_filters(f, &p).await;
 }
 
@@ -162,7 +155,7 @@ async fn stored_delivery_states_on_all_three_reads() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
     let (http, _run) = Http::start(&m.f).await;
-    let p = reader_for(&m.f, &http, false).await;
+    let p = reader_for(&m.f, &http).await;
     for (state, expected) in [
         ("queued", "queued"),
         ("acknowledged", "acknowledged"),

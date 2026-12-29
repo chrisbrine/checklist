@@ -190,21 +190,11 @@ async fn lock_scope(
     for capability in [ProjectsRead, MediaRead, parent] {
         reader.require(project, capability)?;
     }
-    let generation = reader
-        .grants()
-        .iter()
-        .find(|grant| grant.project_id == project)
-        .ok_or(Error::Unauthorized)?
-        .generation;
     sqlx::query_scalar(
-        "SELECT g.generation::bigint FROM checklist.projects p
-         JOIN checklist.project_grants g ON g.project_id=p.id
-         WHERE p.id=$1 AND NOT p.archived AND g.issuer_id=$2 AND g.generation=$3
-           AND g.revoked_at IS NULL AND g.workspace_id IS NULL FOR SHARE OF p,g",
+        "SELECT 1::bigint FROM checklist.projects p
+         WHERE p.id=$1 AND NOT p.archived FOR SHARE OF p",
     )
     .bind(project)
-    .bind(reader.issuer_id())
-    .bind(generation)
     .fetch_optional(db)
     .await?
     .ok_or(Error::Unauthorized)
