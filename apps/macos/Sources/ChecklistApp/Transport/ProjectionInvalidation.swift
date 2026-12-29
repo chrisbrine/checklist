@@ -6,12 +6,66 @@ enum ProjectionClass: Hashable, CaseIterable {
 }
 struct ClassifiedProjection { let kind: ProjectionClass; let taskID: String? }
 
+package struct DesktopAlertCategories: OptionSet, Sendable, Equatable {
+    package let rawValue: Int; package init(rawValue: Int) { self.rawValue = rawValue }
+    package static let requests = Self(rawValue: 1 << 0), media = Self(rawValue: 1 << 1), tickets = Self(rawValue: 1 << 2)
+    package static let all: Self = [.requests, .media, .tickets]
+}
+
 package enum ProjectionInvalidationRules {
-    /// The one rule for media: such a change ends a running media read, and the app reads again. Any other change does neither.
-    /// An unknown family or none counts, so a newer server cannot leave media stale. Backups and restores have no family.
     package static func changesMedia(_ family: String?, kind: String = "") -> Bool {
-        !kind.hasPrefix("backup_") && !kind.hasPrefix("restore_") && !familiesWithoutMedia.contains(family ?? "")
+        !isBackupKind(kind) && !familiesWithoutMedia.contains(family ?? "")
     }
+    package static func changesOwnerInbox(_ change: ResourceInvalidation, includesMedia: Bool = false) -> Bool {
+        if isLifecycleOrScope(change.kind) { return true }
+        if isBackupKind(change.kind) { return false }
+        guard let family = change.entityKind else { return true }
+        if family.hasPrefix("media_") { return includesMedia }
+        if family == "task" || family == "ticket" { return isInboxAffectingTaskKind(change.kind) }
+        return !familiesWithoutOwnerInbox.contains(family)
+    }
+    package static func changesAdmission(_ change: ResourceInvalidation) -> Bool {
+        if isLifecycleOrScope(change.kind) || isBackupKind(change.kind) { return true }
+        guard let family = change.entityKind else { return true }
+        return admissionFamilies.contains(family) || !entityClasses.keys.contains(family) && !family.hasPrefix("media_")
+    }
+    package static func changesOrchestrator(_ change: ResourceInvalidation) -> Bool {
+        if isLifecycleOrScope(change.kind) { return true }
+        if isBackupKind(change.kind) { return false }
+        return change.entityKind == "orchestrator" || (change.projectID == nil && change.entityKind == nil)
+    }
+    package static func desktopAlertCategories(for change: ResourceInvalidation) -> DesktopAlertCategories {
+        if isLifecycleOrScope(change.kind) { return .all }
+        if isBackupKind(change.kind) { return [] }
+        guard let family = change.entityKind else { return .all }
+        if family == "delivery" { return [] }
+        var categories: DesktopAlertCategories = []
+        if changesOwnerInbox(change, includesMedia: false) { categories.insert(.requests) }
+        if changesMedia(family, kind: change.kind), family != "request", family != "human_request" { categories.insert(.media) }
+        if taskAlertFamilies.contains(family) { categories.insert(.tickets) }
+        return categories
+    }
+    package static func changesDesktopAlerts(_ change: ResourceInvalidation) -> Bool {
+        change.delivery != nil || !desktopAlertCategories(for: change).isEmpty
+    }
+    private static func isLifecycleOrScope(_ kind: String) -> Bool { ["reconnect", "grant_revoked", "scope_revoked"].contains(kind) }
+    private static func isBackupKind(_ kind: String) -> Bool { kind.hasPrefix("backup_") || kind.hasPrefix("restore_") }
+    private static func isInboxAffectingTaskKind(_ kind: String) -> Bool {
+        let lower = kind.lowercased()
+        return ["cancel", "archive", "trash", "delete", "bulk", "review", "request", "restore"].contains { lower.contains($0) }
+    }
+    private static let familiesWithoutOwnerInbox: Set<String> = [
+        "agent", "attachment", "attempt", "backup", "backup_generation", "batch", "delivery", "direction", "epic",
+        "finding", "group", "integration", "message", "object", "policy", "relation", "restore", "session",
+        "status", "tag", "taxonomy", "triage", "wait",
+    ]
+    private static let admissionFamilies: Set<String> = [
+        "backup", "backup_generation", "batch", "command", "grant", "import_receipt",
+        "operation", "policy", "project", "project_settings", "restore", "workspace",
+    ]
+    private static let taskAlertFamilies: Set<String> = [
+        "grant", "import_receipt", "project", "project_settings", "task", "ticket", "workspace",
+    ]
     private static let familiesWithoutMedia: Set<String> = [
         "agent", "attachment", "attempt", "backup", "batch", "browser_reader", "delivery", "direction", "epic", "finding", "group", "integration", "machine", "message",
         "object", "orchestrator", "policy", "relation", "review", "session", "status", "tag", "task", "taxonomy", "ticket", "triage", "workspace",
@@ -54,6 +108,7 @@ package enum ProjectionInvalidationRules {
         ("external_item_", "integration"),
     ]
     static let singleTaskCommands: Set<String> = ["task_edit", "task_transition", "task_complete", "task_archive"]
+    static let readOnlyCommands: Set<String> = ["attachment_read", "attachment_read_release", "media_original_read"]
 
     static func classify(_ url: URL) -> ClassifiedProjection {
         let parts = url.pathComponents.filter { $0 != "/" }
@@ -116,6 +171,7 @@ extension ChecklistClient {
         }
     }
     func invalidateProjections(forCommitted intent: OwnerIntent) {
+        guard !ProjectionInvalidationRules.readOnlyCommands.contains(intent.method) else { return }
         let (kind, id) = ProjectionInvalidationRules.commandTarget(intent)
         guard let kind else { invalidateProjections(project: intent.target.projectID); return }
         invalidateProjections { ProjectionInvalidationRules.matches($0, project: intent.target.projectID, entityKind: kind, entityID: id) }

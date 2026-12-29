@@ -1,3 +1,4 @@
+import ChecklistStyle
 import Foundation
 import Network
 
@@ -24,7 +25,7 @@ public struct LoopbackOAuthSessionInfo: Equatable, Sendable {
 public enum LoopbackOAuthValidator {
     public static func randomToken(byteCount: Int = 32) -> String {
         let bytes = (0..<max(16, byteCount)).map { _ in UInt8.random(in: 0...255) }
-        var hex = bytes.map { String(format: "%02x", $0) }.joined()
+        var hex = HexCodec.lowerHex(bytes)
         let lengths = [8, 4, 4, 4, 12]; var parts: [String] = []; var idx = 0
         while !hex.isEmpty {
             let take = min(lengths[idx % lengths.count], hex.count)
@@ -105,11 +106,10 @@ public enum LoopbackOAuthValidator {
 
 /// Ephemeral `127.0.0.1` loopback HTTP listener accepting at most one callback with strict state verification.
 public final class LoopbackOAuthReceiver: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "org.checklist.integrations.loopback-oauth")
-    private let lock = NSLock()
+    private static let maxRequestBytes = 16 * 1024, headerTerminator = Data("\r\n\r\n".utf8), lineTerminator = Data("\n".utf8)
+    private let queue = DispatchQueue(label: "org.checklist.integrations.loopback-oauth"), lock = NSLock()
     private let timeoutSeconds: TimeInterval, startPath: String, callbackPath: String
     public let state: String
-
     private var listener: NWListener?, manifestHTML: String?, settled = false
     private var continuation: CheckedContinuation<LoopbackOAuthCallback, Error>?, timeoutWork: DispatchWorkItem?
 
@@ -119,21 +119,17 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
         self.startPath = "/start/\(LoopbackOAuthValidator.randomToken(byteCount: 16))"
         self.callbackPath = "/cb/\(LoopbackOAuthValidator.randomToken(byteCount: 16))"
     }
+    deinit { cancel() }
 
     public func start(manifestActionURL: URL? = nil, manifestJSON: String? = nil) async throws -> LoopbackOAuthSessionInfo {
-        if let actionURL = manifestActionURL, let manifestJSON {
-            try updateManifestPage(actionURL: actionURL, manifestJSON: manifestJSON)
-        }
+        if let actionURL = manifestActionURL, let manifestJSON { try updateManifestPage(actionURL: actionURL, manifestJSON: manifestJSON) }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: params)
-        self.listener = listener
+        if lock.withLock({ if settled { return true }; self.listener = listener; return false }) { listener.cancel(); throw LoopbackOAuthError.canceled }
         let port = try await waitForListenerPort(listener)
-        return LoopbackOAuthSessionInfo(
-            launchURL: URL(string: "http://127.0.0.1:\(port)\(startPath)")!,
-            callbackURL: URL(string: "http://127.0.0.1:\(port)\(callbackPath)")!,
-            state: state
-        )
+        return LoopbackOAuthSessionInfo(launchURL: URL(string: "http://127.0.0.1:\(port)\(startPath)")!,
+                                        callbackURL: URL(string: "http://127.0.0.1:\(port)\(callbackPath)")!, state: state)
     }
 
     public func updateManifestPage(actionURL: URL, manifestJSON: String) throws {
@@ -147,14 +143,23 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
     }
 
     public func waitForCallback() async throws -> LoopbackOAuthCallback {
-        try await withCheckedThrowingContinuation { cont in
-            let alreadyDone = lock.withLock { () -> Bool in
-                if settled { return true }
-                continuation = cont; return false
-            }
-            if alreadyDone { cont.resume(throwing: LoopbackOAuthError.alreadyCompleted); return }
-            let work = DispatchWorkItem { [weak self] in self?.finish(with: .failure(LoopbackOAuthError.timedOut)) }
-            lock.withLock { timeoutWork = work }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { registerCallbackWaiter($0) }
+        } onCancel: { [weak self] in self?.cancel() }
+    }
+
+    private func registerCallbackWaiter(_ cont: CheckedContinuation<LoopbackOAuthCallback, Error>) {
+        let immediate: Result<LoopbackOAuthCallback, Error>? = lock.withLock {
+            if settled { return .failure(LoopbackOAuthError.alreadyCompleted) }
+            if Task.isCancelled { settled = true; return .failure(LoopbackOAuthError.canceled) }
+            continuation = cont; return nil
+        }
+        if let immediate {
+            if case .failure(LoopbackOAuthError.canceled) = immediate { stopListener() }
+            cont.resume(with: immediate); return
+        }
+        let work = DispatchWorkItem { [weak self] in self?.finish(with: .failure(LoopbackOAuthError.timedOut)) }
+        if lock.withLock({ guard !settled else { return false }; timeoutWork = work; return true }) {
             queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
         }
     }
@@ -162,13 +167,16 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
     public func cancel() { finish(with: .failure(LoopbackOAuthError.canceled)) }
 
     private func waitForListenerPort(_ listener: NWListener) async throws -> UInt16 {
-        try await withCheckedThrowingContinuation { cont in
-            let flag = LockedFlag()
-            listener.stateUpdateHandler = { state in Self.handleListenerState(state, listener: listener, flag: flag, continuation: cont) }
-            listener.newConnectionHandler = { [weak self] conn in self?.handle(conn) }
-            listener.start(queue: queue)
-        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                let flag = LockedFlag()
+                listener.stateUpdateHandler = { Self.handleListenerState($0, listener: listener, flag: flag, continuation: cont) }
+                listener.newConnectionHandler = { [weak self] conn in self?.handle(conn) }
+                listener.start(queue: queue)
+            }
+        } onCancel: { [weak self] in listener.cancel(); self?.cancel() }
     }
+
     private static func handleListenerState(_ state: NWListener.State, listener: NWListener, flag: LockedFlag, continuation: CheckedContinuation<UInt16, Error>) {
         switch state {
         case .ready: if let port = listener.port?.rawValue, flag.claim() { continuation.resume(returning: port) }
@@ -177,16 +185,29 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
         default: break
         }
     }
-    private func handle(_ connection: NWConnection) {
-        connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, _, _ in
-            guard let self, let data, let text = String(data: data, encoding: .utf8),
-                  let parsed = LoopbackOAuthValidator.parseRequestLine(text), parsed.method == "GET" else {
-                self?.sendHTTP(connection, status: "400 Bad Request", body: "Invalid request."); return
-            }
-            self.route(parsed.target, on: connection)
+
+    private func handle(_ connection: NWConnection) { connection.start(queue: queue); receiveRequest(on: connection, buffer: Data()) }
+
+    private func receiveRequest(on connection: NWConnection, buffer: Data) {
+        let remaining = Self.maxRequestBytes - buffer.count
+        guard remaining > 0 else { sendHTTP(connection, status: "400 Bad Request", body: "Invalid request."); return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: remaining) { [weak self] data, _, isComplete, error in
+            guard let self, error == nil else { connection.cancel(); return }
+            var combined = buffer; if let data { combined.append(data) }
+            if combined.range(of: Self.headerTerminator) != nil || isComplete || combined.count >= Self.maxRequestBytes {
+                self.dispatchBufferedRequest(combined, on: connection)
+            } else { self.receiveRequest(on: connection, buffer: combined) }
         }
     }
+
+    private func dispatchBufferedRequest(_ data: Data, on connection: NWConnection) {
+        guard data.range(of: Self.lineTerminator) != nil, let text = String(data: data, encoding: .utf8),
+              let parsed = LoopbackOAuthValidator.parseRequestLine(text), parsed.method == "GET" else {
+            sendHTTP(connection, status: "400 Bad Request", body: "Invalid request."); return
+        }
+        route(parsed.target, on: connection)
+    }
+
     private func route(_ target: String, on connection: NWConnection) {
         if target == startPath, let html = lock.withLock({ manifestHTML }) {
             sendHTTP(connection, status: "200 OK", contentType: "text/html; charset=utf-8", body: html); return
@@ -202,14 +223,16 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
         }
     }
 
+    private func stopListener() { lock.withLock { let c = listener; listener = nil; return c }?.cancel() }
+
     private func finish(with result: Result<LoopbackOAuthCallback, Error>) {
-        let pending: CheckedContinuation<LoopbackOAuthCallback, Error>? = lock.withLock {
-            guard !settled else { return nil }
+        let (pending, active): (CheckedContinuation<LoopbackOAuthCallback, Error>?, NWListener?) = lock.withLock {
+            guard !settled else { return (nil, nil) }
             settled = true; timeoutWork?.cancel(); timeoutWork = nil
-            let next = continuation; continuation = nil; return next
+            let next = continuation; continuation = nil; let cur = listener; listener = nil
+            return (next, cur)
         }
-        listener?.cancel(); listener = nil
-        pending?.resume(with: result)
+        active?.cancel(); pending?.resume(with: result)
     }
 
     private func sendHTTP(_ conn: NWConnection, status: String, contentType: String = "text/plain; charset=utf-8", body: String) {

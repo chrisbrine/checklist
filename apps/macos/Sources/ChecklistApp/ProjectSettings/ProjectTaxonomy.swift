@@ -152,10 +152,7 @@ private enum StatusRetirementSurface {
             let view = ["group_by": "none", "order_by": "manual", "status_filter": "all", "surface": "trash", "tag_filter": "all"]
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            let filter = try encoder.encode(["view": view]).base64EncodedString()
-                .replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_")
-                .replacingOccurrences(of: "=", with: "")
+            let filter = try encoder.encode(["view": view]).base64URL
             result.append(.init(name: "filter", value: filter))
         } else {
             result.append(.init(name: "archived", value: self == .archived ? "true" : "false"))

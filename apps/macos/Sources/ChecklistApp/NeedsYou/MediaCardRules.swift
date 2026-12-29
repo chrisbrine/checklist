@@ -130,10 +130,14 @@ struct MediaPieces {
         rest = originals.filter { $0.canInspect && ($0.inlineText != nil || TakeKind(name: $0.name) == nil) }
         let layout = schema["layout"], one = layout["reference_slot_id"].string.map { [$0] } ?? []
         let order = layout["reference_slot_ids"].array.compactMap(\.string) + one
-        let slots = Self.slots(item), own = layout["primary_slot_id"].string
+        let orderIndex = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let slotLabels = Self.slotLabels(schema)
+        let indexed = Self.indexSlots(item)
+        let own = layout["primary_slot_id"].string
         let known = originals.filter { $0.inlineText == nil }.map { original in
-            let uses = slots[original.reference] ?? []
-            return (original, uses, reference: uses.last.flatMap { Self.reference($0, in: order, schema) }, place: Self.candidate(of: original.reference, in: item))
+            let uses = indexed.slots[original.reference] ?? []
+            let reference = uses.last.flatMap { slot in orderIndex[slot].map { ($0, slotLabels[slot] ?? words(slot)) } }
+            return (original, uses, reference: reference, place: indexed.candidatePlace[original.reference])
         }
         let names = TakeKind.names(of: item["target"]["candidate_ids"].array.count, known.filter { $0.reference == nil }.map { ($0.place, $0.0.name) })
         let files = known.map { original, uses, reference, place -> (TakeFile<MediaOriginal>, name: String) in
@@ -149,33 +153,69 @@ struct MediaPieces {
         (main, others, self.names, hasPlayer) = (arranged.main, arranged.others, names, layout["loop"].bool != true && originals.contains { TakeKind(name: $0.name) == .movie })
     }
 
-    /// The place and the label of a slot that the layout lists for references.
-    private static func reference(_ slot: String, in order: [String], _ schema: WatchValue) -> (place: Int, label: String)? {
-        let label = schema["slots"].array.first { $0["id"].string == slot }?["label"].string
-        return order.firstIndex(of: slot).map { ($0, label ?? words(slot)) }
-    }
-
-    /// The place of the candidate that shows this original, when the owner chooses between several.
-    private static func candidate(of reference: OpaqueID, in item: WatchValue) -> Int? {
-        let ids = item["target"]["candidate_ids"].array.map(\.string.opaqueID)
-        guard ids.count > 1 else { return nil }
-        let shown = item["candidates"].array.first { slots(.object(["candidates": .array([$0]), "originals": item["originals"]]))[reference] != nil }
-        return shown.flatMap { ids.firstIndex(of: $0["id"].string.opaqueID) }
-    }
-
-    /// The slots of each reference ID. The last one says what the file is.
-    private static func slots(_ item: WatchValue) -> [OpaqueID: [String]] {
-        let rows = item["originals"].array
+    private struct IndexedSlots {
         var slots: [OpaqueID: [String]] = [:]
-        for slot in item["candidates"].array.flatMap({ $0["slots"].array }) {
-            guard let id = slot["slot_id"].string else { continue }
-            let row = rows.first { row in
-                ["object_id", "attachment_id"].contains { slot[$0].string != nil && slot[$0].string.opaqueID == row[$0].string.opaqueID } ||
-                    slot["reference_id"].string != nil && slot["reference_id"].string.opaqueID == row["reference_id"].string.opaqueID
-            }
-            if let reference = row?["reference_id"].string { slots[reference.opaqueID, default: []].append(id) }
+        var candidatePlace: [OpaqueID: Int] = [:]
+    }
+
+    private static func slotLabels(_ schema: WatchValue) -> [String: String] {
+        var labels: [String: String] = [:]
+        for row in schema["slots"].array {
+            if let id = row["id"].string, labels[id] == nil, let label = row["label"].string { labels[id] = label }
         }
-        return slots
+        return labels
+    }
+
+    /// Single-pass O(N) indexing of slot uses and first candidate placement for every original reference ID.
+    private static func indexSlots(_ item: WatchValue) -> IndexedSlots {
+        let lookup = OriginalLookup(item["originals"].array)
+        let ids = item["target"]["candidate_ids"].array.map(\.string.opaqueID)
+        let placeByCandidate = ids.count > 1 ? Dictionary(ids.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first }) : [:]
+        var indexed = IndexedSlots()
+        var firstCandidate: [OpaqueID: OpaqueID] = [:]
+        for candidate in item["candidates"].array {
+            let candidateID = candidate["id"].string.opaqueID
+            for slot in candidate["slots"].array {
+                guard let id = slot["slot_id"].string, let reference = lookup.reference(for: slot) else { continue }
+                indexed.slots[reference, default: []].append(id)
+                guard firstCandidate[reference] == nil, let candidateID else { continue }
+                firstCandidate[reference] = candidateID
+                if let place = placeByCandidate[candidateID] { indexed.candidatePlace[reference] = place }
+            }
+        }
+        return indexed
+    }
+
+    private struct OriginalLookup {
+        private var byObject: [OpaqueID: (index: Int, reference: OpaqueID)] = [:]
+        private var byAttachment: [OpaqueID: (index: Int, reference: OpaqueID)] = [:]
+        private var byReference: [OpaqueID: (index: Int, reference: OpaqueID)] = [:]
+
+        init(_ rows: [WatchValue]) {
+            for (index, row) in rows.enumerated() {
+                let reference = row["reference_id"].string.opaqueID
+                guard let reference else { continue }
+                if let objectID = row["object_id"].string.opaqueID, byObject[objectID] == nil {
+                    byObject[objectID] = (index, reference)
+                }
+                if let attachmentID = row["attachment_id"].string.opaqueID, byAttachment[attachmentID] == nil {
+                    byAttachment[attachmentID] = (index, reference)
+                }
+                if byReference[reference] == nil { byReference[reference] = (index, reference) }
+            }
+        }
+
+        func reference(for slot: WatchValue) -> OpaqueID? {
+            var best: (index: Int, reference: OpaqueID)?
+            for hit in [
+                slot["object_id"].string.opaqueID.flatMap { byObject[$0] },
+                slot["attachment_id"].string.opaqueID.flatMap { byAttachment[$0] },
+                slot["reference_id"].string.opaqueID.flatMap { byReference[$0] },
+            ] {
+                if let hit, best == nil || hit.index < best!.index { best = hit }
+            }
+            return best?.reference
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+import ChecklistStyle
 import ChecklistTransport
 import ChecklistWatchCore
 import SwiftUI
@@ -6,14 +7,16 @@ import SwiftUI
 final class WorkspaceWindowRegistry {
     static let sceneID = "checklist-workspace"
     private static let lastWorkspaceKey = "lastWorkspaceWindowID"
+    private static let managedSuitesKey = "managedWorkspaceWindowSuites"
 
     let primary: WorkspaceWindowState
     private(set) var lastWorkspaceID: UUID?
     private(set) weak var foreground: WorkspaceWindowState?
     private let defaults: UserDefaults
     private let watchers: WatchWorkspacePeers
-    private let windowPreferences: (UUID) -> UserDefaults
+    private let customWindowPreferences: ((UUID) -> UserDefaults)?
     @ObservationIgnored private var activeWindows: [UUID: WorkspaceWindowState] = [:]
+    @ObservationIgnored private var pendingInboxReads: Set<UUID> = []
 
     init(defaults: UserDefaults = .standard, windowPreferences: ((UUID) -> UserDefaults)? = nil) {
         self.defaults = defaults
@@ -21,7 +24,8 @@ final class WorkspaceWindowRegistry {
         self.primary = primary
         watchers = WatchWorkspacePeers(primary: primary.watcher)
         lastWorkspaceID = defaults.string(forKey: Self.lastWorkspaceKey).flatMap(UUID.init(uuidString:))
-        self.windowPreferences = windowPreferences ?? Self.preferences
+        self.customWindowPreferences = windowPreferences
+        if windowPreferences == nil { pruneClosedSuites() }
         watchers.prepareAuxiliary = { [weak self] bootstrap, changes, generation in
             try self?.prepareAuxiliary(bootstrap, changes: changes, generation: generation)
         }
@@ -32,7 +36,8 @@ final class WorkspaceWindowRegistry {
 
     func window(_ id: UUID?) -> WorkspaceWindowState {
         guard let id else { return primary }
-        return .init(windowID: id, preferences: windowPreferences(id))
+        let preferences = customWindowPreferences?(id) ?? managedPreferences(for: id)
+        return .init(windowID: id, preferences: preferences)
     }
 
     func attach(_ state: WorkspaceWindowState) {
@@ -42,6 +47,7 @@ final class WorkspaceWindowRegistry {
         watchers.register(state.watcher)
         lastWorkspaceID = id
         defaults.set(id.uuidString.lowercased(), forKey: Self.lastWorkspaceKey)
+        if customWindowPreferences == nil { pruneClosedSuites() }
     }
 
     func detach(_ state: WorkspaceWindowState) {
@@ -49,24 +55,31 @@ final class WorkspaceWindowRegistry {
         if foreground === state { foreground = nil }
         guard let id = state.windowID, activeWindows[id] === state else { return }
         activeWindows[id] = nil
+        pendingInboxReads.remove(id)
         watchers.unregister(state.watcher)
         state.inbox.clear(resetScope: true)
+        if customWindowPreferences == nil { pruneClosedSuites() }
     }
 
     func focus(_ state: WorkspaceWindowState) { foreground = state }
 
     private func prepareAuxiliary(_ bootstrap: Bool, changes: [ResourceInvalidation],
                                   generation: ReconciliationGeneration) throws {
-        for state in activeWindows.values {
-            _ = try state.inbox.beginReconciliation(bootstrap: bootstrap, changes: changes, generation: generation)
+        pendingInboxReads.removeAll()
+        for (id, state) in activeWindows {
+            if try state.inbox.beginReconciliation(bootstrap: bootstrap, changes: changes, generation: generation) {
+                pendingInboxReads.insert(id)
+            }
         }
     }
 
     private func reconcileAuxiliary(_ bootstrap: WorkspaceBootstrap?, changes: [ResourceInvalidation],
                                     generation: ReconciliationGeneration, client: ChecklistClient) async throws {
         guard bootstrap != nil || !changes.isEmpty else { return }
-        for (id, state) in activeWindows {
-            guard activeWindows[id] === state, state.destination == .needsYou else { continue }
+        let toRead = pendingInboxReads
+        pendingInboxReads.removeAll()
+        for id in toRead {
+            guard let state = activeWindows[id], state.destination == .needsYou else { continue }
             do {
                 try await state.inbox.read(using: client, generation: generation)
             } catch {
@@ -75,11 +88,34 @@ final class WorkspaceWindowRegistry {
         }
     }
 
-    private static func preferences(_ id: UUID) -> UserDefaults {
+    static func suiteName(for id: UUID) -> String {
         let bundle = Bundle.main.bundleIdentifier ?? "org.checklist.remote"
-        let suite = bundle + ".workspace." + id.uuidString.lowercased()
-        // The suite is generated from an app identifier and UUID.
-        return UserDefaults(suiteName: suite)!
+        return bundle + ".workspace." + id.uuidString.lowercased()
+    }
+
+    private func managedPreferences(for id: UUID) -> UserDefaults {
+        let suite = Self.suiteName(for: id)
+        var tracked = Set(defaults.stringArray(forKey: Self.managedSuitesKey) ?? [])
+        if tracked.insert(suite).inserted {
+            defaults.set(Array(tracked).sorted(), forKey: Self.managedSuitesKey)
+        }
+        return UserDefaults(suiteName: suite) ?? defaults
+    }
+
+    func pruneClosedSuites() {
+        let tracked = defaults.stringArray(forKey: Self.managedSuitesKey) ?? []
+        guard !tracked.isEmpty else { return }
+        var kept = Set(activeWindows.keys.map(Self.suiteName(for:)))
+        if let lastWorkspaceID { kept.insert(Self.suiteName(for: lastWorkspaceID)) }
+        var remaining: [String] = []
+        for suite in tracked {
+            if kept.contains(suite) {
+                remaining.append(suite)
+            } else {
+                defaults.removePersistentDomain(forName: suite)
+            }
+        }
+        if remaining != tracked { defaults.set(remaining, forKey: Self.managedSuitesKey) }
     }
 }
 
@@ -87,13 +123,15 @@ final class WorkspaceWindowRegistry {
 struct WorkspaceWindowScene<Content: View>: View {
     let registry: WorkspaceWindowRegistry
     let content: (WorkspaceWindowState) -> Content
-    @State private var state: WorkspaceWindowState
+    @StateObject private var stateBox: RetainedState<WorkspaceWindowState>
 
     init(registry: WorkspaceWindowRegistry, windowID: UUID?, @ViewBuilder content: @escaping (WorkspaceWindowState) -> Content) {
         self.registry = registry
         self.content = content
-        _state = State(initialValue: registry.window(windowID))
+        _stateBox = StateObject(wrappedValue: RetainedState(registry.window(windowID)))
     }
+
+    private var state: WorkspaceWindowState { stateBox.value }
 
     var body: some View {
         content(state)

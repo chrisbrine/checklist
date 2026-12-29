@@ -37,12 +37,11 @@ package struct OwnerTicketPage {
             URLQueryItem(name: "filter", value: filter), .init(name: "limit", value: String(limit)),
             .init(name: "cursor", value: cursor),
         ].filter { $0.value != nil }
-        return try await Self(client.ownerRead(["v1", "tickets"], arguments: arguments, namespace: namespace))
+        return try await Self(client.ownerRead(["v1", "tickets"], arguments: arguments, namespace: namespace, reusable: true))
     }
     private static var filter: String {
         let json = #"{"view":{"group_by":"status","order_by":"manual","planned_assignee":"human","status_filter":"all","surface":"tickets","tag_filter":"all"}}"#
-        return Data(json.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        return Data(json.utf8).base64URL
     }
 }
 

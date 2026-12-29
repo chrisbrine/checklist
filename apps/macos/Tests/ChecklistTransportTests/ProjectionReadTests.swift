@@ -105,4 +105,99 @@ final class ProjectionReadTests: XCTestCase, @unchecked Sendable {
         do { _ = try await http.exchange(http.request("GET", [isLate ? "late" : "early"])) } catch { return error }
         return nil
     }
+
+    func testCanonicalJSONAndWatchValueFastParserParityAndValidation() throws {
+        let sample = #"{"\uE000":1,"\uD83D\uDE00":"hi\n\"\\","negZero":-0.0,"big":9007199254740991,"flt":1.5,"arr":[true,false,null,-42]}"#
+        let data = Data(sample.utf8)
+        try CanonicalJSON.validate(data)
+        let canonical = try CanonicalJSON.encode(data)
+        let expected = #"{"arr":[true,false,null,-42],"big":9007199254740991,"flt":1.5,"negZero":0,"😀":"hi\n\"\\","":1}"#
+        XCTAssertEqual(String(decoding: canonical, as: UTF8.self), expected)
+        XCTAssertEqual(try WatchValue.decode(from: data), try JSONDecoder().decode(WatchValue.self, from: data))
+        let envelope = Data(#"{"data":{"id":"t1","count":7,"ok":true}}"#.utf8)
+        XCTAssertEqual(try WatchValue.decodeEnvelope(from: envelope),
+                       try JSONDecoder().decode(WatchValue.self, from: Data(#"{"id":"t1","count":7,"ok":true}"#.utf8)))
+        for bad in [#"{"a":1,"a":2}"#, #"{"s":"\uD800"}"#, #"{"n":1e999}"#] {
+            XCTAssertThrowsError(try CanonicalJSON.validate(Data(bad.utf8)))
+            XCTAssertThrowsError(try CanonicalJSON.encode(Data(bad.utf8)))
+        }
+        for _ in 0..<250 { _ = try CanonicalJSON.encode(data) }
+    }
+
+    func testFrameParserChunkedDeliveryAndSizeBounds() throws {
+        var parser = FrameParser()
+        let wire = "\u{feff}:ping\r\nevent: change\nid: c-1\ndata: {\"a\":1}\ndata: {\"b\":2}\r\n\r\n"
+        var frames: [Frame] = []
+        let bytes = Data(wire.utf8)
+        for offset in stride(from: 0, to: bytes.count, by: 5) {
+            frames.append(contentsOf: try parser.push(bytes[offset..<min(offset + 5, bytes.count)]))
+        }
+        XCTAssertEqual(frames.count, 1)
+        XCTAssertEqual(frames[0].type, "change")
+        XCTAssertEqual(frames[0].cursor, "c-1")
+        XCTAssertEqual(String(decoding: frames[0].data, as: UTF8.self), "{\"a\":1}\n{\"b\":2}")
+
+        var overLine = FrameParser()
+        XCTAssertThrowsError(try overLine.push(Data(repeating: 65, count: FrameParser.maxLineBytes + 1))) { error in
+            XCTAssertEqual(error as? ClientError, .responseTooLarge)
+        }
+        var overEvent = FrameParser()
+        let line = Data(("data: " + String(repeating: "x", count: 32 * 1024) + "\n").utf8)
+        XCTAssertThrowsError(try { for _ in 0..<10 { _ = try overEvent.push(line) } }()) { error in
+            XCTAssertEqual(error as? ClientError, .responseTooLarge)
+        }
+    }
+
+    func testSSEReadyFlushesImmediatelyAndDuplicateAdvancesCursor() async throws {
+        let reconciled = Record<[ResourceInvalidation]>()
+        let batch = EventBatch(
+            coverage: Coverage(cursor: "c0", fromBootstrap: false, applied: ["dup-1".opaqueID]),
+            reconcile: { changes in reconciled.add(changes) },
+            cancelReader: {}
+        )
+        let dupPayload = Data(#"{"event_id":"dup-1","kind":"updated","entity_kind":"task","entity_id":"t1"}"#.utf8)
+        try await batch.receive(Frame(type: "change", cursor: "c1", data: dupPayload))
+        let start = ContinuousClock.now
+        try await batch.receive(Frame(type: "ready", cursor: "c2", data: Data()))
+        try await batch.reconcileReady()
+        let elapsed = ContinuousClock.now - start
+        XCTAssertLessThan(elapsed, .milliseconds(150), "SSE ready frame must not sleep 200ms")
+        let coverage = await batch.coverage
+        XCTAssertEqual(coverage.cursor, "c2")
+        XCTAssertTrue(reconciled.values.isEmpty, "Duplicate event must advance cursor without re-reconciling")
+        await batch.finish(commitPending: false)
+    }
+
+    func testReadLeaseCommandsDoNotCancelInFlightAttachmentRead() async throws {
+        let server = try LoopbackHTTPS()
+        defer { server.close() }
+        let device = SoftwareDevice()
+        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
+        let held = Record<LoopbackHTTPS.Reply>()
+        service.install(on: server) { request, reply in
+            guard request.path == "/v1/queries/attachment_read" else { return false }
+            held.add(reply)
+            return true
+        }
+        let client = server.client(storage: MemoryVault(), device: device)
+        _ = try await client.probe()
+        device.permit()
+        try await client.pair(approvalID: service.approval, code: service.code, confirmedServerID: service.serverID)
+        let readTask = Task {
+            try await client.read(.init(["v1", "queries", "attachment_read"],
+                                        arguments: [.init(name: "project_id", value: "p")], projectID: "p", reusable: false))
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while held.values.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(held.values.count, 1)
+        for method in ["attachment_read", "attachment_read_release", "media_original_read"] {
+            await client.invalidateProjections(forCommitted: OwnerIntent(
+                method: method, target: .init(projectID: "p", form: "\(method):lease"), arguments: Data("{}".utf8)
+            ))
+        }
+        held.values[0].json(["data": ["id": "a1"]], headers: ["Cache-Control": "no-store"])
+        let value = try await readTask.value.decode(WatchValue.self)
+        XCTAssertEqual(value["id"].string, "a1")
+        await client.close()
+    }
 }

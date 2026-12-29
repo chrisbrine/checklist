@@ -6,12 +6,25 @@ public struct EvidenceFramePreview: View {
     private let url: URL
     @State private var source: CGImageSource?
     @State private var sprite: CGImage?
+    @State private var renderedFrame: CGImage?
     @State private var index = 0
     @State private var playing = false
     @State private var usesGrid = false
     @State private var columns = 4
     @State private var rows = 1
     @State private var framesPerSecond = 8
+
+    private struct RenderKey: Equatable {
+        let index: Int
+        let usesGrid: Bool
+        let columns: Int
+        let rows: Int
+        let hasSource: Bool
+    }
+
+    private var renderKey: RenderKey {
+        RenderKey(index: index, usesGrid: usesGrid, columns: columns, rows: rows, hasSource: source != nil)
+    }
 
     public init(url: URL) { self.url = url }
 
@@ -31,19 +44,29 @@ public struct EvidenceFramePreview: View {
             if usesGrid { gridControls }
             if frameCount > 1 { playbackControls }
         }
-        .onAppear { source = CGImageSourceCreateWithURL(url as CFURL, nil) }
+        .onAppear {
+            source = CGImageSourceCreateWithURL(url as CFURL, nil)
+            updateRenderedFrame()
+        }
         .onChange(of: usesGrid) { _, grid in
             resetPlayback()
             sprite = grid ? source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) } : nil
+            updateRenderedFrame()
         }
         .onChange(of: columns) { _, _ in resetPlayback() }
         .onChange(of: rows) { _, _ in resetPlayback() }
+        .onChange(of: renderKey) { _, _ in updateRenderedFrame() }
         .task(id: playing) { await play() }
-        .onDisappear { resetPlayback() }
+        .onDisappear {
+            resetPlayback()
+            renderedFrame = nil
+            sprite = nil
+            source = nil
+        }
     }
 
     @ViewBuilder private var preview: some View {
-        if let frame = frameImage {
+        if let frame = renderedFrame {
             Image(decorative: frame, scale: 1)
                 .resizable().interpolation(usesGrid ? .none : .high).scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: 360)
@@ -85,15 +108,19 @@ public struct EvidenceFramePreview: View {
         return columns * rows
     }
 
-    private var frameImage: CGImage? {
-        guard let source, index < frameCount else { return usesGrid ? sprite : nil }
+    private func updateRenderedFrame() {
+        guard let source, index < frameCount else {
+            renderedFrame = usesGrid ? sprite : nil
+            return
+        }
         if let sprite, usesGrid {
             let width = sprite.width / columns
             let height = sprite.height / rows
-            return sprite.cropping(to: CGRect(x: index % columns * width, y: index / columns * height,
-                                              width: width, height: height))
+            renderedFrame = sprite.cropping(to: CGRect(x: index % columns * width, y: index / columns * height,
+                                                       width: width, height: height))
+            return
         }
-        return CGImageSourceCreateThumbnailAtIndex(source, index, [
+        renderedFrame = CGImageSourceCreateThumbnailAtIndex(source, index, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: 960,
             kCGImageSourceCreateThumbnailWithTransform: true,

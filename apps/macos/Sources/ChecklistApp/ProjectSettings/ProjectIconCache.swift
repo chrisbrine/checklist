@@ -40,34 +40,71 @@ package actor ProjectIconCache {
     private struct Attempt {
         var revision: Int
         let task: Task<Data, Error>
-        var failed = false
+        var failedAt: ContinuousClock.Instant?
     }
 
     private var attempts: [Asset: Attempt] = [:]
     private let bytes = NSCache<NSString, NSData>()
     private let directory: URL?
     private let retryDelays: [Duration]
+    private let maxFailedAttempts: Int
+    private let failedTTL: Duration
+    private let maxDiskBytes: Int
+    private let maxDiskFiles: Int
     private var activeDownloads = 0
     private var waitingDownloads: [CheckedContinuation<Void, Never>] = []
+    private nonisolated(unsafe) var closeObserver: NSObjectProtocol?
 
     package init(directory: URL? = nil) {
         self.init(directory: directory, retryDelays: [1, 2, 4, 8, 30].map { .seconds($0) })
     }
 
-    init(directory: URL? = nil, retryDelays: [Duration]) {
+    init(
+        directory: URL? = nil,
+        retryDelays: [Duration],
+        maxFailedAttempts: Int = 64,
+        failedTTL: Duration = .seconds(300),
+        diskLimits: (bytes: Int, files: Int) = (64 * 1024 * 1024, 256)
+    ) {
         self.directory = directory
         self.retryDelays = retryDelays
+        self.maxFailedAttempts = maxFailedAttempts
+        self.failedTTL = failedTTL
+        self.maxDiskBytes = diskLimits.bytes
+        self.maxDiskFiles = diskLimits.files
         bytes.totalCostLimit = 32 * 1024 * 1024
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: ChecklistClient.didClose, object: nil, queue: nil
+        ) { [weak self] notice in
+            guard let client = notice.object as? ChecklistClient else { return }
+            let id = ObjectIdentifier(client)
+            Task { await self?.evictClient(id) }
+        }
+    }
+
+    deinit {
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+    }
+
+    var attemptCount: Int { attempts.count }
+
+    func evictClient(_ clientID: ObjectIdentifier) {
+        for (asset, attempt) in attempts where asset.client == clientID {
+            if attempt.failedAt != nil { attempts[asset] = nil }
+        }
     }
 
     func read(_ key: IconReadKey, lease: @escaping Loader, download: @escaping Download) async throws -> Data {
+        pruneFailedAttempts()
         let asset = Asset(key)
         // The reader has already checked current project scope and the catalog's exact digest.
         if let cached = cachedBytes(key.digest) { return cached }
-        if let attempt = attempts[asset], !attempt.failed || key.scopeRevision <= attempt.revision {
+        if let attempt = attempts[asset], attempt.failedAt == nil || key.scopeRevision <= attempt.revision {
             attempts[asset]?.revision = max(attempt.revision, key.scopeRevision)
             return try await attempt.task.value
         }
+        // Evict stale failed attempts for this project/object at older revisions before retrying.
+        evictStaleFailures(for: asset, revision: key.scopeRevision)
         // The shared attempt can finish for sibling views when one view disappears.
         let task = Task { try await load(asset, lease: lease, download: download) }
         attempts[asset] = Attempt(revision: key.scopeRevision, task: task)
@@ -81,8 +118,33 @@ package actor ProjectIconCache {
             attempts[asset] = nil
             return data
         } catch {
-            attempts[asset]?.failed = true
+            attempts[asset]?.failedAt = .now
+            pruneFailedAttempts()
             throw error
+        }
+    }
+
+    private func evictStaleFailures(for asset: Asset, revision: Int) {
+        for (key, value) in attempts where value.failedAt != nil && key.project == asset.project && value.revision < revision {
+            attempts[key] = nil
+        }
+    }
+
+    private func pruneFailedAttempts() {
+        let now = ContinuousClock.now
+        var failed: [(Asset, ContinuousClock.Instant)] = []
+        for (asset, attempt) in attempts {
+            guard let failedAt = attempt.failedAt else { continue }
+            if now - failedAt >= failedTTL {
+                attempts[asset] = nil
+            } else {
+                failed.append((asset, failedAt))
+            }
+        }
+        guard failed.count > maxFailedAttempts else { return }
+        failed.sort { $0.1 < $1.1 }
+        for (asset, _) in failed.prefix(failed.count - maxFailedAttempts) {
+            attempts[asset] = nil
         }
     }
 
@@ -129,6 +191,7 @@ package actor ProjectIconCache {
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: ProjectIconFile.maximumBytes + 1),
               (1...ProjectIconFile.maximumBytes).contains(data.count), data.ownerDigest == digest else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         bytes.setObject(data as NSData, forKey: digest as NSString, cost: data.count)
         return data
     }
@@ -139,5 +202,31 @@ package actor ProjectIconCache {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         try? data.write(to: directory.appendingPathComponent(digest), options: .atomic)
+        trimDiskCache(in: directory, preserving: digest)
+    }
+
+    private func trimDiskCache(in directory: URL, preserving current: String) {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else {
+            return
+        }
+        var entries: [(url: URL, size: Int, modified: Date)] = []
+        var totalBytes = 0
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+            let size = values.fileSize ?? 0
+            totalBytes += size
+            entries.append((url, size, values.contentModificationDate ?? .distantPast))
+        }
+        guard entries.count > maxDiskFiles || totalBytes > maxDiskBytes else { return }
+        entries.sort { $0.modified < $1.modified }
+        var remainingFiles = entries.count
+        for entry in entries where entry.url.lastPathComponent != current {
+            guard remainingFiles > maxDiskFiles || totalBytes > maxDiskBytes else { break }
+            if (try? FileManager.default.removeItem(at: entry.url)) != nil {
+                remainingFiles -= 1
+                totalBytes -= entry.size
+            }
+        }
     }
 }

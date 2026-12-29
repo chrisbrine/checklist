@@ -6,15 +6,7 @@ import SwiftUI
 
 /// Strips Unicode bidirectional override/isolate marks from untrusted display text.
 package enum TicketPanelText {
-    package static func plain(_ text: String) -> String {
-        String(text.unicodeScalars.filter { scalar in
-            let value = scalar.value
-            let isBidi = (0x202A...0x202E).contains(value)
-                || (0x2066...0x2069).contains(value)
-                || value == 0x200E || value == 0x200F || value == 0x061C
-            return !isBidi
-        })
-    }
+    package static func plain(_ text: String) -> String { BidiText.stripBidi(text) }
 }
 
 /// Computes bounded quick-panel placement inside the page area so no page anchor can cover native chrome.

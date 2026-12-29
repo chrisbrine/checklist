@@ -26,7 +26,7 @@ package struct ProjectPolicyPreview {
         else { throw ClientError.stale }
         proposal = try data.requiredText("id")
         digest = try data.requiredText("digest")
-        guard UUID(uuidString: proposal) != nil, isIconDigest(digest) else { throw ClientError.invalidResponse }
+        guard UUID(uuidString: proposal) != nil, digest.isSHA256Hex else { throw ClientError.invalidResponse }
         self.draft = draft
         self.data = data
     }

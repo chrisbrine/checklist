@@ -101,7 +101,7 @@ package struct ProjectIconUpload: Sendable {
                                      fields: ["upload_id": .string(id)], basis: basis, route: base + [id, "commit"])
         return try await ProjectStep.follow(channel.send(command), over: channel, project: basis.project) { object, channel in
             guard try IconReservation(object) == reservation, object["state"].string == "published",
-                  object["sha256"].string.map(isIconDigest) == true,
+                  object["sha256"].string?.isSHA256Hex == true,
                   let bytes = object["size"].integer, bytes > 0
             else { throw ClientError.integrity }
             return try await ProjectStep.send(.bound("project_icon_import", basis, ["staged_upload": .string(id)]),
@@ -134,15 +134,9 @@ func transferGrant(
     _ transfer: WatchValue, payload: TransferGrant.Payload, project: String, scope: InstallationScope
 ) throws -> TransferGrant {
     let expires = try transfer.requiredText("expires_at")
-    let date = ISO8601DateFormatter()
-    date.formatOptions.insert(.withFractionalSeconds)
     let headers = transfer["headers"].fields.compactMapValues(\.string)
     guard let url = transfer["url"].string.flatMap(URL.init(string:)),
-          let expiry = date.date(from: expires) ?? ISO8601DateFormatter().date(from: expires),
+          let expiry = WireDate.parseISO8601(expires),
           headers.count == transfer["headers"].fields.count else { throw ClientError.invalidResponse }
     return .init(url: url, scope: scope, projectID: project, payload: payload, expiresAt: expiry, headers: headers)
-}
-
-func isIconDigest(_ digest: String) -> Bool {
-    digest.utf8.count == 64 && digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
 }

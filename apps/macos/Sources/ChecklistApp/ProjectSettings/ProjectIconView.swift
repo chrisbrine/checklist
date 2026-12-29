@@ -126,7 +126,7 @@ struct IconReadKey: Hashable {
               asset["availability"].string == "available",
               let object = asset["object_id"].string, UUID(uuidString: object) != nil,
               let version = asset["object_version"].integer, version > 0,
-              let digest = asset["sha256"].string, isIconDigest(digest) else { return nil }
+              let digest = asset["sha256"].string, digest.isSHA256Hex else { return nil }
         self.project = id
         self.object = object
         self.version = version

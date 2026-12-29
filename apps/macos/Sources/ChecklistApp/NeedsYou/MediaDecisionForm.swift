@@ -81,6 +81,7 @@ struct MediaDecisionForm: View {
     @Binding var disposition: String
     @Binding var note: String
     @Binding var winner: String
+    var choices: [(id: String, name: String)]? = nil
     let decide: (MediaDecisionConfirmation) -> Void
 
     var body: some View {
@@ -89,7 +90,9 @@ struct MediaDecisionForm: View {
                 Text("Choose…").tag("")
                 ForEach(review.dispositions, id: \.self) { Text(MediaDecisionStep.title($0)).tag($0) }
             }
-            if disposition == "accepted", review.candidates.count > 1 { MediaCandidatePicker(review: review, winner: $winner) }
+            if disposition == "accepted", review.candidates.count > 1 {
+                MediaCandidatePicker(review: review, winner: $winner, choices: choices)
+            }
             TextField("Decision note", text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
             OwnerStepButton("Sign decision for \(review.target.text("title") ?? review.targetID)",
                             blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: choice),
@@ -106,11 +109,12 @@ struct MediaDecisionForm: View {
 struct MediaCandidatePicker: View {
     let review: MediaReview
     @Binding var winner: String
+    var choices: [(id: String, name: String)]? = nil
 
     var body: some View {
         Picker("Approved candidate", selection: Binding(get: { winner.opaqueID }, set: { winner = $0.rawValue })) {
             Text("Choose…").tag("".opaqueID)
-            ForEach(review.choices, id: \.id.opaqueID) { choice in
+            ForEach(choices ?? review.choices, id: \.id.opaqueID) { choice in
                 Text(choice.name).tag(choice.id.opaqueID)
             }
         }

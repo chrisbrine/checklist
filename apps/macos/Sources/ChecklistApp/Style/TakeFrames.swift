@@ -23,13 +23,33 @@ package actor TakeReel {
         case images(CGImageSource)
     }
 
+    private final class ReaderBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var reader: AVAssetReader?
+
+        var current: AVAssetReader? {
+            lock.lock(); defer { lock.unlock() }
+            return reader
+        }
+
+        func replace(_ next: AVAssetReader?) {
+            lock.lock()
+            let previous = reader
+            reader = next
+            lock.unlock()
+            if previous !== next { previous?.cancelReading() }
+        }
+
+        func cancel() { replace(nil) }
+    }
+
     private static let heldBytes = 32 * 1024 * 1024
     private static let imageEdge = 2_048
 
     nonisolated let size: CGSize
     package nonisolated let isStill: Bool
     private let source: Source
-    private var reader: AVAssetReader?
+    private let readerBox = ReaderBox()
     private var output: AVAssetReaderOutput?
     private var pending: Picture?
     private var number = 0
@@ -43,6 +63,10 @@ package actor TakeReel {
         self.source = source
         self.size = size
         self.isStill = isStill
+    }
+
+    deinit {
+        readerBox.cancel()
     }
 
     package static func open(_ url: URL, limit: MediaPlaybackBudget.Limit = MediaPlaybackBudget.group) async throws -> TakeReel {
@@ -75,8 +99,16 @@ package actor TakeReel {
 
     /// The next pictures, without an end. `again` starts with the first one.
     package func next(_ count: Int, again: Bool = false) throws -> [TakeFrame] {
-        if again { (reader, pending, number, loop) = (nil, nil, 0, []) }
+        if again {
+            stopReading()
+            (pending, number, loop) = (nil, 0, [])
+        }
         return try (0..<count).map { _ in try next() }
+    }
+
+    private func stopReading() {
+        readerBox.cancel()
+        output = nil
     }
 
     private func next() throws -> TakeFrame {
@@ -96,19 +128,24 @@ package actor TakeReel {
     private func hold(_ frame: TakeFrame) {
         loop?.append(frame)
         guard let all = loop else { return }
-        if all.count * frame.image.width * frame.image.height * 4 > Self.heldBytes { loop = nil }
-        else if frame.isLast { held = all }
+        if all.count * frame.image.width * frame.image.height * 4 > Self.heldBytes {
+            loop = nil
+        } else if frame.isLast {
+            held = all
+            loop = nil
+            stopReading()
+        }
     }
 
     private func movieFrame(_ asset: AVURLAsset, _ track: AVAssetTrack, _ upright: AVVideoComposition?, _ end: Double) throws -> TakeFrame {
-        if reader == nil {
+        if readerBox.current == nil {
             try start(asset, track, upright)
             pending = try decode()
         }
         guard let picture = pending else { throw MediaPlaybackBudget.Refusal.decoding }
         pending = try decode()
         let next = pending?.time ?? end
-        if pending == nil { reader = nil }
+        if pending == nil { stopReading() }
         return TakeFrame(image: picture.image, number: number, seconds: min(max(next - picture.time, 1 / 120), 60), isLast: pending == nil)
     }
 
@@ -124,7 +161,8 @@ package actor TakeReel {
         guard reader.canAdd(output) else { throw MediaPlaybackBudget.Refusal.decoding }
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? MediaPlaybackBudget.Refusal.decoding }
-        (self.reader, self.output) = (reader, output)
+        readerBox.replace(reader)
+        self.output = output
     }
 
     private func decode() throws -> Picture? {
@@ -135,7 +173,7 @@ package actor TakeReel {
             guard let image else { throw MediaPlaybackBudget.Refusal.decoding }
             return Picture(image: image, time: CMSampleBufferGetPresentationTimeStamp(sample).seconds)
         }
-        if reader?.status == .failed { throw reader?.error ?? MediaPlaybackBudget.Refusal.decoding }
+        if readerBox.current?.status == .failed { throw readerBox.current?.error ?? MediaPlaybackBudget.Refusal.decoding }
         return nil
     }
 

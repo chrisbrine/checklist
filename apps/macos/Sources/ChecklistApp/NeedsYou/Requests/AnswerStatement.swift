@@ -44,11 +44,7 @@ extension OwnerRequest {
         return name.stripText
     }
 
-    var created: Date? {
-        guard let raw = record.text("created_at") else { return nil }
-        return (try? Date(raw, strategy: .iso8601.time(includingFractionalSeconds: true)))
-            ?? (try? Date(raw, strategy: .iso8601))
-    }
+    var created: Date? { record.text("created_at").flatMap(WireDate.parseISO8601) }
 
     var place: String { location(project: nil) }
 
@@ -101,7 +97,7 @@ struct AnswerStatement {
     let retrySummary: String
 
     init(_ plan: AnswerPlan, for form: OwnerRequest) throws {
-        let args = try JSONDecoder().decode(WatchValue.self, from: plan.action.intent.arguments)
+        let args = try WatchValue.decode(from: plan.action.intent.arguments)
         arguments = args
         effect = Self.effect(args, plan.response)
         let answers = try args["answers"].array.map { try Self.answer($0, form) }

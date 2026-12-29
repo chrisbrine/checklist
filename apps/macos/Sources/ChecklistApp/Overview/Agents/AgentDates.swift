@@ -1,3 +1,4 @@
+import ChecklistStyle
 import Foundation
 import SwiftUI
 
@@ -8,41 +9,34 @@ package struct AgentDates {
         package let full: String
     }
 
-    static let local = Self(calendar: .autoupdatingCurrent)
+    static let local = Self(calendar: .autoupdatingCurrent, autoupdatingTimeZone: true)
 
     let calendar: Calendar
-    private let time: DateFormatter
-    private let day: DateFormatter
-    private let full: DateFormatter
+    private let autoupdatingTimeZone: Bool
 
-    package init(calendar: Calendar) {
+    package init(calendar: Calendar, autoupdatingTimeZone: Bool = false) {
         self.calendar = calendar
-        time = Self.formatter("h:mm a", calendar: calendar)
-        day = Self.formatter("MMM d, h:mm a", calendar: calendar)
-        full = Self.formatter("EEEE, MMMM d, yyyy 'at' h:mm:ss a z", calendar: calendar)
+        self.autoupdatingTimeZone = autoupdatingTimeZone
+    }
+
+    private var activeTimeZone: TimeZone {
+        autoupdatingTimeZone ? .autoupdatingCurrent : calendar.timeZone
     }
 
     package func format(_ raw: String?, now: Date = .now) -> Display? {
         guard let date = AgentWireTime.date(raw) else { return nil }
+        let zone = activeTimeZone
         let short: String
         if calendar.isDate(date, inSameDayAs: now) {
-            short = "Today " + time.string(from: date)
+            short = "Today " + CachedDateFormat.format(date, pattern: "h:mm a", timeZone: zone)
         } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
                   calendar.isDate(date, inSameDayAs: yesterday) {
-            short = "Yesterday " + time.string(from: date)
+            short = "Yesterday " + CachedDateFormat.format(date, pattern: "h:mm a", timeZone: zone)
         } else {
-            short = day.string(from: date)
+            short = CachedDateFormat.format(date, pattern: "MMM d, h:mm a", timeZone: zone)
         }
-        return Display(short: short, full: full.string(from: date))
-    }
-
-    private static func formatter(_ pattern: String, calendar: Calendar) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = pattern
-        return formatter
+        let full = CachedDateFormat.format(date, pattern: "EEEE, MMMM d, yyyy 'at' h:mm:ss a z", timeZone: zone)
+        return Display(short: short, full: full)
     }
 }
 

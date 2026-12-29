@@ -189,10 +189,7 @@ extension WatchRow {
 package func watchTicketFilter(_ fields: [String: WatchValue]) throws -> URLQueryItem {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    let encoded = try encoder.encode(fields).base64EncodedString()
-        .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-        .replacingOccurrences(of: "=", with: "")
-    return URLQueryItem(name: "filter", value: encoded)
+    return URLQueryItem(name: "filter", value: try encoder.encode(fields).base64URL)
 }
 
 package func fetchTicketPages(_ client: ChecklistClient, query: WatchQuery, pages: Int,

@@ -1,4 +1,5 @@
 import ChecklistIntegrations
+import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
@@ -8,14 +9,16 @@ struct IntegrationsSettingsTab: View {
     let projects: [StorageProject]
     let refreshID: UUID?
     let namespace: UUID
-    @State private var store: IntegrationsStore
+    @StateObject private var storeState: RetainedState<IntegrationsStore>
+
+    private var store: IntegrationsStore { storeState.value }
 
     init(client: ChecklistClient, projects: [StorageProject], refreshID: UUID?, namespace: UUID) {
         self.client = client
         self.projects = projects
         self.refreshID = refreshID
         self.namespace = namespace
-        _store = State(initialValue: Self.makeStore(client: client, projects: Self.mapProjects(projects), namespace: namespace))
+        _storeState = StateObject(wrappedValue: RetainedState(Self.makeStore(client: client, projects: Self.mapProjects(projects), namespace: namespace)))
     }
 
     static func makeStore(client: ChecklistClient, projects: [IntegrationProjectSummary], namespace: UUID) -> IntegrationsStore {

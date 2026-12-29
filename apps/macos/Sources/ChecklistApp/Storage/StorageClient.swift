@@ -18,8 +18,9 @@ public struct StorageClient: Sendable {
         return try await read(["v1", "queries", method], project: project, fields: query)
     }
 
-    package func read(_ path: [String], project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue {
-        try await projection(path, project: project, fields: fields).decode(WatchValue.self)
+    package func read(_ path: [String], project: String? = nil, fields: [String: String] = [:],
+                      reusable: Bool = false) async throws -> WatchValue {
+        try await projection(path, project: project, fields: fields, reusable: reusable).decode(WatchValue.self)
     }
 
     package func optionalRead(_ method: String, project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue? {
@@ -187,7 +188,7 @@ package struct StorageResult: Equatable {
     }
 
     package init(_ receipt: CommandReceipt) {
-        let envelope = (try? JSONDecoder().decode(WatchValue.self, from: receipt.body)) ?? .null
+        let envelope = (try? WatchValue.decode(from: receipt.body)) ?? .null
         command = receipt.id
         operation = receipt.operationID
         outcome = receipt.outcome

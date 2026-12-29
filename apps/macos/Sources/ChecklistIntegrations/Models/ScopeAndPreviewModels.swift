@@ -1,4 +1,4 @@
-import CryptoKit
+import ChecklistStyle
 import Darwin
 import Foundation
 
@@ -150,7 +150,7 @@ public enum IntegrationGitConfig {
 
     public static func workspaceFingerprint(rootRef: String, device: UInt64, inode: UInt64) -> String {
         let jcs = "[\"checklist-cli-workspace-v1\",\"\(rootRef)\",\"\(device)\",\"\(inode)\"]"
-        return SHA256.hash(data: Data(jcs.utf8)).map { String(format: "%02x", $0) }.joined()
+        return HexCodec.sha256(Data(jcs.utf8))
     }
     public static func defaultWorkspaceSearchRoots() -> [URL] {
         let home = FileManager.default.homeDirectoryForCurrentUser

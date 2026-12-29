@@ -59,6 +59,8 @@ package enum MediaDecisionState: Equatable {
     @ObservationIgnored private var kept: WatchValue?
     /// The steps of a decision run one after another.
     @ObservationIgnored let steps = TakeTurns(1)
+    @ObservationIgnored private var reviewGeneration = 0
+    @ObservationIgnored private var cachedArrangement: (generation: Int, version: MediaReviewVersion, pieces: MediaPieces, choices: [(id: String, name: String)])?
 
     init(_ entry: InboxEntry) { self.entry = entry }
 
@@ -128,6 +130,8 @@ package enum MediaDecisionState: Equatable {
     func show(_ current: MediaReview) {
         let isFirst = review == nil, isSameTarget = review?.targetID.opaqueID == current.targetID.opaqueID && review?.basis == current.basis
         review = current
+        reviewGeneration &+= 1
+        cachedArrangement = nil
         outdated = nil
         if issue == ownerIssue(WatchIssue.changed) { issue = "The item changed, so your last press did not count." }
         if !isSameTarget { pick = .init() }
@@ -137,14 +141,28 @@ package enum MediaDecisionState: Equatable {
         pick.follow(current.suggestion?.id, current.suggestion?.winner)
     }
 
+    func pieces(for current: MediaReview) -> MediaPieces { arrangement(for: current).pieces }
+    func choices(for current: MediaReview) -> [(id: String, name: String)] { arrangement(for: current).choices }
+
+    private func arrangement(for current: MediaReview) -> (pieces: MediaPieces, choices: [(id: String, name: String)]) {
+        if let cached = cachedArrangement, cached.generation == reviewGeneration, cached.version == current.version {
+            return (cached.pieces, cached.choices)
+        }
+        let pieces = MediaPieces(current.evidence, item: current.item, schema: current.round["type_revision"]["schema"])
+        let choices: [(id: String, name: String)] = zip(current.candidates, pieces.names).map { (id: $0, name: $1) }.sorted { $0.name < $1.name }
+        cachedArrangement = (reviewGeneration, current.version, pieces, choices)
+        return (pieces, choices)
+    }
+
     /// Another installation has its own notes and decisions.
     func forget() {
         (review, note, pick, decision, kept) = (nil, .init(), .init(), .none, nil)
         (issue, outdated, unsaved) = (nil, nil, nil)
+        reviewGeneration &+= 1; cachedArrangement = nil
     }
 
     /// A deleted round has no current review to decide.
-    func clearDeleted() { (review, outdated) = (nil, nil) }
+    func clearDeleted() { (review, outdated) = (nil, nil); reviewGeneration &+= 1; cachedArrangement = nil }
 
     /// The sent text and pick now stand in the decision. Anything else that the owner typed since stays.
     /// Returns whether something left.

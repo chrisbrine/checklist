@@ -11,7 +11,11 @@ public struct ProjectionQuery: Sendable {
 public struct Projection: Sendable {
     public let body: Data
     public let etag: String?
-    public func decode<T: Decodable>(_ data: T.Type) throws -> T { try JSONDecoder().decode(Envelope<T>.self, from: body).data }
+    public func decode(_ data: WatchValue.Type) throws -> WatchValue { try WatchValue.decodeEnvelope(from: body) }
+    public func decode<T: Decodable>(_ data: T.Type) throws -> T {
+        if T.self == WatchValue.self, let value = try WatchValue.decodeEnvelope(from: body) as? T { return value }
+        return try JSONDecoder().decode(Envelope<T>.self, from: body).data
+    }
     private struct Envelope<T: Decodable>: Decodable { let data: T }
 }
 

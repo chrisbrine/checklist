@@ -17,6 +17,9 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
     private var restoredInstallation: String?
     private var deliveryScope: InstallationScope?
     private var issues = DesktopDeliveryLedger()
+    let alertNamespace = UUID()
+    var cachedAlertInstallation: String?
+    var cachedAlertBuckets: [Int: [DesktopAlertSignal]] = [:]
 
     public init(preferences: DesktopAlertPreferences, open: @escaping (StorageLink) -> Void) {
         self.preferences = preferences
@@ -63,6 +66,16 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
         clearPresentation()
         deliveryScope = nil
         issues = DesktopDeliveryLedger()
+        cachedAlertInstallation = nil
+        cachedAlertBuckets = [:]
+    }
+
+    package var isEnabled: Bool { preferences.enabled }
+
+    package func clearIfNeeded() {
+        guard installation != nil || !routes.isEmpty || !latest.isEmpty || deliveryScope != nil ||
+                cachedAlertInstallation != nil || !cachedAlertBuckets.isEmpty else { return }
+        clear()
     }
 
     private func clearPresentation() {
@@ -112,6 +125,7 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
         generation = UUID()
         issues.revoke(project: project.opaqueID)
         latest.removeAll { $0.project == project }
+        for key in cachedAlertBuckets.keys { cachedAlertBuckets[key]?.removeAll { $0.project == project } }
         remove(routes.compactMap { $0.value.project == project ? $0.key : nil })
         if opening?.project == project { opening = nil }
     }

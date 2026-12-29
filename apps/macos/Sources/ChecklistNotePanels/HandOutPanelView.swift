@@ -128,9 +128,11 @@ package final class HandOutPanelModel {
 /// Native hand-out panel opened by `hand_out`. Has NO default button; every action (including Copy)
 /// is a guarded `CommitButton` requiring a fresh native press after `StripGuard` settles.
 package struct HandOutPanelView: View {
-    @State private var model: HandOutPanelModel
+    @StateObject private var modelState: RetainedState<HandOutPanelModel>
     private let entry: FormEntry
     private let close: () -> Void
+
+    private var model: HandOutPanelModel { modelState.value }
 
     package init(
         intent: HandOutIntent,
@@ -139,7 +141,7 @@ package struct HandOutPanelView: View {
         performer: any HandOutPerforming = LiveHandOutPerformer(),
         close: @escaping () -> Void
     ) {
-        _model = State(initialValue: HandOutPanelModel(intent: intent, client: client, performer: performer))
+        _modelState = StateObject(wrappedValue: RetainedState(HandOutPanelModel(intent: intent, client: client, performer: performer)))
         self.entry = entry
         self.close = close
     }

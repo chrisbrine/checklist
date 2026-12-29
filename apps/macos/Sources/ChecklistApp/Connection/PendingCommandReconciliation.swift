@@ -68,7 +68,7 @@ extension ConnectionModel {
     }
     private func notePendingChanged(_ changedClient: ChecklistClient, added: Bool) {
         guard client === changedClient else { return }
-        if added { pendingCount = max(pendingCount, 1) }
+        if added && pendingCount < 1 { pendingCount = 1 }
         Task { await refreshPendingCount(changedClient) }
     }
     func schedulePendingReconcile(for client: ChecklistClient, changes: [ResourceInvalidation]) {
@@ -76,7 +76,8 @@ extension ConnectionModel {
     }
     func refreshPendingCount(_ changedClient: ChecklistClient) async {
         guard client === changedClient else { return }
-        pendingCount = (try? await changedClient.pendingCommandIDs(awaitingReceiptOnly: true).count) ?? 0
+        let next = (try? await changedClient.pendingCommandIDs(awaitingReceiptOnly: true).count) ?? 0
+        if pendingCount != next { pendingCount = next }
     }
     func reconcilePending(_ client: ChecklistClient) async {
         if reconcilingPending { pendingReconcileAgain = true; return }
@@ -85,8 +86,8 @@ extension ConnectionModel {
             pendingReconcileAgain = false
             let result = await OwnerResult.reconcilePending(using: client)
             guard self.client === client else { return }
-            pendingCount = result.count
-            if let notice = result.notice { pendingNotice = notice }
+            if pendingCount != result.count { pendingCount = result.count }
+            if let notice = result.notice, pendingNotice != notice { pendingNotice = notice }
             if result.changed { inbox?.invalidate() }
         } while pendingReconcileAgain && pendingCount > 0 && self.client === client
     }

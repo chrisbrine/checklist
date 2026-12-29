@@ -54,7 +54,7 @@ struct MediaDecisionCard<Extra: View>: View {
     @State private var missing: String?
 
     var body: some View {
-        MediaCardPictures(pieces: .init(review.evidence, item: review.item, schema: review.round["type_revision"]["schema"]), client: client,
+        MediaCardPictures(pieces: state.pieces(for: review), client: client,
                           page: page, inspected: $inspected, missing: $missing, framesPerSecond: MediaTakeLabel.rate(review.metadata, review.round["type_revision"]["schema"])) {
             if let text = review.metadata["hint"].display, !text.isEmpty { MediaCardHint(text: text) }
             if review.state == "open", !state.decision.isUnknown, !review.dispositions.isEmpty { decision }
@@ -64,7 +64,10 @@ struct MediaDecisionCard<Extra: View>: View {
 
     @ViewBuilder private var decision: some View {
         if let suggestion = review.suggestion { advice(suggestion) }
-        if review.candidates.count > 1, !picksDirectly { MediaCandidatePicker(review: review, winner: Binding { state.pick.value } set: { desk.choose($0, in: state) }) }
+        if review.candidates.count > 1, !picksDirectly {
+            MediaCandidatePicker(review: review, winner: Binding { state.pick.value } set: { desk.choose($0, in: state) },
+                                 choices: state.choices(for: review))
+        }
         TextField("Decision note", text: Binding { state.text } set: { desk.type($0, in: state) }, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...16)
             .accessibilityLabel("Decision note for \(name)")
         ViewThatFits(in: .horizontal) {
@@ -86,7 +89,7 @@ struct MediaDecisionCard<Extra: View>: View {
 
     @ViewBuilder private var buttons: some View {
         let suggestion = review.suggestion, mine = review.item["decision"] == .null ? nil : review.item["disposition"].string
-        if picksDirectly { ForEach(review.choices, id: \.id.opaqueID) { pickButton($0.id, $0.name) } }
+        if picksDirectly { ForEach(state.choices(for: review), id: \.id.opaqueID) { pickButton($0.id, $0.name) } }
         else if let suggestion, !isStill { button("Keep", suggestion.disposition, prominent: true) }
         ForEach(MediaSuggestion.choices.filter { review.dispositions.contains($0) && !($0 == "accepted" && picksDirectly) }, id: \.self) { choice in
             let suggested = suggestion?.disposition == choice

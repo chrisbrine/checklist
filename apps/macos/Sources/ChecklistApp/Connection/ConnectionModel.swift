@@ -46,7 +46,7 @@ final class ConnectionModel {
     @ObservationIgnored private var pendingObserver: PendingNotificationToken?
     @ObservationIgnored private var wakeObserver: ConnectionWakeObserver?
 
-    struct Orchestrator: Decodable {
+    struct Orchestrator: Decodable, Equatable {
         let label: String?; let active: Bool; let sessionID: String
         private enum CodingKeys: String, CodingKey { case label, active, sessionID = "session_id" }
         var title: String { active ? label ?? sessionID : "\(label ?? sessionID) (inactive)" }
@@ -160,7 +160,7 @@ final class ConnectionModel {
     ) async throws {
         guard self.client === client else { throw CancellationError() }
         let refreshInbox = try inbox?.beginReconciliation(bootstrap: bootstrap != nil, changes: changes, generation: generation) == true
-        if bootstrap != nil || changes.contains(where: { $0.projectID == nil || $0.entityKind == "orchestrator" }) {
+        if bootstrap != nil || changes.contains(where: ProjectionInvalidationRules.changesOrchestrator) {
             try await loadDesignation(client, generation: generation)
         }
         try Task.checkCancellation(); guard self.client === client else { throw CancellationError() }
@@ -170,7 +170,7 @@ final class ConnectionModel {
             let scope = changes.contains(where: { $0.delivery != nil }) ? (try? await client.currentScope()) : nil
             guard self.client === client else { throw CancellationError() }
             try generation.publish {
-                refreshDesktopAlerts(using: client, changes: changes, scope: scope)
+                refreshDesktopAlerts(using: client, changes: changes, scope: scope, isBootstrap: bootstrap != nil)
                 desktopEvents.publish(changes, reset: bootstrap != nil, client: client)
             }
         }
@@ -179,16 +179,24 @@ final class ConnectionModel {
     private func loadDesignation(_ client: ChecklistClient, generation: ReconciliationGeneration? = nil) async throws {
         let designation = try await client.read(.init(["v1", "orchestrator"])).decode(Designation.self).designation
         try Task.checkCancellation(); guard self.client === client else { return }
-        if let generation { try generation.publish { orchestrator = designation } } else { orchestrator = designation }
+        if let generation {
+            try generation.publish { if orchestrator != designation { orchestrator = designation } }
+        } else if orchestrator != designation {
+            orchestrator = designation
+        }
     }
     private func update(_ phase: StreamStatus, from client: ChecklistClient) {
         guard self.client === client else { return }
-        streamStatus = phase; forwardStatusToWatcher(phase)
-        if phase != .stale && phase != .resynchronizing && phase != .waitingForReconciliation { startupPending = false }
-        if phase != .current { clearDesktopAlerts() }
-        if phase == .current { Task { await reconcilePending(client) } }
-        if phase == .revoked || phase == .authenticationRequired { orchestrator = nil }
-        status = Self.statusText(for: phase)
+        if streamStatus != phase { streamStatus = phase }
+        forwardStatusToWatcher(phase)
+        applyPhaseEffects(phase, client: client)
+        let nextStatus = Self.statusText(for: phase)
+        if status != nextStatus { status = nextStatus }
+    }
+    private func applyPhaseEffects(_ phase: StreamStatus, client: ChecklistClient) {
+        if ![.stale, .resynchronizing, .waitingForReconciliation].contains(phase), startupPending { startupPending = false }
+        if phase != .current { clearDesktopAlerts() } else { Task { await reconcilePending(client) } }
+        if [.revoked, .authenticationRequired].contains(phase), orchestrator != nil { orchestrator = nil }
     }
     private static func statusText(for phase: StreamStatus) -> String {
         switch phase {

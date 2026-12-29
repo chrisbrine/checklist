@@ -1,10 +1,26 @@
 import AppKit
 import ChecklistTransport
 import Observation
+import os
 import SwiftUI
 #if canImport(ChecklistPreferences)
 import ChecklistPreferences
 #endif
+
+private final class BadgeReadSlot: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+
+    func replace(_ next: Task<Void, Never>?) {
+        let previous = lock.withLock { current -> Task<Void, Never>? in
+            let old = current
+            current = next
+            return old
+        }
+        previous?.cancel()
+    }
+
+    deinit { replace(nil) }
+}
 
 @MainActor
 final class ChecklistRuntime {
@@ -15,10 +31,14 @@ final class ChecklistRuntime {
         URL.cachesDirectory.appending(path: $0).appending(path: "ProjectIcons", directoryHint: .isDirectory)
     })
     let alertPreferences = DesktopAlertPreferences()
-    private var defaultsObserver: NSObjectProtocol?
+    private var defaultsObserver: PendingNotificationToken?
     private var humanTicketCount: Int?
-    private var badgeRead: Task<Void, Never>?
+    private let badgeRead = BadgeReadSlot()
     private var openPrimary: (() -> Void)?
+
+    deinit {
+        badgeRead.replace(nil)
+    }
 
     func start(delegate: ChecklistAppDelegate, openPrimary: @escaping () -> Void) async {
         self.openPrimary = openPrimary
@@ -58,11 +78,11 @@ final class ChecklistRuntime {
     }
 
     private func updateBadge() {
-        defaultsObserver = NotificationCenter.default.addObserver(
+        defaultsObserver = PendingNotificationToken(NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyBadge() }
-        }
+        })
         watchInboxCount()
         if badgeEnabled { Task { await requestBadgePermission() } }
     }
@@ -92,19 +112,19 @@ final class ChecklistRuntime {
     }
 
     private func refreshBadgeTickets() {
-        badgeRead?.cancel()
+        badgeRead.replace(nil)
         guard let client = connection.settingsClient else {
-            humanTicketCount = nil
+            if humanTicketCount != nil { humanTicketCount = nil }
             applyBadge()
             return
         }
         applyBadge()
-        badgeRead = Task { [weak self] in
+        badgeRead.replace(Task { [weak self] in
             let count = try? await currentOwnerTicketCount(using: client)
             guard !Task.isCancelled, let self, connection.settingsClient === client else { return }
-            humanTicketCount = count
+            if humanTicketCount != count { humanTicketCount = count }
             applyBadge()
-        }
+        })
     }
 
     func refreshAlerts() { connection.refreshDesktopAlerts() }

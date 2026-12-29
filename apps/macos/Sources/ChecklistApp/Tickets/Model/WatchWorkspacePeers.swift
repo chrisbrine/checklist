@@ -45,6 +45,7 @@ struct WatchInvalidations {
     let grantChanged: Bool
     let refreshProjects: Bool
     let changed: Bool
+    let admissionChanged: Bool
     let storageChanged: Bool
     let integrationChanged: Bool
     let messageOnly: Bool
@@ -63,6 +64,8 @@ struct WatchInvalidations {
             ["project", "grant"].contains($0.entityKind ?? "")
         }
         changed = bootstrap != nil || changes.contains { !Self.isNonGlobalEvent($0) }
+        admissionChanged = bootstrap != nil || grantChanged || !revoked.isEmpty ||
+            changes.contains(where: ProjectionInvalidationRules.changesAdmission)
         storageChanged = Self.hasStorageChange(changes, bootstrap: bootstrap != nil, grantChanged: grantChanged, revoked: !revoked.isEmpty)
         integrationChanged = Self.hasIntegrationChange(changes, bootstrap: bootstrap != nil, grantChanged: grantChanged, revoked: !revoked.isEmpty)
         messageOnly = Self.isMessageOnly(changes, global: global, revoked: revoked, grantChanged: grantChanged)

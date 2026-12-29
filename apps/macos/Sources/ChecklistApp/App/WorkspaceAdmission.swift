@@ -3,8 +3,8 @@ import Foundation
 import Observation
 import SwiftUI
 
-struct WorkspaceAdmission: Sendable {
-    struct Change: Identifiable, Sendable {
+struct WorkspaceAdmission: Equatable, Sendable {
+    struct Change: Identifiable, Equatable, Sendable {
         let id: String
         let project: String?
         let method: String
@@ -30,7 +30,7 @@ struct WorkspaceAdmission: Sendable {
     static func read(_ client: ChecklistClient, namespace: String) async throws -> Self {
         let value = try await client.ownerRead(["v1", "workspace"],
                                              arguments: [.init(name: "surface", value: "admission")],
-                                             namespace: namespace)
+                                             namespace: namespace, reusable: true)
         return try Self(value)
     }
 
@@ -61,20 +61,25 @@ final class WorkspaceAdmissionModel {
     func refresh(_ client: ChecklistClient, revision: UUID) async {
         let stamp = UUID()
         request = stamp
-        issue = nil
+        if issue != nil { issue = nil }
         do {
             let scope = try await client.currentScope()
             guard isCurrent(stamp) else { return }
-            if self.scope != scope { feed = nil }
+            if self.scope != scope, feed != nil { feed = nil }
             if unavailableScope != scope { try await load(client, scope: scope, stamp: stamp) }
         } catch is CancellationError {
             return
         } catch {
-            guard isCurrent(stamp) else { return }
-            feed = nil
-            issue = WatchIssue(error)
+            handleFailure(error, stamp: stamp)
         }
-        if isCurrent(stamp) { self.revision = revision }
+        if isCurrent(stamp), self.revision != revision { self.revision = revision }
+    }
+
+    private func handleFailure(_ error: Error, stamp: UUID) {
+        guard isCurrent(stamp) else { return }
+        if feed != nil { feed = nil }
+        let next = WatchIssue(error)
+        if issue != next { issue = next }
     }
 
     private func load(_ client: ChecklistClient, scope: InstallationScope, stamp: UUID) async throws {
@@ -82,7 +87,7 @@ final class WorkspaceAdmissionModel {
             let current = try await WorkspaceAdmission.read(client, namespace: namespace)
             guard try await client.currentScope() == scope, isCurrent(stamp) else { return }
             self.scope = scope
-            feed = current
+            if feed != current { feed = current }
         } catch let error as ClientError where error.isUnavailableProjection {
             if isCurrent(stamp) { unavailableScope = scope }
         }
@@ -121,7 +126,11 @@ struct WorkspaceAdmissionBar: View {
         } message: { Text(receiptMessage ?? "").textSelection(.enabled) }
     }
 
-    private var refreshKey: UUID? { watcher.status == .current ? watcher.invalidationID : nil }
+    private var refreshKey: UUID? {
+        guard watcher.status == .current else { return nil }
+        let activeBanner = model.feed?.readOnly == true || (model.feed?.pendingCount ?? 0) > 0 || model.issue != nil
+        return activeBanner ? watcher.invalidationID : watcher.admissionInvalidationID
+    }
 
     private func feedBar(_ feed: WorkspaceAdmission) -> some View {
         HStack {

@@ -1,3 +1,4 @@
+import ChecklistStyle
 import Foundation
 
 /// Exact local date/time formatting mandated by the UI/UX spec (§6.1 #5: exact local times, never relative).
@@ -33,9 +34,7 @@ public enum IntegrationDateFormat {
     }
 
     private static func format(_ date: Date, pattern: String, timeZone: TimeZone, locale: Locale) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale; formatter.timeZone = timeZone; formatter.dateFormat = pattern
-        return formatter.string(from: date)
+        CachedDateFormat.format(date, pattern: pattern, timeZone: timeZone, locale: locale)
     }
 }
 

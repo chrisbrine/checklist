@@ -1,5 +1,4 @@
 import ChecklistTransport
-import CryptoKit
 import Foundation
 
 struct AlertNotificationRoute: Codable, Equatable, Sendable {
@@ -24,7 +23,7 @@ struct AlertNotificationRoute: Codable, Equatable, Sendable {
     static func identifier(project: String, id: String, kind: DesktopAlertSignal.Kind, installation: String) -> String {
         let values = [installation, project, kind.rawValue, id]
         let bytes = values.flatMap { Array("\($0.utf8.count):\($0)".utf8) }
-        return "checklist." + SHA256.hash(data: Data(bytes)).map { String(format: "%02x", $0) }.joined()
+        return "checklist." + Data(bytes).sha256
     }
 
     func authorizedTarget(installation: String, eligible: [DesktopAlertSignal]) -> StorageLink? {

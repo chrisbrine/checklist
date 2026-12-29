@@ -9,6 +9,7 @@ public struct ConnectionProbe: Sendable {
 
 public actor ChecklistClient {
     package static let accessRenewed = Notification.Name("ChecklistOwnerAccessRenewed")
+    package static let didClose = Notification.Name("ChecklistClientDidClose")
     public nonisolated let origin: ServerOrigin
     let http: HTTPS
     let storage: any PrivateStorage
@@ -39,12 +40,13 @@ public actor ChecklistClient {
     public init(origin: ServerOrigin) {
         let bundleID = Bundle.main.bundleIdentifier ?? "org.checklist.app.remote-dev"
         let storage = PrivateFileStore.application(bundleID: bundleID)
-        self.init(http: HTTPS(origin: origin), storage: storage, device: EnclaveDevice(storage: .init(files: storage)))
+        let store = OwnerDeviceStore(files: storage)
+        self.init(http: HTTPS(origin: origin), storage: storage, device: EnclaveDevice(storage: store), owner: store)
     }
 
-    init(http: HTTPS, storage: any PrivateStorage, device: any DeviceSigning) {
+    init(http: HTTPS, storage: any PrivateStorage, device: any DeviceSigning, owner: OwnerDeviceStore? = nil) {
         origin = http.origin; self.http = http; self.storage = storage; self.device = device
-        owner = OwnerDeviceStore(files: storage)
+        self.owner = owner ?? OwnerDeviceStore(files: storage)
     }
 
     func installation(_ service: ServiceIdentity) -> OwnerInstallation { .init(origin: origin, service: service) }
@@ -56,6 +58,7 @@ public actor ChecklistClient {
         resumeReconnectWaiters()
         access = nil; savedCoverage = nil
         resetProjections(); http.close()
+        NotificationCenter.default.post(name: Self.didClose, object: self)
     }
     public func unpairedServiceIdentity() async throws -> ServiceIdentity {
         try ensureOpen()

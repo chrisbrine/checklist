@@ -3,43 +3,20 @@ import CryptoKit
 import Foundation
 
 public struct TransferGrant: Sendable {
-    public let url: URL
-    public let scope: InstallationScope
-    public let projectID: String
-    public let bytes: Int64
-    public let sha256: String
-    public let expiresAt: Date
-    public let headers: [String: String]
-    public let range: Range<Int64>?
-    public let objectBytes: Int64?
+    public let url: URL; public let scope: InstallationScope; public let projectID: String
+    public let bytes: Int64; public let sha256: String; public let expiresAt: Date
+    public let headers: [String: String]; public let range: Range<Int64>?; public let objectBytes: Int64?
 
     public struct Payload: Sendable {
-        let bytes: Int64
-        let sha256: String
-        let range: Range<Int64>?
-        let objectBytes: Int64?
-
+        let bytes: Int64; let sha256: String; let range: Range<Int64>?; let objectBytes: Int64?
         public init(bytes: Int64, sha256: String, range: Range<Int64>? = nil, objectBytes: Int64? = nil) {
-            self.bytes = bytes
-            self.sha256 = sha256
-            self.range = range
-            self.objectBytes = objectBytes
+            (self.bytes, self.sha256, self.range, self.objectBytes) = (bytes, sha256, range, objectBytes)
         }
     }
 
-    public init(
-        url: URL, scope: InstallationScope, projectID: String, payload: Payload, expiresAt: Date,
-        headers: [String: String] = [:]
-    ) {
-        self.url = url
-        self.scope = scope
-        self.projectID = projectID
-        self.bytes = payload.bytes
-        self.sha256 = payload.sha256
-        self.expiresAt = expiresAt
-        self.headers = headers
-        self.range = payload.range
-        self.objectBytes = payload.objectBytes
+    public init(url: URL, scope: InstallationScope, projectID: String, payload: Payload, expiresAt: Date, headers: [String: String] = [:]) {
+        (self.url, self.scope, self.projectID, self.expiresAt, self.headers) = (url, scope, projectID, expiresAt, headers)
+        (bytes, sha256, range, objectBytes) = (payload.bytes, payload.sha256, payload.range, payload.objectBytes)
     }
 
     func request(_ method: String) throws -> URLRequest {
@@ -54,25 +31,18 @@ public struct TransferGrant: Sendable {
                   range.upperBound <= objectBytes, range.count == bytes, bytes <= 8 * 1024 * 1024,
                   request.value(forHTTPHeaderField: "Range") == "bytes=\(range.lowerBound)-\(range.upperBound - 1)"
             else { throw ClientError.invalidRequest }
-        } else if request.value(forHTTPHeaderField: "Range") != nil {
-            throw ClientError.invalidRequest
-        }
+        } else if request.value(forHTTPHeaderField: "Range") != nil { throw ClientError.invalidRequest }
         if method == "PUT" {
             guard request.value(forHTTPHeaderField: "Content-Length") == String(bytes),
-                  request.value(forHTTPHeaderField: "x-amz-checksum-sha256") != nil else {
-                throw ClientError.invalidRequest
-            }
+                  request.value(forHTTPHeaderField: "x-amz-checksum-sha256") != nil else { throw ClientError.invalidRequest }
         }
         return request
     }
 
     private func validatePath(_ method: String) throws {
-        guard bytes >= 0, sha256.isDigest, expiresAt > Date(),
-              expiresAt.timeIntervalSinceNow <= 305, !projectID.isEmpty,
+        guard bytes >= 0, sha256.isDigest, expiresAt > Date(), expiresAt.timeIntervalSinceNow <= 305, !projectID.isEmpty,
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              parts.percentEncodedQuery?.isEmpty == false, parts.fragment == nil else {
-            throw ClientError.invalidRequest
-        }
+              parts.percentEncodedQuery?.isEmpty == false, parts.fragment == nil else { throw ClientError.invalidRequest }
         let segments = parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
         guard segments.first == "", segments.dropFirst().allSatisfy({ segment in
             guard let decoded = segment.removingPercentEncoding else { return false }
@@ -80,37 +50,30 @@ public struct TransferGrant: Sendable {
                 !decoded.contains("\\") && !decoded.utf8.contains(where: { $0 < 32 || $0 == 127 })
         }) else { throw ClientError.invalidRequest }
         switch (method, Array(segments.dropFirst().prefix(2)), segments.count) {
-        case ("PUT", ["checklist-managed", "staging"], 5),
-             ("GET", ["checklist-exports", "portable"], 5):
-            break
-        case ("GET", ["checklist-managed", "projects"], 5...):
-            break
-        default:
-            throw ClientError.invalidRequest
+        case ("PUT", ["checklist-managed", "staging"], 5), ("GET", ["checklist-exports", "portable"], 5),
+             ("GET", ["checklist-managed", "projects"], 5...): break
+        default: throw ClientError.invalidRequest
         }
+    }
+
+    private static func isValidHeaderName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.allSatisfy { b in
+            (48...57).contains(b) || (65...90).contains(b) || (97...122).contains(b) || "!#$%&'*+-.^_`|~".utf8.contains(b)
+        }
+    }
+
+    private static func isValidHeaderValue(_ value: String, field: String) -> Bool {
+        !value.isEmpty && !value.utf8.contains { $0 < 32 || $0 == 127 } && (field != "x-checklist-grant" || value.isWireUUID)
     }
 
     private func setGrantHeaders(on request: inout URLRequest) throws {
         let grantHeader = "x-checklist-grant"
+        let allowed: Set<String> = ["content-length", "range", "content-type", "x-amz-checksum-sha256", "x-amz-content-sha256", grantHeader]
         for (name, value) in headers {
-            guard !name.isEmpty, name.utf8.allSatisfy({ byte in
-                switch byte {
-                case 48...57, 65...90, 97...122: true
-                default: "!#$%&'*+-.^_`|~".utf8.contains(byte)
-                }
-            }) else { throw ClientError.invalidRequest }
             let field = name.lowercased()
-            switch field {
-            case "content-length", "range", "content-type", "x-amz-checksum-sha256", "x-amz-content-sha256", grantHeader:
-                guard request.value(forHTTPHeaderField: name) == nil, !value.isEmpty,
-                      !value.utf8.contains(where: { $0 < 32 || $0 == 127 }),
-                      field != grantHeader || value.isWireUUID else {
-                    throw ClientError.invalidRequest
-                }
-                request.setValue(value, forHTTPHeaderField: name)
-            default:
-                throw ClientError.invalidRequest
-            }
+            guard Self.isValidHeaderName(name), allowed.contains(field), request.value(forHTTPHeaderField: name) == nil,
+                  Self.isValidHeaderValue(value, field: field) else { throw ClientError.invalidRequest }
+            request.setValue(value, forHTTPHeaderField: name)
         }
         guard request.value(forHTTPHeaderField: grantHeader) != nil else { throw ClientError.invalidRequest }
     }
@@ -119,17 +82,13 @@ public struct TransferGrant: Sendable {
         if [401, 403, 404, 410].contains(response.statusCode) { throw ClientError.transferInterrupted }
         guard response.value(forHTTPHeaderField: "Content-Length") == String(bytes),
               response.value(forHTTPHeaderField: "Cache-Control")?.lowercased().split(separator: ",")
-                .contains(where: { $0.trimmingCharacters(in: .whitespaces) == "no-store" }) == true else {
-            throw ClientError.integrity
-        }
+                .contains(where: { $0.trimmingCharacters(in: .whitespaces) == "no-store" }) == true
+        else { throw ClientError.integrity }
         let contentRange = response.value(forHTTPHeaderField: "Content-Range")
         if let range, let objectBytes {
-            guard response.statusCode == 206,
-                  contentRange == "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(objectBytes)"
+            guard response.statusCode == 206, contentRange == "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(objectBytes)"
             else { throw ClientError.integrity }
-        } else {
-            guard response.statusCode == 200, contentRange == nil else { throw ClientError.integrity }
-        }
+        } else { guard response.statusCode == 200, contentRange == nil else { throw ClientError.integrity } }
     }
 }
 
@@ -137,11 +96,9 @@ extension ChecklistClient {
     public func downloadPreview(_ grant: TransferGrant) async throws -> Data {
         guard grant.bytes <= 8 * 1024 * 1024 else { throw ClientError.responseTooLarge }
         return try await queuedTransfer(grant) { http, origin in
-            var data = Data()
-            for try await chunk in try await Self.downloadChunks(grant, http: http, at: origin) {
-                data.append(chunk)
-            }
-            return data
+            let sink = TransferSink(grant: grant, file: nil)
+            return try await http.transfer(try grant.request("GET"), transferOrigin: origin,
+                validateResponse: { try grant.validateDownload($0) }, onChunk: { try sink.append($0) }, finish: { try sink.finish() })
         }
     }
 
@@ -149,26 +106,22 @@ extension ChecklistClient {
     public func download(_ grant: TransferGrant, toStagingFile file: FileHandle) async throws {
         try await queuedTransfer(grant) { http, origin in
             guard try file.seekToEnd() == 0 else { throw ClientError.invalidRequest }
-            for try await chunk in try await Self.downloadChunks(grant, http: http, at: origin) {
-                try file.write(contentsOf: chunk)
-            }
+            let sink = TransferSink(grant: grant, file: file)
+            _ = try await http.transfer(try grant.request("GET"), transferOrigin: origin,
+                validateResponse: { try grant.validateDownload($0) }, onChunk: { try sink.append($0) }, finish: { try sink.finish() })
             try file.synchronize()
         }
     }
 
-    /// The caller supplies the inspected private staging file for the exact grant.
     public func upload(_ file: URL, with grant: TransferGrant) async throws {
         try await queuedTransfer(grant) { http, origin in
             let request = try grant.request("PUT")
-            let handle = try FileHandle(forReadingFrom: file)
-            defer { try? handle.close() }
-            var hash = SHA256()
-            var length: Int64 = 0
+            let handle = try FileHandle(forReadingFrom: file); defer { try? handle.close() }
+            var hash = SHA256(), length: Int64 = 0
             while let bytes = try handle.read(upToCount: 64 * 1024), !bytes.isEmpty {
                 try Task.checkCancellation()
                 guard bytes.count <= grant.bytes - length else { throw ClientError.integrity }
-                length += Int64(bytes.count)
-                hash.update(data: bytes)
+                length += Int64(bytes.count); hash.update(data: bytes)
             }
             guard length == grant.bytes, hash.finalize().lowerHex == grant.sha256 else { throw ClientError.integrity }
             try Task.checkCancellation()
@@ -177,54 +130,38 @@ extension ChecklistClient {
         }
     }
 
-    // The sequence reads directly from URLSession. There is no producer queue of
-    // unverified preview bytes. A short or changed stream fails before publication.
-    private static func downloadChunks(_ grant: TransferGrant, http: HTTPS, at origin: ServerOrigin) async throws
-        -> AsyncThrowingStream<Data, Error>
-    {
-        let request = try grant.request("GET")
-        let (bytes, response) = try await http.open(request, transferOrigin: origin)
-        do { try grant.validateDownload(response) }
-        catch {
-            bytes.task.cancel()
-            throw error
-        }
-        let reader = ChunkReader(bytes: bytes, grant: grant)
-        return AsyncThrowingStream(unfolding: { try await reader.next() })
-    }
-
-    private func queuedTransfer<T: Sendable>(
-        _ grant: TransferGrant, work: @escaping @Sendable (HTTPS, ServerOrigin) async throws -> T
-    ) async throws -> T {
+    private func queuedTransfer<T: Sendable>(_ grant: TransferGrant, work: @escaping @Sendable (HTTPS, ServerOrigin) async throws -> T) async throws -> T {
         let stamp = authorityStamp
         return try await transferQueue.run { try await self.runTransfer(grant, stamp: stamp, work: work) }
     }
 
-    private func runTransfer<T: Sendable>(
-        _ grant: TransferGrant, stamp: UUID, work: @escaping @Sendable (HTTPS, ServerOrigin) async throws -> T
-    ) async throws -> T {
-        try await verifyCurrentAuthority()
+    private func runTransfer<T: Sendable>(_ grant: TransferGrant, stamp: UUID, work: @escaping @Sendable (HTTPS, ServerOrigin) async throws -> T) async throws -> T {
+        if live, service != nil, binding != nil { _ = try token() } else { try await verifyCurrentAuthority() }
         try checkStamp(stamp)
         guard live, !deniedProjects.contains(grant.projectID.opaqueID) else { throw ClientError.stale }
         guard grant.scope == binding?.scope else { throw ClientError.invalidOrigin }
+        return try await executeTransfer(grant, stamp: stamp, origin: try resolvedTransferOrigin(), work: work)
+    }
+
+    private func resolvedTransferOrigin() throws -> ServerOrigin {
         let advertised = service?.transferOrigin
-        let transferOrigin: ServerOrigin
         if origin.description == ServerOrigin.prefilled {
-            transferOrigin = try ServerOrigin(ServerOrigin.defaultTransfer)
-            guard advertised == nil || advertised == transferOrigin else { throw ClientError.invalidOrigin }
-        } else {
-            guard let advertised else { throw ClientError.invalidOrigin }
-            transferOrigin = advertised
+            let expected = try ServerOrigin(ServerOrigin.defaultTransfer)
+            guard advertised == nil || advertised == expected else { throw ClientError.invalidOrigin }
+            return expected
         }
-        let id = UUID()
-        let client = http
+        guard let advertised else { throw ClientError.invalidOrigin }
+        return advertised
+    }
+
+    private func executeTransfer<T: Sendable>(
+        _ grant: TransferGrant, stamp: UUID, origin transferOrigin: ServerOrigin, work: @escaping @Sendable (HTTPS, ServerOrigin) async throws -> T
+    ) async throws -> T {
+        let id = UUID(), client = http
         let transfer = Task.detached {
             try await withThrowingTaskGroup(of: T.self) { group in
                 group.addTask { try await work(client, transferOrigin) }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(15 * 60))
-                    throw ClientError.transferInterrupted
-                }
+                group.addTask { try await Task.sleep(for: .seconds(15 * 60)); throw ClientError.transferInterrupted }
                 defer { group.cancelAll() }
                 guard let result = try await group.next() else { throw ClientError.transferInterrupted }
                 return result
@@ -233,65 +170,38 @@ extension ChecklistClient {
         transfers[id] = ActiveTransfer(project: grant.projectID, cancel: { transfer.cancel() })
         defer { transfers[id] = nil }
         do {
-            let result = try await withTaskCancellationHandler {
-                try await transfer.value
-            } onCancel: { transfer.cancel() }
+            let result = try await withTaskCancellationHandler { try await transfer.value } onCancel: { transfer.cancel() }
             try checkStamp(stamp)
             guard transfers[id] != nil, !deniedProjects.contains(grant.projectID.opaqueID) else { throw ClientError.revoked }
             return result
         } catch {
             if deniedProjects.contains(grant.projectID.opaqueID) { throw ClientError.revoked }
-            if error is CancellationError { throw ClientError.transferInterrupted }
-            if (error as? ClientError) == .offline { throw ClientError.transferInterrupted }
+            if error is CancellationError || (error as? ClientError) == .offline { throw ClientError.transferInterrupted }
             throw error
         }
     }
 
-    func cancelTransfers(project: String? = nil) {
-        transfers.cancel(project: project)
-    }
+    func cancelTransfers(project: String? = nil) { transfers.cancel(project: project) }
 }
 
-private actor ChunkReader {
-    private var iterator: URLSession.AsyncBytes.AsyncIterator
-    private let task: URLSessionTask
-    private var hash = SHA256()
-    private var length: Int64 = 0
+private final class TransferSink: @unchecked Sendable {
     private let grant: TransferGrant
-    private var finished = false
+    private let file: FileHandle?
+    private var body = Data(), hash = SHA256(), length: Int64 = 0
 
-    init(bytes: URLSession.AsyncBytes, grant: TransferGrant) {
-        iterator = bytes.makeAsyncIterator()
-        task = bytes.task
-        self.grant = grant
+    init(grant: TransferGrant, file: FileHandle?) {
+        (self.grant, self.file) = (grant, file)
+        if file == nil, grant.bytes > 0 { body.reserveCapacity(Int(grant.bytes)) }
     }
 
-    deinit { task.cancel() }
+    func append(_ chunk: Data) throws {
+        guard Int64(chunk.count) <= grant.bytes - length else { throw ClientError.integrity }
+        length += Int64(chunk.count); hash.update(data: chunk)
+        if let file { try file.write(contentsOf: chunk) } else { body.append(chunk) }
+    }
 
-    func next() async throws -> Data? {
-        if finished { return nil }
-        var iterator = iterator
-        var data = Data()
-        do {
-            while data.count < 64 * 1024 {
-                guard let byte = try await iterator.next() else {
-                    finished = true
-                    hash.update(data: data)
-                    guard length == grant.bytes, hash.finalize().lowerHex == grant.sha256 else {
-                        throw ClientError.integrity
-                    }
-                    return data.isEmpty ? nil : data
-                }
-                guard length < grant.bytes else { throw ClientError.integrity }
-                length += 1
-                data.append(byte)
-            }
-            self.iterator = iterator
-            hash.update(data: data)
-            return data
-        } catch {
-            task.cancel()
-            throw ClientError.network(error)
-        }
+    func finish() throws -> Data {
+        guard length == grant.bytes, hash.finalize().lowerHex == grant.sha256 else { throw ClientError.integrity }
+        return body
     }
 }

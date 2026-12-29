@@ -1,6 +1,5 @@
+import ChecklistTransferQueue
 import Foundation
-import os
-import Security
 
 public enum ClientError: Error, Equatable, Sendable {
     case invalidOrigin, invalidRequest, invalidResponse, responseTooLarge
@@ -24,12 +23,9 @@ public enum ClientError: Error, Equatable, Sendable {
         guard let error = error as? URLError else { return error }
         switch error.code {
         case .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
-             .serverCertificateNotYetValid, .clientCertificateRejected:
-            return ClientError.trust
-        case .cancelled:
-            return CancellationError()
-        default: // A TLS handshake that was cut off (.secureConnectionFailed) is an outage, not a bad certificate.
-            return ClientError.offline
+             .serverCertificateNotYetValid, .clientCertificateRejected: return ClientError.trust
+        case .cancelled: return CancellationError()
+        default: return ClientError.offline // Cut-off TLS handshake (.secureConnectionFailed) is an outage.
         }
     }
 }
@@ -44,13 +40,11 @@ public struct ServerOrigin: Hashable, Codable, Sendable, CustomStringConvertible
               let url = URLComponents(string: input), url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased(), !host.isEmpty, url.user == nil, url.password == nil,
               url.path.isEmpty || url.path == "/", url.query == nil, url.fragment == nil,
-              url.port.map({ (1...65535).contains($0) }) != false,
-              let range = input.range(of: "://") else { throw ClientError.invalidOrigin }
+              url.port.map({ (1...65535).contains($0) }) != false, let range = input.range(of: "://")
+        else { throw ClientError.invalidOrigin }
         let authority = input[range.upperBound...].dropLast(url.path == "/" ? 1 : 0)
         let supplied = host + (url.port.map { ":\($0)" } ?? "")
-        guard authority.lowercased() == supplied, host.utf8.count <= 253 else {
-            throw ClientError.invalidOrigin
-        }
+        guard authority.lowercased() == supplied, host.utf8.count <= 253 else { throw ClientError.invalidOrigin }
         if !host.hasPrefix("[") {
             guard host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ label in
                 (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-" &&
@@ -70,64 +64,7 @@ public struct ServerOrigin: Hashable, Codable, Sendable, CustomStringConvertible
     }
 
     public init(from decoder: Decoder) throws { try self.init(decoder.singleValueContainer().decode(String.self)) }
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(description)
-    }
-}
-
-private final class SessionPolicy: NSObject, URLSessionTaskDelegate, Sendable {
-    let testRoots: [Data]
-    let isClosed = OSAllocatedUnfairLock(initialState: false)
-
-    init(testRoots: [Data]) { self.testRoots = testRoots }
-
-    /// Runs before the request leaves.
-    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { if isClosed.withLock({ $0 }) { task.cancel() } }
-
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) { completionHandler(nil) }
-
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        evaluate(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        evaluate(challenge, completionHandler: completionHandler)
-    }
-
-    private func evaluate(
-        _ challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
-            completionHandler(.rejectProtectionSpace, nil)
-            return
-        }
-        guard !testRoots.isEmpty, let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        let roots = testRoots.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
-        guard roots.count == testRoots.count,
-              SecTrustSetAnchorCertificates(trust, roots as CFArray) == errSecSuccess,
-              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
-              SecTrustEvaluateWithError(trust, nil) else {
-            // Let the system produce the usual certificate error. The mock roots are
-            // private to this session and are never added to the system trust store.
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
-    }
+    public func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(description) }
 }
 
 package struct HTTPReply: Sendable {
@@ -138,26 +75,18 @@ package struct HTTPReply: Sendable {
         response.value(forHTTPHeaderField: "Cache-Control")?.lowercased().split(separator: ",")
             .contains { $0.trimmingCharacters(in: .whitespaces) == "no-store" } ?? false
     }
-
     var refusalCode: String? { try? JSONDecoder().decode(Refusal.self, from: body).error.code }
-
     func validate() throws {
-        guard (200...299).contains(response.statusCode) else {
-            throw ClientError.refused(status: response.statusCode, code: refusalCode)
-        }
+        guard (200...299).contains(response.statusCode) else { throw ClientError.refused(status: response.statusCode, code: refusalCode) }
     }
-
     func data<T: Decodable>(_ type: T.Type) throws -> T {
         try validate()
         guard response.mimeType == "application/json" else { throw ClientError.invalidResponse }
         try CanonicalJSON.validate(body)
         return try JSONDecoder().decode(DataEnvelope<T>.self, from: body).data
     }
-
     func privateData<T: Decodable>(_ type: T.Type) throws -> T {
-        try validate()
-        guard noStore else { throw ClientError.invalidResponse }
-        return try data(type)
+        try validate(); guard noStore else { throw ClientError.invalidResponse }; return try data(type)
     }
 
     private struct DataEnvelope<T: Decodable>: Decodable { let data: T }
@@ -175,110 +104,113 @@ private final class SessionLife: Sendable {
 }
 
 struct HTTPS: Sendable {
+    private static let errors = ChunkedHTTPErrors(
+        mapTransport: ClientError.network, invalidResponse: ClientError.invalidResponse,
+        offline: ClientError.offline, responseTooLarge: ClientError.responseTooLarge
+    )
     let origin: ServerOrigin
     private let life: SessionLife
     private var session: URLSession { life.session }
     private let policy: SessionPolicy
 
-    // The executable exposes no custom-trust setting.
     init(origin: ServerOrigin, configuration: URLSessionConfiguration = .ephemeral, testRoots: [Data] = []) {
         self.origin = origin
         (configuration.urlCache, configuration.httpCookieStorage, configuration.urlCredentialStorage) = (nil, nil, nil)
-        configuration.httpShouldSetCookies = false
+        (configuration.httpShouldSetCookies, configuration.waitsForConnectivity) = (false, false)
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 45
-        // The watch owns retry timing. A request waiting for a route can outlast the outage.
-        configuration.waitsForConnectivity = false
-        configuration.timeoutIntervalForResource = 20 * 60
+        (configuration.timeoutIntervalForRequest, configuration.timeoutIntervalForResource) = (45, 20 * 60)
         policy = SessionPolicy(testRoots: testRoots)
         life = SessionLife(URLSession(configuration: configuration, delegate: policy, delegateQueue: nil))
     }
 
-    /// A request that runs ends, and one that starts later never leaves.
-    func close() {
-        policy.isClosed.withLock { $0 = true }
-        session.getAllTasks { $0.forEach { $0.cancel() } }
-    }
+    func close() { policy.close(); session.getAllTasks { $0.forEach { $0.cancel() } } }
 
     func request(_ method: String, _ path: [String], query: [URLQueryItem] = [], token: String? = nil) throws -> URLRequest {
         guard !path.isEmpty, path.allSatisfy({ part in
-            !part.isEmpty && part != "." && part != ".." &&
-                !part.utf8.contains(where: { $0 < 32 || $0 == 127 }) &&
+            !part.isEmpty && part != "." && part != ".." && !part.utf8.contains(where: { $0 < 32 || $0 == 127 }) &&
                 !part.contains("/") && !part.contains("\\") && !part.contains("%")
         }) else { throw ClientError.invalidRequest }
         var components = URLComponents(string: origin.description)!
         components.path = "/" + path.joined(separator: "/")
         if !query.isEmpty { components.queryItems = query; components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B") }
-        guard let url = components.url, url.absoluteString.utf8.count <= 16_384 else {
-            throw ClientError.invalidRequest
-        }
+        guard let url = components.url, url.absoluteString.utf8.count <= 16_384 else { throw ClientError.invalidRequest }
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        // Contract (docs/server/cache.md, docs/server/objects.md): API/MCP and transfer-edge require identity encoding.
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         return request
     }
 
     func exchange(_ request: URLRequest, limit: Int? = nil) async throws -> HTTPReply {
-        let limit = limit ?? protocolReplyLimit(for: request)
-        let (bytes, response) = try await open(request)
-        defer { bytes.task.cancel() }
-        if let limit, response.expectedContentLength > Int64(limit) { throw ClientError.responseTooLarge }
-        var body = Data()
-        do {
-            for try await byte in bytes {
-                if let limit, body.count >= limit { throw ClientError.responseTooLarge }
-                body.append(byte)
-            }
-            return HTTPReply(response: response, body: body)
-        } catch { throw ClientError.network(error) }
+        let accumulator = ExchangeAccumulator(limit: limit ?? protocolReplyLimit(for: request), tooLarge: ClientError.responseTooLarge)
+        return try await runBuffered(request, transferOrigin: nil,
+            onResponse: { try accumulator.prepare(expectedLength: $0.expectedContentLength) },
+            onChunk: { try accumulator.append($0) }, finish: { HTTPReply(response: $0, body: accumulator.body) })
     }
 
     private func protocolReplyLimit(for request: URLRequest) -> Int? {
         let path = request.url?.path ?? ""
-        // The receipt envelope applies to signed commands and their status routes.
-        let signedCommand = request.value(forHTTPHeaderField: "Checklist-Command-Admission") != nil
-        let protocolRead = request.httpMethod == "GET" && (path == "/v1/service" || path.hasPrefix("/v1/commands/"))
-        return signedCommand || protocolRead ? 256 * 1024 : nil
+        let signed = request.value(forHTTPHeaderField: "Checklist-Command-Admission") != nil
+        return signed || (request.httpMethod == "GET" && (path == "/v1/service" || path.hasPrefix("/v1/commands/"))) ? 256 * 1024 : nil
     }
 
-    func open(_ request: URLRequest, transferOrigin: ServerOrigin? = nil) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
-        guard let url = request.url, (transferOrigin ?? origin).matches(url) else {
-            throw ClientError.invalidOrigin
-        }
-        do {
-            let (bytes, response) = try await session.bytes(for: request, delegate: policy)
-            do { return (bytes, try checked(response, for: url, origin: transferOrigin ?? origin)) }
-            catch { bytes.task.cancel(); throw error }
-        } catch { throw ClientError.network(error) }
+    func transfer<Result: Sendable>(
+        _ request: URLRequest, transferOrigin: ServerOrigin, validateResponse: @escaping @Sendable (HTTPURLResponse) throws -> Void,
+        onChunk: @escaping @Sendable (Data) throws -> Void, finish: @escaping @Sendable () throws -> Result
+    ) async throws -> Result {
+        try await runBuffered(request, transferOrigin: transferOrigin, onResponse: validateResponse, onChunk: onChunk, finish: { _ in try finish() })
+    }
+
+    func openChunks(_ request: URLRequest, transferOrigin: ServerOrigin? = nil) async throws -> HTTPStreamHandle {
+        let expectedOrigin = transferOrigin ?? origin
+        guard let url = request.url, expectedOrigin.matches(url) else { throw ClientError.invalidOrigin }
+        let task = session.dataTask(with: request)
+        var continuation: AsyncThrowingStream<Data, any Error>.Continuation?
+        let stream = AsyncThrowingStream<Data, any Error> { cont in continuation = cont; cont.onTermination = { _ in task.cancel() } }
+        guard let streamContinuation = continuation else { throw ClientError.invalidResponse }
+        let receiver = StreamHTTPReceiver(validateResponse: { try Self.checked($0, for: url, origin: expectedOrigin) },
+                                          errors: Self.errors, streamContinuation: streamContinuation)
+        guard policy.register(receiver, for: task) else { task.cancel(); streamContinuation.finish(throwing: CancellationError()); throw CancellationError() }
+        let response = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { receiver.attachResponse($0); task.resume() }
+        } onCancel: { task.cancel() }
+        return HTTPStreamHandle(stream: stream, response: response, cancel: { task.cancel() })
     }
 
     func upload(_ request: URLRequest, file: URL, origin transferOrigin: ServerOrigin) async throws {
         guard let fileStream = InputStream(url: file) else { throw ClientError.invalidRequest }
-        var streaming = request
-        streaming.httpBodyStream = fileStream
-        let (bytes, response) = try await open(streaming, transferOrigin: transferOrigin)
-        defer { bytes.task.cancel() }
-        try HTTPReply(response: response, body: Data()).validate()
-        guard response.expectedContentLength <= 8192 else { throw ClientError.responseTooLarge }
-        var received = 0
-        do {
-            for try await _ in bytes {
-                received += 1
-                guard received <= 8192 else { throw ClientError.responseTooLarge }
-            }
-        } catch { throw ClientError.network(error) }
+        var streaming = request; streaming.httpBodyStream = fileStream
+        let counter = UploadReplyCounter(limit: 8192, tooLarge: ClientError.responseTooLarge)
+        _ = try await runBuffered(streaming, transferOrigin: transferOrigin, onResponse: {
+            try HTTPReply(response: $0, body: Data()).validate()
+            guard $0.expectedContentLength <= Int64(counter.limit) else { throw ClientError.responseTooLarge }
+        }, onChunk: { try counter.add($0) }, finish: { _ in })
     }
 
-    private func checked(_ response: URLResponse, for url: URL, origin: ServerOrigin) throws -> HTTPURLResponse {
+    private func runBuffered<Result: Sendable>(
+        _ request: URLRequest, transferOrigin: ServerOrigin?, onResponse: @escaping @Sendable (HTTPURLResponse) throws -> Void,
+        onChunk: @escaping @Sendable (Data) throws -> Void, finish: @escaping @Sendable (HTTPURLResponse) throws -> Result
+    ) async throws -> Result {
+        let expectedOrigin = transferOrigin ?? origin
+        guard let url = request.url, expectedOrigin.matches(url) else { throw ClientError.invalidOrigin }
+        let task = session.dataTask(with: request)
+        let handlers = HTTPBufferedHandlers(validateResponse: { try Self.checked($0, for: url, origin: expectedOrigin) },
+                                            onResponse: onResponse, onChunk: onChunk, finish: finish)
+        let receiver = BufferedHTTPReceiver(handlers: handlers, errors: Self.errors, cancelTask: { task.cancel() })
+        guard policy.register(receiver, for: task) else { task.cancel(); throw CancellationError() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { receiver.attach($0); task.resume() }
+        } onCancel: { task.cancel() }
+    }
+
+    private static func checked(_ response: URLResponse, for url: URL, origin: ServerOrigin) throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse, let received = http.url,
               origin.matches(received), received == url, !(300...399).contains(http.statusCode) || http.statusCode == 304
         else { throw ClientError.invalidResponse }
-        if let encoding = http.value(forHTTPHeaderField: "Content-Encoding"), encoding.lowercased() != "identity" {
-            throw ClientError.invalidResponse
-        }
+        if let encoding = http.value(forHTTPHeaderField: "Content-Encoding"), encoding.lowercased() != "identity" { throw ClientError.invalidResponse }
         return http
     }
 }

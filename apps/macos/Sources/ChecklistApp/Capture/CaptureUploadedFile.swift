@@ -47,10 +47,7 @@ struct CaptureUploadedFile: Codable, Sendable {
 
     private static func expiration(_ row: WatchValue) throws -> Date {
         let raw = try row.requiredText("expires_at")
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let expiry = iso.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
-        else { throw ClientError.invalidResponse }
+        guard let expiry = WireDate.parseISO8601(raw) else { throw ClientError.invalidResponse }
         return expiry
     }
 }

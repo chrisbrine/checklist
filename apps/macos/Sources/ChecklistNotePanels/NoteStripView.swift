@@ -158,6 +158,9 @@ package struct NoteStripView: View {
 
     @ViewBuilder
     private var outcomeBanner: some View {
+        if let issue = controller.draftSaveIssue {
+            Text(verbatim: "Draft not saved. \(issue)").checklistFont(.caption).foregroundStyle(.orange)
+        }
         switch controller.outcome {
         case .none:
             EmptyView()

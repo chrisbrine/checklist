@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import os
 
 package struct QuickCaptureShortcut: Codable, Equatable, Sendable {
     private static let key = "quickCaptureShortcut"
@@ -44,36 +45,96 @@ package struct QuickCaptureShortcut: Codable, Equatable, Sendable {
     }
 }
 
-@MainActor
-final class RegisteredCaptureShortcut {
-    private var key: EventHotKeyRef?
-    private var handler: EventHandlerRef?
-    private let action: () -> Void
+package protocol CaptureShortcutRegistration: AnyObject, Sendable {
+    func unregister()
+}
 
-    init?(_ shortcut: QuickCaptureShortcut, action: @escaping () -> Void) {
-        self.action = action
+private final class CarbonShortcutRegistration: CaptureShortcutRegistration, @unchecked Sendable {
+    private struct Resources: @unchecked Sendable {
+        var key: EventHotKeyRef?
+        var handler: EventHandlerRef?
+        var context: Unmanaged<CarbonShortcutRegistration>?
+
+        var isEmpty: Bool { key == nil && handler == nil && context == nil }
+    }
+
+    private struct State: @unchecked Sendable {
+        var resources = Resources()
+        var action: (@MainActor () -> Void)?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init?(_ shortcut: QuickCaptureShortcut, action: @escaping @MainActor () -> Void) {
+        state.withLock { $0.action = action }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        let retained = Unmanaged.passRetained(self)
+        var installedHandler: EventHandlerRef?
         let installed = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
             guard let event, let context, capturesShortcut(event) else { return OSStatus(eventNotHandledErr) }
-            let target = Unmanaged<RegisteredCaptureShortcut>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { target.action() }
+            let box = Unmanaged<CarbonShortcutRegistration>.fromOpaque(context).takeUnretainedValue()
+            box.invoke()
             return noErr
-        }, 1, &spec, context, &handler)
+        }, 1, &spec, retained.toOpaque(), &installedHandler)
+        var installedKey: EventHotKeyRef?
         let id = EventHotKeyID(signature: captureShortcutSignature, id: 1)
         guard installed == noErr,
-              RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &key) == noErr
+              RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &installedKey) == noErr
         else {
-            if let handler { RemoveEventHandler(handler) }
+            if let installedHandler { RemoveEventHandler(installedHandler) }
+            state.withLock { $0.action = nil }
+            retained.release()
             return nil
         }
+        let resources = Resources(key: installedKey, handler: installedHandler, context: retained)
+        state.withLock { $0.resources = resources }
+    }
+
+    private func invoke() {
+        guard let callback = state.withLock({ $0.action }) else { return }
+        MainActor.assumeIsolated { callback() }
     }
 
     func unregister() {
-        if let key { UnregisterEventHotKey(key) }
-        if let handler { RemoveEventHandler(handler) }
-        key = nil
-        handler = nil
+        let taken = state.withLock { state -> Resources in
+            let current = state.resources
+            state.resources = Resources()
+            state.action = nil
+            return current
+        }
+        guard !taken.isEmpty else { return }
+        let releaseResources: @Sendable () -> Void = {
+            if let key = taken.key { UnregisterEventHotKey(key) }
+            if let handler = taken.handler { RemoveEventHandler(handler) }
+            taken.context?.release()
+        }
+        if Thread.isMainThread {
+            releaseResources()
+        } else {
+            DispatchQueue.main.async(execute: releaseResources)
+        }
+    }
+}
+
+@MainActor
+package final class RegisteredCaptureShortcut {
+    private let registration: any CaptureShortcutRegistration
+
+    package init?(_ shortcut: QuickCaptureShortcut, action: @escaping @MainActor () -> Void) {
+        guard let registration = CarbonShortcutRegistration(shortcut, action: action) else { return nil }
+        self.registration = registration
+    }
+
+    package init(registration: any CaptureShortcutRegistration) {
+        self.registration = registration
+    }
+
+    deinit {
+        registration.unregister()
+    }
+
+    package func unregister() {
+        registration.unregister()
     }
 }
 

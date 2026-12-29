@@ -64,7 +64,7 @@ public struct OwnerNoteView: View {
         .padding()
         .frame(minWidth: 440, idealWidth: 530)
         .task { await refresh() }
-        .onChange(of: Data(noteBody.utf8).ownerDigest) { _, _ in clearMentions() }
+        .onChange(of: noteBody) { _, _ in clearMentions() }
         .onChange(of: shouldPrepareMentions) { _, _ in clearMentions() }
         .confirmationDialog("Send this note?", isPresented: $confirming) {
             Button("Sign and send") { Task { await submit() } }

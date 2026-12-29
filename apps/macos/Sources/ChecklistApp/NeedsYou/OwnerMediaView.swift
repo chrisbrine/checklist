@@ -8,7 +8,7 @@ package struct OwnerMediaView: View {
     let entry: InboxEntry
     let client: ChecklistClient
     let didSend: () -> Void
-    @State private var desk: MediaRoundDesk
+    @StateObject private var deskBox: RetainedState<MediaRoundDesk>
     @State private var watched = MediaWatched()
     @State private var disposition: String
     @State private var preview: MediaPublication?
@@ -16,6 +16,7 @@ package struct OwnerMediaView: View {
     @State private var publication: OwnerResult?
     @State private var contextApproval: OwnerResult?
     @State private var contextConfirmation: MediaContextConfirmation?
+    @State private var canRetryContext = false
     @State private var contextNotice: String?
     @State private var reconciliationReason = ""
     @State private var busy = false
@@ -23,10 +24,11 @@ package struct OwnerMediaView: View {
 
     package init(entry: InboxEntry, client: ChecklistClient, didSend: @escaping () -> Void, preferredDisposition: String = "") {
         (self.entry, self.client, self.didSend) = (entry, client, didSend)
-        _desk = State(initialValue: .of(client, .init(entry.id.project ?? "", entry.record["round_id"].string ?? "")))
+        _deskBox = StateObject(wrappedValue: RetainedState(.of(client, .init(entry.id.project ?? "", entry.record["round_id"].string ?? ""))))
         _disposition = State(initialValue: preferredDisposition)
     }
 
+    private var desk: MediaRoundDesk { deskBox.value }
     /// What the views of this item share. The desk of the round keeps it.
     private var state: MediaCardState { desk.state(entry) }
 
@@ -47,7 +49,11 @@ package struct OwnerMediaView: View {
         .task { await refresh() }
         .onChange(of: state.chances) { if page == nil { Task { await refresh() } } }
         .onChange(of: state.changes) { didSend() }
-        .onChange(of: state.review?.version) { old, _ in if old != nil { (preview, disposition) = (nil, "") } }
+        .onChange(of: state.review?.version) { old, _ in
+            if old != nil { (preview, disposition) = (nil, "") }
+            syncRetryContext()
+        }
+        .onChange(of: contextConfirmation) { _, _ in syncRetryContext() }
     }
 
     private var isBusy: Bool { busy || state.isBusy }
@@ -100,7 +106,8 @@ package struct OwnerMediaView: View {
             } else if case .none = state.decision, page == nil {
                 MediaDecisionForm(review: review, inspected: watched.originals(of: review), disposition: $disposition,
                                   note: Binding { state.note.own } set: { desk.typeOwn($0, in: state) },
-                                  winner: Binding { state.pick.own } set: { desk.chooseOwn($0, in: state) }) { choice in
+                                  winner: Binding { state.pick.own } set: { desk.chooseOwn($0, in: state) },
+                                  choices: state.choices(for: review)) { choice in
                     press { await desk.decide(choice, on: review, watched.originals(of: review), in: state) }
                 }
             }
@@ -134,26 +141,26 @@ package struct OwnerMediaView: View {
 
     @ViewBuilder private func retryContext(_ review: MediaReview, id: String) -> some View {
         if let saved = contextConfirmation {
-            if (try? saved.action(review: review, client: client)) != nil {
+            if canRetryContext {
                 mediaContextFacts(saved.kind, review: review)
                 if let reason = saved.reason { Text(reason) }
-                Button("Retry original context action") {
-                    Task { await changeContext(saved.kind, review: review, retry: id) }
-                }
+                Button("Retry original context action") { Task { await changeContext(saved.kind, review: review, retry: id) } }
             } else {
                 Text("The context changed after this action was confirmed.").foregroundStyle(.secondary)
             }
         } else {
             let kind: MediaContextConfirmation.Action = review.needsProjectContext ? .approve : .reconcile
             mediaContextFacts(kind, review: review)
-            if kind == .reconcile {
-                TextField("Original reason", text: $reconciliationReason).textFieldStyle(.roundedBorder)
-            }
-            OwnerStepButton("Retry original context action",
-                            blocked: kind == .reconcile ? MediaDecisionStep.reason(reconciliationReason) : nil) {
+            if kind == .reconcile { TextField("Original reason", text: $reconciliationReason).textFieldStyle(.roundedBorder) }
+            OwnerStepButton("Retry original context action", blocked: kind == .reconcile ? MediaDecisionStep.reason(reconciliationReason) : nil) {
                 Task { await changeContext(kind, review: review, retry: id) }
             }
         }
+    }
+
+    private func syncRetryContext() {
+        guard let saved = contextConfirmation, let review = state.review else { canRetryContext = false; return }
+        canRetryContext = (try? saved.action(review: review, client: client)) != nil
     }
 
     @ViewBuilder private func publicationPreview(_ review: MediaReview) -> some View {
@@ -188,6 +195,7 @@ package struct OwnerMediaView: View {
             if page == nil, try await desk.recover(state) { return }
             if let context = try await recoverContext() {
                 try await desk.show(context, in: state)
+                syncRetryContext()
                 if context.needsProjectContext || context.hasContextAttention { return }
             }
             if try await recoverPublication(useCurrentTarget: useCurrentTarget) { return }
@@ -198,7 +206,7 @@ package struct OwnerMediaView: View {
 
     @MainActor private func recoverContext() async throws -> MediaReview? {
         let contextScope = MediaFeature.context.scope(for: entry)
-        if let saved = try await client.featureCommand(for: contextScope) {
+            if let saved = try await client.featureCommand(for: contextScope) {
             let receipt = try await client.recoverCommand(saved.id)
             if let receipt, receipt.terminal {
                 contextApproval = try await OwnerResult.observe(receipt, feature: contextScope, using: client)
@@ -210,26 +218,20 @@ package struct OwnerMediaView: View {
                 if contextApproval == nil || contextApproval?.isPending == true { return current }
             }
             if case .committed = contextApproval {
-                try await client.retireFeature(contextScope, commandID: saved.id)
-                contextConfirmation = nil
+                try await client.retireFeature(contextScope, commandID: saved.id); contextConfirmation = nil
             }
         } else if contextApproval?.isPending == true {
-            contextApproval = nil
-            contextConfirmation = nil
+            (contextApproval, contextConfirmation) = (nil, nil)
         }
         return nil
     }
 
-    @MainActor private func recoverMissingContext(
-        _ receipt: CommandReceipt?, commandID: String, review current: MediaReview
-    ) async throws {
-        if receipt == nil, let confirmation = contextConfirmation {
-            contextApproval = try await confirmation.recoverMissingReceipt(commandID, review: current, using: client)
-            if contextApproval == nil {
-                contextConfirmation = nil
-                reconciliationReason = ""
-                contextNotice = "The earlier context action did not reach the server."
-            }
+    @MainActor private func recoverMissingContext(_ receipt: CommandReceipt?, commandID: String, review current: MediaReview) async throws {
+        guard receipt == nil, let confirmation = contextConfirmation else { return }
+        contextApproval = try await confirmation.recoverMissingReceipt(commandID, review: current, using: client)
+        if contextApproval == nil {
+            (contextConfirmation, reconciliationReason) = (nil, "")
+            contextNotice = "The earlier context action did not reach the server."
         }
     }
 
@@ -305,6 +307,7 @@ package struct OwnerMediaView: View {
                 contextConfirmation = confirmed
             }
             contextApproval = result
+            syncRetryContext()
             if case .committed = result {
                 try await client.retireFeature(scope, commandID: result.id)
                 contextConfirmation = nil
@@ -389,13 +392,9 @@ struct MediaReadyItems: View {
 
 /// What became of the actions of a review, in the order in which the owner takes them.
 struct MediaReceipts: View {
-    let notice: String?
-    let context: OwnerResult?
-    let publication: OwnerResult?
-    let decision: OwnerResult?
+    let notice: String?, context: OwnerResult?, publication: OwnerResult?, decision: OwnerResult?
     let busy: Bool
-    let acknowledge: (() -> Void)?
-    let refresh: () -> Void
+    let acknowledge: (() -> Void)?, refresh: () -> Void
 
     var body: some View {
         if let notice { Text(notice).foregroundStyle(.secondary) }

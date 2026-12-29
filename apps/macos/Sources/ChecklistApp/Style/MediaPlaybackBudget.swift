@@ -75,13 +75,19 @@ package enum MediaPlaybackBudget {
         return nil
     }
 
+    package static func restrictedAsset(url: URL) -> AVURLAsset {
+        AVURLAsset(url: url, options: [
+            AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
+        ])
+    }
+
     static func prepare(_ url: URL, limit: Limit) async throws -> Take {
         guard let kind = kind(url) else { throw Refusal.localFile }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true, let size = values.fileSize else { throw Refusal.localFile }
         guard size > 0 else { throw Refusal.empty }
         guard size <= limit.bytesPerTake else { throw Refusal.size(size, over: limit.bytesPerTake) }
-        let asset = AVURLAsset(url: url)
+        let asset = restrictedAsset(url: url)
         let pixels = try await withTaskCancellationHandler {
             try await withThrowingTaskGroup(of: Int.self) { tasks in
                 tasks.addTask { try await measure(asset, kind: kind, limit: limit) }

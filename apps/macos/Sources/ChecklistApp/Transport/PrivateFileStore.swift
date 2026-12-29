@@ -1,12 +1,18 @@
 import Darwin
 import Foundation
 
+struct PrivateStorageStamp: Equatable, Sendable {
+    let device: UInt64, inode: UInt64; let mtimeSeconds: Int, mtimeNanos: Int; let size: Int64
+    static let absent = Self(device: 0, inode: 0, mtimeSeconds: 0, mtimeNanos: 0, size: 0)
+}
+
 protocol PrivateStorage: Sendable {
     func read(_ account: String) throws -> Data?
     func update(_ account: String, _ replace: (Data?) throws -> Data?) throws
+    func cacheStamp(_ account: String) -> PrivateStorageStamp?
 }
-
 extension PrivateStorage {
+    func cacheStamp(_ account: String) -> PrivateStorageStamp? { nil }
     func write(_ data: Data, to account: String) throws { try update(account) { _ in data } }
 }
 
@@ -82,6 +88,21 @@ package struct PrivateFileStore: PrivateStorage {
         else { throw ClientError.fileStore(EINVAL) }
     }
 
+    func cacheStamp(_ account: String) -> PrivateStorageStamp? {
+        guard root.isFileURL else { return nil }
+        let folderPath = root.appending(path: Self.directoryName, directoryHint: .isDirectory).path
+        var dir = stat(); if lstat(folderPath, &dir) != 0 { return errno == ENOENT ? .absent : nil }
+        guard Self.matchesMode(dir, kind: S_IFDIR, mode: Self.directoryMode) else { return nil }
+        var file = stat(); if lstat(folderPath + "/" + Self.filename(account), &file) != 0 { return errno == ENOENT ? .absent : nil }
+        guard Self.matchesMode(file, kind: S_IFREG, mode: Self.fileMode, singleLink: true) else { return nil }
+        return PrivateStorageStamp(device: UInt64(bitPattern: Int64(file.st_dev)), inode: file.st_ino,
+                                   mtimeSeconds: file.st_mtimespec.tv_sec, mtimeNanos: file.st_mtimespec.tv_nsec, size: file.st_size)
+    }
+
+    private static func matchesMode(_ info: stat, kind: mode_t, mode: mode_t, singleLink: Bool = false) -> Bool {
+        info.st_uid == geteuid() && info.st_mode & S_IFMT == kind && info.st_mode & 0o7777 == mode && (!singleLink || info.st_nlink == 1)
+    }
+
     func read(_ account: String) throws -> Data? {
         guard let folder = try openFolder(create: false) else { return nil }
         defer { close(folder) }
@@ -103,6 +124,7 @@ package struct PrivateFileStore: PrivateStorage {
             try checked(fsync(folder))
         }
         guard try read(account, in: folder) == value else { throw ClientError.fileStore(EIO) }
+        OwnerStoreEpoch.bump()
     }
 
     func verifyModes(_ account: String) throws {

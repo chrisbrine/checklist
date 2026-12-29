@@ -11,11 +11,14 @@ public struct TicketCaptureView: View {
     let presentation: CapturePresentation
     let open: (WatchID) -> Void
     let close: () -> Void
-    @State private var editor: CaptureEditor
-    @State private var receiver: CaptureInputReceiver
+    @StateObject private var editorState: RetainedState<CaptureEditor>
+    @StateObject private var receiverState: RetainedState<CaptureInputReceiver>
     @State private var lifecycleBinding = UUID()
     @FocusState private var titleFocused: Bool
     @Environment(\.commitEntry) private var commitEntry
+
+    private var editor: CaptureEditor { editorState.value }
+    private var receiver: CaptureInputReceiver { receiverState.value }
 
     public init(client: ChecklistClient, projects: [CaptureProject], presentation: CapturePresentation = .init(),
                 open: @escaping (WatchID) -> Void, close: @escaping () -> Void) {
@@ -23,8 +26,8 @@ public struct TicketCaptureView: View {
         self.presentation = presentation
         self.open = open
         self.close = close
-        _editor = State(initialValue: CaptureEditor(client: client, draftID: presentation.draftID))
-        _receiver = State(initialValue: CaptureInputReceiver(inputs: presentation.inputs))
+        _editorState = StateObject(wrappedValue: RetainedState(CaptureEditor(client: client, draftID: presentation.draftID)))
+        _receiverState = StateObject(wrappedValue: RetainedState(CaptureInputReceiver(inputs: presentation.inputs)))
     }
 
     public var body: some View {

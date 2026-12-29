@@ -3,14 +3,44 @@ import ChecklistTransport
 import Foundation
 
 extension DesktopAlertDelivery {
-    public func reconcile(using client: ChecklistClient) async throws {
+    public func reconcile(using client: ChecklistClient, changes: [ResourceInvalidation] = []) async throws {
         let scope = try await client.currentScope()
         let installation = scope.alertKey
-        guard preferences.enabled else { clear(); return }
-        let assigned = try await AlertProjection.assigned(StorageClient(client))
+        guard preferences.enabled else { clearIfNeeded(); return }
+        let needed = categoriesToRead(for: installation, changes: changes)
+        let assigned: [DesktopAlertSignal]
+        if needed.isEmpty {
+            assigned = cachedAssignedSignals()
+        } else {
+            let fetched = try await AlertProjection.fetch(
+                StorageClient(client, namespace: alertNamespace), categories: needed
+            )
+            try Task.checkCancellation()
+            guard try await client.currentScope() == scope else { throw ClientError.stale }
+            if cachedAlertInstallation != installation {
+                cachedAlertInstallation = installation
+                cachedAlertBuckets = [:]
+            }
+            for (bucket, signals) in fetched { cachedAlertBuckets[bucket] = signals }
+            assigned = cachedAssignedSignals()
+        }
         try Task.checkCancellation()
         guard try await client.currentScope() == scope else { throw ClientError.stale }
         await update(assigned + deliveryIssues(in: scope), installation: installation, preferencesInstallation: scope.serverID)
+    }
+
+    private func categoriesToRead(for installation: String, changes: [ResourceInvalidation]) -> DesktopAlertCategories {
+        guard cachedAlertInstallation == installation, cachedAlertBuckets.count == 3, !changes.isEmpty else {
+            return .all
+        }
+        return changes.reduce(into: DesktopAlertCategories()) { acc, change in
+            acc.formUnion(ProjectionInvalidationRules.desktopAlertCategories(for: change))
+        }
+    }
+
+    private func cachedAssignedSignals() -> [DesktopAlertSignal] {
+        [DesktopAlertCategories.requests.rawValue, DesktopAlertCategories.media.rawValue,
+         DesktopAlertCategories.tickets.rawValue].flatMap { cachedAlertBuckets[$0] ?? [] }
     }
 
     public func refreshDeliveryIssues(using client: ChecklistClient, project: String, ticket: String, note: String) async throws {
@@ -36,10 +66,21 @@ extension DesktopAlertDelivery {
 enum AlertProjection {
     /// Every record that can alert the owner now. A failed request or ticket list fails the whole read.
     static func assigned(_ client: StorageClient) async throws -> [DesktopAlertSignal] {
-        async let inbox = requests(client)
-        async let takes = media(client)
-        async let owned = tickets(client)
-        return try await inbox + takes + owned
+        let buckets = try await fetch(client, categories: .all)
+        return (buckets[DesktopAlertCategories.requests.rawValue] ?? [])
+            + (buckets[DesktopAlertCategories.media.rawValue] ?? [])
+            + (buckets[DesktopAlertCategories.tickets.rawValue] ?? [])
+    }
+
+    static func fetch(_ client: StorageClient, categories: DesktopAlertCategories) async throws -> [Int: [DesktopAlertSignal]] {
+        async let inbox: [DesktopAlertSignal]? = categories.contains(.requests) ? requests(client) : nil
+        async let takes: [DesktopAlertSignal]? = categories.contains(.media) ? media(client) : nil
+        async let owned: [DesktopAlertSignal]? = categories.contains(.tickets) ? tickets(client) : nil
+        var result: [Int: [DesktopAlertSignal]] = [:]
+        if let inbox = try await inbox { result[DesktopAlertCategories.requests.rawValue] = inbox }
+        if let takes = try await takes { result[DesktopAlertCategories.media.rawValue] = takes }
+        if let owned = try await owned { result[DesktopAlertCategories.tickets.rawValue] = owned }
+        return result
     }
 
     /// An older server refuses this query as INVALID_INPUT, or has no such route. Then no media alert is current, so
@@ -56,7 +97,7 @@ enum AlertProjection {
             var fields = ["surface": "requests", "owner_inbox_status": "open", "limit": "50"]
             fields["owner_inbox_kind"] = kind
             fields["cursor"] = cursor
-            let data = try await client.read(["v1", "workspace"], fields: fields)["owner_inbox"]
+            let data = try await client.read(["v1", "workspace"], fields: fields, reusable: true)["owner_inbox"]
             return (data["rows"].array.compactMap(request), data["next_cursor"].string)
         }
     }
@@ -64,12 +105,11 @@ enum AlertProjection {
     static func tickets(_ client: StorageClient) async throws -> [DesktopAlertSignal] {
         // The server takes a filter only as canonical JSON, with its names in order. It refuses any other text with 400.
         let json = #"{"view":{"group_by":"status","order_by":"manual","planned_assignee":"human","status_filter":"all","surface":"tickets","tag_filter":"all"}}"#
-        let filter = Data(json.utf8).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let filter = Data(json.utf8).base64URL
         return try await pages { cursor in
             var fields = ["filter": filter, "limit": "25"]
             fields["cursor"] = cursor
-            let data = try await client.read(["v1", "tickets"], fields: fields)["tickets_page"]
+            let data = try await client.read(["v1", "tickets"], fields: fields, reusable: true)["tickets_page"]
             return (data["tasks"].array.compactMap(ticket), data["next_cursor"].string)
         }
     }

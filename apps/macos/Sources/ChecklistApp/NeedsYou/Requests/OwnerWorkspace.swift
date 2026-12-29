@@ -30,37 +30,46 @@ public final class OwnerInboxModel {
     }
 
     public func beginReconciliation(bootstrap: Bool, changes: [ResourceInvalidation],
-                             generation: ReconciliationGeneration) throws -> Bool {
+                                    generation: ReconciliationGeneration) throws -> Bool {
         guard bootstrap || !changes.isEmpty else { return false }
+        let revoked = revokedProjects(in: changes)
+        let relevant = bootstrap || !revoked.isEmpty || count == nil || issue != nil ||
+            changes.contains { ProjectionInvalidationRules.changesOwnerInbox($0, includesMedia: readingReceipts) }
+        guard relevant else { return false }
         try generation.publish {
             readID = UUID()
-            let revoked = changes.filter {
-                $0.kind == "grant_revoked" || $0.kind == "scope_revoked"
-            }.compactMap { $0.projectID.opaqueID }
-            if !revoked.isEmpty {
-                revokedProjects.formUnion(revoked)
-                mediaHistory = mediaHistory.filter(keepsReceipt)
-                count = nil
-            }
-            if count == nil { loading = true }
+            applyRevokedProjects(revoked)
+            if count == nil && !loading { loading = true }
         }
         return true
+    }
+
+    private func revokedProjects(in changes: [ResourceInvalidation]) -> [OpaqueID] {
+        changes.filter { $0.kind == "grant_revoked" || $0.kind == "scope_revoked" }.compactMap { $0.projectID.opaqueID }
+    }
+
+    private func applyRevokedProjects(_ revoked: [OpaqueID]) {
+        guard !revoked.isEmpty else { return }
+        revokedProjects.formUnion(revoked)
+        let filtered = mediaHistory.filter(keepsReceipt)
+        if mediaHistory != filtered { mediaHistory = filtered }
+        if count != nil { count = nil }
     }
 
     public func invalidate() {
         readID = UUID()
         refreshID = UUID()
-        loading = true
+        if !loading { loading = true }
     }
 
     public func clear(resetScope: Bool = false) {
         readID = UUID()
-        mediaHistory = []
-        count = nil
-        issue = nil
+        if !mediaHistory.isEmpty { mediaHistory = [] }
+        if count != nil { count = nil }
+        if issue != nil { issue = nil }
         if resetScope {
-            revokedProjects = []
-            scopeRefused = false
+            if !revokedProjects.isEmpty { revokedProjects = [] }
+            if scopeRefused { scopeRefused = false }
         }
     }
 
@@ -69,19 +78,20 @@ public final class OwnerInboxModel {
     public func read(using client: ChecklistClient, generation: ReconciliationGeneration? = nil) async throws {
         let id = UUID()
         readID = id
-        loading = true
+        if count == nil && !loading { loading = true }
         do {
             try validateRead(id)
             let count = try await OwnerInboxPage.count(client, namespace: namespace)
             try validateRead(id)
             let (history, warning) = try await receiptHistory(using: client)
             try validateRead(id)
+            let nextHistory = readingReceipts ? history : []
             try publish(in: generation) {
-                self.count = count
-                mediaHistory = readingReceipts ? history : []
-                issue = warning
-                scopeRefused = false
-                loading = false
+                if self.count != count { self.count = count }
+                if mediaHistory != nextHistory { mediaHistory = nextHistory }
+                if issue != warning { issue = warning }
+                if scopeRefused { scopeRefused = false }
+                if loading { loading = false }
             }
         } catch is CancellationError {
             try Task.checkCancellation()

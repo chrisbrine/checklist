@@ -6,14 +6,16 @@ import SwiftUI
 package struct QuickCapturePreferences: View {
     let controller: QuickCaptureController
     @AppStorage private var showMenuBar: Bool
-    @State private var shortcut: QuickCaptureShortcut?
+    @StateObject private var shortcutState: RetainedState<QuickCaptureShortcut?>
     @State private var monitor: Any?
     @State private var issue: String?
+
+    private var shortcut: QuickCaptureShortcut? { shortcutState.value }
 
     package init(controller: QuickCaptureController) {
         self.controller = controller
         _showMenuBar = AppStorage(wrappedValue: true, QuickCaptureController.menuBarKey, store: controller.preferences)
-        _shortcut = State(initialValue: QuickCaptureShortcut.load(controller.preferences))
+        _shortcutState = StateObject(wrappedValue: RetainedState(QuickCaptureShortcut.load(controller.preferences)))
     }
 
     package var body: some View {
@@ -74,7 +76,7 @@ package struct QuickCapturePreferences: View {
     private func apply(_ next: QuickCaptureShortcut?) {
         QuickCaptureShortcut.save(next, in: controller.preferences)
         controller.applyShortcut(next)
-        shortcut = next
+        shortcutState.value = next
         issue = controller.shortcutProblem
     }
 }

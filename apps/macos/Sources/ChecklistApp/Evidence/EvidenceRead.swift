@@ -58,10 +58,7 @@ public struct EvidenceTarget: Hashable, Sendable {
         ])
     }
 
-    package static func isDigest(_ value: String?) -> Bool {
-        guard let value, value.utf8.count == 64 else { return false }
-        return value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-    }
+    package static func isDigest(_ value: String?) -> Bool { value?.isSHA256Hex == true }
 }
 
 public struct EvidenceFile: Sendable {
@@ -293,13 +290,7 @@ public struct EvidenceReader: Sendable {
         return file
     }
 
-    private static func date(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
-    }
+    private static func date(_ value: String) -> Date? { WireDate.parseISO8601(value) }
 }
 
 public func sendWatchCommand(_ client: ChecklistClient, method: String, project: String, form: String,
@@ -309,7 +300,7 @@ public func sendWatchCommand(_ client: ChecklistClient, method: String, project:
         arguments: JSONEncoder().encode(fields.merging(["project_id": .string(project)]) { current, _ in current }),
         bodyFields: .init(projectID: true)
     ), verifyTarget: verify)
-    let result = try JSONDecoder().decode(WatchValue.self, from: receipt.body)
+    let result = try WatchValue.decode(from: receipt.body)
     guard ["succeeded", "committed"].contains(receipt.outcome) else {
         let code = result["error"]["code"].string
         let status: Int = switch code {

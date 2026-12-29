@@ -192,7 +192,7 @@ extension ChecklistClient {
         return try journal(scope).commands.compactMap { command in
             guard let feature = command.feature, feature.scope.projectID.opaqueID == target.projectID.opaqueID,
                   feature.scope != target, feature.scope.form.hasPrefix("request:"),
-                  let body = try? JSONDecoder().decode(WatchValue.self, from: command.intent.arguments),
+                  let body = try? WatchValue.decode(from: command.intent.arguments),
                   body["request_id"].string.opaqueID == request else { return nil }
             return (command.admission.command_id, feature)
         }

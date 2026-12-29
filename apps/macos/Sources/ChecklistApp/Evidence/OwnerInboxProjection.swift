@@ -142,7 +142,8 @@ package struct OwnerInboxPage: Sendable {
     }
 
     package static func count(_ client: ChecklistClient, namespace: String?) async throws -> Int {
-        let result = try await client.ownerRead(["v1", "workspace"], arguments: query(.open, limit: "1"), namespace: namespace)
+        let result = try await client.ownerRead(["v1", "workspace"], arguments: query(.open, limit: "1"),
+                                                namespace: namespace, reusable: true)
         return try Self(result["owner_inbox"], status: .open, isFirstPage: true).actionableCount
     }
 

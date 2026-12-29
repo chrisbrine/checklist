@@ -23,11 +23,6 @@ extension NoteStripController {
         }
     }
 
-    package func persistDraft() async throws {
-        guard let subject, pendingCommandID == nil else { return }
-        try await draft.save(client, subject: subject)
-    }
-
     /// Sends the current note bound to the displayed destination; refuses if recipients changed.
     @discardableResult
     package func send() async -> OwnerResult? {
@@ -107,6 +102,7 @@ extension NoteStripController {
         defer { busy = false }
         let journal = NoteStripDraft.journal(for: subject)
         do {
+            await flushDraftSaves()
             if retryID == nil { try await draft.save(client, subject: subject) }
             let scope = try await client.currentScope()
             let action = try NoteCommandBuilder.buildAction(
@@ -133,8 +129,12 @@ extension NoteStripController {
             pendingCommandID = commandID
             outcome = .uncertain(commandID: commandID)
         case .committed(let commandID, let data):
+            draftDebounceTask?.cancel(); draftDebounceTask = nil
+            if pendingDraftSave?.subject == subject { pendingDraftSave = nil }
+            draftWriteGeneration += 1
             try await client.retireFeature(journal, commandID: commandID, removeDraft: true)
             pendingCommandID = nil
+            draftSaveIssue = nil
             draft = NoteStripDraft(destinationToken: destination?.token ?? "")
             confirming = false
             recipientsChanged = false
@@ -165,6 +165,7 @@ extension NoteStripController {
     }
 
     private func restoreDurableState(for subject: NoteSubject) async throws {
+        await flushDraftSaves()
         let journal = NoteStripDraft.journal(for: subject)
         if let pending = try await client.featureCommand(for: journal) {
             pendingCommandID = pending.id

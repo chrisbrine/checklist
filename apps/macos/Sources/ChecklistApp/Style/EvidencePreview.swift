@@ -15,14 +15,20 @@ package struct EvidenceQuickLook: NSViewRepresentable {
         // Only dismantleNSView closes this view. The coordinator empties it when its window goes away.
         view.shouldCloseWithWindow = false
         context.coordinator.view = view
+        context.coordinator.lastURL = url
+        view.previewItem = url as NSURL
         return view
     }
 
     package func updateNSView(_ view: QLPreviewView, context: Context) {
+        guard !context.coordinator.closed, context.coordinator.lastURL != url else { return }
+        context.coordinator.lastURL = url
         view.previewItem = url as NSURL
     }
 
     package static func dismantleNSView(_ view: QLPreviewView, coordinator: Coordinator) {
+        coordinator.closed = true
+        coordinator.lastURL = nil
         view.close()
     }
 
@@ -30,6 +36,8 @@ package struct EvidenceQuickLook: NSViewRepresentable {
     @MainActor
     package final class Coordinator {
         fileprivate weak var view: QLPreviewView?
+        fileprivate var lastURL: URL?
+        fileprivate var closed = false
 
         fileprivate init() {
             let center = NotificationCenter.default
@@ -37,14 +45,26 @@ package struct EvidenceQuickLook: NSViewRepresentable {
             center.addObserver(self, selector: #selector(sheetEnds), name: NSWindow.didEndSheetNotification, object: nil)
         }
 
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
         @objc private func windowCloses(_ note: Notification) {
-            if let window = view?.window, note.object as? NSWindow === window { view?.previewItem = nil }
+            if let window = view?.window, note.object as? NSWindow === window {
+                closed = true
+                lastURL = nil
+                view?.previewItem = nil
+            }
         }
 
         /// A sheet goes away without closing. Its parent reports the end, also for other sheets.
         @objc private func sheetEnds(_ note: Notification) {
             guard let window = view?.window, let parent = window.sheetParent, note.object as? NSWindow === parent else { return }
-            if !parent.sheets.contains(window) { view?.previewItem = nil }
+            if !parent.sheets.contains(window) {
+                closed = true
+                lastURL = nil
+                view?.previewItem = nil
+            }
         }
     }
 }

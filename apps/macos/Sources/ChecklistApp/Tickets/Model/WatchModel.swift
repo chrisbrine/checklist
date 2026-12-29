@@ -20,6 +20,7 @@ package final class WatchModel {
     package internal(set) var pageNotice: String?
     package internal(set) var continuationIssue: WatchIssue?
     package internal(set) var invalidationID = UUID()
+    package private(set) var admissionInvalidationID = UUID()
     package private(set) var storageInvalidationID = UUID()
     package private(set) var integrationInvalidationID = UUID()
     package internal(set) var supportsSourcesFacet = false
@@ -88,6 +89,7 @@ package final class WatchModel {
         prepareReconciliation(client, bootstrap: events.bootstrap, revoked: events.revoked,
                               grantChanged: listing && events.grantChanged)
         if events.changed { invalidationID = UUID() }
+        if events.admissionChanged { admissionInvalidationID = UUID() }
         if events.affectsMedia(of: selectedProject) || (needsMedia && events.changed) {
             // Media is not read before the connection is current, and a new grant starts its own read.
             if status == .current, !events.scopeChanged { joinMediaChange() } else { changeMedia() }
@@ -295,7 +297,7 @@ extension WatchModel {
         run(detail: true)
     }
 
-    package func refresh() { invalidationID = UUID(); changeMedia(); run(projects: true, listing: true, detail: true) }
+    package func refresh() { invalidationID = UUID(); admissionInvalidationID = UUID(); changeMedia(); run(projects: true, listing: true, detail: true) }
 }
 
 extension WatchModel {

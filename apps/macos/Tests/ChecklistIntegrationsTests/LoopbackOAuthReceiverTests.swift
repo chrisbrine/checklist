@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import XCTest
 @testable import ChecklistIntegrations
 
@@ -183,6 +184,50 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
             XCTAssertEqual(error, .invalidManifestURL)
         } catch {
             XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testWaitForCallbackRespondsImmediatelyToTaskCancellation() async throws {
+        let receiver = LoopbackOAuthReceiver(timeoutSeconds: 60, state: "cancel-state")
+        _ = try await receiver.start()
+        let task = Task { try await receiver.waitForCallback() }
+        try await Task.sleep(for: .milliseconds(25))
+        let start = ContinuousClock.now
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected canceled")
+        } catch let error as LoopbackOAuthError {
+            XCTAssertEqual(error, .canceled)
+        }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(2))
+    }
+
+    func testFragmentedTCPCallbackRequestIsBufferedUntilHeaderTerminator() async throws {
+        let receiver = LoopbackOAuthReceiver(timeoutSeconds: 5, state: "frag-state")
+        let session = try await receiver.start()
+        let port = try XCTUnwrap(session.callbackURL.port.flatMap { NWEndpoint.Port(rawValue: UInt16($0)) })
+        let waitTask = Task { try await receiver.waitForCallback() }
+        let conn = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
+        conn.start(queue: .global())
+        defer { conn.cancel() }
+        let chunks = [
+            "GET ", session.callbackURL.path, "?code=split_ok&state=frag-state",
+            " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        ]
+        for chunk in chunks {
+            try await sendChunk(Data(chunk.utf8), on: conn)
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        let callback = try await waitTask.value
+        XCTAssertEqual(callback, LoopbackOAuthCallback(code: "split_ok", state: "frag-state"))
+    }
+
+    private func sendChunk(_ data: Data, on connection: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error { cont.resume(throwing: error) } else { cont.resume() }
+            })
         }
     }
 }

@@ -1,11 +1,17 @@
+import Foundation
+
 public enum WatchValue: Codable, Equatable, Sendable {
-    case object([String: WatchValue])
-    case array([WatchValue])
-    case string(String)
-    case integer(Int64)
-    case number(Double)
-    case boolean(Bool)
-    case null
+    case object([String: WatchValue]), array([WatchValue]), string(String), integer(Int64), number(Double), boolean(Bool), null
+
+    /// Zero-exception byte parser avoiding `JSONDecoder` `DecodingError` throw ladders.
+    public static func decode(from data: Data) throws -> Self { try WatchValueParser.parse(data) }
+    package static func decodeEnvelope(from data: Data) throws -> Self { try WatchValueParser.parseEnvelope(data) }
+    package static func decodeDictionary(from data: Data) throws -> [OpaqueID: Self] {
+        guard case .object(let fields) = try WatchValueParser.parse(data) else { throw ClientError.invalidResponse }
+        var mapped: [OpaqueID: Self] = [:]; mapped.reserveCapacity(fields.count)
+        for (key, value) in fields { mapped[key.opaqueID] = value }
+        return mapped
+    }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
@@ -24,11 +30,30 @@ public enum WatchValue: Codable, Equatable, Sendable {
         let value = try decoder.singleValueContainer()
         if value.decodeNil() { self = .null }
         else if let item = try? value.decode(String.self) { self = .string(item) }
+        else if let object = try? Self.decodeKeyed(decoder) { self = .object(object) }
         else if let item = try? value.decode(Bool.self) { self = .boolean(item) }
         else if let item = try? value.decode(Int64.self) { self = .integer(item) }
-        else if let item = try? value.decode(Double.self) { self = .number(item) }
-        else if let item = try? value.decode([WatchValue].self) { self = .array(item) }
-        else { self = .object(try value.decode([String: WatchValue].self)) }
+        else if let list = try? Self.decodeUnkeyed(decoder) { self = .array(list) }
+        else { self = .number(try value.decode(Double.self)) }
+    }
+
+    private struct DynamicKey: CodingKey {
+        let stringValue: String; var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }; init?(intValue: Int) { nil }
+    }
+
+    private static func decodeKeyed(_ decoder: any Decoder) throws -> [String: Self] {
+        let container = try decoder.container(keyedBy: DynamicKey.self)
+        var result: [String: Self] = [:]; result.reserveCapacity(container.allKeys.count)
+        for key in container.allKeys { result[key.stringValue] = try container.decode(Self.self, forKey: key) }
+        return result
+    }
+
+    private static func decodeUnkeyed(_ decoder: any Decoder) throws -> [Self] {
+        var container = try decoder.unkeyedContainer(), items: [Self] = []
+        if let count = container.count { items.reserveCapacity(count) }
+        while !container.isAtEnd { items.append(try container.decode(Self.self)) }
+        return items
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -60,27 +85,14 @@ public enum WatchValue: Codable, Equatable, Sendable {
         default: nil
         }
     }
-
     public func text(_ keys: String...) -> String? { keys.lazy.compactMap { self[$0].display }.first }
 }
 
 public struct WatchID: Hashable, Sendable {
-    public let project: String
-    public let id: String
-
-    public init(_ project: String, _ id: String) {
-        self.project = project
-        self.id = id
-    }
-
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.project.opaqueID == rhs.project.opaqueID && lhs.id.opaqueID == rhs.id.opaqueID
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(project.opaqueID)
-        hasher.combine(id.opaqueID)
-    }
+    public let project: String; public let id: String
+    public init(_ project: String, _ id: String) { (self.project, self.id) = (project, id) }
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.project.opaqueID == rhs.project.opaqueID && lhs.id.opaqueID == rhs.id.opaqueID }
+    public func hash(into hasher: inout Hasher) { hasher.combine(project.opaqueID); hasher.combine(id.opaqueID) }
 }
 
 public enum WatchIssue: Error, Equatable {
@@ -89,16 +101,12 @@ public enum WatchIssue: Error, Equatable {
     public init(_ error: any Error) {
         if let issue = error as? Self { self = issue; return }
         switch error {
-        case ClientError.revoked, ClientError.refused(401, _), ClientError.refused(403, _),
-             ClientError.refused(404, "SCOPE_DENIED"): self = .denied
+        case ClientError.revoked, ClientError.refused(401, _), ClientError.refused(403, _), ClientError.refused(404, "SCOPE_DENIED"): self = .denied
         case ClientError.refused(404, _), ClientError.refused(_, "OBJECT_UNAVAILABLE"): self = .missing
-        case ClientError.refused(_, "READ_HOLD_EXPIRED"), ClientError.refused(_, "ATTACHMENT_READ_EXPIRED"), ClientError.refused(410, _),
-             ClientError.transferInterrupted: self = .expired
+        case ClientError.refused(_, "READ_HOLD_EXPIRED"), ClientError.refused(_, "ATTACHMENT_READ_EXPIRED"), ClientError.refused(410, _), ClientError.transferInterrupted: self = .expired
         case ClientError.refused(412, _), ClientError.integrity: self = .changed
         case ClientError.refused(413, _), ClientError.refused(415, _): self = .unsupported
-        case is CancellationError, ClientError.stale, ClientError.offline, ClientError.reset,
-             ClientError.refused(408, _), ClientError.refused(429, _), ClientError.refused(500...599, _),
-             ClientError.refused(_, "CURSOR_RESET"): self = .stale
+        case is CancellationError, ClientError.stale, ClientError.offline, ClientError.reset, ClientError.refused(408, _), ClientError.refused(429, _), ClientError.refused(500...599, _), ClientError.refused(_, "CURSOR_RESET"): self = .stale
         default: self = .failed
         }
     }

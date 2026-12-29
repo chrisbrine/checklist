@@ -1,5 +1,4 @@
 import ChecklistTransport
-import CryptoKit
 import Foundation
 
 /// Stable, installation-scoped key shared with the pre-upgrade Overview.
@@ -9,6 +8,6 @@ package enum OverviewDigest {
         encoder.outputFormatting = .sortedKeys
         let scopeKey = try encoder.encode(scope)
         let identity = scopeKey + Data([0]) + Data((project ?? "").utf8)
-        return "checklist.overview.lastVisit." + SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
+        return "checklist.overview.lastVisit." + identity.sha256
     }
 }

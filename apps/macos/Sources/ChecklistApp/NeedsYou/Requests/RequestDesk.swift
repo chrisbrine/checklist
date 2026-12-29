@@ -1,5 +1,6 @@
 import ChecklistFileReferences
 import ChecklistOwner
+import ChecklistStyle
 import Foundation
 import Observation
 
@@ -26,8 +27,25 @@ package final class RequestDesk {
         }
     }
 
+    private static let closeWatch = NotificationCenter.default.addObserver(
+        forName: ChecklistClient.didClose, object: nil, queue: nil
+    ) { notice in
+        guard let closedClient = notice.object as? ChecklistClient else { return }
+        Task { @MainActor in closeClient(closedClient) }
+    }
+
+    package static func closeClient(_ client: ChecklistClient) {
+        let id = ObjectIdentifier(client)
+        for desk in Array(dirty.values) where desk.client === client { desk.revoke() }
+        for (key, place) in Array(places) where key.client == id || place.desk == nil {
+            if key.client == id { place.desk?.revoke() }
+            places[key] = nil
+        }
+    }
+
     package static func of(_ client: ChecklistClient, _ target: RequestTarget) -> RequestDesk {
         _ = storeWatch
+        _ = closeWatch
         places = places.filter { $0.value.desk != nil }
         let key = Key(client: ObjectIdentifier(client), project: target.project, request: target.request)
         if let desk = places[key]?.desk { return desk }
@@ -65,9 +83,10 @@ package final class RequestDesk {
     @ObservationIgnored var sequences: [UUID: Int] = [:]
     @ObservationIgnored var panels: [UUID: OwnerRequest] = [:]
     @ObservationIgnored var attempts: [OpaqueID: AnswerFileUpload] = [:]
-    @ObservationIgnored private var writing: Task<Void, Never>?
+    @ObservationIgnored private let saver = CoalescedSaver(delay: .milliseconds(150))
     @ObservationIgnored private var readID = UUID()
     @ObservationIgnored var meter: DraftCapacity?
+    var saveDebounce: Duration { get { saver.delay } set { saver.delay = newValue } }
 
     private init(_ client: ChecklistClient, _ target: RequestTarget) {
         (self.client, self.target) = (client, target)
@@ -193,20 +212,12 @@ package final class RequestDesk {
     }
 
     package func revoke() {
+        saver.reset()
         invalidate()
-        readID = UUID()
-        request = nil
-        unavailable = false
-        earlierPanels = [:]
-        attempts = [:]
-        panels = [:]
-        replacement = nil
-        result = nil
-        installation = nil
-        state = .saved
-        problem = nil
-        reason = nil
-        draft = RequestDraft()
+        readID = UUID(); request = nil; unavailable = false
+        earlierPanels = [:]; attempts = [:]; panels = [:]
+        replacement = nil; result = nil; installation = nil
+        state = .saved; problem = nil; reason = nil; draft = RequestDraft()
         Self.dirty[ObjectIdentifier(self)] = nil
     }
 
@@ -237,22 +248,18 @@ package final class RequestDesk {
         queueWrite()
     }
 
-    private func queueWrite() {
+    private func queueWrite(immediate: Bool = false) {
         state = .held
-        guard writing == nil else { return }
-        writing = Task { await self.writeLatest() }
+        saver.schedule(immediate: immediate) { await self.writeLatest() }
     }
 
     private func writeLatest() async {
-        defer { writing = nil }
         while state == .held, let request, let installation {
             let writingVersion = version
             do {
                 try await client.storeDraft(encoded(), at: request.draftScope, in: installation)
                 guard version == writingVersion else { continue }
-                state = .saved
-                problem = nil
-                reason = nil
+                (state, problem, reason) = (.saved, nil, nil)
                 Self.dirty[ObjectIdentifier(self)] = nil
             } catch {
                 guard version == writingVersion else { continue }
@@ -269,8 +276,9 @@ package final class RequestDesk {
     }
 
     package func flush() async throws {
-        if state == .unsaved { queueWrite() }
-        while let writing { await writing.value }
+        if state == .unsaved { state = .held }
+        if state == .held { saver.schedule(immediate: true) { await self.writeLatest() } }
+        await saver.flush { await self.writeLatest() }
         guard state == .saved else { throw ClientError.journalFull }
     }
 }
