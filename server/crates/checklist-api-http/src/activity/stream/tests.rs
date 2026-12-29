@@ -129,3 +129,94 @@ async fn coordinate_wake_closes_cleanly_on_shutdown() {
     .expect("shutdown must cancel wake coalescing immediately");
     assert!(matches!(outcome, WaitOutcome::Close));
 }
+
+fn observed_project_batch(after: i64, head: i64, project: &str) -> StreamWakeScope {
+    StreamWakeScope {
+        epoch: 1,
+        head,
+        position: head,
+        watched_projects: Some(vec!["proj-a".to_owned()]),
+        observed_batch: Some(ObservedEvents {
+            epoch: 1,
+            after,
+            head,
+            has_global: false,
+            projects: vec![project.to_owned()],
+        }),
+    }
+}
+
+#[tokio::test]
+async fn follower_wakes_immediately_when_leader_drops_before_poll() {
+    let frontier = Arc::new(WakeFrontier::default());
+    let proj_a = scope(1, 200, Some(&["proj-a"]));
+    let proj_b = scope(1, 200, Some(&["proj-b"]));
+    let woke_at = Instant::now();
+
+    // Leader starts, follower receives Wait handle, leader records and drops
+    // BEFORE the follower ever constructs or polls wait_for (TOCTOU window).
+    let WakeAction::Probe(leader) = frontier.begin_wake(woke_at, &proj_a) else {
+        panic!("first waiter should become leader");
+    };
+    let WakeAction::Wait(mut done) = frontier.begin_wake(woke_at, &proj_b) else {
+        panic!("second waiter should wait on leader");
+    };
+    frontier.record(Instant::now(), &observed_project_batch(200, 201, "proj-b"));
+    drop(leader);
+
+    let finished = timeout(
+        Duration::from_millis(50),
+        done.wait_for(|finished| *finished),
+    )
+    .await
+    .expect("late-polled follower must wake immediately after LeaderGuard drop");
+    assert!(finished.is_ok());
+    assert!(!frontier.can_skip(woke_at, &proj_b));
+    assert!(frontier.can_skip(woke_at, &proj_a));
+}
+
+#[tokio::test]
+async fn coordinate_wake_wakes_followers_before_heartbeat_on_leader_finish() {
+    use super::frontier::{WaitOutcome, coordinate_wake};
+    let frontier = Arc::new(WakeFrontier::default());
+    let proj_a = scope(1, 201, Some(&["proj-a"]));
+    let proj_b = scope(1, 201, Some(&["proj-b"]));
+    let woke_at = Instant::now();
+    let WakeAction::Probe(leader) = frontier.begin_wake(woke_at, &proj_a) else {
+        panic!("first waiter should become leader");
+    };
+    let (_tx_a, rx_a) = watch::channel(());
+    let (_tx_b, rx_b) = watch::channel(());
+    let (mut wake_a, mut wake_b) = (Some(rx_a), Some(rx_b));
+    let (mut shut_a, mut shut_b) = (None, None);
+    let heartbeat = Instant::now() + Duration::from_secs(15);
+    let wait_a = coordinate_wake(
+        &frontier,
+        woke_at,
+        &proj_a,
+        &mut wake_a,
+        &mut shut_a,
+        heartbeat,
+    );
+    let wait_b = coordinate_wake(
+        &frontier,
+        woke_at,
+        &proj_b,
+        &mut wake_b,
+        &mut shut_b,
+        heartbeat,
+    );
+    let frontier_bg = frontier.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        frontier_bg.record(Instant::now(), &observed_project_batch(201, 202, "proj-b"));
+        drop(leader);
+    });
+    let (out_a, out_b) = timeout(Duration::from_millis(200), async {
+        tokio::join!(wait_a, wait_b)
+    })
+    .await
+    .expect("followers must wake immediately when leader finishes");
+    assert!(matches!(out_a, WaitOutcome::Continue));
+    assert!(matches!(out_b, WaitOutcome::Ready(false, None)));
+}

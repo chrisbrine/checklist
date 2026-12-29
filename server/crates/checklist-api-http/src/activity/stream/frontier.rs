@@ -8,10 +8,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    sync::{Notify, watch},
-    time::Instant,
-};
+use tokio::{sync::watch, time::Instant};
 
 const MAX_BATCHES: usize = 64;
 pub(super) const WAKE_COALESCE: Duration = Duration::from_millis(5);
@@ -23,7 +20,7 @@ pub(super) struct WakeFrontier {
 
 #[derive(Default)]
 struct FrontierState {
-    in_flight: Option<Arc<Notify>>,
+    in_flight: Option<watch::Receiver<bool>>,
     last_started: Option<Instant>,
     last_epoch: i64,
     last_head: i64,
@@ -32,13 +29,13 @@ struct FrontierState {
 
 pub(super) enum WakeAction {
     Probe(LeaderGuard),
-    Wait(Arc<Notify>),
+    Wait(watch::Receiver<bool>),
     Skip,
 }
 
 pub(super) struct LeaderGuard {
     frontier: Arc<WakeFrontier>,
-    notify: Arc<Notify>,
+    done: watch::Sender<bool>,
 }
 
 impl Drop for LeaderGuard {
@@ -46,7 +43,7 @@ impl Drop for LeaderGuard {
         if let Ok(mut state) = self.frontier.inner.lock() {
             state.in_flight = None;
         }
-        self.notify.notify_waiters();
+        let _ = self.done.send(true);
     }
 }
 
@@ -57,24 +54,24 @@ impl WakeFrontier {
         scope: &StreamWakeScope,
     ) -> WakeAction {
         let Ok(mut state) = self.inner.lock() else {
-            let notify = Arc::new(Notify::new());
+            let (done, _rx) = watch::channel(false);
             return WakeAction::Probe(LeaderGuard {
                 frontier: self.clone(),
-                notify,
+                done,
             });
         };
-        if let Some(notify) = &state.in_flight {
-            return WakeAction::Wait(notify.clone());
+        if let Some(done) = &state.in_flight {
+            return WakeAction::Wait(done.clone());
         }
         if state.last_started.is_some_and(|started| started >= woke_at) && !state.needs_query(scope)
         {
             return WakeAction::Skip;
         }
-        let notify = Arc::new(Notify::new());
-        state.in_flight = Some(notify.clone());
+        let (done, rx) = watch::channel(false);
+        state.in_flight = Some(rx);
         WakeAction::Probe(LeaderGuard {
             frontier: self.clone(),
-            notify,
+            done,
         })
     }
 
@@ -228,14 +225,14 @@ pub(super) async fn coordinate_wake(
                 }
             }
         }
-        WakeAction::Wait(notify) => {
+        WakeAction::Wait(mut done) => {
             tokio::select! {
                 biased;
                 () = wait_for_shutdown(shutdown.as_mut()) => return WaitOutcome::Close,
                 () = tokio::time::sleep_until(heartbeat_at) => {
                     return WaitOutcome::Ready(true, None);
                 }
-                () = notify.notified() => {},
+                _done = done.wait_for(|finished| *finished) => {},
             }
             let newer = wake
                 .as_ref()

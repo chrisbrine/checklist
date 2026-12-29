@@ -89,6 +89,7 @@ impl<T: Clone + PartialEq + Send + 'static> Default for WitnessTracker<T> {
             flushing: VecDeque::new(),
             next_gen: 0,
             checked_gen: 0,
+            overflowed: false,
         })))
     }
 }
@@ -98,6 +99,7 @@ struct WitnessState<T> {
     flushing: VecDeque<(T, u64, Instant)>,
     next_gen: u64,
     checked_gen: u64,
+    overflowed: bool,
 }
 
 struct WitnessFrame<T: Clone + PartialEq + Send + 'static> {
@@ -122,13 +124,18 @@ impl<T: Clone + PartialEq + Send + 'static> WitnessState<T> {
     fn enter(&mut self, authority: &T) {
         self.flushing
             .retain(|(_, _, at)| at.elapsed() < SEND_BUDGET);
+        if self.overflowed {
+            return;
+        }
         if let Some((_, count)) = self.active.iter_mut().find(|(a, _)| a == authority) {
             *count += 1;
             return;
         }
-        while self.active.len() + self.flushing.len() >= MAX_WITNESSES
-            && self.flushing.pop_front().is_some()
-        {}
+        self.flushing.retain(|(a, _, _)| a != authority);
+        if self.active.len() + self.flushing.len() >= MAX_WITNESSES {
+            self.overflowed = true;
+            return;
+        }
         self.active.push((authority.clone(), 1));
     }
 
@@ -144,14 +151,17 @@ impl<T: Clone + PartialEq + Send + 'static> WitnessState<T> {
         false
     }
 
-    fn snapshot(&mut self) -> (Vec<T>, u64) {
+    fn snapshot(&mut self) -> Option<(Vec<T>, u64)> {
         self.flushing
             .retain(|(_, _, at)| at.elapsed() < SEND_BUDGET);
+        if self.overflowed {
+            return None;
+        }
         let mut proofs: Vec<T> = self.active.iter().map(|(a, _)| a.clone()).collect();
         for (a, _, _) in &self.flushing {
             push_unique(&mut proofs, a);
         }
-        (proofs, self.next_gen)
+        Some((proofs, self.next_gen))
     }
 }
 
@@ -178,21 +188,22 @@ impl<T: Clone + PartialEq + Send + 'static> WitnessTracker<T> {
             return;
         };
         s.flushing.retain(|(_, _, at)| at.elapsed() < SEND_BUDGET);
-        if s.decrement_active(authority) {
+        if s.decrement_active(authority) || s.overflowed {
             return;
         }
         s.next_gen = s.next_gen.wrapping_add(1);
         let dropped_gen = s.next_gen;
         s.flushing.retain(|(a, _, _)| a != authority);
-        while s.active.len() + s.flushing.len() >= MAX_WITNESSES && s.flushing.pop_front().is_some()
-        {
+        if s.active.len() + s.flushing.len() >= MAX_WITNESSES {
+            s.overflowed = true;
+            return;
         }
         s.flushing
             .push_back((authority.clone(), dropped_gen, Instant::now()));
     }
 
     fn snapshot_for_check(&self) -> Option<(Vec<T>, u64)> {
-        Some(self.0.lock().ok()?.snapshot())
+        self.0.lock().ok()?.snapshot()
     }
 
     fn mark_checked(&self, generation: u64) {
@@ -231,7 +242,7 @@ mod tests {
             let (after_write, _) = tracker.snapshot_for_check().unwrap();
             assert!(after_write.is_empty());
         }
-        for idx in 0..100 {
+        for idx in 0..MAX_WITNESSES {
             let frame = tracker.guard_frame(
                 Bytes::from_static(b"event: delivery\n\n"),
                 format!("burst-{idx}"),
@@ -240,6 +251,15 @@ mod tests {
         }
         let (bounded, _) = tracker.snapshot_for_check().unwrap();
         assert_eq!(bounded.len(), MAX_WITNESSES);
-        assert!(bounded.contains(&"burst-99".to_owned()));
+        // Exceeding MAX_WITNESSES while unchecked/unwritten frames remain must fail closed
+        // instead of silently evicting an unverified witness.
+        let overflow = tracker.guard_frame(
+            Bytes::from_static(b"event: delivery\n\n"),
+            "burst-overflow".to_owned(),
+        );
+        assert!(tracker.snapshot_for_check().is_none());
+        drop(overflow);
+        tracker.note_written();
+        assert!(tracker.snapshot_for_check().is_none());
     }
 }
