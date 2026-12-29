@@ -102,6 +102,11 @@ closes as soon as you have scrolled on to another take. A scroll inside
 it moves only the window. While a decision is being
 sent, the page waits, and then goes on from where you are.
 
+The strip also needs the version that it decides on the screen. When an agent
+publishes a new one and **Details** or a direction still shows the one before,
+because its read takes long or failed, the strip is locked until the new one is
+drawn. **Show** leads out of that, from Directions to the cards.
+
 **Details** and the strip always name the same take. A scroll of the takes
 beside **Details** selects nothing. When another take becomes the selected
 one, by a key, the ribbon, a press or the step after a decision, **Details**

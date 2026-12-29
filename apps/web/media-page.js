@@ -186,7 +186,7 @@ export class MediaPage {
     const {app, rounds} = this;
     if (!rounds.header || !rounds.currentId) return;
     if (this.isCovered || app.detail.view) app.detail.close();
-    if (!partOf(rounds.currentId)) void rounds.show("cards");
+    if (!partOf(rounds.currentId, rounds.current?.target_id)) void rounds.show("cards");
     else rounds.select(rounds.currentId, {land: true});
   }
 

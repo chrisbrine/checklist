@@ -10,7 +10,10 @@ const ownMoves = ["wheel", "touchmove", "pointerdown", "keydown"];
 /** The parts with a place of their own: the items of the cards and of the table, and the eight directions, whatever take one shows. */
 export const parts = () => [...ui.list.querySelectorAll(":is(.card, tr)[data-item], .cell[data-place]")];
 export const itemOf = node => node.dataset.item ?? node.querySelector(".cell-press")?.dataset.item ?? null;
-export const partOf = item => parts().find(node => itemOf(node) === item) ?? null;
+/** The version of the take that stands in this part, or in Details: the one that is drawn there, also when a newer one is known already. */
+export const versionOf = node => node.dataset.version ?? node.querySelector("[data-version]")?.dataset.version ?? null;
+/** The part that shows an item, or with `version` only one that shows this version of it. */
+export const partOf = (item, version = null) => parts().find(node => itemOf(node) === item && (version === null || versionOf(node) === version)) ?? null;
 /** The part of the window that shows items. In the narrow layout the head leaves the window too. */
 export const viewOf = () => ({top: Math.max(0, ui.toolbar.parentNode.getBoundingClientRect().bottom), bottom: Math.min(window.innerHeight, ui.main.getBoundingClientRect().bottom)});
 const nameOf = ({dataset: {item, place}}) => (place ? {place} : {item});

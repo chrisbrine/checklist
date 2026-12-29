@@ -43,8 +43,9 @@ function followUpPart(followUp, ctx) {
 /** Everything that the page knows about one item. */
 export function itemDetails({summary: item, advice, follow_up: followUp}, rounds) {
   const ctx = rounds.page.context(), {header} = ctx, shown = arrangement(ctx.core, item, header.layout), labels = new Map(header.fields.map(field => [field.id, field.label]));
-  const task = item.task ?? header.summary.task;
-  return [stateMark(item.disposition), item.hint ? section("Look at", el("p", {className: "take-note", text: item.hint})) : null,
+  const task = item.task ?? header.summary.task, mark = stateMark(item.disposition);
+  mark.dataset.version = item.target_id;
+  return [mark, item.hint ? section("Look at", el("p", {className: "take-note", text: item.hint})) : null,
     decisionPart(item, shown), advicePart(advice, shown), textsPart(item), filesPart(item, ctx),
     section("Facts", facts([["Title", item.title], ...item.metadata.map(({field_id: id, value}) => [labels.get(id) ?? id, plain(value)]),
       ["State", states[item.disposition].word], ["Published", item.published ? "Yes" : "No"], ["Rate", shown.rate ? `${shown.rate} fps` : null]])),

@@ -168,7 +168,7 @@ export function itemCard(row, ctx) {
   const {rounds, core, layout, level} = ctx, shown = arrangement(core, row, layout), id = `item-${row.id}`, isCurrent = row.id === rounds.currentId;
   const notes = [...adviceParts(row, shown, ctx), hint(row, ctx), otherPieces(row, shown, ctx), earlierDecision(row)].filter(Boolean);
   const pictures = pictureSlot(row, shown, ctx), sounds = soundsOf(row).filter(file => !layout.loops || shown.rest.includes(file));
-  return el("article", {className: `card ${layout.loops ? "take" : "still"}`, data: {item: row.id}, attrs: {"aria-labelledby": id, "aria-current": isCurrent ? "true" : null},
+  return el("article", {className: `card ${layout.loops ? "take" : "still"}`, data: {item: row.id, version: row.target_id}, attrs: {"aria-labelledby": id, "aria-current": isCurrent ? "true" : null},
     on: {click: event => { if (takesPress(event)) rounds.select(row.id); }}},
   el("header", {}, el(`h${level}`, {attrs: {id, tabindex: -1}, data: {key: `card:${row.id}`}},
     button(shown.label, event => { event.preventDefault(); ctx.quickDetails(row); }, {className: "link quick-title",

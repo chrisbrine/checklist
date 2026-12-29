@@ -26,7 +26,7 @@ function directionCell(code, takes, ctx) {
   const shown = arrangement(core, row, layout), piece = shown.main[0], isDim = rounds.compass.dim.has(row.id);
   const isCurrent = row.id === rounds.currentId;
   return el("div", {className: isDim ? "cell dim" : "cell", attrs: {role: "listitem"}, data: {place: code}},
-    button("", () => rounds.select(row.id), {className: "cell-press", data: {key: `cell:${code}`, item: row.id}, attrs: {"aria-pressed": isCurrent ? "true" : "false", "aria-label": `${directionNames[code]}, ${shown.label}`}}),
+    button("", () => rounds.select(row.id), {className: "cell-press", data: {key: `cell:${code}`, item: row.id, version: row.target_id}, attrs: {"aria-pressed": isCurrent ? "true" : "false", "aria-label": `${directionNames[code]}, ${shown.label}`}}),
     piece ? smallSlot(row, piece, ctx, {key: `cell:${code}`, name: shown.label, group: groupKey, rate: shown.rate}) : note("No file", "quiet"),
     el("div", {className: "line"}, el("span", {text: directionNames[code]}), takeNumbers(code, takes, row, ctx), stateMark(row.disposition)));
 }
@@ -74,7 +74,7 @@ function noteOf({decision, review}) {
 function tableRow(row, columns, ctx) {
   const {rounds, core, layout} = ctx, shown = arrangement(core, row, layout), facts = factsOf(row), piece = shown.main.find(one => one.file), advice = row.review.suggestion;
   const open = () => { rounds.select(row.id); return rounds.show("cards"); };
-  return el("tr", {data: {item: row.id}, attrs: {"aria-selected": row.id === rounds.currentId ? "true" : "false"}, on: {click: event => { if (takesPress(event)) rounds.select(row.id); }, dblclick: open}},
+  return el("tr", {data: {item: row.id, version: row.target_id}, attrs: {"aria-selected": row.id === rounds.currentId ? "true" : "false"}, on: {click: event => { if (takesPress(event)) rounds.select(row.id); }, dblclick: open}},
     el("td", {className: "thumb"}, piece ? smallSlot(row, piece, ctx, {key: "thumb", name: shown.label, rate: shown.rate}) : null),
     el("td", {}, button(shown.label, open, {className: "link item-name", data: {key: `row:${row.id}`}})),
     el("td", {}, stateMark(row.disposition)),

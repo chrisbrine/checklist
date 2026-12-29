@@ -5,7 +5,7 @@
  * The take that shows the most of its pictures now counts, whatever was chosen before. Among several whole ones an own choice stays. */
 import {ui} from "./layout.js";
 import {desktop} from "./media-host.js";
-import {itemOf, partOf, parts, viewOf} from "./place-keeper.js";
+import {itemOf, partOf, parts, versionOf, viewOf} from "./place-keeper.js";
 import {least, lineOf, lookedAt, shareOf} from "./sight-rule.js";
 
 /** A scroll rests after so many milliseconds without a step. */
@@ -47,6 +47,8 @@ export class Sight {
     window.addEventListener("checklistSight", ({detail}) => this.#asked(detail));
     // The end of a menu, and that of a dialog.
     for (const type of ["toggle", "close"]) document.addEventListener(type, () => this.#again("menu"), {capture: true});
+    // Details was read, or that failed. Until then it shows nothing, or the version before.
+    new MutationObserver(() => this.look()).observe(ui.detailBody, {childList: true});
     if (typeof ResizeObserver === "function") for (const node of [ui.list, ui.main]) new ResizeObserver(() => this.resized()).observe(node);
   }
 
@@ -161,12 +163,13 @@ export class Sight {
   /** The current take rests on the screen or away from it, or the page moves and the take still goes along or has left the screen. */
   #state() { return this.#isStirred ? (this.#isInView ? "moving" : "leaving") : this.#isInView ? "shown" : "away"; }
 
-  /** In the list with a third of its pictures or more, or alone in Details. Beside Details of another take nobody could tell which one is meant. */
+  /** In the list with a third of its pictures or more, or alone in Details. Beside Details of another take nobody could tell which one is meant. In both places it has
+   * to be the version that the strip decides: a newer one can be known before it is drawn. */
   get #isInView() {
-    const {app: {detail: {view}}, isCovered, rounds: {currentId}} = this.page;
-    if (view?.kind === "item" && view.id !== currentId) return false;
+    const {app: {detail: {view}}, isCovered, rounds: {current, currentId}} = this.page, version = current?.target_id;
+    if (view?.kind === "item" && (view.id !== currentId || versionOf(ui.detailBody) !== version)) return false;
     if (isCovered) return view?.kind === "item";
-    const node = partOf(currentId);
+    const node = partOf(currentId, version);
     return Boolean(node) && shareOf(boxOf(node), viewOf()) >= least;
   }
 
