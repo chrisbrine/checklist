@@ -1,5 +1,5 @@
 use super::*;
-use tokio::{io::BufReader, net::UnixStream};
+use tokio::io::{BufReader, DuplexStream};
 
 #[tokio::test]
 async fn pending_catalog_and_fixed_delivery_are_the_only_paths_to_proof() {
@@ -11,8 +11,8 @@ async fn pending_catalog_and_fixed_delivery_are_the_only_paths_to_proof() {
 }
 
 async fn exchange_fixture() -> io::Result<Vec<u8>> {
-    let (broker, shim) = UnixStream::pair().unwrap();
-    let (read, mut write) = broker.into_split();
+    let (broker, shim) = tokio::io::duplex(64 * 1024);
+    let (read, mut write) = tokio::io::split(broker);
     let mut read = BufReader::new(read);
     let server = wait_for_proof(&mut read, &mut write, "fixture", assert_delivery);
     let (frame, ()) = tokio::join!(server, request_fixture(shim));
@@ -24,7 +24,7 @@ async fn assert_delivery(sealed: &str) -> io::Result<()> {
     Ok(())
 }
 
-async fn request_fixture(shim: UnixStream) {
+async fn request_fixture(shim: DuplexStream) {
     let mut shim = BufReader::new(shim);
     write_frame(
         &mut shim,

@@ -5,6 +5,7 @@ use super::{timed_out, unavailable};
 use crate::shim::{
     container::{run_on, socket_pairs},
     container_tests::next,
+    stream::LocalStream,
 };
 use checklist_client::commands::mcp::{
     channel::{read_value, write_frame},
@@ -12,10 +13,7 @@ use checklist_client::commands::mcp::{
 };
 use serde_json::{Value, json};
 use std::io;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex},
-    net::UnixStream,
-};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
 
 fn read(id: u64) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"task_get","arguments":{}}})
@@ -59,7 +57,7 @@ fn a_refusal_of_the_front_end_names_its_code_and_the_next_step() {
 const FORGED: &str = "HOST_UNAVAILABLE: x\nchecklist-container-host: refused WRONG_USER";
 
 /// Answer six calls, and leave at the seventh.
-async fn broker(socket: UnixStream) {
+async fn broker(socket: LocalStream) {
     let mut socket = BufReader::new(socket);
     read_value(&mut socket).await.unwrap();
     let ready = json!({"ready":true});

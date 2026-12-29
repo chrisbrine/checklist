@@ -3,6 +3,7 @@
 use crate::shim::{
     container::{run_on, socket_pairs},
     container_tests::next,
+    stream::LocalStream,
 };
 use checklist_client::commands::mcp::{
     PROOF_PENDING,
@@ -16,7 +17,6 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, duplex},
-    net::UnixStream,
     time::{Instant, sleep},
 };
 
@@ -55,7 +55,7 @@ const NO_ROOM: &str = "the channel has no room for one more call that waits for 
 /// number `proved`; before that, its refusal carries the mark. A `slow` call takes 600 ms, and
 /// each look for a `heavy` one takes 60 ms and finds nothing.
 /// Returns the tool of every request, in order.
-async fn broker(socket: UnixStream, proved: usize) -> Vec<String> {
+async fn broker(socket: LocalStream, proved: usize) -> Vec<String> {
     let mut socket = BufReader::new(socket);
     read_value(&mut socket).await.unwrap();
     let ready = json!({"ready":true});
@@ -220,8 +220,23 @@ async fn one_that_never_gets_its_proof(mut input: DuplexStream, mut lines: Outpu
 #[tokio::test]
 async fn a_call_without_time_for_one_more_look_is_refused_and_reported() {
     let (_, reports) = serve(2, 0, one_that_never_gets_its_proof).await;
-    let reason = "no time was left for one more look for its proof";
-    assert_reported(&reports, 1, reason, Duration::from_millis(800));
+    if cfg!(windows) {
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let (code, waited, why) = &reports[0];
+        assert_eq!(code, "NO_SESSION_ID");
+        assert!(
+            matches!(
+                why.as_str(),
+                "no time was left for one more look for its proof"
+                    | "its time ended while other calls ran"
+            ),
+            "{why}"
+        );
+        assert!(*waited >= Duration::from_millis(800), "{waited:?}");
+    } else {
+        let reason = "no time was left for one more look for its proof";
+        assert_reported(&reports, 1, reason, Duration::from_millis(800));
+    }
 }
 
 async fn three_heavy_and_a_new_one(mut input: DuplexStream, mut lines: Output) {

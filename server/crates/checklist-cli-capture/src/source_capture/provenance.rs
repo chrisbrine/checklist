@@ -1,24 +1,20 @@
-use super::paths::{Leaf, Observation, refused};
+use super::paths::{EntryKind, Leaf, Observation, refused};
 use checklist_client::commands::mcp::channel::{
     WORKSPACE_ATTACHMENT_PREFIX, is_workspace_attachment,
 };
-use std::{
-    ffi::CStr,
-    fs::{File, Metadata},
-    io,
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
-};
+use std::{fs::File, io};
 use uuid::Uuid;
 
-const XATTR_NAME: &CStr = c"user.checklist.broker_attachment";
+#[cfg(target_os = "linux")]
+const XATTR_NAME: &std::ffi::CStr = c"user.checklist.broker_attachment";
 
-fn provenance_value(id: Uuid, meta: &Metadata) -> String {
+fn provenance_value(id: Uuid, obs: &Observation) -> String {
     format!(
         "v1:{}:{}:{}:{}",
         id.hyphenated(),
-        meta.len(),
-        meta.mtime(),
-        meta.mtime_nsec()
+        obs.size,
+        obs.mtime.0,
+        obs.mtime.1
     )
 }
 
@@ -30,8 +26,10 @@ fn attachment_uuid(path: &str) -> Option<Uuid> {
 }
 
 /// Record broker provenance on an unpublished attachment file descriptor.
+#[cfg(target_os = "linux")]
 pub fn mark_broker_attachment(file: &File, id: Uuid) -> io::Result<()> {
-    let value = provenance_value(id, &file.metadata()?);
+    use std::os::fd::AsRawFd;
+    let value = provenance_value(id, &Observation::from_file(file)?);
     // SAFETY: `file` is an open descriptor, `XATTR_NAME` is NUL-terminated,
     // and `value` is valid for `value.len()` bytes during the syscall.
     let status = unsafe {
@@ -49,7 +47,20 @@ pub fn mark_broker_attachment(file: &File, id: Uuid) -> io::Result<()> {
     Ok(())
 }
 
+/// Record broker provenance in an NTFS Alternate Data Stream on Windows.
+#[cfg(target_os = "windows")]
+pub fn mark_broker_attachment(file: &File, id: Uuid) -> io::Result<()> {
+    let value = provenance_value(id, &Observation::from_file(file)?);
+    checklist_client::transport::win32::fs::write_ads_preserving_mtime(
+        file,
+        "checklist.broker_attachment",
+        value.as_bytes(),
+    )
+}
+
+#[cfg(target_os = "linux")]
 fn read_xattr(file: &File, buffer: &mut [u8; 128]) -> io::Result<Option<usize>> {
+    use std::os::fd::AsRawFd;
     // SAFETY: `file` is open, `XATTR_NAME` is NUL-terminated, and `buffer` is writable.
     let count = unsafe {
         libc::fgetxattr(
@@ -72,6 +83,11 @@ fn read_xattr(file: &File, buffer: &mut [u8; 128]) -> io::Result<Option<usize>> 
     Err(error)
 }
 
+#[cfg(target_os = "windows")]
+fn read_xattr(file: &File, buffer: &mut [u8; 128]) -> io::Result<Option<usize>> {
+    checklist_client::transport::win32::fs::read_ads(file, "checklist.broker_attachment", buffer)
+}
+
 fn open_regular_leaf<'a>(
     root: &'a File,
     path: &str,
@@ -82,7 +98,7 @@ fn open_regular_leaf<'a>(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if stat.kind() != libc::S_IFREG || stat.links != 1 {
+    if stat.kind() != EntryKind::File || stat.links != 1 {
         return Ok(None);
     }
     let file = leaf.open_file(&stat)?;
@@ -102,11 +118,11 @@ pub fn is_broker_attachment(root: &File, path: &str) -> io::Result<bool> {
     let Some(count) = read_xattr(&file, &mut buffer)? else {
         return Ok(false);
     };
-    let meta = file.metadata()?;
-    if Observation::from(&meta) != stat || leaf.stat()? != stat {
+    let obs = Observation::from_file(&file)?;
+    if obs != stat || leaf.stat()? != stat {
         return Err(refused("SOURCE_CHANGED"));
     }
-    Ok(&buffer[..count] == provenance_value(id, &meta).as_bytes())
+    Ok(&buffer[..count] == provenance_value(id, &obs).as_bytes())
 }
 
 /// Record every non-broker path as an untracked entry and in the exact untracked snapshot.

@@ -1,13 +1,14 @@
-use super::{Fixture, catalog};
+use super::{Fixture, catalog, create_dir_link, git_command};
 use crate::source_capture::{
     paths::open_git_root as open_root,
     snapshot::{CaptureSelection, CapturedSource, sha, stage, stage_into},
     workspace::{BoundWorkspace, identity, unnamed_stage},
 };
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     io::{self, Read, Seek},
-    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
 };
 
@@ -67,14 +68,16 @@ fn pinned_root_refuses_links_other_inodes_and_replaced_roots() {
     fixture.setup();
     let pinned = pin(&fixture.repo);
     let link = fixture.base.join("workspace-link");
-    symlink(&fixture.repo, &link).unwrap();
+    create_dir_link(&fixture.repo, &link);
     for path in [link.as_path(), Path::new("repo"), Path::new("/")] {
         let result = BoundWorkspace::from_pinned_root(path, pinned);
         assert_eq!(refusal(result), "ROOT_MISMATCH", "{}", path.display());
     }
-    let through_link = fixture.base.join("workspace-link/manual");
+    let through_link = fixture.base.join("workspace-link").join("manual");
     let result = BoundWorkspace::from_pinned_root(&through_link, pin(&fixture.repo.join("manual")));
     assert_eq!(refusal(result), "ROOT_MISMATCH");
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&link);
     let other = (pinned.0, pinned.1 + 1);
     let result = BoundWorkspace::from_pinned_root(&fixture.repo, other);
     assert_eq!(refusal(result), "ROOT_MISMATCH");
@@ -92,12 +95,7 @@ fn git_file_or_link_to_an_outside_repository_is_refused() {
     let fixture = Fixture::new();
     let outside = fixture.base.join("outside");
     fs::create_dir(&outside).unwrap();
-    let exit = std::process::Command::new("/usr/bin/git")
-        .env_clear()
-        .args(["init", "-q"])
-        .current_dir(&outside)
-        .status()
-        .unwrap();
+    let exit = git_command(&outside).args(["init", "-q"]).status().unwrap();
     assert!(exit.success());
     fixture.put("source.txt", b"workspace bytes\n");
     let gitdir = format!("gitdir: {}\n", outside.join(".git").display());
@@ -109,13 +107,16 @@ fn git_file_or_link_to_an_outside_repository_is_refused() {
     );
 
     fs::rename(fixture.repo.join(".git"), fixture.base.join("gitfile")).unwrap();
-    symlink(outside.join(".git"), fixture.repo.join(".git")).unwrap();
+    create_dir_link(&outside.join(".git"), &fixture.repo.join(".git"));
     assert_eq!(
         refusal(capture_into(&workspace)),
         "SOURCE_PATH_OUTSIDE_SCOPE"
     );
+    #[cfg(windows)]
+    let _ = fs::remove_dir(fixture.repo.join(".git"));
 }
 
+#[cfg(unix)]
 #[test]
 fn repository_hooks_fsmonitor_and_filters_do_not_run() {
     let fixture = Fixture::new();

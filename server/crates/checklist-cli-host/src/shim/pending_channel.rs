@@ -229,13 +229,14 @@ fn process_input(stdio: &mut StdioInput, request: Request, id: Option<&Value>) -
 
 #[cfg(test)]
 mod tests {
+    use super::stream::stream_pair;
     use super::*;
     use checklist_client::commands::mcp::{
         MCP_JSON_NODE_BYTES, MESSAGE_MCP_REQUEST_BYTES, ORDINARY_MCP_DECODE_BYTES,
         ORDINARY_MCP_REQUEST_BYTES,
         channel::{proof_acceptance, read_value},
     };
-    use tokio::{io::AsyncWriteExt, net::UnixStream};
+    use tokio::io::AsyncWriteExt;
 
     fn attachment_frame(metadata: Value) -> Value {
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
@@ -345,7 +346,7 @@ mod tests {
     }
 
     async fn check_admission(byte: u8, accepted: bool, expected: bool) {
-        let (shim, broker) = UnixStream::pair().unwrap();
+        let (shim, broker) = stream_pair().unwrap();
         let mut shim = Channel::from_verified_stream(shim, "https://proof.test");
         shim.pending_proof = true;
         let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -376,7 +377,7 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_proof_closes_pending_shim_before_any_second_reply() {
-        let (shim, mut broker) = UnixStream::pair().unwrap();
+        let (shim, mut broker) = stream_pair().unwrap();
         let mut channel = Some(Channel::from_verified_stream(shim, "https://proof.test"));
         channel.as_mut().unwrap().pending_proof = true;
         let malformed = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"checklist_conversation_proof","arguments":{"sealed_challenge":"one","sealed_challenge":"two"}}}"#;

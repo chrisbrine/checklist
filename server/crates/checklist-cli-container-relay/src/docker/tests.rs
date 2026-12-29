@@ -23,6 +23,7 @@ fn container_id_comes_only_from_a_docker_scope_with_a_full_id() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn drains_large_stdout_above_64k_pipe_buffer_without_deadlock() {
     let mut cmd = Command::new("/bin/sh");
@@ -37,6 +38,7 @@ fn drains_large_stdout_above_64k_pipe_buffer_without_deadlock() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_oversized_nonzero_and_slow_commands_and_handles_partial_missing() {
     let mut big = Command::new("/bin/sh");

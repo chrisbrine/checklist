@@ -7,7 +7,7 @@ mod lease;
 mod read_helpers;
 mod refusal;
 
-use crate::{Error, command::Admission, frames::attachment_byte_call};
+use crate::{Error, LocalStream, command::Admission, frames::attachment_byte_call};
 use bytes::Output;
 use hold::Hold;
 use lease::Lease;
@@ -16,10 +16,7 @@ use refusal::Refusal;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use std::{io, ops::Range, time::Duration};
-use tokio::{
-    net::UnixStream,
-    time::{Instant, timeout_at},
-};
+use tokio::time::{Instant, timeout_at};
 
 const RELEASE_BUDGET: Duration = Duration::from_secs(5);
 const OBJECT_LIMIT: u64 = 1024 * 1024 * 1024;
@@ -71,7 +68,7 @@ pub trait Broker {
         args: &Value,
         admission: &Admission,
     ) -> impl Future<Output = std::result::Result<Value, Error>>;
-    fn file(&self, length: u64, deadline: Instant) -> io::Result<(UnixStream, String)>;
+    fn file(&self, length: u64, deadline: Instant) -> io::Result<(LocalStream, String)>;
     fn verify_workspace(&self) -> io::Result<()>;
 }
 

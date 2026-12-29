@@ -2,8 +2,10 @@
 mod foreign_holder;
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
+#[cfg(unix)]
 fn rule<'a>(allowed: &'a [i32], required: i32) -> HolderRule<'a> {
     HolderRule {
         link: "pipe:[9]",
@@ -12,6 +14,7 @@ fn rule<'a>(allowed: &'a [i32], required: i32) -> HolderRule<'a> {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn holders_admit_only_the_allowed_set_with_the_required_holder() {
     let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
@@ -33,6 +36,7 @@ fn holders_admit_only_the_allowed_set_with_the_required_holder() {
     assert!(third.is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn one_pass_checks_every_rule_and_reads_only_the_scope() {
     let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
@@ -73,6 +77,7 @@ fn one_pass_checks_every_rule_and_reads_only_the_scope() {
     assert!(all.is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn duplicate_links_mark_every_matching_rule_held() {
     let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
@@ -102,6 +107,7 @@ fn duplicate_links_mark_every_matching_rule_held() {
 }
 
 /// A clock that moves `step` forward each time a scan reads it.
+#[cfg(unix)]
 fn stepping(step: Duration) -> impl Fn() -> Instant {
     let (start, reads) = (Instant::now(), std::cell::Cell::new(0));
     move || {
@@ -111,6 +117,7 @@ fn stepping(step: Duration) -> impl Fn() -> Instant {
 }
 
 /// A fake `/proc` tree: one descriptor table for each PID, with its links.
+#[cfg(unix)]
 fn fake_proc(tables: &[(i32, &[&str])]) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
     for (pid, links) in tables {
@@ -122,11 +129,13 @@ fn fake_proc(tables: &[(i32, &[&str])]) -> std::path::PathBuf {
     root
 }
 
+#[cfg(unix)]
 const STEP: Duration = Duration::from_millis(10);
 
 /// CL-742: the first pass runs out of time at PID 20 (each descriptor read takes one
 /// step); the resumed pass reads only PID 20 with a new budget and passes. A single
 /// pass, as before CL-742, fails with `TimedOut`.
+#[cfg(unix)]
 #[test]
 fn a_pass_that_runs_out_of_time_resumes_and_passes() {
     let root = fake_proc(&[(10, &["pipe:[9]"]), (20, &["pipe:[9]"])]);
@@ -142,6 +151,7 @@ fn a_pass_that_runs_out_of_time_resumes_and_passes() {
 }
 
 /// A check that runs out of time in both passes fails as an operating error.
+#[cfg(unix)]
 #[test]
 fn a_check_that_runs_out_of_time_twice_is_an_operating_error() {
     let root = fake_proc(&[(10, &["pipe:[9]"])]);
@@ -157,6 +167,7 @@ fn a_check_that_runs_out_of_time_twice_is_an_operating_error() {
 
 /// A resumed pass keeps the refusal semantics: a holder outside the rule refuses, and
 /// a required holder that no process holds refuses after the last process.
+#[cfg(unix)]
 #[test]
 fn a_resumed_pass_still_refuses_an_extra_or_a_missing_holder() {
     let tables: [(i32, &[&str]); 3] = [

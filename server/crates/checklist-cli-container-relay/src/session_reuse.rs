@@ -208,6 +208,7 @@ pub fn read_only_socket_path(main_socket: &std::path::Path) -> io::Result<std::p
 }
 
 /// Accept Unix streams asynchronously on `listener`, calling `on_stream` for each peer.
+#[cfg(unix)]
 pub async fn accept_loop(
     listener: tokio::net::UnixListener,
     pause: std::time::Duration,

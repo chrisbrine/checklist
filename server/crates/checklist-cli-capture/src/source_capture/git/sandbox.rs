@@ -1,6 +1,6 @@
 //! Landlock confinement and parent binding for each Git child.
 
-use super::{confinement, trusted};
+use super::linux::{confinement, trusted};
 use std::{
     fs::{File, OpenOptions},
     io,

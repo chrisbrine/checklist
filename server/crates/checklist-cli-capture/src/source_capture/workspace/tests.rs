@@ -1,8 +1,7 @@
 use super::*;
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-};
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
 use uuid::Uuid;
 
 struct Workspace {
@@ -93,19 +92,44 @@ fn workspace_file_refuses_aliases_nonregular_outside_and_oversize() {
     let fixture = Workspace::new();
     let root = fixture.bind();
     let outside = fixture.base.join("outside.txt");
-    symlink(&outside, fixture.root.join("leaf-link")).unwrap();
-    symlink(&fixture.base, fixture.root.join("dir-link")).unwrap();
+    #[cfg(unix)]
+    {
+        symlink(&outside, fixture.root.join("leaf-link")).unwrap();
+        symlink(&fixture.base, fixture.root.join("dir-link")).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(fixture.root.join("dir-link"))
+            .arg(&fixture.base)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
     fs::hard_link(&outside, fixture.root.join("hard-link")).unwrap();
-    for selector in [
+    #[cfg(unix)]
+    let selectors = [
         outside.to_str().unwrap(),
         "../outside.txt",
         "leaf-link",
         "dir-link/outside.txt",
         "hard-link",
         "images",
-    ] {
+    ];
+    #[cfg(windows)]
+    let selectors = [
+        outside.to_str().unwrap(),
+        "../outside.txt",
+        "dir-link/outside.txt",
+        "hard-link",
+        "images",
+    ];
+    for selector in selectors {
         assert!(stage(&root, selector, 256).is_err(), "{selector}");
     }
+    #[cfg(windows)]
+    let _ = fs::remove_dir(fixture.root.join("dir-link"));
     assert_eq!(
         stage(&root, "notes.txt", 2).unwrap_err().to_string(),
         "FILE_TOO_LARGE"
@@ -153,6 +177,7 @@ fn workspace_file_rechecks_root_access_and_source_before_returning() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn workspace_file_respects_search_only_directory_access() {
     let fixture = Workspace::new();
@@ -181,5 +206,12 @@ fn mac_local_grants_require_the_exact_provider_and_directory_identity() {
         assert!(BoundWorkspace::from_observed_root(&fixture.base, &binding).is_err());
         binding.provider = "different".into();
         assert!(BoundWorkspace::from_observed_root(&fixture.root, &binding).is_err());
+
+        let mut win_binding = fixture.binding();
+        win_binding.provider = provider.into();
+        win_binding.binding_scope = format!("{provider}_windows");
+        let win_result = BoundWorkspace::from_observed_root(&fixture.root, &win_binding);
+        assert_eq!(win_result.is_ok(), cfg!(target_os = "windows"));
+        assert!(BoundWorkspace::from_observed_root(&fixture.base, &win_binding).is_err());
     }
 }

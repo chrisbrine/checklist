@@ -1,4 +1,5 @@
 //! The conversation of a call from the provider's own files, through the public interface.
+#![cfg(unix)]
 
 use checklist_cli_container_host::{
     Refusal,

@@ -1,13 +1,20 @@
+#[cfg(unix)]
 use crate::codex_handoff::Source;
+#[cfg(unix)]
 use checklist_cli_host::ProvisionedHost;
+#[cfg(unix)]
 use checklist_client::commands::BrokerBinding;
+#[cfg(unix)]
 use serde::Deserialize;
+#[cfg(unix)]
 use std::os::fd::RawFd;
 
+#[cfg(unix)]
 mod broker;
 #[cfg(target_os = "macos")]
 pub(crate) use broker::{mac_channel, stage_workspace};
 
+#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
@@ -22,6 +29,7 @@ enum Action {
     },
 }
 
+#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ServeRequest {
@@ -38,6 +46,7 @@ struct ServeRequest {
     pending_proof: Option<checklist_client::commands::ConversationProofTarget>,
 }
 
+#[cfg(unix)]
 impl ServeRequest {
     async fn serve(
         self,
@@ -68,6 +77,7 @@ impl ServeRequest {
     }
 }
 
+#[cfg(unix)]
 pub async fn run(origin: &str) -> Result<(), Box<dyn std::error::Error>> {
     let ProvisionedHost {
         mut control,
@@ -101,4 +111,21 @@ pub async fn run(origin: &str) -> Result<(), Box<dyn std::error::Error>> {
     };
     control.reply(&result).await?;
     Ok(())
+}
+
+#[cfg(not(unix))]
+pub async fn run(_origin: &str) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    {
+        let dir = checklist_cli_host::windows_credentials::WindowsCredentialStore::default_dir()?;
+        if dir.exists() {
+            let store = checklist_cli_host::windows_credentials::WindowsCredentialStore::open(dir)?;
+            let _ = store.dir();
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Checklist machine host supervisor is not yet available on this platform; use `checklist mcp` or `checklist integration` instead",
+    )
+    .into())
 }

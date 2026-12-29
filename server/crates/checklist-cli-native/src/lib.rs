@@ -1,5 +1,6 @@
 //! Protected native provider command and machine-host integration.
 
+#[cfg(unix)]
 #[path = "providers/codex_handoff/mod.rs"]
 mod codex_handoff;
 #[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
@@ -23,7 +24,7 @@ mod mac_worker_pool;
 mod machine_host;
 #[path = "providers/codex_cli/mod.rs"]
 mod providers;
-#[cfg(test)]
+#[cfg(all(unix, test))]
 #[path = "providers/tests/t3/mod.rs"]
 mod t3;
 

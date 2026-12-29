@@ -1,25 +1,25 @@
 //! Machine-side source capture; selection paths are relative to the bound root.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod git;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod paths;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod provenance;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 mod registration;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod snapshot;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod workspace;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub use provenance::{is_broker_attachment, mark_broker_attachment};
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 pub use registration::{MachineProof, SourceSigner};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub use snapshot::{CaptureSelection, CapturedSource, stage, stage_into};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub use workspace::BoundWorkspace;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn probe_host_git() -> std::io::Result<()> {
     static C: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     let g = || C.lock().unwrap_or_else(|e| e.into_inner());
@@ -29,7 +29,7 @@ pub fn probe_host_git() -> std::io::Result<()> {
         |_| Ok(()),
     )
 }
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
 mod probe_tests {
     #[test]
     fn host_git_probe_caches_success() {

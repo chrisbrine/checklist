@@ -5,18 +5,14 @@
 //! again with the same stdin and stdout (see `reconnect`).
 //! The shim never serves MCP itself and never holds a credential.
 
+#[cfg(unix)]
 mod reconnect;
-
-use crate::{Refusal, passing::send_stdio_flag};
-use checklist_cli_host::shim::container::control;
-pub use control::{Reply, wait};
-use reconnect::{BACKOFF, Stdio};
-use std::{
-    io::{self, Read},
-    os::{fd::AsFd, unix::net::UnixStream},
-    path::Path,
-    time::{Duration, Instant},
-};
+#[cfg(unix)]
+pub(crate) use unix::answer_with_pin;
+#[cfg(unix)]
+pub use unix::{Reply, answer, run, wait};
+#[cfg(unix)]
+use unix::{connect, exchange};
 
 /// The host socket as the containers see it.
 pub const SOCKET: &str = "/shared/run/checklist-host.sock";
@@ -24,91 +20,90 @@ pub const SOCKET: &str = "/shared/run/checklist-host.sock";
 pub const READ_ONLY_SOCKET: &str = "/shared/run/checklist-host-ro.sock";
 /// The integration-stdin broker socket as the containers see it.
 pub const INTEGRATION_SOCKET: &str = "/shared/run/checklist-host-integration.sock";
-/// The most bytes that the host reads from a shim after its reply.
-const DRAIN_LIMIT: usize = 64 * 1024;
-/// The longest time that the host reads from a shim after its reply, in total.
-const DRAIN_TIME: Duration = Duration::from_secs(1);
-/// The longest wait for one read of that drain.
-const DRAIN_READ: Duration = Duration::from_millis(200);
 
-/// Connect to `socket`, pass this process's stdin and stdout and wait for the host.
-/// After a host loss, connect again while the parent process (the provider) is the same.
-pub fn run(socket: &Path) -> io::Result<Reply> {
-    let parent = std::os::unix::process::parent_id();
-    let provider = move || std::os::unix::process::parent_id() == parent;
-    let (stdin, stdout) = (io::stdin(), io::stdout());
-    let stdio = (stdin.as_fd(), stdout.as_fd());
-    reconnect::run(socket, stdio, &BACKOFF, &provider)
+#[cfg(not(unix))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply { Admitted, Refused(String), Upgrade(String) }
+
+#[cfg(not(unix))]
+pub fn run(_socket: &std::path::Path) -> std::io::Result<Reply> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Checklist container host (`mcp --container`) requires Linux"))
 }
 
-fn connect(socket: &Path) -> io::Result<UnixStream> {
-    UnixStream::connect(socket).map_err(|error| {
-        let host = socket.display();
-        io::Error::new(
-            error.kind(),
-            format!("Checklist container host is not available at {host}: {error}"),
-        )
-    })
-}
+#[cfg(unix)]
+mod unix {
+    use super::reconnect::{self, BACKOFF, Stdio};
+    use crate::{Refusal, passing::send_stdio_flag};
+    use checklist_cli_host::shim::container::control;
+    pub use control::{Reply, wait};
+    use std::io::{self, Read};
+    use std::os::{fd::AsFd, unix::net::UnixStream};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
 
-/// Pass `stdio` on one connection and wait for its reply.
-fn exchange(stream: &UnixStream, stdio: Stdio<'_>, reconnected: bool) -> io::Result<Reply> {
-    after_send(stream, send_stdio_flag(stream, stdio, reconnected))
-}
+    const DRAIN_LIMIT: usize = 64 * 1024;
+    const DRAIN_TIME: Duration = Duration::from_secs(1);
+    const DRAIN_READ: Duration = Duration::from_millis(200);
 
-/// A host that refuses at once (`HOST_BUSY`) can close before the stdio message
-/// arrives. Its reply line is then still in the socket: read it. After any failed send
-/// the host decides: its reply line, or a close with no reply (a host loss). macOS can
-/// fail a send to a closing peer with `EPROTOTYPE`, not only `EPIPE`.
-fn after_send(stream: &UnixStream, sent: io::Result<()>) -> io::Result<Reply> {
-    match sent {
-        Ok(()) => wait(stream),
-        Err(error) => wait(stream).map_err(|closed| {
-            let message = format!("{closed} (stdio send failed: {error})");
-            io::Error::new(closed.kind(), message)
-        }),
+    pub fn run(socket: &Path) -> io::Result<Reply> {
+        let parent = std::os::unix::process::parent_id();
+        let (stdin, stdout) = (io::stdin(), io::stdout());
+        reconnect::run(socket, (stdin.as_fd(), stdout.as_fd()), &BACKOFF, &move || {
+            std::os::unix::process::parent_id() == parent
+        })
     }
-}
 
-/// Write the host's reply line for one connection.
-pub fn answer(stream: &UnixStream, outcome: Result<(), Refusal>) -> io::Result<()> {
-    answer_with_pin(stream, outcome, None)
-}
+    pub(super) fn connect(socket: &Path) -> io::Result<UnixStream> {
+        UnixStream::connect(socket).map_err(|error| {
+            let host = socket.display();
+            io::Error::new(error.kind(), format!("Checklist container host is not available at {host}: {error}"))
+        })
+    }
 
-pub(crate) fn answer_with_pin(
-    stream: &UnixStream,
-    outcome: Result<(), Refusal>,
-    pin: Option<&str>,
-) -> io::Result<()> {
-    control::send(stream, outcome.err().map(Refusal::code), pin)?;
-    // Read what the shim sent before the host closes: a close with unread data (for
-    // example the stdio of a shim refused before `receive_stdio`) resets the connection.
-    stream.shutdown(std::net::Shutdown::Write)?;
-    drain(stream);
-    Ok(())
-}
+    pub(super) fn exchange(stream: &UnixStream, stdio: Stdio<'_>, reconnected: bool) -> io::Result<Reply> {
+        after_send(stream, send_stdio_flag(stream, stdio, reconnected))
+    }
 
-/// Read and drop what the shim sent, for at most `DRAIN_TIME` in total and `DRAIN_LIMIT`
-/// bytes. A slow peer cannot hold the connection thread or its descriptor longer.
-fn drain(mut stream: &UnixStream) {
-    let deadline = Instant::now() + DRAIN_TIME;
-    let (mut buffer, mut left) = ([0_u8; 4096], DRAIN_LIMIT);
-    while left > 0 {
-        let wait = deadline
-            .saturating_duration_since(Instant::now())
-            .min(DRAIN_READ);
-        if wait.is_zero() || stream.set_read_timeout(Some(wait)).is_err() {
-            return;
-        }
-        match stream.read(&mut buffer) {
-            Ok(0) | Err(_) => return,
-            Ok(read) => left = left.saturating_sub(read),
+    pub(super) fn after_send(stream: &UnixStream, sent: io::Result<()>) -> io::Result<Reply> {
+        match sent {
+            Ok(()) => wait(stream),
+            Err(error) => wait(stream).map_err(|closed| {
+                io::Error::new(closed.kind(), format!("{closed} (stdio send failed: {error})"))
+            }),
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
+    pub fn answer(stream: &UnixStream, outcome: Result<(), Refusal>) -> io::Result<()> {
+        answer_with_pin(stream, outcome, None)
+    }
+
+    pub(crate) fn answer_with_pin(
+        stream: &UnixStream,
+        outcome: Result<(), Refusal>,
+        pin: Option<&str>,
+    ) -> io::Result<()> {
+        control::send(stream, outcome.err().map(Refusal::code), pin)?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        drain(stream);
+        Ok(())
+    }
+
+    fn drain(mut stream: &UnixStream) {
+        let deadline = Instant::now() + DRAIN_TIME;
+        let (mut buffer, mut left) = ([0_u8; 4096], DRAIN_LIMIT);
+        while left > 0 {
+            let wait = deadline.saturating_duration_since(Instant::now()).min(DRAIN_READ);
+            if wait.is_zero() || stream.set_read_timeout(Some(wait)).is_err() {
+                return;
+            }
+            match stream.read(&mut buffer) {
+                Ok(0) | Err(_) => return,
+                Ok(read) => left = left.saturating_sub(read),
+            }
+        }
+    }
+    #[cfg(test)]
+    mod tests {
     use super::*;
     use std::io::Write;
 
@@ -206,4 +201,5 @@ mod tests {
         drop(shim);
         host.join().unwrap();
     }
+}
 }

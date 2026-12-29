@@ -110,9 +110,12 @@ fn parses_integration_edit_and_rejects_invalid_stdin_flags() {
 #[tokio::test]
 async fn machine_channel_stages_and_zeroizes_stdin_secret_without_bearer_env() {
     const SECRET: &str = "gitea_machine_broker_secret_123456";
+    #[cfg(unix)]
     let (client_sock, broker_sock) = tokio::net::UnixStream::pair().unwrap();
+    #[cfg(windows)]
+    let (client_sock, broker_sock) = tokio::io::duplex(64 * 1024);
     let broker = tokio::spawn(async move {
-        let (read_half, mut write_half) = broker_sock.into_split();
+        let (read_half, mut write_half) = tokio::io::split(broker_sock);
         let mut reader = BufReader::new(read_half);
         let hello = read_value(&mut reader).await.unwrap();
         assert_eq!(hello["origin"], "https://checklist.example");

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
-[dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 checklist-cli-native-claude.workspace = true
 checklist-cli-native-proof.workspace = true
 checklist-client = { path = "../checklist-client" }
@@ -12,6 +12,13 @@ serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
 tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+checklist-cli-native-claude.workspace = true
+checklist-cli-native-proof.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 uuid.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

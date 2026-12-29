@@ -2,6 +2,7 @@
 
 use crate::{
     MAX_DIR_ENTRIES, file_id,
+    file_id::{dir_identity_and_mtime, file_identity},
     parent::{cached_fork_parent, inspect_parent, matches_parent, read_exact_slice},
     scan::{ChildCompaction, inspect_child},
 };
@@ -9,7 +10,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io,
-    os::unix::fs::MetadataExt,
     path::Path,
     sync::{Mutex, OnceLock},
     time::SystemTime,
@@ -35,8 +35,9 @@ struct FileStamp(u64, u64, u64, SystemTime);
 
 impl FileStamp {
     fn of(file: &File) -> io::Result<Self> {
+        let (dev, ino) = file_identity(file)?;
         let m = file.metadata()?;
-        Ok(Self(m.dev(), m.ino(), m.len(), m.modified()?))
+        Ok(Self(dev, ino, m.len(), m.modified()?))
     }
 }
 
@@ -64,8 +65,7 @@ pub fn resolve_root(open: &impl Fn(&Path) -> Option<File>, dir: &Path, start: Uu
 }
 
 fn verify_hop(open: &impl Fn(&Path) -> Option<File>, dir: &Path, child_id: Uuid) -> Option<Uuid> {
-    let dir_meta = fs::metadata(dir).ok()?;
-    let (dir_id, dir_mtime) = ((dir_meta.dev(), dir_meta.ino()), dir_meta.modified().ok()?);
+    let (dir_id, dir_mtime) = dir_identity_and_mtime(dir).ok()?;
     let mut child_file = open_regular(open, &dir.join(format!("{child_id}.jsonl")))?;
     let child_stamp = FileStamp::of(&child_file).ok()?;
     let key = (dir_id, (child_stamp.0, child_stamp.1));

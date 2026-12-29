@@ -2,6 +2,7 @@
 //! provider's stdin and stdout to the host, and `stdio` serves what the host received
 //! (moved from the library's unit tests to keep its test target within its line cap,
 //! CL-791).
+#![cfg(unix)]
 
 use checklist_cli_container_host::{
     passing::{receive_stdio, send_stdio},

@@ -1,21 +1,25 @@
 //! Linux directory-operation dispatch, evidence workspace reply, and output warnings.
 
+#[cfg(target_os = "linux")]
 use super::{
     EVIDENCE_ROOT_NAME, InspectOutcome, InspectSpec, hash_file_from_dir, inspect_file_from_dir,
     prepare_evidence_dirs_at, refused, stage_file_from_dir, validate_evidence_target,
 };
 use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
 use std::{fs::File, io, path::Path};
 
 const MAX_WARNINGS: usize = 50;
 const MAX_WARNINGS_BYTES: usize = 16 * 1024;
 
+#[cfg(target_os = "linux")]
 struct DirOp<'a> {
     dir: &'a File,
     owner: (u32, u32),
     op: &'a Value,
 }
 
+#[cfg(target_os = "linux")]
 impl<'a> DirOp<'a> {
     fn str(&self, key: &str) -> io::Result<&'a str> {
         self.op[key].as_str().ok_or_else(|| refused("INVALID_INPUT"))
@@ -66,6 +70,7 @@ impl<'a> DirOp<'a> {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn run_dir_op(
     dir: &File,
     owner: (u32, u32),
@@ -86,6 +91,7 @@ pub fn run_dir_op(
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn evidence_workspace_reply(
     task_id: &str,
     attempt_id: Option<&str>,

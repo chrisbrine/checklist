@@ -1,8 +1,6 @@
 mod external_ref;
 
-pub use external_ref::ExternalRefInput;
-#[cfg(unix)]
-pub use external_ref::inspect_external_ref_data;
+pub use external_ref::{ExternalRefInput, inspect_external_ref_data};
 use super::asset::{AssetSource, attachment_stage_failure};
 use crate::{
     StagedFile, command::canonical_id,

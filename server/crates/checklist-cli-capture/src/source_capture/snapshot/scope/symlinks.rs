@@ -7,7 +7,7 @@ use super::super::{
 };
 use crate::source_capture::{
     git::Git,
-    paths::{Leaf, Observation, refused},
+    paths::{EntryKind, Leaf, Observation, refused},
 };
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -35,7 +35,7 @@ pub(super) fn expand_symlink_targets(
     extra_dirs: &mut BTreeSet<String>,
 ) -> io::Result<()> {
     for path in paths.keys().cloned().collect::<Vec<_>>() {
-        if Leaf::at(ctx.root, &path)?.stat().is_ok_and(|s| s.kind() == libc::S_IFLNK) {
+        if Leaf::at(ctx.root, &path)?.stat().is_ok_and(|s| s.kind() == EntryKind::Symlink) {
             walk_symlink_chain(ctx, &path, paths, extra_dirs)?;
         }
     }
@@ -71,13 +71,13 @@ fn visit_symlink_node(
     let leaf = Leaf::at(ctx.root, &current)?;
     let stat = leaf.stat().map_err(|_| refused("SOURCE_PATH_OUTSIDE_SCOPE"))?;
     match stat.kind() {
-        libc::S_IFLNK if stat.links == 1 => follow_symlink(ctx, &leaf, &stat, current, state, paths),
-        libc::S_IFREG if stat.links == 1 && state.pending.is_empty() => {
+        EntryKind::Symlink if stat.links == 1 => follow_symlink(ctx, &leaf, &stat, current, state, paths),
+        EntryKind::File if stat.links == 1 && state.pending.is_empty() => {
             include_eligible_leaf(ctx, current, paths)?;
             state.ended_on_file = true;
             Ok(())
         }
-        libc::S_IFDIR => {
+        EntryKind::Directory => {
             reject_submodule_dir(ctx, &current)?;
             state.visited_dirs.push(current);
             Ok(())
@@ -252,6 +252,6 @@ fn has_live_child(root: &File, paths: &Paths, dir: &str) -> bool {
         .any(|(key, _)| {
             Leaf::at(root, key)
                 .and_then(|leaf| leaf.stat())
-                .is_ok_and(|stat| matches!(stat.kind(), libc::S_IFREG | libc::S_IFLNK))
+                .is_ok_and(|stat| matches!(stat.kind(), EntryKind::File | EntryKind::Symlink))
         })
 }

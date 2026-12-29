@@ -3,7 +3,6 @@ use super::{Contract, attach_to_service_info, disconnected, host_context_report,
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -96,7 +95,11 @@ fn reports_missing_available_and_unavailable_gemini_without_mutating_fs() {
     let home = fixture_home(&dir);
     let source = dir.path().join("source");
     write_skill(&source, "# Checklist", None);
-    let before_mode = fs::metadata(&home).unwrap().permissions().mode();
+    #[cfg(unix)]
+    let before_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&home).unwrap().permissions().mode()
+    };
 
     let report = configured(&dir, &source);
     assert_eq!(report["all_available_current"], false);
@@ -116,10 +119,14 @@ fn reports_missing_available_and_unavailable_gemini_without_mutating_fs() {
     assert!(!home.join(".claude/skills").exists());
     assert!(!home.join(".agents/skills").exists());
     assert!(!home.join(".gemini").exists());
-    assert_eq!(
-        fs::metadata(&home).unwrap().permissions().mode(),
-        before_mode
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&home).unwrap().permissions().mode(),
+            before_mode
+        );
+    }
 }
 
 #[test]
@@ -136,14 +143,18 @@ fn detects_current_stale_contract_and_locally_modified_copies_across_all_three_h
         },
         installer: None,
     };
-    let gemini = home.join(".gemini/config/skills/checklist");
+    let gemini = home
+        .join(".gemini")
+        .join("config")
+        .join("skills")
+        .join("checklist");
     write_skill(
-        &home.join(".claude/skills/checklist"),
+        &home.join(".claude").join("skills").join("checklist"),
         "# Checklist",
         Some(&RECEIPT_NOW),
     );
     write_skill(
-        &home.join(".agents/skills/checklist"),
+        &home.join(".agents").join("skills").join("checklist"),
         "# Checklist",
         Some(&old_contract),
     );
@@ -255,18 +266,38 @@ fn real_repo_skill_digest_is_deterministic() {
     );
 }
 
+fn create_dir_link(source: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(source, link).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(source)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+
 #[test]
 fn inspects_symlink_unmanaged_codex_and_unreadable_receipt() {
     let dir = TempDir::new();
     let home = fixture_home(&dir);
     let source = dir.path().join("source");
-    fs::create_dir_all(home.join(".claude/skills")).unwrap();
-    fs::create_dir_all(home.join(".gemini/config/skills")).unwrap();
+    fs::create_dir_all(home.join(".claude").join("skills")).unwrap();
+    fs::create_dir_all(home.join(".gemini").join("config").join("skills")).unwrap();
     write_skill(&source, "# Checklist", None);
-    symlink(&source, home.join(".claude/skills/checklist")).unwrap();
-    write_skill(&home.join(".codex/skills/checklist"), "# Second copy", None);
-    write_skill(&home.join(".agents/skills/checklist"), "# Unmanaged", None);
-    let gemini = home.join(".gemini/config/skills/checklist");
+    let claude_link = home.join(".claude").join("skills").join("checklist");
+    create_dir_link(&source, &claude_link);
+    write_skill(&home.join(".codex").join("skills").join("checklist"), "# Second copy", None);
+    write_skill(&home.join(".agents").join("skills").join("checklist"), "# Unmanaged", None);
+    let gemini = home
+        .join(".gemini")
+        .join("config")
+        .join("skills")
+        .join("checklist");
     write_skill(&gemini, "# Checklist", Some(&RECEIPT_NOW));
     fs::write(gemini.join(".checklist-skill-receipt.json"), "{broken").unwrap();
 
@@ -289,7 +320,10 @@ fn inspects_symlink_unmanaged_codex_and_unreadable_receipt() {
 }
 
 fn gemini_path(home: &Path) -> String {
-    home.join(".gemini/config/skills/checklist")
+    home.join(".gemini")
+        .join("config")
+        .join("skills")
+        .join("checklist")
         .to_string_lossy()
         .into_owned()
 }

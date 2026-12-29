@@ -69,7 +69,12 @@ fn walk_dir(root: &Path, dir: &Path, walk: &mut Walk) -> Result<(), String> {
 /// Hash one regular file of `len` bytes unless it is the receipt or `.DS_Store`.
 fn add_file(root: &Path, path: &Path, len: u64, walk: &mut Walk) -> Result<(), String> {
     let rel = path.strip_prefix(root).ok().and_then(Path::to_str);
-    let rel = rel.ok_or("non-UTF-8 path in skill folder")?.to_owned();
+    let rel = rel.ok_or("non-UTF-8 path in skill folder")?;
+    let rel = if cfg!(windows) {
+        rel.replace('\\', "/")
+    } else {
+        rel.to_owned()
+    };
     if rel == RECEIPT_NAME || path.file_name().is_some_and(|name| name == ".DS_Store") {
         return Ok(());
     }

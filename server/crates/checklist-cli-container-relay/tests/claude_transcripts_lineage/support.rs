@@ -62,7 +62,12 @@ impl DirFixture {
         }
         fs::write(&path, body).unwrap();
         let mtime = self.now - Duration::from_secs(age_secs);
-        File::open(&path).unwrap().set_modified(mtime).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
         path
     }
 }

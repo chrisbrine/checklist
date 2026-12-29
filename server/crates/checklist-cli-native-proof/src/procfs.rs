@@ -101,9 +101,19 @@ impl Process {
 
     /// The executable's device and inode (the kernel resolves the link to the open file).
     pub fn exe_identity(&self) -> io::Result<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::metadata(self.dir.join("exe"))?;
-        Ok((metadata.dev(), metadata.ino()))
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = fs::metadata(self.dir.join("exe"))?;
+            Ok((metadata.dev(), metadata.ino()))
+        }
+        #[cfg(not(unix))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "procfs executable identity requires Unix",
+            ))
+        }
     }
 
     /// The working directory as the process sees it inside its own root.

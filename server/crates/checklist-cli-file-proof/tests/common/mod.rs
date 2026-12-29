@@ -4,12 +4,27 @@ use checklist_cli_file_proof::{
     sign_hashed_reference_save, workspace_fingerprint,
 };
 use checklist_domain::identity::{Attestor, Digest, encode_secret};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+fn dir_identity(path: &Path) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        let meta = fs::metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    }
+    #[cfg(windows)]
+    {
+        let dir = checklist_cli_host::win32::fs::open_nofollow(path, false).unwrap();
+        let info = checklist_cli_host::win32::fs::file_info(&dir).unwrap();
+        (info.volume_serial, info.file_index)
+    }
+}
 
 pub(crate) fn sign_entry(
     workspace_root: &Path,
@@ -48,9 +63,14 @@ impl WorkspaceEnv {
         fs::create_dir_all(&outside_raw).unwrap();
         let workspace = fs::canonicalize(&workspace_raw).unwrap();
         let outside = fs::canonicalize(&outside_raw).unwrap();
-        let meta = fs::metadata(&workspace).unwrap();
+        #[cfg(windows)]
+        let (workspace, outside) = (
+            checklist_cli_host::win32::fs::strip_verbatim(&workspace),
+            checklist_cli_host::win32::fs::strip_verbatim(&outside),
+        );
+        let (dev, ino) = dir_identity(&workspace);
         let root_ref = Uuid::new_v4();
-        let fingerprint = workspace_fingerprint(root_ref, meta.dev(), meta.ino()).unwrap();
+        let fingerprint = workspace_fingerprint(root_ref, dev, ino).unwrap();
         let attestor = Attestor::from_pkcs8(&Attestor::generate_key().unwrap()).unwrap();
         Self {
             base,

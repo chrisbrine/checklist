@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(unix)]
 #[tokio::test]
 async fn kills_the_child_at_the_deadline() {
     use std::os::unix::process::ExitStatusExt;
@@ -20,6 +21,7 @@ async fn kills_the_child_at_the_deadline() {
     assert_eq!(status.signal(), Some(9));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn oversized_stdout_fails_without_deadlock_and_exact_limit_succeeds() {
     let mut big = Command::new("/bin/sh");

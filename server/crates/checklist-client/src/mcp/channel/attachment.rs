@@ -4,13 +4,14 @@ use super::{
 };
 use crate::commands::{BrokerBinding, Error, Session};
 use checklist_client_transport::{
+    LocalStream,
     attachment::{self, Broker, Download, HoldRelease},
     command::Admission,
 };
 use reqwest::{Client, Url};
 use serde_json::Value;
 use std::io;
-use tokio::{net::UnixStream, time::Instant};
+use tokio::time::Instant;
 
 #[cfg(test)]
 mod range_retry_tests;
@@ -71,7 +72,7 @@ impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> Broker for BoundObjects<'
         admitted_object_command(self.0, &["v1", "commands", name], args, admission, self.1).await
     }
 
-    fn file(&self, length: u64, deadline: Instant) -> io::Result<(UnixStream, String)> {
+    fn file(&self, length: u64, deadline: Instant) -> io::Result<(LocalStream, String)> {
         self.1
             .source
             .ok_or_else(unavailable)?

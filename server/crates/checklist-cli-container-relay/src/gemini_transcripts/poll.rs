@@ -4,6 +4,7 @@ use crate::Refusal;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::time::{Instant, SystemTime};
 use uuid::Uuid;
@@ -18,13 +19,14 @@ pub(super) struct FileStamp {
 impl FileStamp {
     pub(super) fn of(file: &File) -> Option<Self> {
         let m = file.metadata().ok()?;
-        let (dev, ino, mtime, len) = (m.dev(), m.ino(), m.modified().ok()?, m.len());
-        Some(Self {
-            dev,
-            ino,
-            mtime,
-            len,
-        })
+        let mtime = m.modified().ok()?;
+        #[cfg(unix)]
+        let (dev, ino, len) = (m.dev(), m.ino(), m.len());
+        #[cfg(windows)]
+        let (dev, ino, len) = checklist_client::transport::win32::fs::file_info(file)
+            .ok()
+            .map(|i| (i.volume_serial, i.file_index, i.size))?;
+        Some(Self { dev, ino, mtime, len })
     }
 }
 pub(super) struct PollState {

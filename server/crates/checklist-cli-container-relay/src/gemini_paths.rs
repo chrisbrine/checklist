@@ -69,7 +69,7 @@ fn inline_flag<'a>(arg: &'a str, flag: &str) -> Option<&'a str> {
 }
 
 fn resolve_under(base: &str, value: &str) -> String {
-    if Path::new(value).is_absolute() {
+    if value.starts_with('/') || Path::new(value).is_absolute() {
         value.to_owned()
     } else {
         format!(

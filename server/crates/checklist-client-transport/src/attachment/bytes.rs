@@ -1,4 +1,5 @@
 use super::{Broker, Lease, Result};
+use crate::LocalStream;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use checklist_domain::identity::Digest;
 use ring::digest::{Context, SHA256};
@@ -6,7 +7,6 @@ use serde_json::{Value, json};
 use std::ops::Range;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
     time::{Instant, timeout_at},
 };
 
@@ -14,7 +14,7 @@ const INLINE_LIMIT: u64 = 64 * 1024;
 
 enum Sink {
     Inline(Vec<u8>),
-    File(UnixStream, String),
+    File(LocalStream, String),
 }
 
 pub(super) struct Output {
@@ -133,7 +133,7 @@ fn inline(bytes: Vec<u8>, length: u64, sha256: Digest) -> Value {
     }
 }
 
-async fn publish(stream: &mut UnixStream) -> Result<()> {
+async fn publish(stream: &mut LocalStream) -> Result<()> {
     let mut reply = [0];
     stream
         .write_all(&[1])

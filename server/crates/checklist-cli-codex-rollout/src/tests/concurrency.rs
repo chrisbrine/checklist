@@ -103,8 +103,9 @@ fn skips_unrelated_sibling_fds_without_opening_and_caches_unchanged_rollout() {
         opened.borrow()
     );
     let meta = fs::metadata(&target_path).unwrap();
+    let target_id = path_identity(&target_path).unwrap();
     assert_eq!(
-        cached_cwd(&meta, target).as_deref(),
+        cached_cwd(target_id, &meta, target).as_deref(),
         Some("/workspaces/darklord")
     );
     assert_eq!(prove_recording(), Ok(()));
@@ -120,7 +121,7 @@ fn skips_unrelated_sibling_fds_without_opening_and_caches_unchanged_rollout() {
     assert_eq!(fixture.prove_default(target, "/workspaces/other"), Ok(()));
     let updated_meta = fs::metadata(&target_path).unwrap();
     assert_eq!(
-        cached_cwd(&updated_meta, target).as_deref(),
+        cached_cwd(target_id, &updated_meta, target).as_deref(),
         Some("/workspaces/other")
     );
 }

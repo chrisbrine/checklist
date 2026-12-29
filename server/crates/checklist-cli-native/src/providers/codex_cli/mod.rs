@@ -3,7 +3,7 @@
 
 use std::process::ExitCode;
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 pub(crate) mod holder;
 #[cfg(target_os = "linux")]
 mod host;
@@ -11,7 +11,7 @@ mod host;
 mod installation;
 #[cfg(target_os = "linux")]
 mod isolation;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 mod launch;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_broker;
@@ -19,7 +19,7 @@ pub(crate) mod linux_broker;
 pub(crate) mod peer;
 #[cfg(target_os = "linux")]
 use checklist_cli_native_codex::observation;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 use checklist_cli_native_proof::cli::proof_refused;
 
 pub async fn dispatch() -> Option<ExitCode> {

@@ -3,7 +3,9 @@
 //! native discovery, root peer ownership or the signed Mac supervisor.
 
 use checklist_cli_host::shim::{Channel, DEFAULT_TIMEOUT, run};
-use std::{io, os::fd::FromRawFd};
+use std::io;
+#[cfg(unix)]
+use std::os::fd::FromRawFd;
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,14 +35,25 @@ fn injected_channel(origin: &str) -> io::Result<Option<Channel>> {
     let Some(value) = std::env::var_os("CHECKLIST_BROKER_FD") else {
         return Ok(None);
     };
-    let fd = value
-        .to_str()
-        .and_then(|value| value.parse::<i32>().ok())
-        .filter(|fd| *fd >= 3)
-        .ok_or_else(|| io::Error::other("invalid synthetic broker descriptor"))?;
-    // SAFETY: the fixture parent passes ownership of its dedicated socket FD.
-    let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
-    socket.set_nonblocking(true)?;
-    let socket = tokio::net::UnixStream::from_std(socket)?;
-    Ok(Some(Channel::from_verified_stream(socket, origin)))
+    #[cfg(unix)]
+    {
+        let fd = value
+            .to_str()
+            .and_then(|value| value.parse::<i32>().ok())
+            .filter(|fd| *fd >= 3)
+            .ok_or_else(|| io::Error::other("invalid synthetic broker descriptor"))?;
+        // SAFETY: the fixture parent passes ownership of its dedicated socket FD.
+        let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+        socket.set_nonblocking(true)?;
+        let socket = tokio::net::UnixStream::from_std(socket)?;
+        Ok(Some(Channel::from_verified_stream(socket, origin)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (value, origin);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "synthetic broker descriptors require Unix",
+        ))
+    }
 }

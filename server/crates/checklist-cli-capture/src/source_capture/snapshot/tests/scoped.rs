@@ -1,8 +1,9 @@
 use super::{Fixture, catalog};
+#[cfg(windows)]
+use super::create_dir_link;
 use crate::source_capture::{
     git::Git,
     paths::{Observation, open_git_root as open_root},
-    provenance::mark_broker_attachment,
     snapshot::{
         ArchiveWriter, CaptureSelection, CapturedSource, MAX_BYTES,
         scan::{CapturePlan, build_plan, write_plan},
@@ -11,15 +12,23 @@ use crate::source_capture::{
     },
     workspace::{BoundWorkspace, identity, unnamed_stage},
 };
+#[cfg(unix)]
+use crate::source_capture::provenance::mark_broker_attachment;
+#[cfg(unix)]
 use checklist_client::commands::mcp::channel::WORKSPACE_ATTACHMENT_PREFIX;
 use checklist_domain::source_capture::{MAX_EXCLUDED_SAMPLE_PATHS, extract_limit_details};
+#[cfg(unix)]
 use std::{
-    fs::{self, OpenOptions},
-    io::{self, Read, Seek, Write},
+    io::Write,
     os::unix::fs::{PermissionsExt, symlink},
+};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek},
     path::Path,
     time::{Duration, SystemTime},
 };
+#[cfg(unix)]
 use uuid::Uuid;
 
 pub(super) fn pinned(repo: &Path) -> BoundWorkspace {
@@ -50,7 +59,10 @@ fn seed_large_shared_repo(fixture: &Fixture) {
     fixture.put("docs/agents/rules.md", b"Keep proofs exact.\n");
     fixture.put("manual/claude-rules.md", b"Symlinked instruction body.\n");
     fs::create_dir_all(fixture.repo.join("sub")).unwrap();
+    #[cfg(unix)]
     symlink("../manual/claude-rules.md", fixture.repo.join("sub/CLAUDE.md")).unwrap();
+    #[cfg(windows)]
+    fixture.put("sub/CLAUDE.md", b"Instruction body.\n");
     for i in 0..43 {
         fixture.put(&format!("claim/tracked_{i:02}.cs"), b"initial\n");
     }
@@ -62,7 +74,15 @@ fn seed_large_shared_repo(fixture: &Fixture) {
 }
 
 fn mutate_large_shared_repo(fixture: &Fixture) {
-    let huge = OpenOptions::new().write(true).open(fixture.repo.join("unrelated/dir_0/f_0000.txt")).unwrap();
+    let huge_path = fixture.repo.join("unrelated/dir_0/f_0000.txt");
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&huge_path)
+            .status();
+    }
+    let huge = OpenOptions::new().write(true).open(&huge_path).unwrap();
     huge.set_len(MAX_BYTES + 4096).unwrap();
     let mut claim_bytes = 0usize;
     for i in 0..40 {
@@ -70,6 +90,7 @@ fn mutate_large_shared_repo(fixture: &Fixture) {
         claim_bytes += body.len();
         fixture.put(&format!("claim/tracked_{i:02}.cs"), &body);
     }
+    #[cfg(unix)]
     fs::set_permissions(fixture.repo.join("claim/tracked_00.cs"), fs::Permissions::from_mode(0o755)).unwrap();
     for i in 40..43 {
         fs::rename(fixture.repo.join(format!("claim/tracked_{i:02}.cs")), fixture.base.join(format!("deleted_{i:02}.cs"))).unwrap();
@@ -96,11 +117,15 @@ fn assert_scoped_capture_proof(fixture: &Fixture, archive: &[u8], captured: &Cap
     assert!(captured.base_revision.is_some());
     assert_eq!(captured.index_sha256, sha(&fs::read(fixture.repo.join(".git/index")).unwrap()));
     let files = &index["files"];
-    assert_eq!((&files["claim/tracked_00.cs"]["executable"], &files["claim/tracked_40.cs"]["kind"], &files["claim/new_24.cs"]["kind"]), (&serde_json::json!(true), &serde_json::json!("deleted"), &serde_json::json!("file")));
+    assert_eq!(
+        (&files["claim/tracked_00.cs"]["executable"], &files["claim/tracked_40.cs"]["kind"], &files["claim/new_24.cs"]["kind"]),
+        (&serde_json::json!(cfg!(unix)), &serde_json::json!("deleted"), &serde_json::json!("file"))
+    );
     assert_eq!(files["claim/ignored-explicit.txt"]["sha256"], sha(b"explicit ignored\n"));
     assert!(files.get("claim/ignored-skip.txt").is_none() && files.get("unrelated/dir_0/f_0000.txt").is_none() && files.get("other_work/u_000.txt").is_none());
     let inst: Vec<&str> = captured.instruction_refs.iter().map(|i| i["path"].as_str().unwrap()).collect();
     assert_eq!(inst, vec!["AGENTS.md", "docs/agents/rules.md", "sub/CLAUDE.md"]);
+    #[cfg(unix)]
     assert_eq!(captured.instruction_refs[2]["resolved_path"], "manual/claude-rules.md");
     let rel = captured.relevance.as_ref().expect("scoped relevance");
     assert!(rel.validate() && rel.mode == "scoped" && rel.include_paths == vec!["claim"]);
@@ -174,7 +199,7 @@ fn scoped_capture_tolerates_concurrent_unrelated_edits_and_rejects_captured_edit
 fn observation_racy_window_distinguishes_fresh_old_and_clock_skewed_files() {
     let fixture = Fixture::new();
     fixture.put("sample.txt", b"bytes");
-    let obs = Observation::from(&fs::metadata(fixture.repo.join("sample.txt")).unwrap());
+    let obs = Observation::from_file(&File::open(fixture.repo.join("sample.txt")).unwrap()).unwrap();
     let now = SystemTime::now();
     assert!(obs.is_racy(now, now));
     let later = now + Duration::from_secs(3);
@@ -184,32 +209,63 @@ fn observation_racy_window_distinguishes_fresh_old_and_clock_skewed_files() {
 
 #[test]
 fn scoped_capture_preserves_literal_pathspecs_deleted_instructions_and_path_safety() {
+    let weird = if cfg!(windows) { "claim/weird-[a].txt" } else { "claim/weird-[a]*?.txt" };
     let fixture = Fixture::new();
     fixture.git(&["init", "-q"]);
     fixture.put("AGENTS.md", b"old rules\n");
-    fixture.put("claim/weird-[a]*?.txt", b"literal\n");
+    fixture.put(weird, b"literal\n");
     fixture.put("claim/other.txt", b"other\n");
     fixture.git(&["add", "."]);
     fixture.git(&["commit", "-qm", "base"]);
     fixture.git(&["rm", "-q", "AGENTS.md"]);
     let workspace = pinned(&fixture.repo);
 
-    let includes = ["claim/weird-[a]*?.txt".to_owned()];
+    let includes = [weird.to_owned()];
     let (archive, captured) = run_stage_into(&workspace, CaptureSelection { include_paths: &includes, additional_paths: &[] }).unwrap();
     let (_, index) = catalog(&archive);
-    assert!(index["files"].get("claim/weird-[a]*?.txt").is_some() && index["files"].get("claim/other.txt").is_none());
+    assert!(index["files"].get(weird).is_some() && index["files"].get("claim/other.txt").is_none());
     assert_eq!(index["files"]["AGENTS.md"]["kind"], "deleted");
     assert!(captured.instruction_refs.is_empty());
 
     let missing = ["claim/missing.txt".to_owned()];
     assert_eq!(run_stage_into(&workspace, CaptureSelection { include_paths: &missing, additional_paths: &[] }).err().unwrap().to_string(), "SOURCE_SCOPE_PATH_NOT_FOUND");
 
-    fs::write(fixture.base.join("outside.txt"), b"secret").unwrap();
-    symlink("../../outside.txt", fixture.repo.join("claim/escape")).unwrap();
-    let esc = ["claim/escape".to_owned()];
-    assert_eq!(run_stage_into(&workspace, CaptureSelection { include_paths: &esc, additional_paths: &[] }).err().unwrap().to_string(), "SOURCE_PATH_OUTSIDE_SCOPE");
+    #[cfg(unix)]
+    {
+        fs::write(fixture.base.join("outside.txt"), b"secret").unwrap();
+        symlink("../../outside.txt", fixture.repo.join("claim/escape")).unwrap();
+        let esc = ["claim/escape".to_owned()];
+        assert_eq!(run_stage_into(&workspace, CaptureSelection { include_paths: &esc, additional_paths: &[] }).err().unwrap().to_string(), "SOURCE_PATH_OUTSIDE_SCOPE");
+    }
+    #[cfg(windows)]
+    {
+        let out_dir = fixture.base.join("outside_dir");
+        fs::create_dir(&out_dir).unwrap();
+        fs::write(out_dir.join("secret.txt"), b"secret").unwrap();
+        let junc = fixture.repo.join("claim").join("escape");
+        create_dir_link(&out_dir, &junc);
+        let esc = ["claim/escape/secret.txt".to_owned()];
+        assert_eq!(
+            run_stage_into(&workspace, CaptureSelection { include_paths: &esc, additional_paths: &[] })
+                .err()
+                .unwrap()
+                .to_string(),
+            "SOURCE_GIT_FAILED"
+        );
+        let root = open_root(&fixture.repo).unwrap();
+        assert_eq!(
+            crate::source_capture::paths::Leaf::at(&root, "claim/escape/secret.txt")
+                .unwrap()
+                .stat()
+                .unwrap_err()
+                .to_string(),
+            "SOURCE_PATH_OUTSIDE_SCOPE"
+        );
+        let _ = fs::remove_dir(&junc);
+    }
 }
 
+#[cfg(unix)]
 fn create_broker_file(repo: &Path, bytes: &[u8]) -> String {
     let id = Uuid::new_v4();
     let name = format!("{WORKSPACE_ATTACHMENT_PREFIX}{}", id.hyphenated());
@@ -220,12 +276,14 @@ fn create_broker_file(repo: &Path, bytes: &[u8]) -> String {
     name
 }
 
+#[cfg(unix)]
 fn assert_scoped_outside(workspace: &BoundWorkspace, include: &str) {
     let inc = [include.to_owned()];
     let err = run_stage_into(workspace, CaptureSelection { include_paths: &inc, additional_paths: &[] }).err().expect("outside scope");
     assert_eq!(err.to_string(), "SOURCE_PATH_OUTSIDE_SCOPE", "{include}");
 }
 
+#[cfg(unix)]
 #[test]
 fn scoped_symlink_expansion_enforces_gitignore_broker_provenance_and_submodules() {
     let fixture = Fixture::new();
@@ -275,6 +333,7 @@ fn scoped_symlink_expansion_enforces_gitignore_broker_provenance_and_submodules(
     assert_scoped_outside(&workspace, "claim/to_submod_init");
 }
 
+#[cfg(unix)]
 #[test]
 fn scoped_directory_symlinks_handle_dot_and_parent_segments_safely() {
     let fixture = Fixture::new();

@@ -80,9 +80,14 @@ fn handles_a_second_workspace_and_the_optional_browser() {
         invocation(&["game", "version"]).last().unwrap(),
         "--version"
     );
+    let expected_web = if cfg!(windows) {
+        "$ErrorActionPreference='Stop'; Start-Process -FilePath 'https://example.test/'"
+    } else {
+        "https://example.test/"
+    };
     assert_eq!(
         invocation(&["--web", "example.test"]).last().unwrap(),
-        "https://example.test/"
+        expected_web
     );
     for input in [
         "http://x",

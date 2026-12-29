@@ -13,10 +13,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -149,8 +146,11 @@ pub(super) struct WorkspaceSink {
 }
 
 impl SourceCapture for WorkspaceSink {
-    fn attachment_file(&self, length: u64, _: Instant) -> io::Result<(UnixStream, String)> {
-        let (host, workspace) = UnixStream::pair()?;
+    fn attachment_file(&self, length: u64, _: Instant) -> io::Result<(LocalStream, String)> {
+        #[cfg(unix)]
+        let (host, workspace) = tokio::net::UnixStream::pair()?;
+        #[cfg(windows)]
+        let (host, workspace) = tokio::io::duplex(64 * 1024);
         tokio::spawn(verify_workspace_write(
             workspace,
             length,
@@ -162,7 +162,7 @@ impl SourceCapture for WorkspaceSink {
 }
 
 async fn verify_workspace_write(
-    mut workspace: UnixStream,
+    mut workspace: LocalStream,
     length: u64,
     digest: Digest,
     published: Arc<AtomicBool>,

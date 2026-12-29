@@ -9,7 +9,7 @@ use super::{
 };
 use crate::source_capture::{
     git::Git,
-    paths::{Leaf, Observation, refused},
+    paths::{EntryKind, Leaf, Observation, is_not_dir_error, refused},
 };
 use std::{collections::BTreeSet, fs::File, io, time::SystemTime};
 
@@ -159,9 +159,9 @@ fn verify_symlink(
 
 fn is_still_deleted(root: &File, path: &str) -> io::Result<bool> {
     match Leaf::at(root, path).and_then(|leaf| leaf.stat()) {
-        Ok(stat) => Ok(stat.kind() == libc::S_IFDIR),
+        Ok(stat) => Ok(stat.kind() == EntryKind::Directory),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => under_regular_file(root, path),
+        Err(error) if is_not_dir_error(&error) => under_regular_file(root, path),
         Err(_) => Ok(false),
     }
 }

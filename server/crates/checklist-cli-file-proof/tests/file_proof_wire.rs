@@ -10,9 +10,10 @@ use checklist_cli_file_proof::{
 use checklist_domain::identity::{Attestor, Digest, encode_secret};
 use common::WorkspaceEnv;
 use serde_json::json;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -300,7 +301,8 @@ fn unprivileged_helper_refuses_root_mismatched_account_and_unreadable_files() {
     assert_eq!(entry.size, 16);
     assert_eq!(entry.sha256, Digest::hash(b"owner local file"));
 
-    // Under a real non-root user, a chmod 000 file inside the workspace must be refused by DAC.
+    // Under a real non-root user on Unix, a chmod 000 file inside the workspace must be refused by DAC.
+    #[cfg(unix)]
     // SAFETY: POSIX geteuid has no side effects.
     if unsafe { libc::geteuid() } != 0 {
         let secret = f.env.workspace.join("notes/unreadable.txt");

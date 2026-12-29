@@ -1,6 +1,7 @@
 use super::*;
 use crate::source_capture::provenance::mark_broker_attachment;
 use checklist_client::commands::mcp::channel::WORKSPACE_ATTACHMENT_PREFIX;
+use uuid::Uuid;
 
 fn write_broker_file(fixture: &Fixture, bytes: &[u8]) -> String {
     let id = Uuid::new_v4();
@@ -116,24 +117,24 @@ fn committed_tree_capture_skips_broker_file_and_keeps_user_file() {
 
 #[test]
 fn broker_provenance_rejects_symlinks_hard_links_renamed_uuids_and_bad_xattrs() {
-    use std::ffi::CString;
-    use std::os::fd::AsRawFd;
-
     let fixture = Fixture::new();
     fixture.setup();
     let broker = write_broker_file(&fixture, b"real broker bytes");
     let root = open_root(&fixture.repo).unwrap();
     assert!(is_broker_attachment(&root, &broker).unwrap());
 
-    // Symlink pointing at a real broker attachment must not be skipped.
-    let link_name = format!(
-        "{WORKSPACE_ATTACHMENT_PREFIX}{}",
-        Uuid::new_v4().hyphenated()
-    );
-    symlink(&broker, fixture.repo.join(&link_name)).unwrap();
-    assert!(!is_broker_attachment(&root, &link_name).unwrap());
+    #[cfg(unix)]
+    {
+        // Symlink pointing at a real broker attachment must not be skipped.
+        let link_name = format!(
+            "{WORKSPACE_ATTACHMENT_PREFIX}{}",
+            Uuid::new_v4().hyphenated()
+        );
+        symlink(&broker, fixture.repo.join(&link_name)).unwrap();
+        assert!(!is_broker_attachment(&root, &link_name).unwrap());
+    }
 
-    // Renamed broker attachment has mismatched UUID in its xattr.
+    // Renamed broker attachment has mismatched UUID in its provenance marker.
     let renamed_src = write_broker_file(&fixture, b"renamed broker bytes");
     let renamed_dst = format!(
         "{WORKSPACE_ATTACHMENT_PREFIX}{}",
@@ -146,24 +147,37 @@ fn broker_provenance_rejects_symlinks_hard_links_renamed_uuids_and_bad_xattrs() 
     .unwrap();
     assert!(!is_broker_attachment(&root, &renamed_dst).unwrap());
 
-    // Oversized (> 128 bytes -> ERANGE) xattr must return Ok(false), not Err.
+    // Oversized (> 128 bytes) provenance marker must return Ok(false), not Err.
     let oversized = write_user_attachment_file(&fixture, b"oversized xattr");
-    let file = OpenOptions::new()
-        .write(true)
-        .open(fixture.repo.join(&oversized))
-        .unwrap();
-    let attr = CString::new("user.checklist.broker_attachment").unwrap();
-    let big = [b'x'; 200];
-    let rc = unsafe {
-        libc::fsetxattr(
-            file.as_raw_fd(),
-            attr.as_ptr(),
-            big.as_ptr().cast(),
-            big.len(),
-            0,
-        )
-    };
-    assert_eq!(rc, 0);
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::fd::AsRawFd;
+        let file = OpenOptions::new()
+            .write(true)
+            .open(fixture.repo.join(&oversized))
+            .unwrap();
+        let attr = CString::new("user.checklist.broker_attachment").unwrap();
+        let big = [b'x'; 200];
+        let rc = unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                attr.as_ptr(),
+                big.as_ptr().cast(),
+                big.len(),
+                0,
+            )
+        };
+        assert_eq!(rc, 0);
+    }
+    #[cfg(windows)]
+    {
+        let ads = format!(
+            "{}:checklist.broker_attachment",
+            fixture.repo.join(&oversized).display()
+        );
+        fs::write(&ads, [b'x'; 200]).unwrap();
+    }
     assert!(!is_broker_attachment(&root, &oversized).unwrap());
 
     // Hard-linked broker attachment (nlink == 2) must not be skipped.

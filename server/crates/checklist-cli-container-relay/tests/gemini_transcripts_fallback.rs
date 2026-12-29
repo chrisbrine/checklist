@@ -262,7 +262,9 @@ fn fallback_enforces_full_transcript_recency_and_step_index_binding() {
             "tool_calls":[full_call("work_submit", args)]}),
         ],
     );
-    File::open(&full_path)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&full_path)
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(121))
         .unwrap();
@@ -271,7 +273,9 @@ fn fallback_enforces_full_transcript_recency_and_step_index_binding() {
         Err(Refusal::AmbiguousSession)
     );
 
-    File::open(&full_path)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&full_path)
         .unwrap()
         .set_modified(SystemTime::now())
         .unwrap();

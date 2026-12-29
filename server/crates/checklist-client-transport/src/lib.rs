@@ -1,6 +1,5 @@
 //! Bounded HTTP requests, response streams and endpoint health for Checklist clients.
 
-#[cfg(unix)]
 pub mod attachment;
 pub mod call_metadata;
 pub mod command;
@@ -16,6 +15,12 @@ pub mod source;
 pub mod sse;
 mod staged_file;
 pub mod transfer_commit;
+
+/// Platform-generic local duplex stream for broker attachment and inspection handoffs.
+#[cfg(unix)]
+pub type LocalStream = tokio::net::UnixStream;
+#[cfg(windows)]
+pub type LocalStream = tokio::io::DuplexStream;
 
 pub use staged_file::StagedFile;
 

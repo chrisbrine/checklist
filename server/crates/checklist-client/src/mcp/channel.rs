@@ -16,7 +16,6 @@ use uuid::Uuid;
 
 use super::{Mcp, listing::REQUEST_CANCELLED, rpc_error, tool_error, unknown_outcome};
 use source::broker_exchange;
-#[cfg(unix)]
 mod attachment;
 mod liveness;
 mod local_asset;
@@ -32,7 +31,6 @@ mod source;
 mod source_operation;
 mod source_upload;
 pub use checklist_client_transport::StagedFile;
-#[cfg(unix)]
 pub use checklist_client_transport::attachment::{
     WORKSPACE_ATTACHMENT_PREFIX, is_workspace_attachment,
 };

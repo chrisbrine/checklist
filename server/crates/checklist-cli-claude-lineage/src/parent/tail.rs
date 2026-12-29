@@ -1,14 +1,16 @@
 //! Bounded parent-tail scanning filtered to the child's `tail_forks` UUIDs.
 
 use super::{ForkProbe, probe_fork_parent};
-use crate::scan::{
-    EventStamp, LineRead, is_non_bg_title, line_identity_ok, parse_nonblank, read_bounded_line,
+use crate::{
+    file_id::file_identity,
+    scan::{
+        EventStamp, LineRead, is_non_bg_title, line_identity_ok, parse_nonblank, read_bounded_line,
+    },
 };
 use std::{
     collections::BTreeMap,
     fs::File,
     io::{self, BufReader, Seek, SeekFrom},
-    os::unix::fs::MetadataExt,
     sync::{Mutex, OnceLock},
 };
 use uuid::Uuid;
@@ -30,8 +32,8 @@ fn fork_cache() -> &'static Mutex<BTreeMap<(u64, u64), CachedForkParent>> {
 }
 
 pub(crate) fn cached_fork_parent(file: &mut File, expected_id: Uuid) -> io::Result<Option<Uuid>> {
-    let meta = file.metadata()?;
-    let (id, len) = ((meta.dev(), meta.ino()), meta.len());
+    let id = file_identity(file)?;
+    let len = file.metadata()?.len();
     if let Ok(guard) = fork_cache().lock()
         && let Some(hit) = guard.get(&id)
         && hit.expected_id == expected_id

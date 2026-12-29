@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(unix)]
 #[test]
 fn rollout_workspace_accepts_subdirectories_and_verified_worktree_roots() {
     let fixture = Fixture::new();
@@ -53,6 +54,7 @@ fn rollout_workspace_accepts_subdirectories_and_verified_worktree_roots() {
     }
 }
 
+#[cfg(unix)]
 fn prove_for(
     fixture: &Fixture,
     thread: Uuid,
@@ -69,6 +71,7 @@ fn prove_for(
     )
 }
 
+#[cfg(unix)]
 #[test]
 fn a_single_scratch_scope_accepts_only_its_clean_descendants() {
     let fixture = Fixture::new();
@@ -116,6 +119,7 @@ fn appended_turn_accepts_a_worktree_child_and_refuses_traversal() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn ancestor_scratch_scope_excludes_approved_workspaces_and_their_descendants() {
     let fixture = Fixture::new();

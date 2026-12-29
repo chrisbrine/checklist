@@ -102,7 +102,9 @@ fn oversized_child_line_fails_closed() {
         body.push('\n');
     }
     fs::write(&child_path, body).unwrap();
-    File::open(&child_path)
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&child_path)
         .unwrap()
         .set_modified(fx.now - Duration::from_secs(5))
         .unwrap();

@@ -85,7 +85,28 @@ fn first_look(
 
 fn write_timed(path: &Path, content: &str, modified: SystemTime) {
     fs::write(path, content).unwrap();
-    File::open(path).unwrap().set_modified(modified).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+}
+
+fn set_dir_modified(dir: &Path, modified: SystemTime) {
+    let times = fs::FileTimes::new().set_modified(modified);
+    #[cfg(unix)]
+    let file = fs::File::open(dir).unwrap();
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .access_mode(0x0100)
+            .custom_flags(0x0200_0000)
+            .open(dir)
+            .unwrap()
+    };
+    file.set_times(times).unwrap();
 }
 
 #[test]
@@ -214,15 +235,8 @@ fn non_recent_subagents_directory_is_skipped_without_reading_stale_children() {
         &call_line("toolu_stale_sub", "mcp__checklist__task_list"),
         stale_time,
     );
-    let times = fs::FileTimes::new().set_modified(stale_time);
-    fs::File::open(&stale_sub)
-        .unwrap()
-        .set_times(times)
-        .unwrap();
-    fs::File::open(&stale_dir)
-        .unwrap()
-        .set_times(times)
-        .unwrap();
+    set_dir_modified(&stale_sub, stale_time);
+    set_dir_modified(&stale_dir, stale_time);
 
     let access = HookAccess(|path: &Path| {
         assert_ne!(
@@ -241,6 +255,7 @@ fn non_recent_subagents_directory_is_skipped_without_reading_stale_children() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn same_tick_subagents_creation_does_not_poison_absent_cache() {
     let fixture = PairFixture::new("cl-same-tick-sub");
@@ -307,9 +322,9 @@ fn active_subagent_is_not_starved_when_parent_dirs_age_past_grace_window() {
 
     // Age parent and subagents directories past both RECENT (10m) and grace (30m) while
     // keeping the existing child transcript actively appended at `fixture.now`.
-    let old = fs::FileTimes::new().set_modified(fixture.now - Duration::from_secs(2400));
-    fs::File::open(&sub).unwrap().set_times(old).unwrap();
-    fs::File::open(&conv_dir).unwrap().set_times(old).unwrap();
+    let old = fixture.now - Duration::from_secs(2400);
+    set_dir_modified(&sub, old);
+    set_dir_modified(&conv_dir, old);
     write_timed(
         &child,
         &call_line("toolu_long_2", "mcp__checklist__task_list"),

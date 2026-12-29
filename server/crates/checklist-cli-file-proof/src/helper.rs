@@ -93,12 +93,17 @@ fn verify_and_hash(
 }
 
 fn current_credentials() -> [(u32, u32); 2] {
+    #[cfg(unix)]
     // SAFETY: POSIX credential getters are thread-safe and inspect only this process.
     unsafe {
         [
             (libc::getuid(), libc::getgid()),
             (libc::geteuid(), libc::getegid()),
         ]
+    }
+    #[cfg(not(unix))]
+    {
+        [(0, 0), (0, 0)]
     }
 }
 

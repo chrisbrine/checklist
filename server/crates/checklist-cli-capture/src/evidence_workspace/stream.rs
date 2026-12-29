@@ -8,13 +8,12 @@ use ring::digest::{Context, SHA256};
 use std::{
     fs::{File, Metadata},
     io::{self, Read, Write},
-    os::unix::fs::MetadataExt,
 };
 
 const CHUNK_BYTES: usize = 64 * 1024;
 
 fn ensure_unchanged(source: &File, expected_fp: [i128; 9]) -> io::Result<()> {
-    if fingerprint(&source.metadata()?) != expected_fp {
+    if fingerprint(source, &source.metadata()?)? != expected_fp {
         return Err(refused("SOURCE_CHANGED"));
     }
     Ok(())
@@ -26,7 +25,7 @@ fn stream_verified(
     live: impl Fn() -> io::Result<()>,
     mut on_chunk: impl FnMut(u64, &[u8]) -> io::Result<()>,
 ) -> io::Result<(u64, String)> {
-    let expected_fp = fingerprint(expected);
+    let expected_fp = fingerprint(source, expected)?;
     ensure_unchanged(source, expected_fp)?;
     let (mut hash, mut chunk, mut pos) = (Context::new(&SHA256), vec![0_u8; CHUNK_BYTES], 0_u64);
     loop {
@@ -83,7 +82,10 @@ pub fn hash_file_from_dir(
         Ok(())
     })?;
     Ok(WorkspaceHashResult {
-        evidence_class: classify_evidence(&rel, &head[..head_len]),
+        evidence_class: checklist_client::transport::evidence_path::classify_evidence(
+            &rel,
+            &head[..head_len],
+        ),
         relative_path: rel, size, sha256,
     })
 }
@@ -123,19 +125,23 @@ pub fn inspect_file_from_dir(
     })
 }
 
-fn fingerprint(seen: &Metadata) -> [i128; 9] {
-    [
-        seen.dev().into(), seen.ino().into(), seen.len().into(), seen.nlink().into(),
-        seen.mode().into(), seen.mtime().into(), seen.mtime_nsec().into(),
-        seen.ctime().into(), seen.ctime_nsec().into(),
-    ]
+#[cfg(unix)]
+fn fingerprint(_file: &File, seen: &Metadata) -> io::Result<[i128; 9]> {
+    use std::os::unix::fs::MetadataExt;
+    Ok([
+        seen.dev().into(),
+        seen.ino().into(),
+        seen.len().into(),
+        seen.nlink().into(),
+        seen.mode().into(),
+        seen.mtime().into(),
+        seen.mtime_nsec().into(),
+        seen.ctime().into(),
+        seen.ctime_nsec().into(),
+    ])
 }
 
-fn classify_evidence(path: &str, head: &[u8]) -> Option<String> {
-    let img = head.starts_with(b"\x89PNG\r\n\x1a\n") || head.starts_with(b"\xff\xd8")
-        || (head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WEBP");
-    if img { return Some("image".into()); }
-    let lower = path.to_ascii_lowercase();
-    [".txt", ".md", ".log", ".json", ".csv", ".xml", ".yaml", ".yml", ".toml"]
-        .iter().any(|ext| lower.ends_with(ext)).then(|| "text_record".into())
+#[cfg(windows)]
+fn fingerprint(file: &File, _seen: &Metadata) -> io::Result<[i128; 9]> {
+    checklist_client::transport::win32::fs::file_fingerprint(file)
 }

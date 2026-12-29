@@ -90,6 +90,18 @@ pub(super) fn inspect_route(
     Value::Object(row)
 }
 
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400 != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn classify(
     target: &Path,
     expected: Option<&Expected>,
@@ -99,7 +111,7 @@ fn classify(
     let Ok(meta) = fs::symlink_metadata(target) else {
         return State::Missing;
     };
-    if meta.file_type().is_symlink() {
+    if is_link(&meta) {
         return classify_link(target, expected, row);
     }
     if !meta.is_dir() {
@@ -126,8 +138,7 @@ fn classify_link(
     expected: Option<&Expected>,
     row: &mut Map<String, Value>,
 ) -> State {
-    let linked = fs::canonicalize(target)
-        .ok()
+    let linked = resolve_link_target(target)
         .filter(|folder| skill_name(folder).as_deref() == Some(SKILL_NAME));
     let Some(files) = linked.as_deref().and_then(|folder| tree_files(folder).ok()) else {
         return State::Blocked("foreign", LINK_REASON.into());
@@ -137,6 +148,22 @@ fn classify_link(
     row.insert("skill_digest".into(), json!(digest));
     row.insert("discoverable".into(), json!(true));
     State::Symlinked(matched)
+}
+
+fn resolve_link_target(target: &Path) -> Option<std::path::PathBuf> {
+    if let Ok(resolved) = fs::canonicalize(target) {
+        return Some(resolved);
+    }
+    #[cfg(windows)]
+    if let Ok(dest) = fs::read_link(target) {
+        let joined = if dest.is_absolute() {
+            dest
+        } else {
+            target.parent().unwrap_or(Path::new("")).join(dest)
+        };
+        return fs::canonicalize(joined).ok();
+    }
+    None
 }
 
 fn classify_receipted(

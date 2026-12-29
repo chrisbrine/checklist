@@ -8,7 +8,7 @@ use super::{
 };
 use crate::source_capture::{
     git::Git,
-    paths::{Leaf, Observation, refused, relative},
+    paths::{EntryKind, Leaf, Observation, is_not_dir_error, refused, relative},
 };
 use checklist_domain::source_capture::{SourceLimitDetails, SourceRelevance, limit_error};
 use serde_json::Value;
@@ -200,7 +200,7 @@ fn stat_or_deleted<'a>(
     match leaf.stat() {
         Ok(stat) => Ok(Some((leaf, stat))),
         Err(error) if may_be_deleted && error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+        Err(error) if is_not_dir_error(&error) => {
             if may_be_deleted && under_regular_file(root, path)? {
                 return Ok(None);
             }
@@ -217,20 +217,20 @@ fn plan_stat(
     offset: u64,
 ) -> io::Result<PlannedKind> {
     match stat.kind() {
-        libc::S_IFREG if stat.links == 1 => Ok(PlannedKind::File {
+        EntryKind::File if stat.links == 1 => Ok(PlannedKind::File {
             size: stat.size,
-            executable: stat.mode & 0o111 != 0,
+            executable: stat.is_executable(),
             observation: stat,
             offset,
         }),
-        libc::S_IFLNK if stat.links == 1 => {
+        EntryKind::Symlink if stat.links == 1 => {
             let target = leaf.read_link(&stat)?;
             if leaf.stat()? != stat {
                 return Err(refused("SOURCE_CHANGED"));
             }
             Ok(PlannedKind::Symlink { sha256: sha(target.as_bytes()), target, observation: stat })
         }
-        libc::S_IFDIR if may_be_deleted => Ok(PlannedKind::Deleted),
+        EntryKind::Directory if may_be_deleted => Ok(PlannedKind::Deleted),
         _ => Err(refused("SOURCE_UNSUPPORTED_ENTRY")),
     }
 }

@@ -1,9 +1,9 @@
 //! Shim reconnect logic for supervised macOS shims and in-process container channels (CL-742, CL-791).
-use super::{Channel, DISCONNECTED, StdioInput, unsent::unavailable};
+use super::{Channel, DISCONNECTED, StdioInput, stream::peer_closed, unsent::unavailable};
 use checklist_cli_skill_status::disconnected;
 use checklist_client::commands::mcp::{channel::requested_write_id, unknown_outcome};
 use serde_json::Value;
-use std::{future::Future, io, os::fd::AsRawFd, pin::Pin, time::Duration};
+use std::{future::Future, io, pin::Pin, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 const RETRY_SPACING: Duration = Duration::from_secs(30);
@@ -56,7 +56,7 @@ impl Reconnect {
         self.connect.is_some()
     }
     async fn restore(&mut self, channel: &mut Option<Channel>, deadline: Instant) {
-        if self.replace_closed && channel.as_ref().is_some_and(Channel::broker_closed) {
+        if self.replace_closed && channel.as_mut().is_some_and(Channel::broker_closed) {
             eprintln!("Checklist broker closed the channel; connecting again");
             *channel = None;
         }
@@ -81,26 +81,11 @@ impl Reconnect {
     }
 }
 impl Channel {
-    fn broker_closed(&self) -> bool {
+    fn broker_closed(&mut self) -> bool {
         if !self.input.buffer().is_empty() {
             return true;
         }
-        let fd = self.input.get_ref().as_ref().as_raw_fd();
-        let mut byte = 0_u8;
-        // SAFETY: `fd` is this channel's live socket; `MSG_PEEK` leaves buffered data intact.
-        let n = unsafe {
-            libc::recv(
-                fd,
-                (&raw mut byte).cast(),
-                1,
-                libc::MSG_PEEK | libc::MSG_DONTWAIT,
-            )
-        };
-        let kind = (n < 0).then(|| io::Error::last_os_error().kind());
-        !matches!(
-            kind,
-            Some(io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
-        )
+        peer_closed(self.input.get_mut())
     }
     async fn reconnect_supervised(origin: String, tool_timeout: u32) -> io::Result<Option<Self>> {
         #[cfg(target_os = "macos")]
@@ -180,6 +165,7 @@ impl StdioPolicy {
 
 #[cfg(test)]
 mod tests {
+    use super::super::stream::{LocalStream, stream_pair};
     use super::*;
     use checklist_client::commands::{
         FRAME_BYTES,
@@ -190,7 +176,7 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    use tokio::{io::BufReader, net::UnixStream};
+    use tokio::io::{AsyncWriteExt, BufReader};
 
     const ORIGIN: &str = "https://proof.test";
 
@@ -198,7 +184,7 @@ mod tests {
         if !connect {
             return Err(io::Error::other("fixture refusal"));
         }
-        let (shim, _broker) = UnixStream::pair()?;
+        let (shim, _broker) = stream_pair()?;
         Ok(Some(Channel::from_verified_stream(shim, ORIGIN)))
     }
 
@@ -269,7 +255,7 @@ mod tests {
     }
 
     /// Accept the hello, read one request, then drop the connection.
-    async fn broker_reads_one_request(broker: UnixStream) -> Value {
+    async fn broker_reads_one_request(broker: LocalStream) -> Value {
         let mut broker = BufReader::new(broker);
         let mut buffer = Vec::new();
         let hello = read_frame_into(&mut broker, FRAME_BYTES, &mut buffer).await;
@@ -287,7 +273,7 @@ mod tests {
     #[tokio::test]
     async fn a_dispatched_call_is_never_sent_again() {
         let (mut reconnect, calls) = counting(vec![true]);
-        let (shim, broker) = UnixStream::pair().unwrap();
+        let (shim, broker) = stream_pair().unwrap();
         let mut channel = Some(Channel::from_verified_stream(shim, ORIGIN));
         let command = "00000000-0000-4000-8000-00000000000a";
         let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
@@ -311,14 +297,14 @@ mod tests {
     /// between requests ends it.
     #[tokio::test]
     async fn only_a_closed_or_stray_broker_end_ends_the_channel() {
-        let (shim, broker) = UnixStream::pair().unwrap();
-        let channel = Channel::from_verified_stream(shim, ORIGIN);
+        let (shim, broker) = stream_pair().unwrap();
+        let mut channel = Channel::from_verified_stream(shim, ORIGIN);
         assert!(!channel.broker_closed(), "an open, quiet broker end");
         drop(broker);
         assert!(channel.broker_closed(), "a closed broker end");
-        let (shim, broker) = UnixStream::pair().unwrap();
-        let channel = Channel::from_verified_stream(shim, ORIGIN);
-        assert_eq!(broker.try_write(b"{}\n").unwrap(), 3);
+        let (shim, mut broker) = stream_pair().unwrap();
+        let mut channel = Channel::from_verified_stream(shim, ORIGIN);
+        broker.write_all(b"{}\n").await.unwrap();
         assert!(channel.broker_closed(), "a stray frame between requests");
         assert!(
             channel.broker_closed(),
@@ -328,9 +314,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_lost_channel_keeps_the_policy_until_a_new_channel_refreshes_it() {
-        let (shared, _broker) = UnixStream::pair().unwrap();
+        let (shared, _broker) = stream_pair().unwrap();
         let shared = Channel::from_container_stream(shared, ORIGIN, true);
-        let (local, _peer) = UnixStream::pair().unwrap();
+        let (local, _peer) = stream_pair().unwrap();
         let local = Channel::from_verified_stream(local, ORIGIN);
         let mut policy = StdioPolicy::of(Some(&shared));
         let container = StdioPolicy {

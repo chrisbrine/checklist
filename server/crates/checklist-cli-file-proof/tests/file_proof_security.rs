@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/links.rs"]
+mod links;
 
 use checklist_cli_file_proof::{
     DEFAULT_PROOF_TTL_SECS, EntryKind, HashLimits, MAX_PROOF_TTL_SECS, ProofError, ProofRequest,
@@ -6,8 +8,11 @@ use checklist_cli_file_proof::{
 };
 use checklist_domain::identity::{Digest, Envelope};
 use common::{WorkspaceEnv, sign_entry};
+use links::create_dir_link;
 use serde_json::json;
-use std::{fs, os::unix::fs::symlink, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+use std::{fs, path::Path};
 
 const CANARY_DIR: &str = "CANARY_SECRET_HOST_WORKSPACE_926";
 const NOW: i64 = 1_766_800_000;
@@ -220,13 +225,20 @@ fn refuses_foreign_paths_sibling_prefixes_dotdot_and_symlink_escapes() {
     let sibling_file = sibling.join("secret.txt");
     fs::write(&sibling_file, b"sibling").unwrap();
 
-    let link_file = env.workspace.join("escape-link.txt");
-    symlink(&secret, &link_file).unwrap();
+    #[cfg(unix)]
+    let link_file = {
+        let p = env.workspace.join("escape-link.txt");
+        symlink(&secret, &p).unwrap();
+        p
+    };
     let link_dir = env.workspace.join("escape-dir");
-    symlink(&env.outside, &link_dir).unwrap();
+    create_dir_link(&env.outside, &link_dir);
     let folder_with_link = env.workspace.join("folder-with-escape");
     fs::create_dir_all(&folder_with_link).unwrap();
+    #[cfg(unix)]
     symlink(&secret, folder_with_link.join("nested-link.txt")).unwrap();
+    #[cfg(windows)]
+    create_dir_link(&env.outside, &folder_with_link.join("nested-link-dir"));
 
     let req_file = env.request(EntryKind::File);
     for (bad, expected) in [
@@ -236,7 +248,6 @@ fn refuses_foreign_paths_sibling_prefixes_dotdot_and_symlink_escapes() {
             Path::new("../outside-foreign-926/secret.txt"),
             ProofError::OutsideWorkspace,
         ),
-        (link_file.as_path(), ProofError::SymlinkEscape),
         (
             link_dir.join("secret.txt").as_path(),
             ProofError::SymlinkEscape,
@@ -244,6 +255,14 @@ fn refuses_foreign_paths_sibling_prefixes_dotdot_and_symlink_escapes() {
     ] {
         assert_sign_err(&env, &env.workspace, bad, &req_file, expected);
     }
+    #[cfg(unix)]
+    assert_sign_err(
+        &env,
+        &env.workspace,
+        link_file.as_path(),
+        &req_file,
+        ProofError::SymlinkEscape,
+    );
 
     let req_dir = env.request(EntryKind::Directory);
     assert_sign_err(
@@ -253,17 +272,27 @@ fn refuses_foreign_paths_sibling_prefixes_dotdot_and_symlink_escapes() {
         &req_dir,
         ProofError::SymlinkEscape,
     );
+    assert_root_link_refused(&env, &req_file);
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_dir(&link_dir);
+        let _ = fs::remove_dir(folder_with_link.join("nested-link-dir"));
+    }
+}
 
+fn assert_root_link_refused(env: &WorkspaceEnv, req_file: &ProofRequest) {
     let root_link = env.base.join("root-symlink");
-    symlink(&env.workspace, &root_link).unwrap();
+    create_dir_link(&env.workspace, &root_link);
     fs::write(env.workspace.join("ok.txt"), b"ok").unwrap();
     assert_sign_err(
-        &env,
+        env,
         &root_link,
         Path::new("ok.txt"),
-        &req_file,
+        req_file,
         ProofError::RootMismatch,
     );
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&root_link);
 }
 
 #[test]

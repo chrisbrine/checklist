@@ -1,147 +1,40 @@
 use super::*;
-use crate::source_capture::{paths::open_git_root as open_root, workspace::identity};
+use crate::source_capture::paths::open_git_root as open_root;
 use checklist_client::commands::BrokerBinding;
 use serde_json::json;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::{
     fs::{self, OpenOptions},
-    os::unix::fs::{PermissionsExt, symlink},
     path::PathBuf,
-    process::Command,
 };
-use uuid::Uuid;
 
+mod fixture;
 mod instructions;
 mod limits;
 mod pinned;
 mod provenance;
 mod scoped;
 
-struct Fixture {
-    base: PathBuf,
-    repo: PathBuf,
-    trash: PathBuf,
-}
-
-impl Fixture {
-    fn new() -> Self {
-        let (parent, trash) = crate::fixture_folders();
-        let base = parent.join(format!("checklist-6d-{}", Uuid::new_v4()));
-        let repo = base.join("repo");
-        fs::create_dir(&base).unwrap();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::create_dir(&repo).unwrap();
-        Self { base, repo, trash }
-    }
-
-    fn git(&self, args: &[&str]) {
-        let exit = Command::new("/usr/bin/git")
-            .env_clear()
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .args([
-                "-c",
-                "user.email=fixture@example.test",
-                "-c",
-                "user.name=Fixture",
-            ])
-            .args(args)
-            .current_dir(&self.repo)
-            .output()
-            .unwrap();
-        assert!(
-            exit.status.success(),
-            "fixture git: {}",
-            String::from_utf8_lossy(&exit.stderr)
-        );
-    }
-
-    fn put(&self, path: &str, bytes: &[u8]) {
-        let file = self.repo.join(path);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, bytes).unwrap();
-    }
-
-    fn setup(&self) {
-        self.git(&["init", "-q"]);
-        self.put(".gitignore", b"private.txt\n");
-        self.put("tracked.txt", b"head bytes\n");
-        self.put("staged-delete.txt", b"retired content\n");
-        self.git(&["add", "."]);
-        self.git(&["commit", "-qm", "synthetic"]);
-        self.put("tracked.txt", b"index bytes\n");
-        self.git(&["add", "tracked.txt"]);
-        self.put("tracked.txt", b"dirty workspace bytes\n");
-        // Represent a staged deletion without deleting any workspace file.
-        self.git(&["update-index", "--force-remove", "staged-delete.txt"]);
-        fs::rename(
-            self.repo.join("staged-delete.txt"),
-            self.base.join("staged-delete.txt"),
-        )
-        .unwrap();
-        self.put("extra.txt", b"untracked bytes\n");
-        self.put(
-            "manual/rules.md",
-            b"instructions from the captured regular file\n",
-        );
-        self.put("private.txt", b"ignored synthetic bytes\n");
-        fs::set_permissions(
-            self.repo.join("tracked.txt"),
-            fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-        symlink("manual/rules.md", self.repo.join("rules-link")).unwrap();
-        symlink("rules-link", self.repo.join("AGENTS.md")).unwrap();
-    }
-
-    fn binding(&self) -> BrokerBinding {
-        let pin = identity(&open_root(&self.repo).unwrap()).unwrap();
-        let root = sha(&serde_jcs::to_vec(&(
-            "checklist-cli-workspace-v1",
-            "fixture-root",
-            pin.0.to_string(),
-            pin.1.to_string(),
-        ))
-        .unwrap());
-        BrokerBinding {
-            workspace_id: "workspace-fixture".into(),
-            root_ref: "fixture-root".into(),
-            root_fingerprint: serde_json::from_value(json!(root)).unwrap(),
-            provider: "codex".into(),
-            binding_scope: "codex_cli".into(),
-            native_installation: "fixture-provider".into(),
-            conversation: "d1577c57-35a9-4ef9-b635-9227ff276f77".into(),
-            subagent: None,
-            parent_session: None,
-            roles: ["worker".into()].into(),
-            capabilities: ["work_submit".into()].into(),
-        }
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::rename(&self.base, self.trash.join(self.base.file_name().unwrap()))
-            .expect("move owned fixture to Trash");
-    }
-}
-
-fn catalog(bytes: &[u8]) -> (&[u8], Value) {
-    let length = u64::from_be_bytes(bytes[bytes.len() - 8..].try_into().unwrap()) as usize;
-    let offset = bytes.len() - 8 - length;
-    let catalog = &bytes[offset..bytes.len() - 8];
-    (catalog, serde_json::from_slice(catalog).unwrap())
-}
+use fixture::{Fixture, catalog, create_dir_link};
+#[cfg(any(unix, windows))]
+use fixture::git_command;
 
 #[test]
 fn leaf_lookup_stays_beneath_root_when_parent_moves() {
     let fixture = Fixture::new();
     fixture.put("nested/source", b"synthetic bytes");
+    #[cfg(unix)]
     symlink("source", fixture.repo.join("nested/link")).unwrap();
     let root = open_root(&fixture.repo).unwrap();
     let file = Leaf::at(&root, "nested/source").unwrap();
-    let link = Leaf::at(&root, "nested/link").unwrap();
     let observed_file = file.stat().unwrap();
-    let observed_link = link.stat().unwrap();
+    #[cfg(unix)]
+    let (link, observed_link) = {
+        let l = Leaf::at(&root, "nested/link").unwrap();
+        let o = l.stat().unwrap();
+        (l, o)
+    };
 
     // Move the directory after observation and before the bytes are opened.
     fs::rename(fixture.repo.join("nested"), fixture.base.join("moved")).unwrap();
@@ -149,6 +42,7 @@ fn leaf_lookup_stays_beneath_root_when_parent_moves() {
         file.open_file(&observed_file).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
+    #[cfg(unix)]
     assert_eq!(
         link.read_link(&observed_link).unwrap_err().kind(),
         io::ErrorKind::NotFound
@@ -199,25 +93,38 @@ fn captures_dirty_file_and_staged_directory_replacements() {
         assert_eq!(files[path]["sha256"], sha(expected));
     }
 
+    assert_dir_link_replacement_refused(&fixture, &workspace);
+}
+
+fn assert_dir_link_replacement_refused(fixture: &Fixture, workspace: &BoundWorkspace) {
     fs::rename(
         fixture.repo.join("dir-to-file"),
         fixture.base.join("staged-file"),
     )
     .unwrap();
-    symlink("file-to-dir", fixture.repo.join("dir-to-file")).unwrap();
-    assert_eq!(
-        capture(
-            &workspace,
-            CaptureSelection::default(),
-            io::sink(),
-            || Ok(()),
-            Git::select,
-        )
-        .err()
-        .unwrap()
-        .to_string(),
-        "SOURCE_PATH_OUTSIDE_SCOPE"
-    );
+    create_dir_link(&fixture.repo.join("file-to-dir"), &fixture.repo.join("dir-to-file"));
+    let err = capture(
+        workspace,
+        CaptureSelection::default(),
+        io::sink(),
+        || Ok(()),
+        Git::select,
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    #[cfg(unix)]
+    assert_eq!(err, "SOURCE_PATH_OUTSIDE_SCOPE");
+    #[cfg(windows)]
+    {
+        assert_eq!(err, "SOURCE_GIT_FAILED");
+        let root = open_root(&fixture.repo).unwrap();
+        assert_eq!(
+            Leaf::at(&root, "dir-to-file/new").unwrap().stat().unwrap_err().to_string(),
+            "SOURCE_PATH_OUTSIDE_SCOPE"
+        );
+        let _ = fs::remove_dir(fixture.repo.join("dir-to-file"));
+    }
 }
 
 #[test]
@@ -265,9 +172,14 @@ fn linux_native_git_fixture() {
     })
     .unwrap();
     assert_eq!(verifications.get(), 2);
-    let stat = stage.metadata().unwrap();
-    assert_eq!(Observation::from(&stat).links, 0);
-    assert_eq!(stat.permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        let stat = stage.metadata().unwrap();
+        assert_eq!(Observation::from(&stat).links, 0);
+        assert_eq!(stat.permissions().mode() & 0o777, 0o600);
+    }
+    #[cfg(windows)]
+    checklist_client::transport::win32::dacl::verify_user_only_dacl(&stage).unwrap();
     let mut archive = Vec::new();
     stage.read_to_end(&mut archive).unwrap();
     let checks = std::cell::Cell::new(0);
@@ -304,12 +216,21 @@ fn assert_native_manifest(fixture: &Fixture, archive: &[u8], captured: &Captured
         assert_eq!(files[path]["sha256"], sha(expected));
     }
     assert!(files["private.txt"].is_null());
+    #[cfg(unix)]
     assert_eq!(files["tracked.txt"]["executable"], true);
     assert_eq!(files["staged-delete.txt"]["kind"], "deleted");
     let instruction = &captured.instruction_refs[0];
-    assert_eq!(instruction["link_chain"][1]["target"], "manual/rules.md");
-    assert_eq!(instruction["resolved_path"], "manual/rules.md");
-    assert_eq!(instruction["sha256"], files["manual/rules.md"]["sha256"]);
+    #[cfg(unix)]
+    {
+        assert_eq!(instruction["link_chain"][1]["target"], "manual/rules.md");
+        assert_eq!(instruction["resolved_path"], "manual/rules.md");
+        assert_eq!(instruction["sha256"], files["manual/rules.md"]["sha256"]);
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(instruction["path"], "AGENTS.md");
+        assert_eq!(instruction["sha256"], files["AGENTS.md"]["sha256"]);
+    }
 }
 
 fn save_native_capture(archive: &[u8], captured: CapturedSource, binding: BrokerBinding) {
@@ -353,12 +274,30 @@ fn refuses_escaped_paths_links_and_replaced_roots() {
     for path in ["../outside/outside.txt".to_owned(), outside.join("outside.txt").display().to_string()] {
         assert_eq!(capture_err(&workspace, &[path]), "SOURCE_PATH_OUTSIDE_SCOPE");
     }
+    #[cfg(unix)]
     for (name, target) in [("escape", "../outside/outside.txt"), ("ancestor", "../outside")] {
         symlink(target, fixture.repo.join(name)).unwrap();
     }
+    #[cfg(windows)]
+    {
+        fs::hard_link(outside.join("outside.txt"), fixture.repo.join("escape")).unwrap();
+        create_dir_link(&outside, &fixture.repo.join("ancestor"));
+    }
     let ancestor = ["ancestor/outside.txt".into()];
     assert!(capture(&workspace, CaptureSelection { include_paths: &[], additional_paths: &ancestor }, io::sink(), || Ok(()), Git::select).is_err());
+    #[cfg(unix)]
     assert_eq!(capture_err(&workspace, &[]), "SOURCE_PATH_OUTSIDE_SCOPE");
+    #[cfg(windows)]
+    {
+        assert_eq!(capture_err(&workspace, &[]), "SOURCE_GIT_FAILED");
+        let root = open_root(&fixture.repo).unwrap();
+        assert_eq!(
+            Leaf::at(&root, "ancestor/outside.txt").unwrap().stat().unwrap_err().to_string(),
+            "SOURCE_PATH_OUTSIDE_SCOPE"
+        );
+        let _ = fs::remove_dir(fixture.repo.join("ancestor"));
+        assert_eq!(capture_err(&workspace, &[]), "SOURCE_UNSUPPORTED_ENTRY");
+    }
     fs::rename(&fixture.repo, fixture.base.join("former")).unwrap();
     fs::create_dir(&fixture.repo).unwrap();
     assert!(BoundWorkspace::from_observed_root(&fixture.repo, &binding).is_err());

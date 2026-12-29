@@ -1,15 +1,16 @@
 use super::*;
+#[cfg(unix)]
+use std::cell::Cell;
 use std::{
-    cell::Cell,
     fs::{self, OpenOptions},
     io::Write,
-    os::unix::fs::symlink,
     path::PathBuf,
 };
 
 struct Fixture {
     root: PathBuf,
     home: PathBuf,
+    #[cfg(unix)]
     fds: PathBuf,
 }
 
@@ -17,10 +18,19 @@ impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("cl-rollout-test-{}", Uuid::new_v4()));
         let home = root.join("home/.codex");
-        let fds = root.join("fd");
         fs::create_dir_all(home.join("sessions/2026/12/09")).unwrap();
-        fs::create_dir_all(&fds).unwrap();
-        Self { root, home, fds }
+        #[cfg(unix)]
+        let fds = {
+            let fds = root.join("fd");
+            fs::create_dir_all(&fds).unwrap();
+            fds
+        };
+        Self {
+            root,
+            home,
+            #[cfg(unix)]
+            fds,
+        }
     }
 
     fn rollout_path(&self, thread: Uuid) -> PathBuf {
@@ -29,10 +39,12 @@ impl Fixture {
         ))
     }
 
+    #[cfg(unix)]
     fn attach(&self, name: &str, target: &Path) {
-        symlink(target, self.fds.join(name)).unwrap();
+        std::os::unix::fs::symlink(target, self.fds.join(name)).unwrap();
     }
 
+    #[cfg(unix)]
     fn prove_with(
         &self,
         thread: Uuid,
@@ -48,6 +60,7 @@ impl Fixture {
         )
     }
 
+    #[cfg(unix)]
     fn prove_default(&self, thread: Uuid, workspace: &str) -> Result<(), Refusal> {
         self.prove_with(thread, workspace, |p| File::open(p))
     }
@@ -67,6 +80,7 @@ fn turn_line(cwd: &str) -> String {
     format!("{{\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"{cwd}\"}}}}\n")
 }
 
+#[cfg(unix)]
 fn on_second_open(
     fixture: &Fixture,
     thread: Uuid,
@@ -84,6 +98,7 @@ fn on_second_open(
     })
 }
 
+#[cfg(unix)]
 #[test]
 fn held_inventory_keeps_deleted_names_and_ignores_unheld_and_unrelated_paths() {
     let fixture = Fixture::new();
@@ -142,6 +157,7 @@ fn held_inventory_releases_a_closed_rollout_and_recognizes_it_on_reopen() {
     assert_eq!(inventory(), [first, second].into());
 }
 
+#[cfg(unix)]
 #[test]
 fn proves_large_rollout_past_old_four_mib_tail_limit() {
     let fixture = Fixture::new();
@@ -172,6 +188,7 @@ fn proves_large_rollout_past_old_four_mib_tail_limit() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn allows_concurrent_append_without_changing_workspace_and_rejects_workspace_change() {
     let fixture = Fixture::new();
@@ -205,6 +222,7 @@ fn allows_concurrent_append_without_changing_workspace_and_rejects_workspace_cha
     assert_eq!(moved, Err(Refusal::WorkspaceMismatch));
 }
 
+#[cfg(unix)]
 #[test]
 fn handles_trailing_incomplete_line_during_active_write() {
     let fixture = Fixture::new();
@@ -226,6 +244,7 @@ fn handles_trailing_incomplete_line_during_active_write() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_truncation_during_recheck_and_falls_back_to_session_meta_cwd() {
     let fixture = Fixture::new();
@@ -314,5 +333,6 @@ fn streams_multi_chunk_appends_in_check_appended() {
     );
 }
 
+#[cfg(unix)]
 mod concurrency;
 mod scopes;

@@ -4,13 +4,15 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[dependencies]
 checklist-client = { path = "../checklist-client" }
-libc = "0.2"
 ring.workspace = true
 serde_jcs.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 checklist-domain = { path = "../checklist-domain" }
 serde.workspace = true
 serde_json.workspace = true

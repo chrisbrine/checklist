@@ -12,8 +12,8 @@ type Replies = Lines<BufReader<DuplexStream>>;
 
 /// Admit the first broker connection and take call 1 without answering it.
 async fn hold_first_call(
-    backs: &mut UnboundedReceiver<UnixStream>,
-) -> (BufReader<OwnedReadHalf>, OwnedWriteHalf) {
+    backs: &mut UnboundedReceiver<LocalStream>,
+) -> (BufReader<StreamRead>, StreamWrite) {
     let (mut first, writer) = admitted(backs.recv().await.unwrap()).await;
     assert_eq!(read_value(&mut first).await.unwrap()["id"], 1);
     (first, writer)

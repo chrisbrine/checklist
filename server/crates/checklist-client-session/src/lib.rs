@@ -5,17 +5,23 @@
 pub mod attachment_receipt;
 pub mod broker_catalog;
 pub mod events;
+pub mod evidence_path;
+pub mod file_observation;
+pub mod git_exec;
 pub mod integration_stdin;
 pub mod open_command;
 pub mod process;
 mod projection;
 pub mod shim_protocol;
 pub mod source_receipt;
+#[cfg(windows)]
+pub mod win32;
 
 pub use integration_stdin::{
     ParsedIntegrationStdin, StagedIntegrationStdin, channel_verification_error,
     execute_integration_stdin,
 };
+pub use process::{zeroize_bytes, zeroize_string};
 pub use projection::Projection;
 
 use checklist_client_transport::command::{
@@ -35,21 +41,6 @@ use uuid::Uuid;
 pub const DEFAULT_ORIGIN: &str = "https://checklist.nalgrove.home.arpa:8443";
 /// Broker-private JSON-RPC method for CLI `--token-stdin` credential staging and connect/edit (`CL-751`).
 pub const INTEGRATION_STDIN_METHOD: &str = "checklist/integration_stdin";
-
-/// Overwrite sensitive bytes in memory using volatile writes and a compiler fence.
-pub fn zeroize_bytes(bytes: &mut [u8]) {
-    for byte in bytes {
-        // SAFETY: `byte` is a valid, aligned, exclusively borrowed mutable reference.
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Overwrite and clear a sensitive `String` in place.
-pub fn zeroize_string(secret: &mut String) {
-    let mut owned = std::mem::take(secret).into_bytes();
-    zeroize_bytes(&mut owned);
-}
 
 /// One canonical HTTPS origin and trust configuration.
 #[derive(Clone)]

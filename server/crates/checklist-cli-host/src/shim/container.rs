@@ -2,10 +2,13 @@
 //! Drops broken pairs, answers lost calls, requests a new pair before the next call (CL-742),
 //! and holds proof-pending calls while other calls proceed (`proof_wait`, CL-820).
 
+#[cfg(unix)]
 pub mod control;
 
 use super::{
-    CallRefused, Channel, Reconnect, Request, ServeMode, StdioPolicy, serve_on, to_stderr,
+    CallRefused, Channel, Reconnect, Request, ServeMode, StdioPolicy, serve_on,
+    stream::{LocalStream, stream_pair},
+    to_stderr,
 };
 use checklist_client::commands::{
     ParsedIntegrationStdin, channel_verification_error,
@@ -15,10 +18,13 @@ use checklist_client::commands::{
     },
 };
 use serde_json::Value;
-use std::{io, path::Path, pin::pin, time::Duration};
+#[cfg(unix)]
+use std::path::Path;
+use std::{io, pin::pin, time::Duration};
+#[cfg(unix)]
+use tokio::net::UnixListener;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::{UnixListener, UnixStream},
     sync::{
         mpsc::{self, UnboundedReceiver},
         watch,
@@ -30,7 +36,7 @@ const CLOSING_GRACE: Duration = Duration::from_secs(1);
 
 impl Channel {
     /// A channel to the container broker over a stream that the host made itself.
-    pub fn from_container_stream(socket: UnixStream, origin: &str, shared_codex: bool) -> Self {
+    pub fn from_container_stream(socket: LocalStream, origin: &str, shared_codex: bool) -> Self {
         let mut channel = Self::from_verified_stream(socket, origin);
         channel.resources = false;
         channel.refresh_on_call = true;
@@ -66,7 +72,7 @@ pub async fn run_diagnostics_on(
 
 /// Broker-side handler for one in-process socket pair at a time (`serve_channel`).
 pub trait ConnectionBroker {
-    fn serve(&mut self, connection: UnixStream) -> impl Future<Output = io::Result<bool>>;
+    fn serve(&mut self, connection: LocalStream) -> impl Future<Output = io::Result<bool>>;
 }
 
 /// Serve a container channel on the provider's stdio with in-process broker socket pairs.
@@ -92,7 +98,7 @@ pub async fn serve_channel(
 }
 
 async fn serve_broker_connections(
-    mut connections: UnboundedReceiver<UnixStream>,
+    mut connections: UnboundedReceiver<LocalStream>,
     broker: &mut impl ConnectionBroker,
 ) -> io::Result<()> {
     while let Some(mut connection) = connections.recv().await {
@@ -118,6 +124,7 @@ pub fn build_host_runtime(max_blocking_threads: usize) -> io::Result<tokio::runt
 }
 
 /// Bind a world-writable Unix listener socket after removing any stale socket at `path`.
+#[cfg(unix)]
 pub fn bind_world_unix_listener(path: &Path) -> io::Result<UnixListener> {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
@@ -174,11 +181,11 @@ pub(super) type Connect = Box<dyn FnMut() -> io::Result<Channel> + Send>;
 pub(super) fn socket_pairs(
     origin: &str,
     shared_codex: bool,
-) -> (Connect, UnboundedReceiver<UnixStream>) {
+) -> (Connect, UnboundedReceiver<LocalStream>) {
     let (brokers, receiver) = mpsc::unbounded_channel();
     let origin = origin.to_owned();
     let connect: Connect = Box::new(move || {
-        let (front, back) = UnixStream::pair()?;
+        let (front, back) = stream_pair()?;
         brokers
             .send(back)
             .map_err(|_| io::Error::other("the Checklist container broker ended"))?;
@@ -189,8 +196,8 @@ pub(super) fn socket_pairs(
 
 #[cfg(test)]
 pub(super) async fn serve_connections(
-    mut connections: UnboundedReceiver<UnixStream>,
-    mut serve: impl AsyncFnMut(UnixStream) -> io::Result<bool>,
+    mut connections: UnboundedReceiver<LocalStream>,
+    mut serve: impl AsyncFnMut(LocalStream) -> io::Result<bool>,
 ) -> io::Result<()> {
     while let Some(mut connection) = connections.recv().await {
         while let Ok(newer) = connections.try_recv() {

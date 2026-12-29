@@ -4,6 +4,7 @@
 //! a lost broker connection without a skipped check, and still ends when a recheck
 //! latches a refusal. A connection that the broker ends without a refusal is replaced
 //! before the next call (CL-791).
+#![cfg(unix)]
 
 use checklist_cli_container_relay::{
     ConversationTarget, RECHECK_BOUND, Refusal, Supervisor, Tools,

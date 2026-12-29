@@ -202,3 +202,7 @@ mod macos_core;
 pub use macos::*;
 #[cfg(target_os = "macos")]
 pub use macos_core::MacWorkspaceCore;
+#[cfg(target_os = "windows")]
+pub fn unnamed_tmpfile() -> io::Result<std::fs::File> {
+    checklist_client::transport::win32::fs::create_delete_on_close_temp("checklist-evidence")
+}

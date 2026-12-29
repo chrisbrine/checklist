@@ -3,21 +3,28 @@
 use checklist_cli_container_relay::{CatalogMode, Catalogs, DeclaredCatalogs, channel_key};
 use checklist_client::commands::mcp::listing::DeclaredSnapshot;
 use serde_json::json;
+#[cfg(unix)]
 use std::{
-    collections::BTreeMap,
-    fs::{self, Permissions},
+    fs::Permissions,
     os::unix::fs::{MetadataExt, PermissionsExt},
-    path::PathBuf,
-    time::Duration,
 };
+use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
 use uuid::Uuid;
 
 fn scratch_root(tag: &str) -> (PathBuf, u32) {
     let path = std::env::temp_dir().join(format!("cl1009-{tag}-{}", Uuid::new_v4()));
-    fs::create_dir(&path).unwrap();
-    fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
-    let uid = fs::metadata(&path).unwrap().uid();
-    (path, uid)
+    #[cfg(unix)]
+    {
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
+        let uid = fs::metadata(&path).unwrap().uid();
+        (path, uid)
+    }
+    #[cfg(windows)]
+    {
+        checklist_client::transport::win32::dacl::create_private_dir(&path).unwrap();
+        (path, 0)
+    }
 }
 
 #[tokio::test]

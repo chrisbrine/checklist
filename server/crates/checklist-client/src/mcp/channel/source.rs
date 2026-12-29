@@ -1,6 +1,5 @@
 mod availability;
 use super::super::{Mcp, rpc_error, tool_error};
-#[cfg(unix)]
 use super::local_asset::{inspect_external_reference, is_external_ref_read};
 use super::{
     local_asset::{Asset, exchange as exchange_asset, other_call},
@@ -71,7 +70,6 @@ pub(super) async fn broker_exchange(
     let op_read = source_operation::parse_operation_read(&request);
     let first_tool_page = request["method"] == "tools/list" && params.get("cursor").is_none();
     let tool_name = (request["method"] == "tools/call").then(|| params["name"].as_str().map(str::to_owned)).flatten();
-    #[cfg(unix)]
     let download = super::attachment::call(binding, check, &mut request);
     let mut reply = mcp.exchange_with_dispatch(request, Some(deadline), dispatch, check).await;
     check.lost |= remote_denial(&reply);
@@ -79,11 +77,9 @@ pub(super) async fn broker_exchange(
         reply = source_operation::reconcile_missing(&mcp.session, op_read, reply, check).await;
         check.lost |= remote_denial(&reply);
     }
-    #[cfg(unix)]
     if is_external_ref_read(&reply) {
         return inspect_external_reference(binding, check, reply, deadline).await;
     }
-    #[cfg(unix)]
     if let Some(call) = download {
         return call.deliver(&mut super::attachment::BoundObjects(&mcp.session, check), reply, deadline).await;
     }

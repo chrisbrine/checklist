@@ -35,9 +35,10 @@ pub use declared::{DeclaredCatalogs, channel_key};
 pub use refusal::{Refusal, retry_transient_holder, unavailable};
 pub use registry::{Provider, Registration, Registry, Serving};
 pub use session_cache::{ConversationTarget, SessionCache, SessionKey};
+#[cfg(unix)]
+pub use session_reuse::accept_loop;
 pub use session_reuse::{
-    ActiveSession, EnrollmentFailure, ReuseTarget, accept_loop, read_only_socket_path,
-    resume_or_enroll,
+    ActiveSession, EnrollmentFailure, ReuseTarget, read_only_socket_path, resume_or_enroll,
 };
 pub use supervisor::{RECHECK_BOUND, Supervisor};
 pub use t3::ProcessProbe;

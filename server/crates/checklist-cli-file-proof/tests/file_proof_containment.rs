@@ -1,8 +1,15 @@
 mod common;
+#[cfg(windows)]
+#[path = "common/links.rs"]
+mod links;
 
 use checklist_cli_file_proof::{EntryKind, HashLimits, ProofError, verify_reference_save};
 use common::{WorkspaceEnv, sign_entry};
-use std::{ffi::CString, fs, os::unix::fs::symlink, path::Path};
+#[cfg(windows)]
+use links::create_dir_link;
+#[cfg(unix)]
+use std::{ffi::CString, os::unix::fs::symlink};
+use std::{fs, path::Path};
 
 const CANARY: &str = "CANARY_CONTAINMENT_ROOT_926";
 const NOW: i64 = 1_766_800_000;
@@ -81,17 +88,20 @@ fn refuses_empty_dot_double_slash_trailing_slash_nul_and_fifo_entries() {
         expect_err(&fx, p, EntryKind::Directory, ProofError::OutsideWorkspace);
     }
 
-    let fifo = fx.workspace.join("named.fifo");
-    let cfifo = CString::new(fifo.to_str().unwrap()).unwrap();
-    // SAFETY: valid NUL-terminated path in temp workspace.
-    assert_eq!(unsafe { libc::mkfifo(cfifo.as_ptr(), 0o600) }, 0);
-    expect_err(&fx, &fifo, EntryKind::File, ProofError::UnsupportedKind);
-    expect_err(
-        &fx,
-        &fifo,
-        EntryKind::Directory,
-        ProofError::UnsupportedKind,
-    );
+    #[cfg(unix)]
+    {
+        let fifo = fx.workspace.join("named.fifo");
+        let cfifo = CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: valid NUL-terminated path in temp workspace.
+        assert_eq!(unsafe { libc::mkfifo(cfifo.as_ptr(), 0o600) }, 0);
+        expect_err(&fx, &fifo, EntryKind::File, ProofError::UnsupportedKind);
+        expect_err(
+            &fx,
+            &fifo,
+            EntryKind::Directory,
+            ProofError::UnsupportedKind,
+        );
+    }
 }
 
 #[test]
@@ -127,6 +137,11 @@ fn enforces_max_dir_entries_cap_incrementally_and_nested_symlinks() {
 
     let secret = fx.outside.join("nested-secret.txt");
     fs::write(&secret, b"nope").unwrap();
+    #[cfg(unix)]
     symlink(&secret, tree.join("inner/escape.txt")).unwrap();
+    #[cfg(windows)]
+    create_dir_link(&fx.outside, &tree.join("inner").join("escape-dir"));
     expect_err(&fx, &tree, EntryKind::Directory, ProofError::SymlinkEscape);
+    #[cfg(windows)]
+    let _ = fs::remove_dir(tree.join("inner").join("escape-dir"));
 }

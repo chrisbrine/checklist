@@ -1,4 +1,5 @@
 //! CL-878: how many entries of a Claude transcript folder a look reads.
+#![cfg(unix)]
 
 use checklist_cli_container_host::{
     Refusal,

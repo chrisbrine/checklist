@@ -1,4 +1,5 @@
 //! Which shims the host admits, on a fake `/proc`, and which holders of their stdio it refuses.
+#![cfg(unix)]
 
 use checklist_cli_container_host::{
     Refusal,

@@ -196,13 +196,18 @@ impl Sse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::{io::AsyncWriteExt, net::TcpListener};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
 
     async fn serve_sse(body: Vec<u8>, limit: usize) -> Sse {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await;
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -211,6 +216,7 @@ mod tests {
             packet.extend_from_slice(&body);
             // Send headers + full SSE payload in a single write so TCP delivers one >limit chunk.
             socket.write_all(&packet).await.unwrap();
+            let _ = socket.shutdown().await;
         });
         let _ = rustls::crypto::ring::default_provider().install_default();
         let resp = reqwest::Client::new()

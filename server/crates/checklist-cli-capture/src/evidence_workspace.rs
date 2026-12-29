@@ -1,72 +1,38 @@
 //! Per-attempt evidence workspaces, zero-copy workspace hashing,
 //! verified external-reference inspection, and accidental-output warnings.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod ops;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub use ops::*;
 mod stream;
 pub use stream::*;
 #[cfg(test)]
 mod tests;
 
+pub use checklist_client::transport::evidence_path::{
+    EVIDENCE_ROOT_NAME, EvidenceWorkspacePaths, InspectOutcome, InspectSpec,
+    MAX_INSPECT_RANGE_BYTES, WorkspaceHashResult, normalize_relative_path, parse_evidence_selector,
+    sanitize_segment,
+};
+use checklist_client::transport::evidence_path::evidence_paths_overlap;
+
+#[cfg(unix)]
 use std::{
     ffi::CString,
-    fs::{self, File, Metadata, OpenOptions, Permissions},
-    io,
+    fs::{OpenOptions, Permissions},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     },
+};
+use std::{
+    fs::{self, File, Metadata},
+    io,
     path::{Path, PathBuf},
 };
 
-pub const EVIDENCE_ROOT_NAME: &str = "checklist-evidence";
-pub const MAX_INSPECT_RANGE_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_ID_LEN: usize = 128;
-const MAX_REL_LEN: usize = 4096;
-
-pub struct EvidenceWorkspacePaths {
-    pub evidence_dir: PathBuf,
-    pub scratch_dir: PathBuf,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkspaceHashResult {
-    pub relative_path: String,
-    pub size: u64,
-    pub sha256: String,
-    pub evidence_class: Option<String>,
-}
-
-pub struct InspectSpec<'a> {
-    pub relative_path: &'a str,
-    pub expected_size: u64,
-    pub expected_sha256: &'a str,
-    pub offset: u64,
-    pub length: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InspectOutcome {
-    Verified {
-        relative_path: String,
-        size: u64,
-        sha256: String,
-        offset: u64,
-        length: u64,
-        range_sha256: String,
-    },
-    Missing { relative_path: String },
-    Changed {
-        relative_path: String,
-        expected_size: u64,
-        actual_size: u64,
-        expected_sha256: String,
-        actual_sha256: String,
-    },
-}
-
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) struct EvidenceTargetUnavailable<'a> {
     pub task_id: &'a str,
     pub attempt_id: Option<&'a str>,
@@ -77,20 +43,7 @@ fn refused(code: &'static str) -> io::Error {
     io::Error::other(code)
 }
 
-pub fn sanitize_segment(raw: &str) -> io::Result<&str> {
-    let ok = !raw.is_empty() && raw.len() <= MAX_ID_LEN && raw != "." && raw != ".."
-        && raw.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
-    ok.then_some(raw).ok_or_else(|| refused("INVALID_INPUT"))
-}
-
-fn normalize_relative_path(path: &str) -> io::Result<String> {
-    let bad = path.is_empty() || path.len() > MAX_REL_LEN || path.starts_with('/')
-        || path.contains(['\\', ':']) || path.chars().any(char::is_control)
-        || path.split('/').any(|p| matches!(p, "" | "." | "..") || p.eq_ignore_ascii_case(".git"));
-    if bad { return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE")); }
-    Ok(path.to_owned())
-}
-
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn validate_evidence_target<'a, T>(
     task_id: &'a str,
     attempt_id: Option<&'a str>,
@@ -116,18 +69,12 @@ pub(crate) fn validate_evidence_target<'a, T>(
     Ok((task, aid, out))
 }
 
-pub fn parse_evidence_selector(evidence_root: &Path, scratch_root: &Path, path: &str) -> io::Result<String> {
-    let sc = scratch_root.to_str().unwrap_or_default().trim_end_matches('/');
-    let is_scratch = path == "scratch" || path.starts_with("scratch/")
-        || (!sc.is_empty() && (path == sc || path.strip_prefix(sc).is_some_and(|r| r.starts_with('/'))));
-    if is_scratch { return Err(refused("SCRATCH_EVIDENCE_REFUSED")); }
-    if path.starts_with('/') {
-        let ev = evidence_root.to_str().unwrap_or_default().trim_end_matches('/');
-        let rel = path.strip_prefix(ev).and_then(|r| r.strip_prefix('/'))
-            .ok_or_else(|| refused("SOURCE_PATH_OUTSIDE_SCOPE"))?;
-        return normalize_relative_path(rel);
-    }
-    normalize_relative_path(path)
+fn clean_canonical(path: &Path) -> PathBuf {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    { checklist_client::transport::win32::fs::strip_verbatim(&canon) }
+    #[cfg(not(windows))]
+    { canon }
 }
 
 pub fn prepare_evidence_dirs(
@@ -138,20 +85,47 @@ pub fn prepare_evidence_dirs(
 ) -> io::Result<EvidenceWorkspacePaths> {
     let (task, attempt) = (sanitize_segment(task_id)?, sanitize_segment(attempt_id)?);
     let base_canon = fs::canonicalize(base_tmp_root).map_err(|_| refused("FILE_ACCESS_REQUIRED"))?;
-    if let Some(ws) = workspace_root {
-        let ws_canon = fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
-        let ev_base = base_canon.join(EVIDENCE_ROOT_NAME);
-        if base_canon.starts_with(&ws_canon) || ev_base.starts_with(&ws_canon) || ws_canon.starts_with(&ev_base) {
-            return Err(refused("FILE_ACCESS_REQUIRED"));
-        }
+    #[cfg(windows)]
+    let base_clean = checklist_client::transport::win32::fs::strip_verbatim(&base_canon);
+    #[cfg(not(windows))]
+    let base_clean = base_canon.clone();
+    if workspace_root.is_some_and(|ws| evidence_paths_overlap(&base_clean, &clean_canonical(ws))) {
+        return Err(refused("FILE_ACCESS_REQUIRED"));
     }
-    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    let base_file = OpenOptions::new().read(true).custom_flags(flags).open(&base_canon)?;
-    let _ = prepare_evidence_dirs_at(&base_file, None, task, attempt)?;
-    let root = base_canon.join(EVIDENCE_ROOT_NAME).join(task).join(attempt);
+    create_platform_evidence_dirs(&base_canon, &base_clean, task, attempt)?;
+    let root = base_clean.join(EVIDENCE_ROOT_NAME).join(task).join(attempt);
     Ok(EvidenceWorkspacePaths { evidence_dir: root.join("evidence"), scratch_dir: root.join("scratch") })
 }
 
+#[cfg(unix)]
+fn create_platform_evidence_dirs(
+    base_canon: &Path,
+    _base_clean: &Path,
+    task: &str,
+    attempt: &str,
+) -> io::Result<()> {
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let base_file = OpenOptions::new().read(true).custom_flags(flags).open(base_canon)?;
+    let _ = prepare_evidence_dirs_at(&base_file, None, task, attempt)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn create_platform_evidence_dirs(
+    base_canon: &Path,
+    base_clean: &Path,
+    task: &str,
+    attempt: &str,
+) -> io::Result<()> {
+    use checklist_client::transport::win32::{dacl, fs as win_fs};
+    let _root = win_fs::open_canonical_root(base_canon)?;
+    let attempt_dir = dacl::create_private_dir_tree(base_clean, &[EVIDENCE_ROOT_NAME, task, attempt])?;
+    dacl::create_private_dir(&attempt_dir.join("scratch"))?;
+    dacl::create_private_dir(&attempt_dir.join("evidence"))?;
+    Ok(())
+}
+
+#[cfg(unix)]
 fn prepare_evidence_dirs_at(
     base: &File,
     owner: Option<(u32, u32)>,
@@ -166,6 +140,7 @@ fn prepare_evidence_dirs_at(
     open_private_dir_at(&attempt_dir, "evidence", owner)
 }
 
+#[cfg(unix)]
 fn open_private_dir_at(parent: &File, name: &str, owner: Option<(u32, u32)>) -> io::Result<File> {
     let c_name = CString::new(name).map_err(|_| refused("INVALID_INPUT"))?;
     // SAFETY: `parent` is a live directory FD and `c_name` is a single NUL-terminated component.
@@ -225,4 +200,9 @@ fn open_regular_beneath(dir: &File, relative: &str) -> io::Result<(File, Metadat
     if expected.dev() != root_meta.dev() { return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE")); }
     if !expected.file_type().is_file() || expected.nlink() != 1 { return Err(refused("FILE_ACCESS_REQUIRED")); }
     Ok((source, expected))
+}
+
+#[cfg(windows)]
+fn open_regular_beneath(dir: &File, relative: &str) -> io::Result<(File, Metadata)> {
+    checklist_client::transport::win32::fs::open_regular_beneath(dir, relative)
 }

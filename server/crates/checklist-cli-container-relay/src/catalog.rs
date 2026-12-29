@@ -3,11 +3,16 @@ use crate::declared::VersionedStore;
 use checklist_client::commands::mcp::WORKSPACE_ADAPTED;
 use serde_json::Value;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::io::{Read, Write};
+use std::io::{self, ErrorKind};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+#[cfg(unix)]
 use uuid::Uuid;
 
 const FILE: &str = "catalog.json";
@@ -191,6 +196,7 @@ fn encode_catalog(entries: &Entries) -> serde_json::Result<Vec<u8>> {
         .collect();
     serde_json::to_vec(&stored)
 }
+#[cfg(unix)]
 pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temp = dir.join(format!(".{name}.{}", Uuid::new_v4()));
     let mut file = OpenOptions::new()
@@ -211,6 +217,11 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     }
     res
 }
+
+#[cfg(windows)]
+pub use checklist_client::transport::win32::dacl::write_private_file as write_private;
+
+#[cfg(unix)]
 pub(crate) fn read_private(path: &Path, owner_uid: u32, max_bytes: u64) -> io::Result<Vec<u8>> {
     let (flags, eloop) = OPEN_FLAGS;
     let not_priv = || io::Error::new(ErrorKind::InvalidData, "catalog is not private");
@@ -240,6 +251,11 @@ pub(crate) fn read_private(path: &Path, owner_uid: u32, max_bytes: u64) -> io::R
     (bytes.len() as u64 <= max_bytes)
         .then_some(bytes)
         .ok_or_else(too_big)
+}
+
+#[cfg(windows)]
+pub(crate) fn read_private(path: &Path, _owner_uid: u32, max_bytes: u64) -> io::Result<Vec<u8>> {
+    checklist_client::transport::win32::dacl::read_private_file(path, max_bytes)
 }
 fn read(path: &Path, uid: u32) -> io::Result<BTreeMap<String, Vec<Value>>> {
     serde_json::from_slice(&read_private(path, uid, MAX_BYTES)?).map_err(io::Error::other)

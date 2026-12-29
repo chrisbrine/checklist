@@ -1,5 +1,6 @@
 //! Host-verified Claude transcript compaction lineage and call-matching primitives (CL-839).
 
+mod file_id;
 mod lineage;
 mod parent;
 mod scan;
@@ -10,7 +11,6 @@ pub use lineage::resolve_root;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
@@ -91,7 +91,7 @@ pub fn open_recent_file(
         return Ok(None);
     };
     let metadata = file.metadata()?;
-    if !metadata.is_file() || expected.is_some_and(|id| (metadata.dev(), metadata.ino()) != id) {
+    if !metadata.is_file() || expected.is_some_and(|id| file_id::file_identity(&file).ok() != Some(id)) {
         return Ok(None);
     }
     let changed = metadata.modified()?;

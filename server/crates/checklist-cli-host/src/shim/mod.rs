@@ -4,6 +4,7 @@ mod container_tests;
 mod pending_channel;
 mod proof_wait;
 mod reconnect;
+mod stream;
 #[cfg(target_os = "macos")]
 pub mod supervised;
 mod unsent;
@@ -30,9 +31,9 @@ use proof_wait::{ProofWait, Request, to_stderr};
 use reconnect::{Reconnect, StdioPolicy};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, io, time::Duration};
+use stream::{LocalStream, StreamRead, StreamWrite, split_stream};
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
-    net::unix::{OwnedReadHalf, OwnedWriteHalf},
     time::{Instant, timeout_at},
 };
 use unsent::timed_out;
@@ -75,8 +76,8 @@ fn initialize(
 }
 
 pub struct Channel {
-    input: BufReader<OwnedReadHalf>,
-    output: OwnedWriteHalf,
+    input: BufReader<StreamRead>,
+    output: StreamWrite,
     origin: String,
     buffer: Vec<u8>,
     hello_sent: bool,
@@ -102,23 +103,14 @@ impl Channel {
     }
 
     pub fn discover(origin: &str) -> io::Result<Option<Self>> {
-        let Some(value) = std::env::var_os("CHECKLIST_BROKER_FD") else {
-            return Ok(None);
-        };
-        let fd = value
-            .to_str()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| io::Error::other("invalid Checklist broker descriptor"))?;
-        let socket = crate::machine::broker_stream(fd)?;
-        #[cfg(target_os = "macos")]
-        supervised::verify_supervisor(&socket)?;
-        Ok(Some(Self::from_verified_stream(socket, origin)))
+        stream::discover_broker()
+            .map(|opt| opt.map(|socket| Self::from_verified_stream(socket, origin)))
     }
 
     /// Supply a channel after its caller verified the peer, or an explicitly
     /// injected synthetic transport. Discovery always performs native checks.
-    pub fn from_verified_stream(socket: tokio::net::UnixStream, origin: &str) -> Self {
-        let (input, output) = socket.into_split();
+    pub fn from_verified_stream(socket: LocalStream, origin: &str) -> Self {
+        let (input, output) = split_stream(socket);
         Self {
             input: BufReader::new(input),
             output,

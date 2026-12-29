@@ -1,6 +1,7 @@
 use super::{
     Channel,
     container::{Connect, run_diagnostics_on, run_on, serve_connections, socket_pairs},
+    stream::{LocalStream, StreamRead, StreamWrite, split_stream, stream_pair},
     to_stderr,
 };
 use checklist_client::commands::mcp::{
@@ -10,10 +11,6 @@ use checklist_client::commands::mcp::{
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, duplex,
-};
-use tokio::net::{
-    UnixStream,
-    unix::{OwnedReadHalf, OwnedWriteHalf},
 };
 use tokio::time::{Duration, Instant, sleep_until, timeout};
 
@@ -26,8 +23,8 @@ const DUPLICATE_THREAD: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call",
 mod reconnect;
 
 /// Read the shim's hello on a broker connection and admit it.
-async fn admitted(socket: UnixStream) -> (BufReader<OwnedReadHalf>, OwnedWriteHalf) {
-    let (reader, mut writer) = socket.into_split();
+async fn admitted(socket: LocalStream) -> (BufReader<StreamRead>, StreamWrite) {
+    let (reader, mut writer) = split_stream(socket);
     let mut reader = BufReader::new(reader);
     assert_eq!(
         read_value(&mut reader).await.unwrap(),
@@ -41,7 +38,7 @@ async fn admitted(socket: UnixStream) -> (BufReader<OwnedReadHalf>, OwnedWriteHa
 
 /// A broker that answers `tools/list` with a list and each call with `isError`, and,
 /// when marked, adds the mark of a changed tool list.
-async fn fake_broker(socket: UnixStream, replies: &[(bool, bool)]) {
+async fn fake_broker(socket: LocalStream, replies: &[(bool, bool)]) {
     let (mut reader, mut writer) = admitted(socket).await;
     for (error, marked) in replies {
         let request = read_value(&mut reader).await.unwrap();
@@ -219,14 +216,14 @@ async fn initialize_shows_proof_steps_only_on_a_channel_that_needs_them() {
         let reply = super::initialize(&request, json!(1), &mut false, channel, false).unwrap();
         reply["result"]["instructions"].as_str().unwrap().to_owned()
     };
-    let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let (socket, _peer) = stream_pair().unwrap();
     let container = Channel::from_container_stream(socket, ORIGIN, false);
     let container_text = instructions(Some(&container));
     assert!(!container_text.contains("checklist_conversation_proof"));
     assert_eq!(container_text.len(), 726);
     assert!(!instructions(None).contains("checklist_conversation_proof"));
 
-    let (shared_sock, _shared_peer) = tokio::net::UnixStream::pair().unwrap();
+    let (shared_sock, _shared_peer) = stream_pair().unwrap();
     let mut shared_codex = Channel::from_container_stream(shared_sock, ORIGIN, true);
     assert!(
         shared_codex.shared_proof,
@@ -314,7 +311,7 @@ async fn the_broker_side_serves_the_newest_connection_until_the_channel_ends() {
         fronts.push(queue(&mut connect, id).await.unwrap());
     }
     let mut served = Vec::new();
-    let brokers = serve_connections(connections, async |mut connection: UnixStream| {
+    let brokers = serve_connections(connections, async |mut connection: LocalStream| {
         served.push(connection.read_u8().await?);
         fronts.push(queue(&mut connect, 3).await?);
         Ok(served.len() < 2)

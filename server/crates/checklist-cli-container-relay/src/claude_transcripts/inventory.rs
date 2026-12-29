@@ -3,12 +3,13 @@ use super::{ConversationTarget, RECENT, Refusal, TranscriptAccess, valid_tool_us
 use checklist_cli_claude_lineage::{
     Scan, directory_id, file_id, is_recent, open_recent_file, scan_directory, transcript_stem,
 };
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::{self, File},
     io,
-    os::unix::fs::MetadataExt,
     path::Path,
     sync::{Mutex, PoisonError},
     time::{Duration, SystemTime},
@@ -89,13 +90,22 @@ struct Inventory {
     roots: BTreeSet<Uuid>,
     dirs: Vec<SubDir>,
 }
+#[cfg(unix)]
+fn entry_identity(_entry: &fs::DirEntry, meta: &fs::Metadata) -> io::Result<(DirId, u64)> {
+    Ok(((meta.dev(), meta.ino()), meta.nlink()))
+}
+#[cfg(windows)]
+fn entry_identity(entry: &fs::DirEntry, _meta: &fs::Metadata) -> io::Result<(DirId, u64)> {
+    checklist_client::transport::win32::fs::path_identity_and_links(&entry.path())
+}
+
 impl Inventory {
     fn root_entry(&mut self, entry: fs::DirEntry) -> io::Result<()> {
         let (name, meta) = (entry.file_name(), entry.metadata()?);
-        let identity = (meta.dev(), meta.ino());
+        let (identity, nlink) = entry_identity(&entry, &meta)?;
         if let Some(id) = directory_id(&meta, &name) {
             self.dirs
-                .push((id, name, (meta.modified()?, meta.nlink()), identity));
+                .push((id, name, (meta.modified()?, nlink), identity));
             return Ok(());
         }
         let Some(id) = file_id(&meta, &name) else {
@@ -168,7 +178,7 @@ impl Inventory {
                 conversation: conv,
                 subagent: Some(stem.to_owned()),
             };
-            let identity = (meta.dev(), meta.ino());
+            let (identity, _) = entry_identity(&entry, &meta)?;
             self.add(Transcript {
                 target,
                 name,

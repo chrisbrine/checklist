@@ -3,7 +3,10 @@ use checklist_client::commands::{
     events::{self, Sse},
 };
 use serde::Deserialize;
-use tokio::{io::AsyncWriteExt, net::TcpListener};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -31,12 +34,16 @@ async fn next_delivery_hint_validates_checkpoints_ready_and_payload_ids() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut drain = [0u8; 512];
+        drop(stream.read(&mut drain).await);
+        let len = body.len();
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
         );
-        socket.write_all(response.as_bytes()).await.unwrap();
+        stream.write_all(headers.as_bytes()).await.unwrap();
+        stream.write_all(body.as_bytes()).await.unwrap();
+        drop(stream.shutdown().await);
     });
     let _ = rustls::crypto::ring::default_provider().install_default();
     let resp = reqwest::Client::new()

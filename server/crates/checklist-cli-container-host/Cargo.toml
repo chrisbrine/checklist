@@ -5,9 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-cli-container-relay = { path = "../checklist-cli-container-relay" }
+
+[target.'cfg(unix)'.dependencies]
 checklist-cli-container-folder = { path = "../checklist-cli-container-folder" }
 checklist-cli-codex-rollout = { path = "../checklist-cli-codex-rollout" }
-checklist-cli-container-relay = { path = "../checklist-cli-container-relay" }
 checklist-cli-host = { path = "../checklist-cli-host" }
 checklist-cli-native-proof = { path = "../checklist-cli-native-proof" }
 checklist-client = { path = "../checklist-client" }
@@ -21,7 +23,7 @@ uuid.workspace = true
 checklist-cli-capture = { path = "../checklist-cli-capture" }
 ring.workspace = true
 
-[dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 checklist-domain = { path = "../checklist-domain" }
 
 [lints]

@@ -5,13 +5,17 @@
 //! container, checks the stdio pipe holders and finds the provider's conversation ID.
 //! One container is one trust domain (owner decision, 8 Dec 2026).
 
+#[cfg(unix)]
 pub mod admission;
 #[cfg(target_os = "linux")]
 mod broker;
+#[cfg(unix)]
 pub mod config;
 #[cfg(target_os = "linux")]
 pub use checklist_cli_capture::file_scopes::contained;
+#[cfg(unix)]
 pub mod container;
+#[cfg(unix)]
 pub mod conversation;
 #[cfg(target_os = "linux")]
 pub(crate) use checklist_cli_native_proof::gate;
@@ -19,17 +23,20 @@ pub(crate) use checklist_cli_native_proof::gate;
 mod journal;
 #[cfg(target_os = "linux")]
 mod machine;
+#[cfg(unix)]
 pub use checklist_cli_host::{passing, stdio};
+#[cfg(unix)]
 pub use checklist_cli_native_proof::procfs;
 #[cfg(target_os = "linux")]
 mod relay;
 #[cfg(target_os = "linux")]
 pub mod service;
 pub mod shim;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 pub mod staging;
 
 pub use checklist_cli_container_relay::Refusal;
+#[cfg(unix)]
 pub(crate) use checklist_cli_container_relay::unavailable;
 
 /// Load container-host config, open persisted enrollment stores, and serve both

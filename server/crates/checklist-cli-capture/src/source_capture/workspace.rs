@@ -17,25 +17,12 @@ impl BoundWorkspace {
     /// obtains the canonical workspace from the provider's launch observation.
     pub fn from_observed_root(path: &Path, binding: &BrokerBinding) -> io::Result<Self> {
         binding.validate().map_err(|_| refused("ROOT_MISMATCH"))?;
-        if path.parent().is_none() {
-            return Err(refused("ROOT_MISMATCH"));
-        }
-        let pair = (binding.provider.as_str(), binding.binding_scope.as_str());
-        let local = cfg!(target_os = "macos")
-            && matches!(
-                pair,
-                ("codex", "codex_mac") | ("claude", "claude_mac") | ("gemini", "gemini_mac")
-            );
-        if !local
-            && !matches!(
-                pair,
-                ("codex", "codex_cli" | "codex_desktop")
-                    | ("claude", "claude_cli" | "claude_desktop")
-            )
+        if path.parent().is_none()
+            || !allowed_binding_scope(&binding.provider, &binding.binding_scope)
         {
             return Err(refused("ROOT_MISMATCH"));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         let descriptor = super::paths::open_git_root(path)?;
         #[cfg(target_os = "macos")]
         let descriptor = open_root(path)?;
@@ -61,7 +48,7 @@ impl BoundWorkspace {
     /// Call in an unprivileged staging helper after its trusted parent proved
     /// that `path` is the admitted workspace with this (device, inode) pin.
     /// The parent owns the binding check; this checks only the path and pin.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub fn from_pinned_root(path: &Path, pin: (u64, u64)) -> io::Result<Self> {
         if path.parent().is_none() {
             return Err(refused("ROOT_MISMATCH"));
@@ -100,7 +87,7 @@ impl BoundWorkspace {
         let relative = self.relative_selector(path)?;
         let mut file = unnamed_stage()?;
         enter()?;
-        let (size, checksum) = self.copy_stage(relative, limit, &mut file, live)?;
+        let (size, checksum) = self.copy_stage(&relative, limit, &mut file, live)?;
         file.rewind()?;
         Ok((file, size, checksum))
     }
@@ -119,22 +106,28 @@ impl BoundWorkspace {
         output: &mut File,
         live: impl Fn() -> io::Result<()>,
     ) -> io::Result<(u64, String)> {
-        self.copy_stage(self.relative_selector(path)?, limit, output, live)
+        self.copy_stage(&self.relative_selector(path)?, limit, output, live)
     }
 
-    fn relative_selector<'a>(&self, path: &'a str) -> io::Result<&'a str> {
-        let path = Path::new(path);
-        let path = if path.is_absolute() {
-            path.strip_prefix(&self.path)
+    fn relative_selector(&self, path: &str) -> io::Result<String> {
+        let parsed = Path::new(path);
+        let stripped = if parsed.is_absolute() {
+            parsed
+                .strip_prefix(&self.path)
                 .map_err(|_| refused("SOURCE_PATH_OUTSIDE_SCOPE"))?
         } else {
-            path
+            parsed
         };
-        let relative_path = path
+        let raw = stripped
             .to_str()
             .ok_or_else(|| refused("SOURCE_PATH_OUTSIDE_SCOPE"))?;
-        relative(relative_path)?;
-        Ok(relative_path)
+        let normalized = if cfg!(windows) && parsed.is_absolute() {
+            raw.replace('\\', "/")
+        } else {
+            raw.to_owned()
+        };
+        relative(&normalized)?;
+        Ok(normalized)
     }
 
     fn copy_stage(
@@ -186,8 +179,32 @@ pub(super) fn unnamed_stage() -> io::Result<File> {
     Ok(file)
 }
 
+#[cfg(target_os = "windows")]
+pub(super) fn unnamed_stage() -> io::Result<File> {
+    crate::evidence_ops::unnamed_tmpfile()
+}
+
+fn allowed_binding_scope(provider: &str, scope: &str) -> bool {
+    let pair = (provider, scope);
+    let mac = cfg!(target_os = "macos")
+        && matches!(
+            pair,
+            ("codex", "codex_mac") | ("claude", "claude_mac") | ("gemini", "gemini_mac")
+        );
+    let win = cfg!(target_os = "windows")
+        && matches!(
+            pair,
+            ("codex", "codex_windows") | ("claude", "claude_windows") | ("gemini", "gemini_windows")
+        );
+    mac || win
+        || matches!(
+            pair,
+            ("codex", "codex_cli" | "codex_desktop") | ("claude", "claude_cli" | "claude_desktop")
+        )
+}
+
 pub(super) fn identity(directory: &File) -> io::Result<(u64, u64)> {
-    let observation = Observation::from(&directory.metadata()?);
+    let observation = Observation::from_file(directory)?;
     Ok((observation.device, observation.inode))
 }
 

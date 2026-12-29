@@ -56,12 +56,23 @@ fn report(local_skills: bool, server_version: &str) -> Value {
         server_version,
         mcp_protocol: PROTOCOL,
     };
-    let Some(home) = local_skills.then(|| std::env::var_os("HOME")).flatten() else {
+    let Some(home) = local_skills.then(user_home).flatten() else {
         return host_context_report(contract);
     };
     let source = std::env::var_os("CHECKLIST_SKILL_SOURCE").map(PathBuf::from);
     let checkouts = [Path::new(CONTAINER_CHECKOUT)];
     inspect(Path::new(&home), source.as_deref(), &checkouts, contract)
+}
+
+fn user_home() -> Option<std::ffi::OsString> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+    }
 }
 
 /// A root container-host shim cannot read the container user's home.

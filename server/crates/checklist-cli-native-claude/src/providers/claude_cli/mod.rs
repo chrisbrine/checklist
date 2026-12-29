@@ -34,7 +34,7 @@ pub fn root(event: Value, launch_id: Uuid) -> io::Result<ObservedRoot> {
         || event.subtype != "init"
         || !matches!(event.claude_code_version.as_str(), "2.1.304" | "2.1.334")
         || conversation != launch_id
-        || !event.cwd.is_absolute()
+        || !is_absolute_workspace(&event.cwd)
         || event
             .cwd
             .components()
@@ -46,4 +46,8 @@ pub fn root(event: Value, launch_id: Uuid) -> io::Result<ObservedRoot> {
         conversation,
         workspace: event.cwd,
     })
+}
+
+fn is_absolute_workspace(path: &std::path::Path) -> bool {
+    path.is_absolute() || path.to_str().is_some_and(|s| s.starts_with('/'))
 }

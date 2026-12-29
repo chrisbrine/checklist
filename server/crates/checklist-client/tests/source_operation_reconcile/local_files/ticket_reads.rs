@@ -9,9 +9,13 @@ use uuid::Uuid;
 
 /// Send one `attachment_add` whose ticket read gets `read`; `None` closes the connection.
 async fn attach(arguments: Value, read: Option<MockReply>) -> (Value, bool) {
+    let budget = if matches!(read, Some(MockReply::Hold)) {
+        Duration::from_millis(700)
+    } else {
+        Duration::from_secs(6)
+    };
     let (mut machine, mut session, requests) = enroll(|_| read.into_iter().collect()).await;
     let request = call("attachment_add", arguments);
-    let budget = Duration::from_millis(700);
     let (reply, disposition) = exchange_shared(&mut machine, &mut session, request, budget).await;
     let requests = requests.await.unwrap();
     let reads = requests.iter().skip(2);

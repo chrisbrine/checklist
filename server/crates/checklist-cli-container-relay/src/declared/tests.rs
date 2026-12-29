@@ -1,7 +1,6 @@
 use super::*;
 use crate::catalog::tests::Dir;
-use std::fs::{self, Permissions};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::fs;
 
 fn sample_listing(name: &str, fingerprint: u64) -> Listing {
     BTreeMap::from([(name.to_owned(), fingerprint)])
@@ -25,7 +24,7 @@ fn declared_listings_persist_deduplicated_across_restart_and_skip_unchanged_writ
     };
     catalogs.remember(&key, snap.clone());
     let path = dir.0.join(FILE);
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o600);
+    dir.assert_private(FILE);
     let raw: StoredFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(raw.listings.len(), 2);
     fs::remove_file(&path).unwrap();
@@ -47,41 +46,22 @@ fn declared_listings_persist_deduplicated_across_restart_and_skip_unchanged_writ
 #[test]
 fn non_private_corrupt_or_out_of_range_declared_file_is_ignored() {
     let dir = Dir::new();
-    let (key, path) = (channel_key("abc", (41, 100), (40, 99)), dir.0.join(FILE));
+    let key = channel_key("abc", (41, 100), (40, 99));
     let mk_file = |listings, ch| {
-        let rec = StoredChannel {
-            channel: Some(ch),
-            conversations: BTreeMap::new(),
-        };
-        serde_json::to_vec(&StoredFile {
-            listings,
-            channels: BTreeMap::from([(key.clone(), rec)]),
-        })
-        .unwrap()
+        let rec = StoredChannel { channel: Some(ch), conversations: BTreeMap::new() };
+        serde_json::to_vec(&StoredFile { listings, channels: BTreeMap::from([(key.clone(), rec)]) }).unwrap()
     };
-    fs::write(&path, mk_file(vec![sample_listing("task_get", 7)], 0)).unwrap();
-    fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(
-        DeclaredCatalogs::open(&dir.0, dir.uid()).get(&key),
-        DeclaredSnapshot::default()
-    );
-    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(
-        DeclaredCatalogs::open(&dir.0, dir.uid()).get(&key).channel,
-        Some(sample_listing("task_get", 7))
-    );
-    fs::write(&path, mk_file(vec![], 9)).unwrap();
-    assert_eq!(
-        DeclaredCatalogs::open(&dir.0, dir.uid()).get(&key),
-        DeclaredSnapshot::default()
-    );
-    fs::write(&path, b"not json").unwrap();
+    let ok_bytes = mk_file(vec![sample_listing("task_get", 7)], 0);
+    dir.write_non_private(FILE, &ok_bytes);
+    assert_eq!(DeclaredCatalogs::open(&dir.0, dir.uid()).get(&key), DeclaredSnapshot::default());
+    dir.write_private_fixture(FILE, &ok_bytes);
+    assert_eq!(DeclaredCatalogs::open(&dir.0, dir.uid()).get(&key).channel, Some(sample_listing("task_get", 7)));
+    dir.write_private_fixture(FILE, &mk_file(vec![], 9));
+    assert_eq!(DeclaredCatalogs::open(&dir.0, dir.uid()).get(&key), DeclaredSnapshot::default());
+    dir.write_private_fixture(FILE, b"not json");
     let catalogs = DeclaredCatalogs::open(&dir.0, dir.uid());
     assert_eq!(catalogs.get(&key), DeclaredSnapshot::default());
-    let fresh = DeclaredSnapshot {
-        channel: Some(sample_listing("task_get", 8)),
-        conversations: BTreeMap::new(),
-    };
+    let fresh = DeclaredSnapshot { channel: Some(sample_listing("task_get", 8)), conversations: BTreeMap::new() };
     catalogs.remember(&key, fresh.clone());
     assert_eq!(DeclaredCatalogs::open(&dir.0, dir.uid()).get(&key), fresh);
 }

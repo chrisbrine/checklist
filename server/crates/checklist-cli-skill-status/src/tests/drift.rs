@@ -1,24 +1,27 @@
 //! Drift without `CHECKLIST_SKILL_SOURCE`, absolute recovery commands and host routes (CL-330).
 
-use super::super::{Contract, inspect};
+#[cfg(unix)]
+use super::super::Contract;
+use super::super::inspect;
 use super::{CONTRACT, RECEIPT_NOW, Receipt, TempDir, fixture_home, write_skill};
 use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
+#[cfg(unix)]
+use std::process::Command;
 
 /// A Checklist source checkout with an installer and its skill.
 fn checkout(dir: &TempDir, name: &str, body: &str) -> PathBuf {
     let root = dir.path().join(name);
     fs::create_dir_all(root.join("script")).unwrap();
     fs::write(
-        root.join("script/install_skill.py"),
+        root.join("script").join("install_skill.py"),
         "# installer fixture\n",
     )
     .unwrap();
-    write_skill(&root.join("skills/checklist"), body, None);
+    write_skill(&root.join("skills").join("checklist"), body, None);
     root
 }
 
@@ -36,12 +39,12 @@ fn unset_source_compares_with_the_receipt_installer_checkout() {
     let dir = TempDir::new();
     let home = fixture_home(&dir);
     let root = checkout(&dir, "checkout with space", "# Newer");
-    let installer = root.join("script/install_skill.py");
+    let installer = root.join("script").join("install_skill.py");
     let receipt = Receipt {
         contract: CONTRACT,
         installer: Some(&installer),
     };
-    let claude = home.join(".claude/skills/checklist");
+    let claude = home.join(".claude").join("skills").join("checklist");
     write_skill(&claude, "# Older", Some(&receipt));
 
     let report = unconfigured(&home, &[]);
@@ -52,7 +55,7 @@ fn unset_source_compares_with_the_receipt_installer_checkout() {
     let command = format!(
         "`python3 '{}' --apply --source '{}' --server-version 0.1.0 --mcp-protocol 2026-07-28`",
         installer.display(),
-        root.join("skills/checklist").display()
+        root.join("skills").join("checklist").display()
     );
     let recovery = text(&report["recovery_instruction"]);
     assert!(recovery.contains(&command), "{recovery}");
@@ -103,12 +106,20 @@ fn a_known_checkout_supplies_the_expected_skill_and_installer() {
         expected.to_string_lossy().as_ref()
     );
 
-    write_skill(&root.join("skills/checklist"), "# Changed", None);
+    write_skill(&root.join("skills").join("checklist"), "# Changed", None);
     let report = unconfigured(&home, &[&root]);
     assert_eq!(report["hosts"]["claude"]["status"], "stale");
     let recovery = text(&report["recovery_instruction"]);
-    let installer = root.join("script/install_skill.py");
-    assert!(recovery.contains(&format!("`python3 {} --apply", installer.display())));
+    assert!(recovery.contains(&expected_apply_cmd(&root)), "{recovery}");
+}
+
+fn expected_apply_cmd(root: &Path) -> String {
+    let installer = root.join("script").join("install_skill.py");
+    if cfg!(windows) {
+        format!("`python3 '{}' --apply", installer.display())
+    } else {
+        format!("`python3 {} --apply", installer.display())
+    }
 }
 
 #[test]
@@ -138,7 +149,9 @@ fn hosts_without_their_folder_are_unavailable_and_codex_uses_its_existing_route(
     assert_eq!(codex["discovery_route"], "codex_home_skills");
     assert_eq!(
         codex["path"],
-        bare.join(".codex/skills/checklist")
+        bare.join(".codex")
+            .join("skills")
+            .join("checklist")
             .to_string_lossy()
             .as_ref()
     );
@@ -150,21 +163,22 @@ fn one_recovery_names_every_blocked_copy_with_one_absolute_command() {
     let dir = TempDir::new();
     let home = fixture_home(&dir);
     let root = checkout(&dir, "checkout", "# Checklist");
-    for target in [".claude/skills/checklist", ".agents/skills/checklist"] {
-        let path = home.join(target);
-        fs::create_dir_all(&path).unwrap();
+    let claude_path = home.join(".claude").join("skills").join("checklist");
+    let agents_path = home.join(".agents").join("skills").join("checklist");
+    for path in [&claude_path, &agents_path] {
+        fs::create_dir_all(path).unwrap();
         fs::write(path.join("SKILL.md"), "---\nname: other\n---\n").unwrap();
     }
     let report = unconfigured(&home, &[&root]);
     let recovery = text(&report["recovery_instruction"]);
-    assert!(recovery.contains(".claude/skills/checklist"), "{recovery}");
-    assert!(recovery.contains(".agents/skills/checklist"), "{recovery}");
+    assert!(recovery.contains(&claude_path.to_string_lossy().into_owned()), "{recovery}");
+    assert!(recovery.contains(&agents_path.to_string_lossy().into_owned()), "{recovery}");
     assert_eq!(recovery.matches('`').count(), 2, "one command: {recovery}");
-    let installer = root.join("script/install_skill.py");
-    assert!(recovery.contains(&format!("`python3 {} --apply", installer.display())));
+    assert!(recovery.contains(&expected_apply_cmd(&root)), "{recovery}");
 }
 
 /// Run one shell command against the fixture home and Trash, as an agent pastes a recovery.
+#[cfg(unix)]
 fn run_shell(command: &str, home: &Path, trash: &Path) -> String {
     let output = Command::new("sh")
         .args(["-c", command])
@@ -180,6 +194,7 @@ fn run_shell(command: &str, home: &Path, trash: &Path) -> String {
 
 /// CL-683: the live server contract differs from the checkout's. The shim's recovery command
 /// carries the live contract, so the real installer writes the receipt that the shim compares.
+#[cfg(unix)]
 #[test]
 fn recovery_installs_the_live_contract_when_it_differs_from_the_checkout() {
     let dir = TempDir::new();

@@ -5,14 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-checklist-client = { path = "../checklist-client" }
-serde.workspace = true
-serde_json.workspace = true
-time = { workspace = true, features = ["parsing"] }
 uuid.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+checklist-client = { path = "../checklist-client" }
 libc = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["parsing"] }
 
 [lints]
 workspace = true

@@ -29,7 +29,7 @@ impl Broker for StubBroker {
     async fn admitted_command(&mut self, _: &'static str, _: &Value, _: &Admission) -> std::result::Result<Value, Error> {
         self.reacquire.clone()
     }
-    fn file(&self, _: u64, _: Instant) -> io::Result<(UnixStream, String)> {
+    fn file(&self, _: u64, _: Instant) -> io::Result<(LocalStream, String)> {
         Err(io::Error::other("unused"))
     }
     fn verify_workspace(&self) -> io::Result<()> { Ok(()) }

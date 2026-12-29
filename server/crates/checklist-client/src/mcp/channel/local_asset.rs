@@ -4,7 +4,6 @@ use super::source::{CaptureFailure, failure_reply, invalid_field, refusal};
 use super::source_upload::{complete_upload, object_command, send_put, transfer_request};
 use crate::commands::{BrokerBinding, Digest, Error, Session};
 pub(super) use checklist_client_transport::mcp::asset_input::Asset;
-#[cfg(unix)]
 use checklist_client_transport::mcp::asset_input::inspect_external_ref_data;
 use checklist_client_transport::{
     mcp::{
@@ -13,9 +12,7 @@ use checklist_client_transport::{
     },
     source::selection::lookup_failure,
 };
-#[cfg(unix)]
 use checklist_domain::evidence_wire::client::finish_external_inspection_reply;
-#[cfg(unix)]
 pub(super) use checklist_domain::evidence_wire::client::is_external_ref_read;
 use checklist_domain::{
     evidence_wire::client::{is_valid_tool_call_rpc, valid_published_icon},
@@ -207,7 +204,6 @@ async fn stage_external_reference(
     Ok(projected)
 }
 
-#[cfg(unix)]
 pub(super) async fn inspect_external_reference(
     binding: &BrokerBinding,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,

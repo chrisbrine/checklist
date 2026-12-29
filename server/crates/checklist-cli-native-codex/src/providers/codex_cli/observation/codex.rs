@@ -160,10 +160,14 @@ pub(super) fn exec_root(
 }
 
 fn absolute_normal(path: &Path) -> bool {
-    path.is_absolute()
-        && path
-            .components()
-            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+    let is_abs = path.is_absolute() || path.to_str().is_some_and(|s| s.starts_with('/'));
+    is_abs
+        && path.components().all(|part| {
+            matches!(
+                part,
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_)
+            )
+        })
 }
 
 #[cfg(test)]

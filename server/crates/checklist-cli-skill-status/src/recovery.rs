@@ -19,6 +19,14 @@ const NO_ROUTE: &str = "No supported skill discovery route is available on this 
 const UPDATES: [&str; 4] = ["missing", "stale", "unmanaged", "unverified"];
 const SAFE_SHELL_BYTES: &[u8] = b"@%+=:,./-_";
 
+fn installer_path(root: &Path) -> PathBuf {
+    root.join("script").join("install_skill.py")
+}
+
+fn skill_source_path(root: &Path) -> PathBuf {
+    root.join("skills").join("checklist")
+}
+
 /// The installer and the skill source it installs, as `install_skill.py` resolves them.
 pub(super) struct Installer {
     pub(super) script: Option<PathBuf>,
@@ -35,7 +43,7 @@ impl Installer {
     ) -> Self {
         if let Some(source) = configured {
             let source = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
-            let script = checkout_root(&source).map(|root| root.join(INSTALLER));
+            let script = checkout_root(&source).map(installer_path);
             return Self {
                 script: script.filter(|script| script.is_file()),
                 source: Some(source),
@@ -43,12 +51,12 @@ impl Installer {
         }
         let script = receipt_installers
             .into_iter()
-            .chain(checkouts.iter().map(|root| root.join(INSTALLER)))
+            .chain(checkouts.iter().map(|root| installer_path(root)))
             .find(|script| script.is_file());
         let source = script
             .as_deref()
             .and_then(checkout_root)
-            .map(|root| root.join("skills/checklist"));
+            .map(skill_source_path);
         Self { script, source }
     }
 

@@ -1,29 +1,36 @@
 use super::{super::asset::attachment_stage_failure, take_digest};
-use crate::source::{SourceCapture, failure::{CaptureFailure, refusal}};
-#[cfg(unix)]
-use crate::{StagedFile, source::failure::stage_failure};
-#[cfg(unix)]
+use crate::{
+    LocalStream, StagedFile,
+    source::{
+        SourceCapture,
+        failure::{CaptureFailure, refusal, stage_failure},
+    },
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
-#[cfg(unix)]
 use checklist_domain::evidence_wire::client::{
     ExternalTarget, file_inspected_content, inline_base64_content, inline_utf8_content,
 };
 use checklist_domain::{
-    evidence_wire::{client::{
-        build_workspace_reference, external_ref_arguments, external_ref_proof_input,
-        extract_hashed_workspace_file, format_utc_rfc3339, validate_common_asset_args,
-    }, take_external_source_wire},
+    evidence_wire::{
+        client::{
+            build_workspace_reference, external_ref_arguments, external_ref_proof_input,
+            extract_hashed_workspace_file, format_utc_rfc3339, validate_common_asset_args,
+        },
+        take_external_source_wire,
+    },
     identity::{Digest, identifier_valid},
 };
 use serde_json::{Map, Value, json};
-#[cfg(unix)]
-use std::io::Read;
-use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
-#[cfg(unix)]
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::UnixStream};
-use tokio::time::Instant;
+use std::{
+    io::Read,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::Instant,
+};
 
-#[cfg(unix)]
 const INLINE_INSPECT_LIMIT: u64 = 64 * 1024;
 
 pub struct ExternalRefInput {
@@ -64,7 +71,6 @@ fn unix_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-#[cfg(unix)]
 fn report_failure((code, message, details): (&'static str, Option<&'static str>, Value)) -> CaptureFailure {
     match message {
         Some(msg) => CaptureFailure::RefusedDetailed { code: code.into(), message: msg.into(), details },
@@ -72,7 +78,6 @@ fn report_failure((code, message, details): (&'static str, Option<&'static str>,
     }
 }
 
-#[cfg(unix)]
 pub async fn inspect_external_ref_data(
     source: &Arc<dyn SourceCapture>, (workspace_id, root_fp): (&str, &str), data: &mut Value, deadline: Instant,
 ) -> Result<(), CaptureFailure> {
@@ -93,7 +98,6 @@ pub async fn inspect_external_ref_data(
     Ok(())
 }
 
-#[cfg(unix)]
 async fn materialize_inspected(
     source: &Arc<dyn SourceCapture>, file: StagedFile, length: u64, range_sha: &str, deadline: Instant,
 ) -> Result<Value, CaptureFailure> {
@@ -101,7 +105,6 @@ async fn materialize_inspected(
     materialize_stream(source, file, length, range_sha, deadline).await
 }
 
-#[cfg(unix)]
 fn materialize_inline(mut file: StagedFile, length: u64, range_sha: &str) -> Result<Value, CaptureFailure> {
     let mut bytes = Vec::with_capacity(length as usize);
     file.read_to_end(&mut bytes).map_err(stage_failure)?;
@@ -114,8 +117,7 @@ fn materialize_inline(mut file: StagedFile, length: u64, range_sha: &str) -> Res
     })
 }
 
-#[cfg(unix)]
-async fn copy_to_stream(file: &mut StagedFile, stream: &mut UnixStream) -> Result<u64, CaptureFailure> {
+async fn copy_to_stream(file: &mut StagedFile, stream: &mut LocalStream) -> Result<u64, CaptureFailure> {
     let (mut buf, mut written) = (vec![0_u8; 64 * 1024], 0_u64);
     loop {
         let n = file.read(&mut buf).map_err(stage_failure)?;
@@ -125,7 +127,6 @@ async fn copy_to_stream(file: &mut StagedFile, stream: &mut UnixStream) -> Resul
     }
 }
 
-#[cfg(unix)]
 async fn materialize_stream(
     source: &Arc<dyn SourceCapture>, mut file: StagedFile, length: u64, range_sha: &str, deadline: Instant,
 ) -> Result<Value, CaptureFailure> {

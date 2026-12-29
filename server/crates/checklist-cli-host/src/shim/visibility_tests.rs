@@ -6,6 +6,7 @@ use super::initialize;
 use crate::shim::{
     Channel,
     container::{run_on, socket_pairs},
+    stream::{LocalStream, split_stream, stream_pair},
     to_stderr,
 };
 use checklist_client::commands::mcp::{
@@ -15,7 +16,6 @@ use checklist_client::commands::mcp::{
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
-use tokio::net::UnixStream;
 use tokio::time::{Duration, timeout};
 
 const ORIGIN: &str = "https://checklist.example.test";
@@ -29,7 +29,7 @@ fn init_reply(channel: Option<&Channel>, reconnects: bool) -> Value {
 #[tokio::test]
 async fn container_codex_and_ordinary_channels_suppress_obsolete_proof_instructions() {
     for shared_codex in [false, true] {
-        let (sock, _peer) = UnixStream::pair().unwrap();
+        let (sock, _peer) = stream_pair().unwrap();
         let channel = Channel::from_container_stream(sock, ORIGIN, shared_codex);
         let reply = init_reply(Some(&channel), false);
         let text = reply["result"]["instructions"].as_str().unwrap();
@@ -44,7 +44,7 @@ async fn container_codex_and_ordinary_channels_suppress_obsolete_proof_instructi
 
 #[tokio::test]
 async fn only_pending_before_binding_and_shared_challenge_channels_include_proof_steps() {
-    let (sock, _peer) = UnixStream::pair().unwrap();
+    let (sock, _peer) = stream_pair().unwrap();
     let mut channel = Channel::from_verified_stream(sock, ORIGIN);
     assert_eq!(
         init_reply(Some(&channel), false)["result"]["instructions"],
@@ -70,8 +70,8 @@ async fn only_pending_before_binding_and_shared_challenge_channels_include_proof
     );
 }
 
-async fn mock_shared_broker(sock: UnixStream) {
-    let (r, mut w) = sock.into_split();
+async fn mock_shared_broker(sock: LocalStream) {
+    let (r, mut w) = split_stream(sock);
     let mut r = BufReader::new(r);
     assert_eq!(read_value(&mut r).await.unwrap(), json!({"origin": ORIGIN}));
     write_frame(&mut w, &json!({"ready": true})).await.unwrap();

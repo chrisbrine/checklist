@@ -1,8 +1,7 @@
-use super::{HashLimits, hash_fd};
+use super::{DirHashState, HashLimits, unix::hash_fd};
 use crate::contain::open::{Observation, open_child_nofollow, read_metadata, to_cstring};
 use crate::error::ProofError;
 use checklist_domain::identity::Digest;
-use ring::digest::{Context, SHA256};
 use std::{
     ffi::{CStr, OsString},
     fs::File,
@@ -11,10 +10,7 @@ use std::{
 
 struct DirWalk {
     device: u64,
-    limits: HashLimits,
-    entries: usize,
-    total_bytes: u64,
-    context: Context,
+    state: DirHashState,
 }
 
 pub(super) fn hash_directory(
@@ -28,36 +24,30 @@ pub(super) fn hash_directory(
     }
     let mut walk = DirWalk {
         device,
-        limits,
-        entries: 0,
-        total_bytes: 0,
-        context: Context::new(&SHA256),
+        state: DirHashState::new(limits),
     };
-    walk.context.update(b"checklist-dir-v1\0");
     walk.visit(dir, "", 0)?;
     if read_metadata(dir)? != before {
         return Err(ProofError::Changed);
     }
-    let digest =
-        Digest::from_slice(walk.context.finish().as_ref()).map_err(|_| ProofError::Signing)?;
-    Ok((walk.total_bytes, digest))
+    walk.state.finish()
 }
 
 impl DirWalk {
     fn visit(&mut self, dir: &File, prefix: &str, depth: usize) -> Result<(), ProofError> {
-        if depth > self.limits.max_dir_depth {
-            return Err(ProofError::TooLarge);
-        }
+        self.state.check_depth(depth, self.state.limits.max_dir_depth)?;
         let remaining = self
+            .state
             .limits
             .max_dir_entries
-            .checked_sub(self.entries)
+            .checked_sub(self.state.entries)
             .ok_or(ProofError::TooLarge)?;
         let mut names = read_dir_names(dir, remaining)?;
-        self.entries = self
+        self.state.entries = self
+            .state
             .entries
             .checked_add(names.len())
-            .filter(|&count| count <= self.limits.max_dir_entries)
+            .filter(|&count| count <= self.state.limits.max_dir_entries)
             .ok_or(ProofError::TooLarge)?;
         names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         for name in names {
@@ -102,25 +92,14 @@ impl DirWalk {
         if expected.links != 1 {
             return Err(ProofError::UnsupportedKind);
         }
-        let remaining = self
-            .limits
-            .max_dir_bytes
-            .checked_sub(self.total_bytes)
-            .ok_or(ProofError::TooLarge)?;
-        let cap = remaining.min(self.limits.max_file_bytes);
+        let max_dir_bytes = self.state.limits.max_dir_bytes;
+        let cap = self.state.remaining_file_budget(max_dir_bytes)?;
         let file = open_child_nofollow(dir, cname, libc::O_RDONLY | libc::O_NONBLOCK, self.device)?;
         let (size, digest) = hash_fd(&file, expected, cap)?;
         if stat_child(dir, cname, self.device)? != *expected {
             return Err(ProofError::Changed);
         }
-        self.total_bytes = self
-            .total_bytes
-            .checked_add(size)
-            .filter(|&total| total <= self.limits.max_dir_bytes)
-            .ok_or(ProofError::TooLarge)?;
-        let record = format!("f\0{rel}\0{size}\0{digest}\n");
-        self.context.update(record.as_bytes());
-        Ok(())
+        self.state.record_file(rel, size, digest, max_dir_bytes)
     }
 
     fn hash_child_dir(
@@ -140,8 +119,7 @@ impl DirWalk {
         if read_metadata(&child)? != *expected {
             return Err(ProofError::Changed);
         }
-        let record = format!("d\0{rel}\0\n");
-        self.context.update(record.as_bytes());
+        self.state.record_dir(rel);
         self.visit(&child, rel, depth + 1)?;
         if read_metadata(&child)? != *expected || stat_child(dir, cname, self.device)? != *expected
         {

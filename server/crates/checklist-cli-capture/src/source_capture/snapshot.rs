@@ -1,6 +1,6 @@
 use super::{
     git::Git,
-    paths::{Leaf, Observation, refused, relative},
+    paths::{EntryKind, Leaf, Observation, refused, relative},
     provenance::{is_broker_attachment, record_untracked},
     workspace::{BoundWorkspace, unnamed_stage},
 };
@@ -248,8 +248,8 @@ fn under_regular_file(root: &File, path: &str) -> io::Result<bool> {
     for (end, _) in path.match_indices('/') {
         let prefix = &path[..end];
         match Leaf::at(root, prefix)?.stat()?.kind() {
-            libc::S_IFDIR => (),
-            libc::S_IFREG => return Ok(true),
+            EntryKind::Directory => (),
+            EntryKind::File => return Ok(true),
             _ => return Ok(false),
         }
     }
@@ -269,7 +269,7 @@ fn hash_file(leaf: &Leaf<'_>, stat: &Observation, mut writer: impl Write) -> io:
         remaining -= count as u64;
     }
     if file.read(&mut buffer[..1])? != 0
-        || Observation::from(&file.metadata()?) != *stat
+        || Observation::from_file(&file)? != *stat
         || leaf.stat()? != *stat
     {
         return Err(refused("SOURCE_CHANGED"));

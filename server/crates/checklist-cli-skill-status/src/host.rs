@@ -42,7 +42,7 @@ pub(super) fn discover(host: &str, home: &Path) -> Route {
         "claude" => {
             let reason = (!home.join(".claude").is_dir())
                 .then_some("the Claude folder ~/.claude is not present on this host");
-            let target = home.join(".claude/skills/checklist");
+            let target = home.join(".claude").join("skills").join("checklist");
             Route::new(host, "claude_user_skills", target, reason)
         }
         "codex" => discover_codex(home),
@@ -57,7 +57,7 @@ fn present(path: &Path) -> bool {
 /// An existing copy first, then the first Codex folder that exists, so no second copy is made.
 fn discover_codex(home: &Path) -> Route {
     let routes = CODEX_ROUTES.map(|(name, root)| (name, home.join(root)));
-    let target = |root: &Path| root.join("skills/checklist");
+    let target = |root: &Path| root.join("skills").join("checklist");
     let existing = routes.iter().find(|(_, root)| present(&target(root)));
     let rooted = routes.iter().find(|(_, root)| root.is_dir());
     let (name, root) = existing.or(rooted).unwrap_or(&routes[0]);
@@ -68,7 +68,7 @@ fn discover_codex(home: &Path) -> Route {
 }
 
 fn discover_gemini(home: &Path) -> Route {
-    let config_root = home.join(".gemini/config");
+    let config_root = home.join(".gemini").join("config");
     let skills_root = config_root.join("skills");
     let reason = if !config_root.is_dir() {
         Some("the Gemini/Antigravity folder ~/.gemini/config is not present on this host")

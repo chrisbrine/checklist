@@ -177,7 +177,7 @@ impl crate::attachment::Broker for MockBroker {
         &self,
         _: u64,
         _: tokio::time::Instant,
-    ) -> std::io::Result<(tokio::net::UnixStream, String)> {
+    ) -> std::io::Result<(crate::LocalStream, String)> {
         Err(std::io::Error::other("unused"))
     }
     fn verify_workspace(&self) -> std::io::Result<()> {

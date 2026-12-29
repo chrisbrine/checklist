@@ -3,7 +3,7 @@
 use super::{hash_file, sha};
 use crate::source_capture::{
     git::Git,
-    paths::{Leaf, Observation, refused},
+    paths::{EntryKind, Leaf, Observation, refused},
 };
 use checklist_domain::source_capture::{MAX_GIT_INDEX_BYTES, SourceLimitDetails, limit_error};
 use std::{fs::File, io};
@@ -35,7 +35,7 @@ fn reject_forbidden_files(root: &File) -> io::Result<()> {
 fn require_regular_metadata(root: &File) -> io::Result<()> {
     for path in METADATA_FILES {
         match Leaf::at(root, path).and_then(|leaf| leaf.stat()) {
-            Ok(stat) if stat.kind() == libc::S_IFREG && stat.links == 1 => {}
+            Ok(stat) if stat.kind() == EntryKind::File && stat.links == 1 => {}
             Err(error) if path == ".git/info/exclude" && error.kind() == io::ErrorKind::NotFound => {}
             _ => return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE")),
         }
@@ -75,7 +75,7 @@ fn is_external_config_key(key: &[u8]) -> bool {
 fn hash_git_index(root: &File) -> io::Result<(String, Option<Observation>)> {
     let index = Leaf::at(root, ".git/index")?;
     match index.stat() {
-        Ok(stat) if stat.kind() == libc::S_IFREG && stat.links == 1 => {
+        Ok(stat) if stat.kind() == EntryKind::File && stat.links == 1 => {
             if stat.size > MAX_GIT_INDEX_BYTES {
                 return Err(limit_error(SourceLimitDetails::git_index_bytes(stat.size)));
             }

@@ -7,15 +7,17 @@ rust-version.workspace = true
 [dependencies]
 checklist-cli-skill-status.workspace = true
 checklist-client = { path = "../checklist-client" }
-libc = "0.2"
-ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std", "process"] }
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 checklist-cli-native-proof.workspace = true
+ring.workspace = true
 
 [lints]
 workspace = true

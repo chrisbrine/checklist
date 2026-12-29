@@ -7,7 +7,7 @@ mod scope;
 
 pub use scope::{WorkspaceScope, clean_absolute};
 
-use cache::{cached_cwd, identity, remember_cwd, revision};
+use cache::{cached_cwd, file_identity, path_identity, remember_cwd, revision};
 use records::header;
 use scope::in_scope;
 use std::{
@@ -76,7 +76,7 @@ pub fn prove_scoped(
             return Ok(());
         };
         match &selected {
-            Some(first) if identity(&first.metadata) != identity(&candidate.metadata) => {
+            Some(first) if first.id != candidate.id => {
                 return Err(Refusal::Ambiguous);
             }
             Some(_) => {}
@@ -93,7 +93,7 @@ pub fn prove_scoped(
         return Err(UNPROVEN);
     }
     recheck(&mut selected, &open, scope, deadline, &mut effective_cwd)?;
-    remember_cwd(&selected.metadata, thread, effective_cwd);
+    remember_cwd(selected.id, &selected.metadata, thread, effective_cwd);
     Ok(())
 }
 
@@ -102,7 +102,7 @@ fn resolve_or_cached_cwd(
     thread: Uuid,
     deadline: Instant,
 ) -> Result<String, Refusal> {
-    if let Some(cwd) = cached_cwd(&selected.metadata, thread) {
+    if let Some(cwd) = cached_cwd(selected.id, &selected.metadata, thread) {
         return Ok(cwd);
     }
     let cwd = scan::resolve_workspace(
@@ -111,7 +111,7 @@ fn resolve_or_cached_cwd(
         &selected.cwd,
         deadline,
     )?;
-    remember_cwd(&selected.metadata, thread, cwd.clone());
+    remember_cwd(selected.id, &selected.metadata, thread, cwd.clone());
     Ok(cwd)
 }
 
@@ -174,6 +174,7 @@ struct Candidate {
     held: PathBuf,
     path: String,
     file: File,
+    id: (u64, u64),
     metadata: Metadata,
     cwd: String,
 }
@@ -195,12 +196,13 @@ fn candidate(
     if named != thread {
         return Ok(None);
     }
-    let (file, metadata) = open_rollout(open, &path, &held).map_err(|_| UNPROVEN)?;
-    if let Some(cwd) = cached_cwd(&metadata, thread) {
+    let (file, id, metadata) = open_rollout(open, &path, &held).map_err(|_| UNPROVEN)?;
+    if let Some(cwd) = cached_cwd(id, &metadata, thread) {
         return Ok(Some(Candidate {
             held,
             path,
             file,
+            id,
             metadata,
             cwd,
         }));
@@ -215,6 +217,7 @@ fn candidate(
         held,
         path,
         file,
+        id,
         metadata,
         cwd: record.cwd,
     }))
@@ -224,18 +227,20 @@ fn open_rollout(
     open: &impl Fn(&str) -> std::io::Result<File>,
     path: &str,
     held: &Path,
-) -> Result<(File, Metadata), bool> {
+) -> Result<(File, (u64, u64), Metadata), bool> {
     if !clean_absolute(path) {
         return Err(false);
     }
     let not_found = |err: std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
     let file = open(path).map_err(not_found)?;
     let fresh = file.metadata().map_err(not_found)?;
-    let open = fs::metadata(held).map_err(not_found)?;
-    if !fresh.is_file() || !open.is_file() || identity(&fresh) != identity(&open) {
+    let open_meta = fs::metadata(held).map_err(not_found)?;
+    let fresh_id = file_identity(&file).map_err(not_found)?;
+    let open_id = path_identity(held).map_err(not_found)?;
+    if !fresh.is_file() || !open_meta.is_file() || fresh_id != open_id {
         return Err(false);
     }
-    Ok((file, fresh))
+    Ok((file, fresh_id, fresh))
 }
 
 impl Candidate {
@@ -243,9 +248,9 @@ impl Candidate {
         &self,
         open: &impl Fn(&str) -> std::io::Result<File>,
     ) -> Result<(File, Metadata), Refusal> {
-        let (file, now) = open_rollout(open, &self.path, &self.held).map_err(|_| UNPROVEN)?;
+        let (file, now_id, now) = open_rollout(open, &self.path, &self.held).map_err(|_| UNPROVEN)?;
         let target = fs::read_link(&self.held).map_err(|_| UNPROVEN)?;
-        if target != Path::new(&self.path) || identity(&now) != identity(&self.metadata) {
+        if target != Path::new(&self.path) || now_id != self.id {
             return Err(UNPROVEN);
         }
         Ok((file, now))

@@ -1,7 +1,7 @@
 pub mod failure;
 pub mod selection;
 
-use crate::StagedFile;
+use crate::{LocalStream, StagedFile};
 use checklist_domain::authority::{FileScopeBinding, RequestedFile, SignedFileScopes};
 pub use checklist_domain::source_capture::{
     MAX_INCLUDE_PATHS, MAX_SOURCE_FILES, valid_source_path,
@@ -41,12 +41,11 @@ pub trait SourceCapture: Send + Sync + 'static {
     }
     /// Accept exactly `length` bytes and then one commit byte. Publish only on commit,
     /// and then acknowledge with one byte. Dropping the socket abandons the file.
-    #[cfg(unix)]
     fn attachment_file(
         &self,
         _length: u64,
         _deadline: Instant,
-    ) -> io::Result<(tokio::net::UnixStream, String)> {
+    ) -> io::Result<(LocalStream, String)> {
         Err(io::Error::other("FILE_ACCESS_REQUIRED"))
     }
     fn git_capture_available(&self) -> bool {
