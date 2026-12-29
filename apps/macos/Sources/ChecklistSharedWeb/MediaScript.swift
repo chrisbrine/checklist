@@ -35,7 +35,7 @@ enum MediaScript {
           closer_look: ["round_id", "item_id", "target_id", "reference_id"],
           frames: ["round_id", "item_id", "target_id", "reference_id", "version", "sha256"],
           deselect: [],
-          sight: ["round_id", "item_id", "target_id", "state", "next"],
+          sight: ["round_id", "item_id", "target_id", "state", "next", "heard"],
           place: ["place"],
           selection: ["round_id", "item_id", "target_id", "revision"]
         };
@@ -55,7 +55,7 @@ enum MediaScript {
             case "round_sheet": return request("sheet", {...ids, sheet: args.sheet});
             case "closer_look": return request("inspect", {...ids, target: args.target_id, reference: args.reference_id ?? ""});
             case "deselect": return request("deselect");
-            case "sight": return request("sight", {...ids, target: args.target_id, state: args.state, next: args.next ?? ""});
+            case "sight": return request("sight", {...ids, target: args.target_id, state: args.state, next: args.next ?? "", heard: args.heard});
             case "place": return request("place", {place: args.place});
             case "selection": return request("proposal", {...ids, target: args.target_id, revision: args.revision});
             case "frames": return frames(args);

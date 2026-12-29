@@ -61,8 +61,10 @@ final class StripPermission: @unchecked Sendable {
     @ObservationIgnored weak var pendingReceipt: StripCard?
     private(set) var selected: StripSelection?
     private(set) var sight = StripSight()
-    /// The owner did something in the page after its last word.
-    @ObservationIgnored var isStale = false
+    /// Rises with everything that the owner does in the page. Only a word that answers the newest number says how the page is now.
+    @ObservationIgnored var inputs = 0
+    @ObservationIgnored private var answered = 0
+    var isStale: Bool { answered != inputs }
     @ObservationIgnored var asking: Task<Void, Never>?
     private var generation = UUID()
     weak var page: WKWebView?
@@ -86,11 +88,13 @@ final class StripPermission: @unchecked Sendable {
     func end() {
         clear()
         asking?.cancel()
-        look(StripSight())
+        asking = nil
+        inputs = 0
+        look(StripSight(), answering: "0")
     }
 
-    func look(_ next: StripSight) {
-        isStale = false
+    func look(_ next: StripSight, answering number: String?) {
+        answered = number.flatMap { Int($0) } ?? -1
         if sight != next { sight = next }
     }
 

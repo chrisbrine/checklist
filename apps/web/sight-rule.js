@@ -2,7 +2,7 @@
 
 /** With so much of its pictures in view a take is whole. A nudge of the wheel hides nothing that matters. */
 const whole = .9;
-/** Another take has to show so much more than the current one. Else two halves would take turns. */
+/** Another whole take has to be nearer to the line by so much of the window. Else two of them would take turns. */
 const lead = .08;
 /** With less of its pictures in view a take is not on the screen. */
 export const least = 1 / 3;
@@ -22,13 +22,12 @@ export function lineOf({scrollTop, scrollHeight, clientHeight}, view) {
   return view.top + Math.min(scrollTop, height / 2) + height / 2 - Math.min(after, height / 2);
 }
 
-/** The take that the owner looks at, of `takes` with the place of their pictures. The current one stays while no other shows clearly more, and a whole one
- * always counts more than one that is cut. */
-export function lookedAt(takes, view, line, current) {
+/** The take that the owner looks at after a scroll, of `takes` with the place of their pictures: the one that shows the most of itself now. What was before the
+ * scroll counts only among whole takes. There an own choice stays, and a take that a scroll chose stays while no other is clearly nearer to the line. */
+export function lookedAt(takes, view, line, current, isChosen = false) {
   const seen = takes.map(take => ({...take, share: shareOf(take, view), way: Math.abs((take.top + take.bottom) / 2 - line)})).filter(({share}) => share > 0);
   const own = seen.find(({item}) => item === current), aside = take => (own ? Math.abs(take.left - own.left) : take.left);
   const [best] = seen.sort((a, b) => b.share - a.share || a.way - b.way || aside(a) - aside(b));
-  if (!own || !best) return best?.item ?? null;
-  const stays = own.share < 1 ? best.share < 1 && own.share >= best.share - lead : own.way <= best.way + (view.bottom - view.top) * lead;
-  return stays ? own.item : best.item;
+  if (!own || own.share < best.share) return best?.item ?? null;
+  return own.share < 1 || isChosen || own.way <= best.way + (view.bottom - view.top) * lead ? own.item : best.item;
 }

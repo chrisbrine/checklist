@@ -51,7 +51,7 @@ final class MediaSurface: HomeSurface {
         "sheet": .init(["sheet", "round", "item"]), "inspect": .init(["round", "item", "target", "reference"]),
         "select": .init(["item"]),
         "proposal": .init(["round", "item", "target", "revision"]), "deselect": .init(),
-        "sight": .init(["round", "item", "target", "state", "next"], immediate: true),
+        "sight": .init(["round", "item", "target", "state", "next", "heard"], immediate: true),
     ]
 
     nonisolated static let routes: [PageRoute] = [

@@ -13,7 +13,7 @@ export const views = ["cards", "directions", "list"];
 export class Rounds extends RoundReads {
   #learnLane = new Lane();
   #learning = null;
-  /** The item that a scroll made the current one. Any other current item is a choice, and it stays while it is in view (sight.js). */
+  /** The item that a scroll made the current one. Any other current item is a choice, which stays while it and others are whole on the screen (sight-rule.js). */
   lookedAt = null;
 
   abort() {

@@ -15,12 +15,12 @@ test("a take is whole with nine tenths of its pictures, or when it fills the win
   assert.equal(shareOf(take("a", 200, 0), view), 0, "no height yet");
 });
 
-test("the take that shows the most counts, and two halves do not take turns", () => {
+test("the take that shows the most counts, whatever was chosen before", () => {
   const at = shift => [take("a", 100 - shift), take("b", 700 - shift)];
-  for (const [shift, before, wanted] of [[0, "a", "a"], [250, "a", "a"], [330, "a", "b"], [600, "a", "b"], [600, "b", "b"], [290, "b", "b"], [220, "b", "a"], [0, null, "a"]]) {
-    assert.equal(lookedAt(at(shift), view, middle, before), wanted, `${shift} from ${before}`);
+  for (const [shift, before, wanted] of [[0, "a", "a"], [240, "b", "a"], [260, "a", "b"], [600, "a", "b"], [600, "b", "b"], [0, null, "a"]]) {
+    for (const isChosen of [false, true]) assert.equal(lookedAt(at(shift), view, middle, before, isChosen), wanted, `${shift} from ${before}, ${isChosen}`);
   }
-  for (const shift of [240, 250, 260]) for (const before of ["a", "b"]) assert.equal(lookedAt(at(shift), view, middle, before), before, `about half and half stays, ${shift}`);
+  for (const before of ["a", "b"]) assert.equal(lookedAt(at(250), view, middle, before), before, "exactly half and half stays");
   assert.equal(lookedAt([take("a", -900)], view, middle, "a"), null, "nothing is on the screen");
 });
 
@@ -32,6 +32,8 @@ test("of several whole takes the one in the middle counts, at both ends of the p
   assert.equal(lookedAt(four(200), view, middle, "b"), "c");
   assert.equal(lookedAt(four(100), view, middle, "b"), "b", "nearly as near stays");
   assert.equal(lookedAt(four(100), view, middle, "c"), "c", "nearly as near stays");
+  for (const item of ["a", "b", "c"]) assert.equal(lookedAt(four(0), view, middle, item, true), item, "an own choice stays among whole takes");
+  assert.equal(lookedAt(four(60), view, middle, "a", true), "b", "and not when it is cut");
 });
 
 test("takes beside each other: the current one stays, else the one in its column", () => {

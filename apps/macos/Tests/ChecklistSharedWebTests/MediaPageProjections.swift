@@ -38,7 +38,7 @@ extension MediaPageNetwork {
 extension StripSession {
     /// What a page does that shows a take: it proposes the take, and says that it is on the screen.
     func display(_ next: StripSelection, client: ChecklistClient) {
-        _ = see(["round": next.round, "item": next.item, "target": next.target, "state": "shown", "next": ""])
+        _ = see(["round": next.round, "item": next.item, "target": next.target, "state": "shown", "next": "", "heard": String(inputs)])
         propose(next, client: client)
     }
 }

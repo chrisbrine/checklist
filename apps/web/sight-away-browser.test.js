@@ -19,6 +19,18 @@ test("while the page moves, or the app keeps its take for a note, nothing can be
   await ask(tab, "show");
   await wait(300);
   await agrees("after Show", "t00");
+  // The end of a note without any words of the owner: the app lets go, and the page looks again.
+  await wheel(tab, 2_500);
+  assert.equal((await look(tab)).decides, null);
+  await tab.run(() => { window.strip.follow = "yes"; });
+  await wait(400);
+  assert.equal((await look(tab)).marked, "t00", "nothing moves before the app lets go");
+  await ask(tab, "again");
+  await wait(500);
+  const {marked: next} = await agrees("after the note");
+  assert.notEqual(next, "t00");
+  await wheel(tab, -9_000, {step: 600});
+  await agrees("back at the start", "t00");
   // A decision is on its way. The page asks again until the app has sent it.
   await tab.run(() => { window.strip.follow = "later"; });
   await wheel(tab, 2_500);
@@ -38,8 +50,8 @@ test("menus, dialogs and Details of the owner keep the take, and the strip decid
   let seen = await look(tab);
   assert.deepEqual([seen.marked, seen.decides], ["t00", null], "behind a dialog nothing is chosen");
   await page.key("Escape");
-  await wheel(tab, 600);
-  const {marked} = await agrees("after the dialog");
+  await wait(700);
+  const {marked} = await agrees("the end of the dialog, without another scroll");
   await tab.run(id => document.querySelector(`[data-key="item:${id}"]`).click(), marked);
   await until("Details", () => document.getElementById("shell").dataset.view === "detail");
   await tab.run(() => { document.getElementById("main").style.display = "none"; });

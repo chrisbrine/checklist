@@ -4,7 +4,7 @@ import {R, skip, useRounds, wait} from "./testing/round-page.js";
 import {agrees, ask, look, openBesideStrip, players, wheel} from "./testing/strip.js";
 
 /* CL-1023: scrolls, presses, keys, decisions, live changes, refreshes and a strip that changes its height, in a random order. At no moment may a press on
- * the strip decide a take that is not on the screen, and after each rest all three names are the same. */
+ * the strip decide a take that is not on the screen, nor after a scroll one that shows less of itself than another. After each rest all three names are the same. */
 let page, tab, clip;
 useRounds(made => { ({page, tab} = made); clip = made.bytes("take.mp4"); });
 
@@ -20,17 +20,29 @@ function dice(seed) {
 /** Looks at each frame, as a press could come at any time. The guard of the app takes one only after 400 calm milliseconds, so the look waits as long. */
 function witness() {
   window.wrong = [];
-  let calm = 0, before = null;
+  let calm = 0, before = null, scrolled = null;
+  const size = () => `${document.getElementById("main").scrollHeight}:${innerHeight}`;
+  const shares = () => {
+    const top = document.querySelector(".list-pane > .pane-head").getBoundingClientRect().bottom;
+    return new Map([...document.querySelectorAll(".card[data-item]")].map(card => {
+      const box = card.querySelector(".body > .main").getBoundingClientRect(), seen = Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(box.top, top));
+      return [card.dataset.item, Math.min(1, seen / Math.min(box.height, innerHeight - top) / .9)];
+    }));
+  };
+  const judge = decides => {
+    const all = shares(), own = all.get(decides) ?? 0, [best, most] = [...all].reduce((one, other) => (other[1] > one[1] ? other : one), ["", 0]);
+    if (own < .31) window.wrong.push(`${decides} at ${own.toFixed(2)}`);
+    // Since the last scroll nobody chose anything, and the page kept its height.
+    else if (scrolled === size() && own < most - .02) window.wrong.push(`${decides} at ${own.toFixed(2)} while ${best} shows ${most.toFixed(2)}`);
+  };
   const frame = () => {
-    const {strip} = window, decides = strip?.selected && [strip.selected, undefined].includes(strip.sight) ? strip.selected.split(",")[0] : null;
+    const decides = window.strip.decides();
     if (decides !== before) [calm, before] = [performance.now(), decides];
-    const node = decides && document.querySelector(`[data-item="${decides}"]:is(.card, tr)`), box = node?.querySelector(".body > .main")?.getBoundingClientRect();
-    if (decides && performance.now() - calm > 400) {
-      const top = document.querySelector(".list-pane > .pane-head").getBoundingClientRect().bottom, seen = box ? Math.min(box.bottom, innerHeight) - Math.max(box.top, top) : 0;
-      if (seen < .28 * Math.min(box?.height ?? 1, innerHeight - top) || window.wrong.length > 9) window.wrong.push(`${decides} at ${Math.round(seen)}`);
-    }
+    if (decides && performance.now() - calm > 400 && window.wrong.length < 9) judge(decides);
     requestAnimationFrame(frame);
   };
+  document.addEventListener("scroll", () => { if (window.isScroll) scrolled = size(); }, {capture: true, passive: true});
+  window.step = isScroll => { window.isScroll = isScroll; if (!isScroll) scrolled = null; };
   window.addEventListener("wheel", () => { calm = performance.now(); }, {capture: true, passive: true});
   frame();
 }
@@ -45,15 +57,23 @@ async function decide(round) {
   return `decided ${decides}`;
 }
 
-const seen = selector => tab.run(wanted => {
-  const node = [...document.querySelectorAll(wanted)].find(one => { const {top, bottom} = one.getBoundingClientRect(); return top > 160 && bottom < innerHeight; });
+/** A press on a part that the owner can reach, also of a card that is only partly in view. */
+const press = (selector, choice) => tab.run((wanted, at) => {
+  const nodes = [...document.querySelectorAll(wanted)].filter(one => { const {top, bottom} = one.getBoundingClientRect(); return Math.min(bottom, innerHeight) - Math.max(top, 160) > 8; }), node = nodes[at % (nodes.length || 1)];
   node?.click();
   return `${wanted} of ${node?.closest(".card").dataset.item}`;
-}, selector);
+}, selector, choice);
 
 const steps = (round, roll) => ({
   scroll: () => { const way = (roll(2) ? 1 : -1) * (60 + roll(1_400)); return wheel(tab, way, {rest: roll(3) * 120}).then(() => `scrolled ${way}`); },
-  press: () => seen([".card .take-toggle", ".card header", ".card .take-screen", ".card [data-key^='examples:']"][roll(4)]),
+  press: () => press([".card .take-toggle", ".card header", ".card .take-screen", ".card [data-key^='examples:']"][roll(4)], roll(4)),
+  // What an owner does: a press on something of a take that comes into view, and then on to the next one.
+  pass: async () => {
+    const what = await press([".card .take-toggle", ".card header"][roll(2)], roll(4)), way = 250 + roll(900);
+    await tab.run(() => window.step(true));
+    await wheel(tab, way, {rest: 600});
+    return `${what}, then on by ${way}`;
+  },
   key: () => { const key = ["ArrowDown", "ArrowUp", "PageDown"][roll(3)]; return page.key(key).then(() => key); },
   decide: () => decide(round),
   change: () => { round.items[roll(round.items.length)].hint = `Look at it ${roll(99)} ${"again ".repeat(roll(40))}`; page.change(); return "a live change"; },
@@ -63,13 +83,15 @@ const steps = (round, roll) => ({
   show: () => ask(tab, "show").then(() => "Show"),
 });
 
-for (const seed of process.env.SIGHT_SEED ? [Number(process.env.SIGHT_SEED)] : [3, 11]) {
+for (const seed of process.env.SIGHT_SEED ? [Number(process.env.SIGHT_SEED)] : [1, 6]) {
   test(`in a random order the strip never decides a take that is somewhere else (order ${seed})`, {skip}, async () => {
-    const round = players(clip, 10), roll = dice(seed), done = [], all = steps(round, roll), names = ["scroll", "scroll", "scroll", ...Object.keys(all)];
+    const round = players(clip, 10), roll = dice(seed), done = [], all = steps(round, roll), names = ["scroll", "scroll", "scroll", "pass", "pass", ...Object.keys(all)];
     await openBesideStrip(page, round, {width: 1100, height: 700});
     await tab.run(witness);
     for (let turn = 0; turn < Number(process.env.SIGHT_TURNS ?? 30); turn += 1) {
-      done.push(await all[names[roll(names.length)]]());
+      const name = names[roll(names.length)];
+      await tab.run(isScroll => window.step(isScroll), name === "scroll");
+      done.push(await all[name]());
       if (roll(2)) continue;
       await wait(650);
       const now = await look(tab), words = `${done.slice(-8).join(", ")}: ${JSON.stringify(now)}`;
@@ -78,6 +100,7 @@ for (const seed of process.env.SIGHT_SEED ? [Number(process.env.SIGHT_SEED)] : [
     }
     // Whatever came before, the next scroll of the owner puts all three together.
     await tab.send("Emulation.setDeviceMetricsOverride", {width: 1100, height: 700, deviceScaleFactor: 1, mobile: false});
+    await tab.run(() => window.step(true));
     await wheel(tab, 500, {rest: 700});
     await wheel(tab, -200, {rest: 700});
     await agrees(tab, done.slice(-8).join(", "));

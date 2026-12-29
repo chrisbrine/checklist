@@ -4,16 +4,30 @@
 import assert from "node:assert/strict";
 import {R, useRounds, wait} from "./round-page.js";
 
-const answer = `window.strip ??= {selected: null, sight: undefined, state: null, follow: "yes", log: []};
+const answer = `if (["version", "view", "number", "operation"].some(name => name in args)) throw Error("These names belong to the messages of the app");
   const {strip} = window, exact = [args.item_id, args.target_id].join();
-  if (kind === "selection") { strip.selected = exact; strip.log.push(["selected", args.item_id]); }
+  if (kind === "selection") strip.selected = exact;
   if (kind === "deselect") strip.selected = null;
   if (kind === "sight") {
     strip.sight = args.next || args.state !== "shown" ? null : exact;
     strip.state = args.next ? "moving" : args.state;
-    strip.log.push([args.state, args.item_id, args.next]);
+    strip.heard = args.heard ?? null;
     if (args.next) return {follow: strip.follow};
   }`;
+
+/** Each input in the page makes its last word old, and 200 ms later the app asks. Only an answer to the newest number counts. */
+const script = `window.strip = {selected: null, sight: undefined, state: null, follow: "yes", inputs: 0, heard: "0", timer: 0};
+  window.strip.ask = ask => window.dispatchEvent(new CustomEvent("checklistSight", {detail: {ask, number: window.strip.inputs}}));
+  window.strip.decides = () => {
+    const {selected, sight, heard, inputs} = window.strip, isFresh = sight === undefined || heard === null || Number(heard) === inputs;
+    return selected && isFresh && [selected, undefined].includes(sight) ? selected.split(",")[0] : null;
+  };
+  window.strip.rests = () => window.strip.sight === undefined || !["moving", "leaving"].includes(window.strip.state) && (window.strip.heard === null || Number(window.strip.heard) === window.strip.inputs);
+  for (const type of ["wheel", "pointerdown", "pointerup", "keydown"]) window.addEventListener(type, () => {
+    window.strip.inputs += 1;
+    clearTimeout(window.strip.timer);
+    window.strip.timer = setTimeout(() => window.strip.ask("look"), 200);
+  }, {capture: true, passive: true});`;
 
 export const stripHost = {capabilities: ["chrome", "open_ticket", "frames", "round_sheets", "closer_look", "strip", "sight", "place"], answer};
 
@@ -33,20 +47,23 @@ export const look = tab => tab.run(() => {
   });
   const marked = document.querySelector(".card[aria-current=true], tr[aria-selected=true]")?.dataset.item ?? document.querySelector(".cell-press[aria-pressed=true]")?.dataset.item ?? null;
   const ribbon = document.querySelector(".ribbon [aria-current=true]")?.dataset.key?.slice(5) ?? null, selected = strip?.selected?.split(",")[0] ?? null;
-  return {all: all.filter(({share}) => share > 0), most: Math.max(0, ...all.map(({share}) => share)), marked, ribbon, selected, decides: strip?.selected && [strip.selected, undefined].includes(strip.sight) ? selected : null};
+  return {all: all.filter(({share}) => share > 0), most: Math.max(0, ...all.map(({share}) => share)), marked, ribbon, selected, decides: strip?.decides() ?? null};
 });
 
-/** The card, the ribbon and the strip name one take, it shows as much as any other, and only this one can be decided. */
+/** With nine tenths of its pictures a take is whole. */
+const fullness = share => Math.min(1, share / .9);
+
+/** The card, the ribbon and the strip name one take, no other shows more of itself, and only this one can be decided. */
 export async function agrees(tab, what, wanted) {
   const seen = await look(tab), own = seen.all.find(({item}) => item === seen.marked), words = `${what}: ${JSON.stringify(seen)}`;
   assert.deepEqual([seen.ribbon ?? seen.marked, seen.selected, seen.decides], [seen.marked, seen.marked, seen.marked], words);
-  assert.ok(own && own.share >= seen.most - .1, words);
+  assert.ok(own && fullness(own.share) >= fullness(seen.most) - .02, words);
   if (wanted) assert.equal(seen.marked, wanted, words);
   return seen;
 }
 
 /** Opens one round in a window of the Mac app, as large as the app leaves it above its strip. */
-export const openBesideStrip = (page, round, options = {}) => page.openRounds([round], {width: 1280, height: 780, host: stripHost, ...options}).then(() => wait(300));
+export const openBesideStrip = (page, round, options = {}) => page.openRounds([round], {width: 1280, height: 780, host: stripHost, script, ...options}).then(() => wait(300));
 
 /** One page beside a strip for all tests of a file. `ready` gets the page, its tab, a clip, and `open` and `agrees` for them. */
 export function useStrip(ready) {
@@ -56,8 +73,8 @@ export function useStrip(ready) {
   });
 }
 
-/** What the app asks of the page: to look again at what is on the screen, or to show the take of the strip. */
-export const ask = (tab, what) => tab.run(detail => { window.dispatchEvent(new CustomEvent("checklistSight", {detail})); }, what);
+/** What the app asks of the page: to "look" again at what is on the screen, to "show" the take of the strip, or to choose "again" after a note. */
+export const ask = (tab, what) => tab.run(wanted => window.strip.ask(wanted), what);
 
 /** Real steps of a wheel over the page, and then a rest that is long enough for the page to choose. */
 export async function wheel(tab, distance, {step = 120, rest = 450, x = 400, y = 400} = {}) {
@@ -68,5 +85,5 @@ export async function wheel(tab, distance, {step = 120, rest = 450, x = 400, y =
   }
   await wait(rest);
   // WebKit goes on for a while after the last step. A rest of nothing looks at the page while it moves.
-  if (rest) await tab.until("a page at rest", () => window.strip?.state !== "moving" || window.strip.follow !== "yes");
+  if (rest) await tab.until("a page at rest", () => !window.strip || window.strip.rests() || window.strip.follow !== "yes");
 }

@@ -91,7 +91,8 @@ struct StripContents: View {
             .onChange(of: displayed, initial: true, update)
             .onChange(of: card.state.changes, syncSession)
             .onChange(of: card.editing) { writing = card.editing }
-            .onChange(of: writing) { card.editing = writing; card.gate.reset() }
+            .onChange(of: writing) { card.editing = writing; card.gate.reset(); card.session?.released(card) }
+            .onChange(of: card.inspecting) { card.session?.released(card) }
             .onChange(of: [fullNote, card.verifying, overflow]) { card.gate.reset() }
             .onChange(of: fieldWidth) { if let window = card.gate.surface?.window { fit(window) } }
             .onChange(of: card.feedback) { card.gate.reset() }
@@ -255,7 +256,8 @@ extension StripContents {
 
     private func thumbnail(_ file: MediaOriginal) -> some View {
         VerifiedThumbnail(file: file, client: card.client, rate: MediaTakeLabel.rate(review.metadata, schema),
-                          play: !needsPlay || card.play, onScreen: { [weak card] in card?.canPress == true }) { ok in
+                          play: !needsPlay || card.play, onScreen: { [weak card] in card?.isInView == true },
+                          isSettled: { [weak card] in card?.canPress == true }) { ok in
             if ok { card.seen.insert(file) } else { card.failed = true }
         }.id(card.play).id(previewID)
     }

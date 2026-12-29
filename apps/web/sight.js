@@ -2,7 +2,7 @@
  * has to be the one on the screen. Two things keep it so, and neither needs the other:
  * 1. When a scroll of the owner rests, the take that they look at becomes the current one. That never scrolls the page.
  * 2. The page tells the app whether the current take is on the screen. Without that the strip decides nothing.
- * The take that shows the most of its pictures counts. Of several whole ones it is the one nearest to the middle of the window. */
+ * The take that shows the most of its pictures now counts, whatever was chosen before. Among several whole ones an own choice stays. */
 import {ui} from "./layout.js";
 import {desktop} from "./media-host.js";
 import {itemOf, partOf, parts, viewOf} from "./place-keeper.js";
@@ -16,14 +16,16 @@ const inputTime = 1_000;
 export class Sight {
   /** Where the page itself stopped last. Any other place is a scroll of the owner. */
   #own = null;
-  /** How much of the current take was in view when it was chosen. */
-  #share = 0;
   #item = null;
   #isStirred = false;
+  /** A scroll rested, and nothing could be chosen: the owner had something open, or writes a note in the app. */
+  #isOwed = false;
   #isPressed = false;
   #input = -Infinity;
   #timer = null;
   #told = null;
+  /** The app counts what the owner does in the page. A word of the page says up to which number it knows. */
+  #heard = "0";
   /** The last question to the app. A scroll after it makes the answer old. */
   #question = null;
 
@@ -38,13 +40,31 @@ export class Sight {
     for (const type of ["pointerup", "pointercancel"]) listen(type, () => { this.#isPressed = false; });
     // Some engines never report the end of a press on a scroll bar.
     listen("pointermove", ({buttons}) => { if (!buttons) this.#isPressed = false; });
-    window.addEventListener("checklistSight", ({detail}) => (detail === "show" ? this.page.show() : this.look(true)));
+    window.addEventListener("checklistSight", ({detail}) => this.#asked(detail));
+    // The end of a menu, and that of a dialog.
+    for (const type of ["toggle", "close"]) document.addEventListener(type, () => this.#again(), {capture: true});
     if (typeof ResizeObserver === "function") for (const node of [ui.list, ui.main]) new ResizeObserver(() => this.resized()).observe(node);
   }
 
   get #isOn() {
     const {isShown, rounds} = this.page;
     return desktop().can("sight") && isShown && !rounds.isSearching && Boolean(rounds.header);
+  }
+
+  /** The app asks what is on the screen, wants its take back, or lets go of a take that it had kept. */
+  #asked({ask, number}) {
+    this.#heard = String(number);
+    if (ask === "show") return this.page.show();
+    if (ask === "again") this.#again();
+    this.look(true);
+  }
+
+  /** Looks at the last scroll again that nothing could be chosen for. */
+  #again() {
+    if (!this.#isOwed || !this.#isOn) return;
+    this.#isOwed = false;
+    this.#isStirred = true;
+    this.#wait();
   }
 
   #pressed({target, clientX}) {
@@ -77,7 +97,7 @@ export class Sight {
     this.#isStirred = true;
     this.#question = null;
     this.page.place.leave();
-    this.#tell("moving");
+    this.look();
   }
 
   /** Pictures got their height, or the strip of the app changed its own. What the owner looks at stays where it is. */
@@ -89,7 +109,7 @@ export class Sight {
 
   /** The page brought a take into view. A scroll before that has nothing to say any more. */
   arrived() {
-    this.#isStirred = false;
+    this.#isStirred = this.#isOwed = false;
     this.#question = null;
   }
 
@@ -99,10 +119,7 @@ export class Sight {
     const {currentId} = this.page.rounds;
     if (currentId !== this.#item) this.arrived();
     this.#item = currentId;
-    if (!this.#isStirred) {
-      this.#share = this.#shareNow();
-      this.#stay();
-    }
+    if (!this.#isStirred) this.#stay();
     this.look();
   }
 
@@ -114,31 +131,29 @@ export class Sight {
   /** Tells the app how it is now. The app asks for that after each input that it sees. */
   look(isAsked = false) {
     if (isAsked) this.#told = null;
-    if (!this.#isOn) return;
-    this.#tell(this.#isStirred ? "moving" : this.#state());
+    if (this.#isOn) this.#tell(this.#state());
   }
 
-  /** The current take is on the screen: in the list with a third of its pictures or more, or alone in Details. */
-  #state() {
-    const {app: {detail: {view}}, isCovered, rounds} = this.page;
-    if (isCovered) return view?.kind === "item" && view.id === rounds.currentId ? "shown" : "away";
-    return this.#shareNow() >= least ? "shown" : "away";
-  }
+  /** The current take rests on the screen or away from it, or the page moves and the take still goes along or has left the screen. */
+  #state() { return this.#isStirred ? (this.#isInView ? "moving" : "leaving") : this.#isInView ? "shown" : "away"; }
 
-  #shareNow() {
-    const {rounds, isCovered} = this.page, node = isCovered ? null : partOf(rounds.currentId);
-    return node ? shareOf(boxOf(node), viewOf()) : 0;
+  /** In the list with a third of its pictures or more, or alone in Details. */
+  get #isInView() {
+    const {app: {detail: {view}}, isCovered, rounds: {currentId}} = this.page;
+    if (isCovered) return view?.kind === "item" && view.id === currentId;
+    const node = partOf(currentId);
+    return Boolean(node) && shareOf(boxOf(node), viewOf()) >= least;
   }
 
   /** The rest of a scroll. While the owner holds a button down, or has a menu, a dialog or Details open, nothing is chosen for them. */
   #rested() {
     if (!this.#isOn) return;
     if (this.#isPressed) return this.#wait();
-    const {rounds} = this.page, next = this.#isStirred && !this.#isBusy() ? this.#next() : null;
+    const isBusy = this.#isBusy(), next = this.#isStirred && !isBusy ? this.#next() : null;
+    if (this.#isStirred) this.#isOwed = isBusy;
     this.#isStirred = false;
     this.#stay();
-    if (rounds.lookedAt === rounds.currentId) this.#share = this.#shareNow();
-    if (next && next !== rounds.currentId) return void this.#follow(next);
+    if (next && next !== this.page.rounds.currentId) return void this.#follow(next);
     this.look();
   }
 
@@ -147,13 +162,11 @@ export class Sight {
     return isCovered || keys.hasOverlay || Boolean(rounds.visit) || rounds.header.summary.id !== rounds.roundId;
   }
 
-  /** What the owner chose stays while a scroll hides no more of it than there was to see. */
+  /** The take that the owner looks at now. How it became the current one matters only among whole takes. */
   #next() {
-    const {rounds, place} = this.page, {currentId} = rounds, share = this.#shareNow();
-    if (rounds.lookedAt !== currentId && share > 0 && share >= this.#share - .02) return currentId;
-    rounds.lookedAt = currentId;
-    const view = viewOf(), takes = parts().map(node => ({item: itemOf(node), ...boxOf(node)})).filter(({item}) => item);
-    return lookedAt(takes, view, lineOf(place.scrollPart(), view), currentId);
+    const {rounds: {currentId, lookedAt: last}, place} = this.page, view = viewOf();
+    const takes = parts().map(node => ({item: itemOf(node), ...boxOf(node)})).filter(({item}) => item);
+    return lookedAt(takes, view, lineOf(place.scrollPart(), view), currentId, last !== currentId);
   }
 
   /** The app can say no while the owner writes a note there, and later while it sends a decision. */
@@ -163,13 +176,14 @@ export class Sight {
     this.#question = null;
     if (answer?.follow === "yes") return rounds.follow(item);
     this.look(true);
+    this.#isOwed = answer?.follow === "no";
     if (answer?.follow !== "later") return;
     this.#isStirred = true;
     this.#wait();
   }
 
   #tell(state) {
-    const {current} = this.page.rounds, words = current && [current.round_id, current.id, current.target_id, state].join("\n");
+    const {current} = this.page.rounds, words = current && [current.round_id, current.id, current.target_id, state, this.#heard].join("\n");
     if (words === this.#told) return;
     this.#told = words;
     if (current) void this.#send(state);
@@ -179,7 +193,7 @@ export class Sight {
     const {current} = this.page.rounds;
     if (!current) return next ? {follow: "yes"} : null;
     const {project_id, round_id, id: item_id, target_id} = current;
-    try { return await desktop().request("sight", {project_id, round_id, item_id, target_id, state, next}); }
+    try { return await desktop().request("sight", {project_id, round_id, item_id, target_id, state, next, heard: this.#heard}); }
     catch {
       this.#told = null;
       return null;
@@ -189,7 +203,7 @@ export class Sight {
   clear() {
     clearTimeout(this.#timer);
     this.#own = this.#told = this.#question = this.#item = null;
-    this.#isStirred = this.#isPressed = false;
+    this.#isStirred = this.#isPressed = this.#isOwed = false;
   }
 }
 

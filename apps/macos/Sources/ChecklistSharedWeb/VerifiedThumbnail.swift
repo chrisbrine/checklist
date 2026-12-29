@@ -112,8 +112,10 @@ struct VerifiedThumbnail: NSViewRepresentable {
     let client: ChecklistClient
     let rate: Double?
     let play: Bool
-    /// The take of this picture can be seen on the page. A loop counts only as far as it ran meanwhile.
+    /// The take of this picture can be seen on the page. A loop counts only as far as it ran meanwhile. A small movement does not end it.
     let onScreen: @MainActor () -> Bool
+    /// The page rests, and its newest word is that it shows the take. Only then a loop that is over counts.
+    let isSettled: @MainActor () -> Bool
     let finished: (Bool) -> Void
     final class Loader { var task: Task<Void, Never>? }
     func makeCoordinator() -> Loader { Loader() }
@@ -147,14 +149,25 @@ struct VerifiedThumbnail: NSViewRepresentable {
     private func watch(_ view: WitnessView, url: URL) async throws -> Bool {
         if isVisible(view) || !play {
             let reel = try await TakeReel.open(url)
-            if try await view.play(reel, rate: rate, autoplay: play, isVisible: { isVisible($0) }) { return true }
+            if try await counts(reel, in: view) { return true }
             guard play || reel.isStill else { return false }
         } else { try await view.showPoster(url) }
         while !Task.isCancelled {
             while !isVisible(view) { try await Task.sleep(for: .milliseconds(125)) }
-            if try await view.play(try await TakeReel.open(url), rate: rate, autoplay: play, isVisible: { isVisible($0) }) { return true }
+            if try await counts(TakeReel.open(url), in: view) { return true }
         }
         return false
+    }
+
+    private func counts(_ reel: TakeReel, in view: WitnessView) async throws -> Bool {
+        guard try await view.play(reel, rate: rate, autoplay: play, isVisible: { isVisible($0) }) else { return false }
+        return try await settles(view)
+    }
+
+    /// Waits for the page after the loop. A take that leaves the screen meanwhile was not watched to the end.
+    @MainActor func settles(_ view: NSView, clear: @MainActor (NSView) -> Bool = StripVisibility.clear) async throws -> Bool {
+        while isVisible(view, clear: clear), !isSettled() { try await Task.sleep(for: .milliseconds(40)) }
+        return isVisible(view, clear: clear)
     }
 
     func updateNSView(_ view: WitnessView, context: Context) {}
