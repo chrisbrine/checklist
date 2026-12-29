@@ -211,7 +211,11 @@ async function list() {
   for (const [name, question] of Object.entries(questions.questions)) {
     for (const row of await attempt(name, () => question(ask)) ?? []) add(row);
   }
-  for (const row of askTheRest(unasked(), questions.values)) add(row);
+  // Of two rows with one address the certain one stays, in any order: what the edge says about a question's address is no guess.
+  for (const row of askTheRest(unasked(), questions.values)) {
+    const known = requests.get(`read ${row.path}`);
+    if (!known || known.isGuess) add(row);
+  }
   const ways = await attempt("how the app sends", () => questions.ways(ask)) ?? {}, rows = [...requests.values()];
   checkPlaces(profiler("takePreciseCoverage").result, about);
   checkAddresses(rows, about);

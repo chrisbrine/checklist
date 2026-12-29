@@ -96,6 +96,22 @@ const risky = {
   "a page that sends by itself": [() => newPage('export const send = (p, body) => fetch(paths.policy(p), {method: "DELETE", body});'), /sends with options of its own/],
   "a script that cannot be loaded": [() => changed("routes.js", "export const paths = {", "export const paths = {{"), /routes\.js cannot be loaded, or a script that it needs: SyntaxError/],
 };
+/* Two new builders give one address. The plain one takes only a project, so what the edge says about its address is certain. The one with options is asked with
+ * made-up values, so that is a guess, and a deploy can accept it by name. */
+const plainOne = '  board: project => projectPath(project, "/board"),\n';
+const withOptions = (name, address) => `  ${name}: (project, {archived} = {}) => projectPath(project, archived ? "${address}?archived=1" : "${address}"),\n`;
+test("a guess never takes the place of what is certain, in any order", async () => {
+  for (const [builders, address, page] of [
+    [plainOne + withOptions("boardOf", "/board"), "/board", "paths.board"],
+    [withOptions("boardOf", "/board") + plainOne, "/board", "paths.board"],
+    [withOptions("rules", "/policy"), "/policy", "Info"], // A question asks for this one.
+  ]) {
+    const {requests} = await list(changed("routes.js", "  policy: project =>", `${builders}  policy: project =>`));
+    const rows = requests.filter(({plain}) => plain.endsWith(`/PROJECT${address}`));
+    assert.deepEqual(rows.map(row => [row.page, Boolean(row.isGuess)]), [[page, false]], builders);
+  }
+});
+
 describe("a request that nobody looked at is noticed", {concurrency: 4}, () => {
   for (const [name, [change, words]] of Object.entries(risky)) {
     test(name, async () => {
