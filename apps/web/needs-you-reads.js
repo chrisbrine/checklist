@@ -2,7 +2,7 @@
  * A server or an edge that refuses it is asked without it until the page is loaded again, and there the three long lists do not exist. */
 import {Lane} from "./loader.js";
 import {ReadRefused} from "./read.js";
-import {base64url, paths, query, scopedKey} from "./routes.js";
+import {base64url, paths, query, requestKey} from "./routes.js";
 import {cleaned} from "./needs-you-text.js";
 import {textEncoder} from "./web-helpers.js";
 import {PagedList, answered, isGone} from "./workspace-agents-reads.js";
@@ -12,7 +12,7 @@ const limit = "50";
 export const ownTickets = base64url(textEncoder.encode(
   '{"view":{"group_by":"status","order_by":"manual","planned_assignee":"human","status_filter":"all","surface":"tickets","tag_filter":"all"}}'));
 
-export const requestKey = row => `request:${scopedKey(row.project_id, row.id)}`;
+export {requestKey};
 
 /** A list whose replies get one shape first: rows that can be told apart by `project_id` and `id`, and whether more of them follow. */
 class ShapedList extends PagedList {

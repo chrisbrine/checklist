@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import {existsSync, readFileSync, readdirSync, statSync} from "node:fs";
-import {join, resolve} from "node:path";
+import {readFileSync} from "node:fs";
+import {join} from "node:path";
 import {test} from "node:test";
-import {fileURLToPath, pathToFileURL} from "node:url";
+import {pathToFileURL} from "node:url";
 import {WebHost, useHost} from "./host.js";
 import {BrowserSession, ReadRefused} from "./read.js";
 import {projectSelector} from "./routes.js";
+import {packageDirectory} from "./testing/web-core.js";
 
 /** Element stand-in for the text-only renderers: children, attributes, dataset, value and listeners. */
 class Element {
@@ -30,14 +31,6 @@ globalThis.document = {createElement: tag => new Element(tag)};
 const {OwnerWrites, commandId, composer, failure, receiptText, requestArgs, unresolvedNotice} = await import("./write-view.js");
 const {browserActions, commandFor, rulesOf} = await import("./needs-you-model.js");
 
-function packageDirectory() {
-  if (process.env.CHECKLIST_WEB_PACKAGE) return process.env.CHECKLIST_WEB_PACKAGE;
-  const root = join(resolve(fileURLToPath(new URL("../../server", import.meta.url)), process.env.CARGO_TARGET_DIR ?? "target"),
-    "wasm32-unknown-unknown", "web-packages");
-  const built = existsSync(root) ? readdirSync(root).filter(name => !name.startsWith(".")).map(name => join(root, name)) : [];
-  return built.filter(path => existsSync(join(path, "write-view.js")))
-    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? null;
-}
 const directory = packageDirectory();
 assert.ok(directory, "run apps/web/build.sh first to produce the Milestone 4 WebAssembly package");
 const core = await import(pathToFileURL(join(directory, "checklist_web_core.js")).href);

@@ -10,6 +10,8 @@ import stat
 import tempfile
 from pathlib import Path
 
+from bundle_web import bundle_assets
+
 MANIFEST = "asset-manifest.json"
 BINDINGS = {"checklist_web_core.js", "checklist_web_core_bg.wasm"}
 REQUIRED = BINDINGS | {"index.html", "style.css", "manifest.webmanifest", "main.js"}
@@ -17,6 +19,7 @@ SPECIAL = {"index.html": "text/html; charset=utf-8",
            "manifest.webmanifest": "application/manifest+json; charset=utf-8"}
 TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".wasm": "application/wasm"}
 MAX_BYTES = 32 * 1024 * 1024
+HEX64_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def media_type(name):
@@ -45,7 +48,8 @@ def inventory(folder):
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("invalid release directory")
     names = {path.name for path in folder.iterdir()} - {MANIFEST}
-    required = REQUIRED | ({"webcodecs-player.js"} if "take-canvas.js" in names else set())
+    needs_player = "take-canvas.js" in names or "media-chunk.js" in names
+    required = REQUIRED | ({"webcodecs-player.js"} if needs_player else set())
     if not required <= names or len(names) > 256:
         raise ValueError(f"invalid release inventory ({len(names)} files), missing {sorted(required - names)}")
     files = []
@@ -75,6 +79,16 @@ def runtime_files(source):
     yield from (file for file in (source / name for name in SHARED) if file.is_file())
 
 
+def expected_assets(source):
+    raw = {file.name: regular_bytes(file) for file in runtime_files(source)}
+    if "take-canvas.js" in raw and "webcodecs-player.js" not in raw:
+        raise ValueError("invalid release inventory, missing ['webcodecs-player.js']")
+    outputs = bundle_assets(raw)
+    for name in outputs:
+        media_type(name)
+    return outputs
+
+
 def verify(folder, source=None):
     # Compare with a freshly derived inventory. Comparing JSON also distinguishes true, 1 and 1.0.
     actual = inventory(folder)
@@ -85,7 +99,7 @@ def verify(folder, source=None):
     if source:
         # Browser tests must never pass against an older copy of the page.
         built = {item["path"]: item["sha256"] for item in actual["files"] if item["path"] not in BINDINGS}
-        current = {file.name: hashlib.sha256(regular_bytes(file)).hexdigest() for file in runtime_files(source)}
+        current = {name: hashlib.sha256(data).hexdigest() for name, data in expected_assets(source).items()}
         if built != current:
             raise ValueError("stale web assets, run apps/web/build.sh")
     return hashlib.sha256(raw).hexdigest()
@@ -94,9 +108,8 @@ def verify(folder, source=None):
 def package(source, staging, packages):
     if {file.name for file in staging.iterdir()} != BINDINGS:
         raise ValueError("unexpected wasm-bindgen output")
-    for file in runtime_files(source):
-        contents = regular_bytes(file)
-        with (staging / file.name).open("xb") as output:
+    for name, contents in sorted(expected_assets(source).items()):
+        with (staging / name).open("xb") as output:
             output.write(contents)
     with (staging / MANIFEST).open("x", encoding="utf-8") as manifest:
         json.dump(inventory(staging), manifest, separators=(",", ":"))
@@ -107,7 +120,41 @@ def package(source, staging, packages):
     except OSError:
         if verify(destination) != destination.name:
             raise
+    os.utime(destination, None)
     return destination
+
+
+def _hash_dirs(packages, current_name):
+    entries = []
+    for entry in packages.iterdir():
+        if not entry.is_symlink() and entry.is_dir() and HEX64_RE.fullmatch(entry.name):
+            entries.append((entry.name == current_name, entry.stat().st_mtime_ns, entry))
+    entries.sort(key=lambda item: (item[0], item[1], item[2].name), reverse=True)
+    return [entry for _, _, entry in entries]
+
+
+def _retire_dirs(stale, trash):
+    trash.mkdir(parents=True, exist_ok=True)
+    place = Path(tempfile.mkdtemp(prefix="checklist-web-packages-", dir=trash))
+    retired = 0
+    for entry in stale:
+        try:
+            shutil.move(str(entry), str(place / entry.name))
+            retired += 1
+        except FileNotFoundError:
+            continue
+    return retired
+
+
+def prune(packages, current, trash, keep=3):
+    """Keep the newest `keep` hash-addressed package directories (always including `current`), retiring older ones to Trash."""
+    if keep < 1 or packages.is_symlink() or not packages.is_dir():
+        raise ValueError("invalid packages directory")
+    current_name = current.resolve().name
+    if (packages / current_name).is_dir():
+        os.utime(packages / current_name, None)
+    stale = _hash_dirs(packages, current_name)[keep:]
+    return _retire_dirs(stale, trash) if stale else 0
 
 
 def stage(package_folder, folder, trash):
@@ -134,7 +181,9 @@ def main():
     commands.add_argument("--verify", type=Path)
     commands.add_argument("--package", nargs=3, type=Path, metavar=("SOURCE", "STAGING", "PACKAGES"))
     commands.add_argument("--stage", nargs=3, type=Path, metavar=("PACKAGE", "FOLDER", "TRASH"))
+    commands.add_argument("--prune", nargs=3, type=Path, metavar=("PACKAGES", "CURRENT", "TRASH"))
     parser.add_argument("--source", type=Path, help="also compare a verified release to the working frontend")
+    parser.add_argument("--keep", type=int, default=3, help="number of latest web-package hashes to keep on --prune")
     args = parser.parse_args()
     try:
         if args.verify:
@@ -143,6 +192,8 @@ def main():
             parser.error("--source requires --verify")
         elif args.stage:
             stage(*args.stage)
+        elif args.prune:
+            print(prune(*args.prune, keep=args.keep))
         else:
             print(package(*args.package))
     except (ValueError, OSError) as error:

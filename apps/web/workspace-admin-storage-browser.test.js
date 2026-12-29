@@ -12,17 +12,13 @@ import {packageDirectory} from "./testing/web-core.js";
 const app = fileURLToPath(new URL(".", import.meta.url));
 const folder = packageDirectory(), browser = findBrowser();
 const skip = !browser || !folder ? "Build the web package and install Chromium" : false;
-const files = ["tokens.css", "style.css", "dom.js", "web-helpers.js", "workspace-admin-controller.js",
-  "workspace-admin-bridge.js", "workspace-admin-storage-page.css", "workspace-admin-storage-view.js",
+const files = ["style.css", "workspace-admin.css", "host.js", "read.js", "workspace-admin.js",
   "workspace-admin-storage-page.js"];
 
 async function fixture(scale) {
-  execFileSync("python3", ["-B", join(app, "asset_manifest.py"), "--verify", folder]);
-  const assets = new Map(files.map(name => {
-    const bytes = readFileSync(join(folder, name));
-    assert.deepEqual(bytes, readFileSync(join(app, name)), "Rebuild " + name);
-    return ["/" + name, bytes];
-  }));
+  execFileSync("python3", ["-B", join(app, "asset_manifest.py"), "--verify", folder, "--source", app]);
+  const assets = new Map(files.map(name => ["/" + name, readFileSync(join(folder, name))]));
+  assets.set("/workspace-admin-bridge.js", Buffer.from('import {$m} from "./workspace-admin.js"; export const {adminBridge} = $m["workspace-admin-bridge.js"];\n'));
   assets.set("/scale.css", Buffer.from(":root { --text-scale: " + scale + "; }"));
   const styles = [...files, "scale.css"].filter(name => name.endsWith(".css")).map(name => '<link rel="stylesheet" href="/' + name + '">').join("");
   const server = http.createServer(({url}, response) => {

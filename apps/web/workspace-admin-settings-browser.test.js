@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {readFileSync, writeFileSync} from "node:fs";
+import {existsSync, readFileSync, writeFileSync} from "node:fs";
 import http from "node:http";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -8,9 +8,11 @@ import {Tab, findBrowser} from "./testing/browser.js";
 
 const browser = findBrowser();
 const source = process.env.CHECKLIST_WEB_PACKAGE ?? fileURLToPath(new URL(".", import.meta.url));
-const css = ["tokens.css", "style.css", "workspace-admin-settings-style.css"];
-const files = [...css, "web-helpers.js", "workspace-admin-controller.js", "workspace-admin-settings-page.js",
-  "workspace-admin-settings-form.js", "workspace-admin-settings-drafts.js", "workspace-admin-bridge.js", "dom.js"];
+const bundled = existsSync(join(source, "workspace-admin.css"));
+const css = bundled ? ["style.css", "workspace-admin.css"] : ["tokens.css", "style.css", "workspace-admin-settings-style.css"];
+const files = bundled ? [...css, "read.js", "host.js", "workspace-admin.js", "workspace-admin-settings-page.js"] :
+  [...css, "web-helpers.js", "workspace-admin-controller.js", "workspace-admin-settings-page.js",
+    "workspace-admin-settings-form.js", "workspace-admin-settings-drafts.js", "workspace-admin-bridge.js", "dom.js"];
 const html = '<!doctype html><meta charset="utf-8">' + css.map(file => `<link rel="stylesheet" href="/${file}">`).join("") +
   '<link rel="stylesheet" href="size.css"><main></main><script type="module" src="/fixture.js"></script>';
 
@@ -113,7 +115,9 @@ function serve(request, response) {
   response.setHeader("Content-Type", type + "; charset=utf-8");
   if (!name) return response.end(html);
   if (name === "size.css") return response.end(".large{--text-scale:1.5}");
-  if (name === "fixture.js") return response.end(`import {mountAdmin} from "./workspace-admin-settings-page.js"; import {adminBridge} from "./workspace-admin-bridge.js"; (${host})((${fixture})());`);
+  if (name === "fixture.js") return response.end(bundled
+    ? `import {mountAdmin} from "./workspace-admin-settings-page.js"; import {$m} from "./workspace-admin.js"; const {adminBridge} = $m["workspace-admin-bridge.js"]; (${host})((${fixture})());`
+    : `import {mountAdmin} from "./workspace-admin-settings-page.js"; import {adminBridge} from "./workspace-admin-bridge.js"; (${host})((${fixture})());`);
   if (files.includes(name)) return response.end(readFileSync(join(source, name)));
   response.writeHead(404).end();
 }

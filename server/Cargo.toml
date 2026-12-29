@@ -96,6 +96,14 @@ incremental = false
 lto = "thin"
 strip = "symbols"
 
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
 [profile.dev]
 debug = "line-tables-only"
 incremental = true

@@ -1,0 +1,6 @@
+# Checklist code-quality overrides (docs/agents/code-quality-limits.md).
+# Align web JS source file cap to 400 code lines to match apps/macos Swift
+# (owner decision, 28 December 2026, 3:20 PM MST; CL-1017 Human Request
+# b7d649bc-7a60-4c91-9530-badd96358a32, web_file_size_limit = align_to_400).
+[limits.javascript]
+file_lines = 400

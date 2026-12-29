@@ -3,7 +3,7 @@
 import {note, releaseMedia} from "./dom.js";
 import {clearOpenExternalCards} from "./integrations-card.js";
 import {nameMain, setHeadingIcon, setPager, ui} from "./layout.js";
-import {dropLostDrafts} from "./needs-you-access.js";
+import {dropLostDrafts} from "./write-view.js";
 import {clearBrowserRowMenu} from "./ticket-row.js";
 
 /** A list of several projects goes whole. Its order, its numbers, the choices of its filters and its cursor were made with the project that left. */

@@ -166,14 +166,22 @@ export class MainPane {
     if (!canReadList(this.app.state, current.kind)) { this.lane.abort(); return this.#failed(new Unavailable("tickets_read", false), mode); }
     if (this.app.pages?.handles(current.kind)) return this.app.pages.load(this, current, mode);
     this.app.pages?.clear();
-    return current.kind === "rounds" ? this.#rounds(mode) : this.app.run(this.lane, s =>
-      current.kind === "integrations" ? loadIntegrations(this, s, mode) : this.#page(current, s, mode));
+    if (current.kind === "rounds") return this.#rounds(mode);
+    return this.app.run(this.lane, async s => {
+      if (current.kind === "media") { await this.app.ensureMedia(); s.throwIfAborted(); }
+      return current.kind === "integrations" ? loadIntegrations(this, s, mode) : this.#page(current, s, mode);
+    });
   }
 
   async #rounds(mode) {
-    const {rounds} = this.app, isKnown = await this.app.run(this.lane, async signal => {
-      try { return await rounds.load(signal, mode); } catch (error) { return this.#failed(error, mode); }
+    const isKnown = await this.app.run(this.lane, async signal => {
+      try {
+        await this.app.ensureMedia();
+        signal.throwIfAborted();
+        return await this.app.rounds.load(signal, mode);
+      } catch (error) { return this.#failed(error, mode); }
     });
+    const {rounds} = this.app;
     if (rounds.isOld) return this.load(mode);
     if (isKnown !== true || !this.app.session.active) return isKnown;
     Object.assign(this, {page: {kind: "rounds", data: rounds, olderFrom: rounds.searched}, next: null, loadMoreError: null, readError: null});

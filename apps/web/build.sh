@@ -21,27 +21,48 @@ fi
 app="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 server="$(cd "$app/../../server" && pwd)"
 repository="$(cd "$app/../.." && pwd)"
-bindgen="${WASM_BINDGEN:-wasm-bindgen}"
 build_target="${CARGO_TARGET_DIR:-$server/target}"
 if [[ "$build_target" != /* ]]; then
     build_target="$PWD/$build_target"
 fi
+
+find_bindgen() {
+    if [[ -n "${WASM_BINDGEN:-}" ]]; then echo "$WASM_BINDGEN"; return; fi
+    if command -v wasm-bindgen >/dev/null 2>&1; then command -v wasm-bindgen; return; fi
+    if [[ -x "$HOME/.cargo/bin/wasm-bindgen" ]]; then echo "$HOME/.cargo/bin/wasm-bindgen"; return; fi
+    local candidate
+    for candidate in "$build_target"/release/deps/wasm_bindgen-*; do
+        if [[ -x "$candidate" && ! -d "$candidate" && "$("$candidate" --version 2>/dev/null || true)" == 'wasm-bindgen 0.2.130' ]]; then
+            echo "$candidate"
+            return
+        fi
+    done
+    echo "wasm-bindgen"
+}
+
+bindgen="$(find_bindgen)"
 if [[ "$("$bindgen" --version)" != 'wasm-bindgen 0.2.130' ]]; then
     echo 'Checklist Web requires wasm-bindgen-cli 0.2.130' >&2
     exit 1
 fi
 
 cd "$server"
-cargo build --locked --release -p checklist-web-core --target wasm32-unknown-unknown --target-dir "$build_target" >&2
-products="$build_target/wasm32-unknown-unknown/release"
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=--keep-section=target_features" \
+    cargo build --locked --profile wasm-release -p checklist-web-core --target wasm32-unknown-unknown --target-dir "$build_target" >&2
+products="$build_target/wasm32-unknown-unknown/wasm-release"
 packages="$build_target/wasm32-unknown-unknown/web-packages"
 mkdir -p "$packages"
 staging="$(mktemp -d "$packages/.incoming.XXXXXX")"
 trash="$server/../../.trash"
 if [[ "$OSTYPE" == darwin* ]]; then trash="$HOME/.Trash"; fi
 trap 'if [[ -d "$staging" ]]; then mv "$staging" "$trash/"; fi' EXIT
-"$bindgen" --target web --no-typescript --out-dir "$staging" "$products/checklist_web_core.wasm"
+"$bindgen" --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$staging" "$products/checklist_web_core.wasm"
+if command -v wasm-opt >/dev/null 2>&1; then
+    wasm-opt -Oz --all-features -o "$staging/checklist_web_core_bg.wasm.opt" "$staging/checklist_web_core_bg.wasm"
+    mv "$staging/checklist_web_core_bg.wasm.opt" "$staging/checklist_web_core_bg.wasm"
+fi
 package="$(python3 -B "$app/asset_manifest.py" --package "$app" "$staging" "$packages")"
+python3 -B "$app/asset_manifest.py" --prune "$packages" "$package" "$trash" --keep 3 >/dev/null
 
 if [[ "$target" == web ]]; then
     echo "$package"

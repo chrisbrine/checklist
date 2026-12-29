@@ -4,23 +4,23 @@ Full text of the rules that the [project instructions](../../AGENTS.md) summariz
 
 Owner: "maximum file sizes, maximum complexity, to avoid dead code, and reuse code where can while keeping things modular ... make them strict
 for builds where exceptions can only be done where needed not just for easier adjustments" and "a crate should have proper limits too".
-These limits apply to all code in `server/` and `apps/macos/`. The build fails on a violation; a run never hands in a violation.
+These limits apply to all code in `server/` and `apps/macos/`, with web JS limits for `apps/web/` enforced by `fleet-quality` and `.quality.toml`. The build fails on a violation; a run never hands in a violation.
 
-| Unit | Rust | Swift | Basis |
-| --- | --- | --- | --- |
-| Source file | 500 lines | 400 lines | Keep the Rust limit. SwiftLint warns at 400. |
-| Test file | 700 lines | 700 lines | Keep the project limit. |
-| SQL migration file | 400 lines | | Keep the project limit. |
-| Function or method | 60 code lines | 50 code lines | Keep Rust below Clippy's 100. SwiftLint warns at 50. |
-| Cognitive complexity per function | 15 | 15 | SonarSource uses 15. Clippy defaults to 25. |
-| Cyclomatic complexity per function | | 10 | SwiftLint warns at 10. |
-| Function arguments | 6 | 5 | Keep Rust below Clippy's 7. SwiftLint warns at 5. |
-| Block nesting depth | 3 | 3 | Clippy documents 3 as an example. Apply the same ceiling to Swift. |
-| Type body | | 250 code lines | SwiftLint warns at 250. |
-| Type nesting depth | | 1 | SwiftLint warns above one enclosing type. |
-| Function nesting depth | | 2 | SwiftLint warns above two enclosing functions. |
-| Crate or module, non-test source | 5,000 lines | 5,000 lines | The measured median was 2,562 lines and 43 of 53 Rust crates were below 5,000. |
-| Test target | 5,000 lines | 5,000 lines | Keep the project limit. |
+| Unit | Rust | Swift | Web JS | Basis |
+| --- | --- | --- | --- | --- |
+| Source file | 500 lines | 400 lines | 400 lines | Keep the Rust limit. SwiftLint warns at 400. Web JS aligned to 400 via `.quality.toml` `[limits.javascript]` (owner decision, 28 December 2026, 3:20 PM MST; CL-1017 Human Request `b7d649bc-7a60-4c91-9530-badd96358a32`, `web_file_size_limit = align_to_400`). |
+| Test file | 700 lines | 700 lines | 400 lines | Keep the Rust/Swift project limit; `fleet-quality` default for JS tests. |
+| SQL migration file | 400 lines | | | Keep the project limit. |
+| Function or method | 60 code lines | 50 code lines | 60 code lines | Keep Rust below Clippy's 100. SwiftLint warns at 50. `fleet-quality` default for JS. |
+| Cognitive complexity per function | 15 | 15 | | SonarSource uses 15. Clippy defaults to 25. |
+| Cyclomatic complexity per function | | 10 | 12 | SwiftLint warns at 10; `fleet-quality` default for JS. |
+| Function arguments | 6 | 5 | | Keep Rust below Clippy's 7. SwiftLint warns at 5. |
+| Block nesting depth | 3 | 3 | | Clippy documents 3 as an example. Apply the same ceiling to Swift. |
+| Type body | | 250 code lines | | SwiftLint warns at 250. |
+| Type nesting depth | | 1 | | SwiftLint warns above one enclosing type. |
+| Function nesting depth | | 2 | | SwiftLint warns above two enclosing functions. |
+| Crate or module, non-test source | 5,000 lines | 5,000 lines | | The measured median was 2,562 lines and 43 of 53 Rust crates were below 5,000. |
+| Test target | 5,000 lines | 5,000 lines | | Keep the project limit. |
 
 - Crates: one crate owns one area. Area crates depend only on the core crates and the dependencies listed in the crate map of
   `docs/server/architecture.md`; the checker refuses any other workspace dependency. No grab-bag `utils` or `common` crate.

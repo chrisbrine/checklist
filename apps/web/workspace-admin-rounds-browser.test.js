@@ -5,12 +5,14 @@ import {join} from "node:path";
 import {test} from "node:test";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {syntheticRound} from "./workspace-admin-rounds-fixture.test.js";
+import {findBrowser} from "./testing/browser.js";
 
 const source = process.env.CHECKLIST_WEB_PACKAGE || fileURLToPath(new URL("./", import.meta.url));
 const driver = process.env.PLAYWRIGHT_CORE || join(homedir(), ".local/opt/playwright-cli/node_modules/playwright-core/index.mjs");
 const engine = process.env.ROUNDS_WEBKIT ? "webkit" : "chromium";
-const html = '<!doctype html><meta charset=utf-8><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="style.css">' +
-  '<link rel="stylesheet" href="workspace-admin-rounds-page.css"><main></main>';
+const css = existsSync(join(source, "workspace-admin.css"))
+  ? ["style.css", "workspace-admin.css"] : ["tokens.css", "style.css", "workspace-admin-rounds-page.css"];
+const html = '<!doctype html><meta charset=utf-8>' + css.map(file => `<link rel="stylesheet" href="${file}">`).join("") + "<main></main>";
 
 async function setup(browser, options) {
   const page = await browser.newPage(options);
@@ -204,7 +206,9 @@ async function paging({page, start, key, click}) {
 
 test("Media round management in " + engine, {skip: !existsSync(driver) && "Playwright unavailable"}, async () => {
   const playwright = await import(pathToFileURL(driver));
-  const browser = await playwright[engine].launch({executablePath: process.env.ROUNDS_WEBKIT || playwright.chromium.executablePath()});
+  const pinned = playwright.chromium.executablePath();
+  const executablePath = process.env.ROUNDS_WEBKIT || (existsSync(pinned) ? pinned : findBrowser() ?? pinned);
+  const browser = await playwright[engine].launch({executablePath});
   try {
     console.log(engine, browser.version());
     for (const [colorScheme, width] of [["light", 780], ["dark", 320]]) {

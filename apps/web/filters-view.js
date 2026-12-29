@@ -1,19 +1,18 @@
 import {button, el, note} from "./dom.js";
 import {glyph, ticketStates} from "./glyphs.js";
-import {matchesSourceFilters} from "./integrations-filter.js";
+import {categoryAliases, ticketMatchesFilters} from "./loader.js";
 import {PastTriagesController} from "./past-triages.js";
 import {RailController, projectInfoButton, renderArchivedBanner} from "./rail.js";
-import {clampText, defaultFilters, scopedParts} from "./routes.js";
+import {clampText, defaultFilters} from "./routes.js";
 import {HeldListController, RowHeightStore} from "./row-heights.js";
-import {FilterPopoverController, WorkerCatalog, activeFilterCount, renderActiveChips, selectedTagIds} from "./ticket-filter.js";
+import {FilterPopoverController, WorkerCatalog, activeFilterCount, renderActiveChips} from "./ticket-filter.js";
 import {aliases, categoryLabels, categoryOrder} from "./ticket-groups.js";
 import {TicketHost} from "./ticket-intents.js";
 import {TicketSelection, paneApplyFilter, paneOpenNewTicket, paneToggleSelectMode, renderSelectionBar} from "./ticket-select.js";
 import {openNewTriage} from "./triage-detail.js";
 import {reportDesktopView, SavedViewsStore, ViewPopoverController, buildViewPopoverArgs, loadListPrefs, restoreTicketsPlace, saveTicketsPlace} from "./ticket-views.js";
 
-export const categoryAliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
-const closedCategories = new Set(["done", "canceled"]);
+export {categoryAliases, ticketMatchesFilters};
 const closedPills = ["done", "canceled", "archived"];
 
 /** Live debounced search box (300 ms) with clear ✕ button (rows 27, 45). */
@@ -180,56 +179,4 @@ export function buildSharedToolbar(pane, data, ordered, announce) {
 /** Shared T2 facet, surface, state-pill and search controls for a Tickets view. */
 export function ticketToolbar(filters, facets, onFilter, projectName = null, options = null) {
   return sharedTicketToolbar(filters, facets, onFilter, projectName, options ?? {});
-}
-
-
-const scopedId = value => scopedParts(value)?.[1] || value || "";
-const matchesGroupFilter = (filterValue, actual) => { const want = scopedId(filterValue); return !want || want === "all" ? true : want === "none" ? !actual : actual === want; };
-
-function matchesAssignee(actual, filterVal) {
-  if (!filterVal || filterVal === "all") return true;
-  if (filterVal === "unassigned") return !actual;
-  return filterVal === "agent" ? Boolean(actual) : actual === filterVal;
-}
-
-function matchesTags(ticket, filters) {
-  const wanted = selectedTagIds(filters).map(scopedId).filter(id => id && id !== "all");
-  if (!wanted.length) return true;
-  const have = new Set((ticket.tags ?? []).map(item => item.id));
-  const mode = filters?.tag_mode || "any";
-  if (mode === "all") return wanted.every(id => have.has(id));
-  return mode === "none" ? wanted.every(id => !have.has(id)) : wanted.some(id => have.has(id));
-}
-
-const specialStatusChecks = {
-  archived: t => Boolean(t.archived), draft: (t, _r, closed) => t.readiness === "draft" && !closed,
-  ready: (t, raw) => t.readiness === "ready" && raw === "queued", queued: (t, raw) => raw === "queued" || (raw === "draft" && t.readiness === "draft"),
-};
-
-function matchesStatusFilter(ticket, status, closed) {
-  if (status === "all") return true;
-  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
-  if (status !== "active" && ticket.status_id === status) return true;
-  return specialStatusChecks[status] ? specialStatusChecks[status](ticket, raw, closed) : raw === status;
-}
-
-function matchesNonStatusFacets(ticket, filters) {
-  return matchesTags(ticket, filters)
-    && matchesGroupFilter(filters?.epic || filters?.epic_id, ticket.epic_id)
-    && matchesGroupFilter(filters?.triage || filters?.triage_id, ticket.triage_id)
-    && matchesAssignee(ticket.actual_assignee, filters?.actual_assignee || filters?.assignee)
-    && matchesAssignee(ticket.planned_assignee, filters?.planned_assignee)
-    && matchesSourceFilters(ticket, filters);
-}
-
-/** True when `ticket` satisfies the active non-text ticket view filters (including Trash, multi-tag modes and assignees). */
-export function ticketMatchesFilters(ticket, filters) {
-  const wantTrash = filters?.surface === "trash" || Boolean(filters?.trash);
-  if (Boolean(ticket.trashed) !== wantTrash) return false;
-  if (wantTrash) return matchesNonStatusFacets(ticket, filters);
-  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
-  const closed = Boolean(ticket.archived) || closedCategories.has(raw);
-  return closed === Boolean(filters?.archived)
-    && matchesStatusFilter(ticket, scopedId(filters?.status) || "all", closed)
-    && matchesNonStatusFacets(ticket, filters);
 }

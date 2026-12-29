@@ -49,8 +49,8 @@ test("a wrong icon selector fails its part, an expired session interrupts every 
 });
 
 async function infoFixture(values) {
-  const {workspaceInfo} = await import("/workspace-info.js");
-  const {el} = await import("/dom.js");
+  const {workspaceInfo} = (await import("/workspace-boot.js")).$m["workspace-info.js"];
+  const {el} = (await import("/read.js")).$m["dom.js"];
   const root = el("main", {className: "pane", attrs: {id: "main", "aria-label": "Project Info", tabindex: -1}});
   document.body.style.setProperty("min-height", "100dvh");
   document.body.replaceChildren(el("a", {className: "skip-link", text: "Skip to main content", attrs: {href: "#main"}}), root);
@@ -198,7 +198,7 @@ test("Chromium Project Info preserves independent sections, scoped settings, key
       Object.assign(link, {href, rel: "stylesheet", onload: resolve});
       document.head.append(link);
     })));
-  }, ["tokens.css", "style.css", "workspace-info.css"]);
+  }, ["style.css"]);
   await webInfo(tab);
   await reviewChecks(t, tab);
   await desktopInfo(tab);

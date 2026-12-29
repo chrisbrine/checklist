@@ -10,7 +10,6 @@ import {Lane, Reader, interrupted, settledFailure} from "./loader.js";
 import {listContext, spec} from "./list-page.js";
 import {forgetLost} from "./lost-project.js";
 import {MainPane} from "./main-pane.js";
-import {MediaPage} from "./media-page.js";
 import {MediaInspector, projectIcon} from "./media-view.js";
 import {MediaShelf, waitingReviews} from "./project-view.js";
 import {BrowserSession, ReadRefused, readPage} from "./read.js";
@@ -19,8 +18,6 @@ import {
   paths, scopedKey, scopedParts,
 } from "./routes.js";
 import {changedLocation, initialState, mediaPlace} from "./navigation.js";
-import {Rounds} from "./rounds.js";
-import {TakeDeck} from "./take-deck.js";
 import {facetOf} from "./ticket-groups.js";
 import {clearBrowserRowMenu} from "./ticket-row.js";
 import {clearAlphaCanvas, clearSyncedProjects, syncAllowedProjects} from "./web-helpers.js";
@@ -34,20 +31,45 @@ function quiet(promise) {
   return promise?.catch(error => { if (!interrupted(error)) throw error; });
 }
 
+const idleRounds = () => ({isOld: false, abort() {}, clear() {}, paths: () => [], touches: () => false, move() {}, jump() {}});
+const idleDeck = () => ({clear() { globalThis[Symbol.for("checklist.webcodecs.clear")]?.(); }, place() {}, wake() {}});
+const idleReviewPage = () => ({observe() {}, clear() {}, placed() {}, sounds: {clear() {}}, playAll() {}});
+
 /** Page-memory application state shared by the list and detail panes. Only non-sensitive UI nav coordinates persist. */
 export class App {
   #projectIndexSource = null;
   #projectById = new Map();
+  #mediaReady = null;
+  #mediaObserved = false;
 
   constructor(core, onRefused) {
     this.core = core; this.cache = new ProjectionCache(decoderVersion); this.reader = new Reader(this.cache, core);
     this.session = new BrowserSession(onRefused); this.state = initialState();
-    this.main = new MainPane(this); this.rounds = new Rounds(this); this.detail = new DetailPane(this); this.writes = new OwnerWrites(this);
+    this.main = new MainPane(this); this.rounds = idleRounds(); this.detail = new DetailPane(this); this.writes = new OwnerWrites(this);
     const probe = () => this.probeSession();
-    this.inspector = new MediaInspector(probe); this.shelf = new MediaShelf(probe); this.deck = new TakeDeck(probe);
-    this.reviewPage = new MediaPage(this); this.pages = new WorkspacePages(this);
+    this.inspector = new MediaInspector(probe); this.shelf = new MediaShelf(probe); this.deck = idleDeck();
+    this.reviewPage = idleReviewPage(); this.pages = new WorkspacePages(this);
     this.iconLane = new Lane(); this.reviewLane = new Lane(); this.probeLane = new Lane(); this.probedAt = -Infinity;
     this.onFailed = () => {}; this.onOlder = () => {}; this.onAccessLost = null; this.onViewChanged = () => {};
+  }
+
+  observeMedia() {
+    this.#mediaObserved = true;
+    this.reviewPage.observe();
+  }
+
+  /** Lazily load and initialize the Media review controllers on first entry to a media surface. */
+  ensureMedia() {
+    if (this.#mediaReady) return this.#mediaReady;
+    this.#mediaReady = import("./media-chunk.js").then(({MediaPage, Rounds, TakeDeck}) => {
+      const isOld = this.rounds.isOld;
+      this.rounds = new Rounds(this);
+      this.rounds.isOld = isOld;
+      this.deck = new TakeDeck(() => this.probeSession());
+      this.reviewPage = new MediaPage(this);
+      if (this.#mediaObserved) this.reviewPage.observe();
+    }).catch(error => { this.#mediaReady = null; throw error; });
+    return this.#mediaReady;
   }
 
   status(text, stale = false) { setStatus(text, stale); }

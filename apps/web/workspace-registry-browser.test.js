@@ -9,7 +9,7 @@ import {packageDirectory} from "./testing/web-core.js";
 async function start() {
   const shell = new DOMParser().parseFromString(await (await fetch("/index.html")).text(), "text/html");
   document.body.replaceChildren(...shell.body.childNodes);
-  const {App} = await import("/app.js"), {projectSelector} = await import("/routes.js");
+  const {App} = (await import("/workspace-boot.js")).$m["app.js"], {projectSelector} = await import("/routes.js");
   const core = await (await import("/read.js")).loadWebCore(10000);
   const projects = ["alpha", "beta"].map(id => ({id, selector: projectSelector(id), name: id, tickets_readable: true,
     writable_actions: id === "beta" ? ["message_send"] : []}));

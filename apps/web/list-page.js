@@ -1,6 +1,5 @@
 import {integrationsView} from "./integrations-view.js";
 import {setPager, setStatus, ui} from "./layout.js";
-import {NeedsYouPage} from "./needs-you.js";
 import {epicCatalog, epicSpec} from "./group-catalog.js";
 import {mediaPage} from "./project-view.js";
 import {isUnfilteredTickets, paths, placeOf, scopedKey} from "./routes.js";
@@ -66,10 +65,16 @@ async function openNeedsYouTicket(app, project, id) {
   return app.open({kind: "ticket", project, id, title: "Ticket", row: {id}}, {dataset: {key: ""}});
 }
 
+let needsYouModule = null;
+
 /** Mount or refresh the shared Needs You page inside MainPane, releasing any Media review canvases on entry. */
-export function mountNeedsYou(pane, mode, nameMainFn, setListed) {
+export async function mountNeedsYou(pane, mode, nameMainFn, setListed) {
   const {app} = pane, isNew = !pane.needsYou;
-  pane.needsYou ??= new NeedsYouPage(app, {openTicket: (project, id) => openNeedsYouTicket(app, project, id)});
+  if (!pane.needsYou) {
+    const mod = needsYouModule ??= await import("./needs-you.js");
+    if (app.state.surface !== "inbox") return true;
+    pane.needsYou ??= new mod.NeedsYouPage(app, {openTicket: (project, id) => openNeedsYouTicket(app, project, id)});
+  }
   if (mode === "passive" && !isNew) return pane.needsYou.applyGrants();
   pane.abort(); app.pages?.clear(); app.deck.clear(); app.reviewPage.sounds.clear();
   nameMainFn({kind: "inbox", title: "Needs You"});

@@ -27,10 +27,11 @@ function fixture() {
 }
 
 async function mount(data) {
-  const {workspaceOverview} = await import("/workspace-overview.js");
-  const {overviewDigest} = await import("/workspace-overview-digest.js");
-  const {CursorReset} = await import("/read.js");
-  const {el} = await import("/dom.js");
+  const {$m: ws} = await import("/workspace-boot.js");
+  const {workspaceOverview} = ws["workspace-overview.js"];
+  const {overviewDigest} = ws["workspace-overview-digest.js"];
+  const {CursorReset, $m: base} = await import("/read.js");
+  const {el} = base["dom.js"];
   window.one = selector => document.querySelector(selector);
   window.byKey = key => one('[data-key="' + key + '"]');
   window.hit = key => byKey(key).click();
@@ -235,10 +236,10 @@ test("Chromium Overview parity, keyboard, search, clear, responsive sizes and sc
   t.after(() => server.close());
   const tab = await Tab.open(findBrowser());
   t.after(() => tab.close());
-  await tab.send("Page.navigate", {url: server.origin + "/tokens.css"});
-  await tab.until("static origin", () => location.pathname === "/tokens.css" && document.readyState === "complete");
+  await tab.send("Page.navigate", {url: server.origin + "/style.css"});
+  await tab.until("static origin", () => location.pathname === "/style.css" && document.readyState === "complete");
   await tab.run(async () => {
-    for (const href of ["tokens.css", "style.css", "workspace-overview.css"]) {
+    for (const href of ["style.css"]) {
       await new Promise(done => document.head.append(Object.assign(document.createElement("link"), {rel: "stylesheet", href, onload: done})));
     }
   });

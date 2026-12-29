@@ -42,9 +42,8 @@ test("only a matching desktop Overview skips the hidden workspace and project ra
 });
 
 async function decoderStartup() {
-  const {loadWebCore} = await import("/read.js");
+  const {loadWebCore, deadlineMilliseconds} = await import("/read.js");
   const {useHost} = await import("/host.js");
-  const {deadlineMilliseconds} = await import("/loader.js");
   const original = window.fetch;
   let requests = 0;
   window.fetch = async (url, options) => {

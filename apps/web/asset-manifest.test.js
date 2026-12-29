@@ -1,13 +1,14 @@
 import {strict as assert} from "node:assert";
 import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
-import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync} from "node:fs";
+import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, utimesSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {dirname, join} from "node:path";
 import {test} from "node:test";
 import {fileURLToPath} from "node:url";
 import {servePage} from "./testing/take-server.js";
 
+const here = dirname(fileURLToPath(import.meta.url));
 const script = fileURLToPath(new URL("asset_manifest.py", import.meta.url));
 const runner = fileURLToPath(new URL("testing/every-test.js", import.meta.url));
 const build = (...args) => spawnSync("python3", ["-B", script, ...args], {encoding: "utf8"});
@@ -157,4 +158,126 @@ test("a list missing this web test fails in the affected runner before it execut
   const run = spawnSync(process.execPath, [runner, fileURLToPath(new URL("core.test.js", import.meta.url))], {encoding: "utf8"});
   assert.equal(run.status, 1);
   assert.match(run.stderr, /Unlisted web tests: .*asset-manifest\.test\.js/);
+});
+
+function bundledFixture() {
+  const root = mkdtempSync(join(tmpdir(), "web-bundle-"));
+  const source = join(root, "apps", "web"), staging = join(root, "staging");
+  mkdirSync(source, {recursive: true});
+  mkdirSync(staging);
+  const files = {
+    "index.html": '<!doctype html><head>\n  <link rel="preload" href="checklist_web_core_bg.wasm" as="fetch" crossorigin>\n'
+      + '  <link rel="stylesheet" href="tokens.css">\n  <link rel="stylesheet" href="style.css">\n'
+      + '  <script type="module" src="main.js"></script>\n</head><body></body>\n',
+    "manifest.webmanifest": "{}",
+    "tokens.css": ":root { --ink: #111; }\n",
+    "style.css": "body { color: var(--ink); }\n",
+    "workspace-admin-a.css": ".a { color: red; }\n",
+    "workspace-admin-b.css": ".b { color: blue; }\n",
+    "host.js": "export const host = () => ({kind: 'web'});\n",
+    "read.js": "import {host} from './host.js';\nexport const read = () => host().kind;\n",
+    "helper.js": "import {read} from './read.js';\nexport const label = () => read() + ':ok';\n",
+    "workspace-boot.js": "import {label} from './helper.js';\nexport const startWorkspace = () => label();\n",
+    "workspace-admin.js": "import {read} from './read.js';\nexport const css = ['workspace-admin-a.css', 'workspace-admin-b.css'];\nexport const startAdmin = () => read();\n",
+    "main.js": "import {host} from './host.js';\nexport async function boot() { return host().kind === 'desktop' ? (await import('./workspace-admin.js')).startAdmin() : (await import('./workspace-boot.js')).startWorkspace(); }\n",
+  };
+  for (const [file, body] of Object.entries(files)) writeFileSync(join(source, file), body);
+  for (const file of ["checklist_web_core.js", "checklist_web_core_bg.wasm"]) writeFileSync(join(staging, file), file);
+  return {root, source, staging, publish: () => build("--package", source, staging, root)};
+}
+
+test("bundler collapses startup CSS, lazy admin CSS and ES modules into chunks while preserving --verify --source", async () => {
+  const {source, publish} = bundledFixture();
+  const run = publish();
+  assert.equal(run.status, 0, run.stderr);
+  const folder = run.stdout.trim();
+  const manifest = JSON.parse(readFileSync(join(folder, name), "utf8"));
+  assert.deepEqual(manifest.files.map(item => item.path), [
+    "checklist_web_core.js", "checklist_web_core_bg.wasm", "host.js", "index.html", "main.js",
+    "manifest.webmanifest", "read.js", "style.css", "workspace-admin.css", "workspace-admin.js", "workspace-boot.js",
+  ]);
+  const html = readFileSync(join(folder, "index.html"), "utf8");
+  assert.match(html, /<link rel="preload" href="checklist_web_core_bg\.wasm" as="fetch" crossorigin>/);
+  assert.equal((html.match(/rel="stylesheet"/g) ?? []).length, 1);
+  assert.match(readFileSync(join(folder, "style.css"), "utf8"), /--ink: #111;[\s\S]*color: var\(--ink\)/);
+  assert.match(readFileSync(join(folder, "workspace-admin.css"), "utf8"), /\.a \{[\s\S]*\.b \{/);
+  assert.match(readFileSync(join(folder, "workspace-admin.js"), "utf8"), /workspace-admin\.css/);
+  assert.equal(build("--verify", folder, "--source", source).status, 0);
+  writeFileSync(join(source, "tokens.css"), ":root { --ink: #222; }\n");
+  assert.equal(build("--verify", folder, "--source", source).status, 2);
+});
+
+test("prune keeps the latest 3 hash packages (always including current) and retires older hashes to Trash", () => {
+  const root = mkdtempSync(join(tmpdir(), "web-prune-"));
+  const packages = join(root, "packages"), trash = join(root, "trash");
+  mkdirSync(packages);
+  mkdirSync(trash);
+  const hashes = [1, 2, 3, 4, 5].map(n => String(n).repeat(64));
+  hashes.forEach((hash, idx) => {
+    const dir = join(packages, hash);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "marker"), hash);
+    const when = new Date(1_700_000_000_000 + idx * 10_000);
+    utimesSync(dir, when, when);
+  });
+  mkdirSync(join(packages, ".incoming.active"));
+  const run = build("--prune", packages, join(packages, hashes[0]), trash, "--keep", "3");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), "2");
+  assert.deepEqual(readdirSync(packages).sort(), [".incoming.active", hashes[0], hashes[3], hashes[4]].sort());
+  const [bucket] = readdirSync(trash);
+  assert.deepEqual(readdirSync(join(trash, bucket)).sort(), [hashes[1], hashes[2]].sort());
+});
+
+test("apps/web ES-module graph has zero static import cycles", () => {
+  const names = readdirSync(here).filter(file => file.endsWith(".js") && !file.endsWith(".test.js")).sort();
+  const nodeSet = new Set(names);
+  const adj = new Map(names.map(file => {
+    const src = readFileSync(join(here, file), "utf8");
+    const deps = [...src.matchAll(/(?:^|\n)\s*(?:import|export)\s+(?:[^;"']*?\s+from\s+)?["'](\.\/[^"']+)["']/g)]
+      .map(match => match[1].slice(2)).filter(dep => nodeSet.has(dep));
+    return [file, deps];
+  }));
+  const state = new Map(), stack = [], cycles = [];
+  function visit(node) {
+    state.set(node, 1);
+    stack.push(node);
+    for (const dep of adj.get(node) ?? []) {
+      if (state.get(dep) === 1) cycles.push([...stack.slice(stack.indexOf(dep)), dep].join(" -> "));
+      else if (!state.has(dep)) visit(dep);
+    }
+    stack.pop();
+    state.set(node, 2);
+  }
+  for (const file of names) if (!state.has(file)) visit(file);
+  assert.deepEqual(cycles, [], `Static ES-module cycles found: ${cycles.join("; ")}`);
+});
+
+test("real apps/web package isolates admin from workspace and splits lazy chunks cleanly", () => {
+  const root = mkdtempSync(join(tmpdir(), "web-real-bundle-"));
+  const staging = join(root, "staging"), packages = join(root, "packages");
+  mkdirSync(staging);
+  mkdirSync(packages);
+  for (const file of ["checklist_web_core.js", "checklist_web_core_bg.wasm"]) writeFileSync(join(staging, file), file);
+  const run = build("--package", here, staging, packages);
+  assert.equal(run.status, 0, run.stderr);
+  const folder = run.stdout.trim();
+  const manifest = JSON.parse(readFileSync(join(folder, name), "utf8"));
+  const paths = manifest.files.map(item => item.path);
+  assert.ok(paths.length <= 24, `expected collapsed manifest, got ${paths.length} files`);
+  for (const expected of ["index.html", "style.css", "workspace-admin.css", "main.js", "workspace-boot.js",
+    "workspace-admin.js", "media-chunk.js", "needs-you.js", "webcodecs-player.js"]) {
+    assert.ok(paths.includes(expected), `missing expected chunk ${expected}`);
+  }
+  const html = readFileSync(join(folder, "index.html"), "utf8");
+  assert.match(html, /<link rel="preload" href="checklist_web_core_bg\.wasm" as="fetch" crossorigin>/);
+  assert.equal((html.match(/rel="stylesheet"/g) ?? []).length, 1);
+  const mainJs = readFileSync(join(folder, "main.js"), "utf8");
+  assert.match(mainJs, /import\("\.\/workspace-boot\.js"\)/);
+  assert.match(mainJs, /import\("\.\/workspace-admin\.js"\)/);
+  const adminJs = readFileSync(join(folder, "workspace-admin.js"), "utf8");
+  assert.doesNotMatch(adminJs, /workspace-boot\.js/, "admin sheets must never import or parse workspace-boot.js");
+  assert.match(adminJs, /workspace-admin\.css/);
+  const wsJs = readFileSync(join(folder, "workspace-boot.js"), "utf8");
+  assert.doesNotMatch(wsJs, /^import .*from "\.\/(media-chunk|needs-you|workspace-admin|webcodecs-player)\.js"/m);
 });

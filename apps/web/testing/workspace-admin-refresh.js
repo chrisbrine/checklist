@@ -4,6 +4,7 @@ import {homedir} from "node:os";
 import {join} from "node:path";
 import {after, before} from "node:test";
 import {fileURLToPath, pathToFileURL} from "node:url";
+import {findBrowser} from "./browser.js";
 
 // Load the production registry, event stream, bridge, stylesheet and page. Only the desk is scripted.
 const source = process.env.CHECKLIST_WEB_PACKAGE || fileURLToPath(new URL("../", import.meta.url));
@@ -13,8 +14,12 @@ let browser;
 before(async () => {
   if (skip) return;
   const engines = await import(pathToFileURL(driver));
-  browser = process.env.ROUNDS_WEBKIT ? await engines.webkit.launch({executablePath: process.env.ROUNDS_WEBKIT}) :
-    await engines.chromium.launch();
+  if (process.env.ROUNDS_WEBKIT) {
+    browser = await engines.webkit.launch({executablePath: process.env.ROUNDS_WEBKIT});
+  } else {
+    const pinned = engines.chromium.executablePath();
+    browser = await engines.chromium.launch(existsSync(pinned) ? {} : {executablePath: findBrowser() ?? undefined});
+  }
 });
 after(async () => browser?.close());
 

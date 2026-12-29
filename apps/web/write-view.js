@@ -255,3 +255,18 @@ export function unresolvedNotice(formKey, ctx) {
       button("Discard", discard, {attrs: {disabled: state.busy}, data: {key: `${formKey}:discard`}})),
     formStatus(state, formKey));
 }
+
+/** Forget owner request drafts matching `isLost`, keeping any active or retrying command intact. */
+export function dropRequestDrafts(writes, isLost) {
+  for (const [key, form] of writes.forms) {
+    if (!key.startsWith("request:") || !isLost(key)) continue;
+    if (form.busy || form.retry) form.draft = {};
+    else writes.forms.delete(key);
+  }
+}
+
+/** Forget request drafts belonging to projects no longer visible to this reader. */
+export function dropLostDrafts({writes, state}) {
+  const kept = state.projects.map(({id}) => `request:${id}:`);
+  dropRequestDrafts(writes, key => !kept.some(start => key.startsWith(start)));
+}

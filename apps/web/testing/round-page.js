@@ -11,7 +11,7 @@ const hostScript = ({version = 1, modifier = "⌘", capabilities, answer = "", p
 /** What runs before the page: the saved lists, the app, and shorter waiting times. */
 function startScript({saved, host, patience, script = ""}) {
   const parts = [saved ? `localStorage.setItem("checklist.media.lists.v1", ${JSON.stringify(JSON.stringify(saved))});` : "", host ? hostScript(host) : "", script];
-  if (patience) parts.push(`import("/take-stage.js").then(({patience}) => Object.assign(patience, ${JSON.stringify(patience)}));`);
+  if (patience) parts.push(`document.addEventListener("DOMContentLoaded", () => import("/media-chunk.js").then(({patience}) => Object.assign(patience, ${JSON.stringify(patience)})), {once: true});`);
   return parts.join("\n");
 }
 

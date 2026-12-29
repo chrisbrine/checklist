@@ -1,6 +1,6 @@
 import {badge, button, el, facts, note, paragraphs, released, releaseMedia} from "./dom.js";
 import {host} from "./host.js";
-import {requestKey} from "./needs-you-reads.js";
+import {requestKey} from "./routes.js";
 import {nextCursor} from "./loader.js";
 import {downloadLink, isStill, projectIcon, takePieces, typeFromName, unavailableText} from "./media-view.js";
 import {categoryLabels} from "./tickets-view.js";

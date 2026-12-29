@@ -2,7 +2,7 @@
  * address-budget validation and removable active filter chips (CL-864 T2: rows 55-58). */
 import {button, el, note} from "./dom.js";
 import {activeSourceLabel, hasSourcesFacet, sourceFilterControls} from "./integrations-filter.js";
-import {Lane, interrupted} from "./loader.js";
+import {Lane, interrupted, selectedTagIds} from "./loader.js";
 import {Popover, menuHead, menuRow} from "./popover.js";
 import {projectSelector, query, scopedKey, scopedParts} from "./routes.js";
 import {categoryLabels} from "./ticket-groups.js";
@@ -24,11 +24,7 @@ export function checkFilterBudget(projectId, nextFilters) {
   }
 }
 
-/** Normalized active tag IDs from either `tag_ids` array or legacy single `tag`. */
-export function selectedTagIds(filters) {
-  if (Array.isArray(filters?.tag_ids) && filters.tag_ids.length) return [...filters.tag_ids];
-  return filters?.tag ? [filters.tag] : [];
-}
+export {selectedTagIds};
 
 function mergeWorkers(existing, incoming) {
   const seen = new Set(existing.map(w => w.id));

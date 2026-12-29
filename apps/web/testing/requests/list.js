@@ -19,7 +19,11 @@ import {pathToFileURL} from "node:url";
 
 const folder = resolve(process.argv[2]), problems = [];
 const files = new Map(readdirSync(folder).filter(name => name.endsWith(".js") && !name.endsWith(".test.js")).sort().map(name => [name, readFileSync(join(folder, name), "utf8")]));
+const entries = new Map();
+const chunkCache = new Map();
 const short = text => text.trim().slice(0, 140);
+const moduleBlockRe = /\/\* @module ([\w.-]+) \*\/\nconst (\$m_\d+) = \(\(\) => \{\n([\s\S]*?)\nreturn Object\.freeze\(\{([^\n]*)\}\);\n\}\)\(\);\n\/\* @endmodule \1 \*\//g;
+const shimRe = /^import \{\$m\} from "\.\/[\w.-]+";\nexport const \{[^}]+\} = \$m\["[\w.-]+"\];\s*$/;
 
 /** A page that takes everything: a script may look for its places, listen or draw when it loads. It has no desktop app around it. */
 const fixed = {then: undefined, webkit: undefined, __checklistHost: undefined, matches: false, getItem: () => null, [Symbol.toPrimitive]: () => "", [Symbol.iterator]: () => [].values()};
@@ -37,7 +41,7 @@ function pretend() {
 
 /** Each hit of a pattern in the scripts, without remarks. A remark that ends before the hit is none. */
 function* places(pattern) {
-  for (const [name, source] of files) {
+  for (const [name, {source}] of entries) {
     for (const hit of source.matchAll(pattern)) {
       const start = source.lastIndexOf("\n", hit.index) + 1, before = source.slice(start, hit.index), end = source.indexOf("\n", hit.index);
       if (/^\s*(?:\/\/|\/?\*)/.test(before) && !before.includes("*/")) continue;
@@ -73,26 +77,72 @@ function readText(source, from) {
   return {pattern: new RegExp(`^${pattern}$`), parts, end: at};
 }
 
+function resolveStackPlace(raw) {
+  const hit = raw?.match(/([\w.-]+\.js):(\d+):\d+\)?$/);
+  if (!hit) return "an unknown place";
+  const file = hit[1], line = Number(hit[2]);
+  for (const [name, info] of entries) {
+    if (info.chunk === file && line >= info.lineOffset && line <= info.lineEnd) return `${name}:${line - info.lineOffset + 1}`;
+  }
+  return `${file}:${line}`;
+}
+
 /** Which names each place gives to the query, and whether the list used them with a value. */
 const names = new Map();
 globalThis.__asked = values => {
-  const place = new Error().stack.split("\n")[3]?.match(/([\w-]+\.js:\d+):\d+\)?$/)?.[1] ?? "an unknown place", known = names.get(place) ?? new Map();
+  const place = resolveStackPlace(new Error().stack.split("\n")[3]), known = names.get(place) ?? new Map();
   names.set(place, known);
   for (const [name, value] of Object.entries(values)) known.set(name, known.get(name) || (value !== undefined && value !== null && value !== ""));
 };
 
+const ownNames = source => new Set([...source.matchAll(/^(?:export )?(?:async )?(?:function\*?|const|let|class) ([\w$]+)/gm)].map(([, one]) => one));
+const queryHook = "{ const real = query; query = values => { globalThis.__asked(values); return real(values); }; }\n";
+
+function rewriteChunk(chunkName, source, queryIn) {
+  const rewritten = source.replace(moduleBlockRe, (_full, name, varName, body, ret) => {
+    const own = ownNames(body), inner = own.size ? `$inner: () => ({${[...own].join(", ")}})` : "";
+    const wrapped = name === queryIn ? `${body}\n${queryHook}` : body;
+    const joined = [ret.trim(), inner].filter(Boolean).join(", ");
+    return `/* @module ${name} */\nconst ${varName} = (() => {\n${wrapped}\nreturn Object.freeze({${joined}});\n})();\n/* @endmodule ${name} */`;
+  });
+  writeFileSync(join(folder, chunkName), rewritten);
+  for (const match of rewritten.matchAll(moduleBlockRe)) {
+    const [, name, , body] = match, offset = match.index + match[0].indexOf(body);
+    const lineOffset = rewritten.slice(0, offset).split("\n").length;
+    entries.set(name, {chunk: chunkName, source: body, offset, lineOffset, lineEnd: lineOffset + body.split("\n").length - 1});
+  }
+}
+
 /** Opens what the scripts keep to themselves, and lets `query` tell what it is given. */
 function open(queryIn) {
   writeFileSync(join(folder, "package.json"), '{"type":"module"}');
-  for (const [name, source] of files) {
-    const own = new Set([...source.matchAll(/^(?:export )?(?:async )?(?:function\*?|const|let|class) ([\w$]+)/gm)].map(([, one]) => one));
-    if (own.size) appendFileSync(join(folder, name), `\nexport const $inner = () => ({${[...own].join(", ")}});\n`);
+  const bundled = [...files.values()].some(text => text.includes("/* @module "));
+  if (bundled) {
+    for (const [name, source] of files) if (source.includes("/* @module ")) rewriteChunk(name, source, queryIn);
+    for (const [name, source] of files) {
+      if (source.includes("/* @module ") || shimRe.test(source.trim()) || entries.has(name)) continue;
+      const own = ownNames(source);
+      if (own.size) appendFileSync(join(folder, name), `\nexport const $inner = () => ({${[...own].join(", ")}});\n`);
+      entries.set(name, {chunk: name, source, offset: 0, lineOffset: 1, lineEnd: Infinity});
+    }
+    return;
   }
-  appendFileSync(join(folder, queryIn), "{ const real = query; query = values => { globalThis.__asked(values); return real(values); }; }\n");
+  for (const [name, source] of files) {
+    const own = ownNames(source);
+    if (own.size) appendFileSync(join(folder, name), `\nexport const $inner = () => ({${[...own].join(", ")}});\n`);
+    entries.set(name, {chunk: name, source, offset: 0, lineOffset: 1, lineEnd: Infinity});
+  }
+  appendFileSync(join(folder, queryIn), queryHook);
 }
 
 async function loaded(name) {
-  try { return await import(pathToFileURL(join(folder, name)).href); } catch (error) {
+  const entry = entries.get(name);
+  const file = entry ? entry.chunk : name;
+  try {
+    let mod = chunkCache.get(file);
+    if (!mod) { mod = await import(pathToFileURL(join(folder, file)).href); chunkCache.set(file, mod); }
+    return mod.$m?.[name] ?? mod;
+  } catch (error) {
     throw new Error(`${name} cannot be loaded, or a script that it needs: ${error.name}: ${error.message}`, {cause: error});
   }
 }
@@ -119,7 +169,8 @@ const profiler = (method, options) => { let reply; session.post(`Profiler.${meth
 
 /** Whether the code at a position ran: the innermost range that V8 counted there decides. */
 function ranAt(coverage, name, index) {
-  const ranges = coverage.filter(({url}) => url.endsWith(`/${name}`)).flatMap(script => script.functions).flatMap(one => one.ranges).filter(one => one.startOffset <= index && index < one.endOffset);
+  const info = entries.get(name) ?? {chunk: name, offset: 0}, at = info.offset + index;
+  const ranges = coverage.filter(({url}) => url.endsWith(`/${info.chunk}`)).flatMap(script => script.functions).flatMap(one => one.ranges).filter(one => one.startOffset <= at && at < one.endOffset);
   return Boolean(ranges.sort((a, b) => (a.endOffset - a.startOffset) - (b.endOffset - b.startOffset))[0]?.count);
 }
 

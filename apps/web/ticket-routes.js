@@ -1,5 +1,9 @@
 /* Shared ticket, Epic, Triage, batch, note and work reads for CL-864 (docs/server/shared-tickets-design.md, "Read contract"). */
-import {clampText, encodeFilter, projectPath, query, scopedParts, segment} from "./routes.js";
+import {
+  clampText, encodeFilter, isUncacheableTicketRoute, matchTicketRoute, projectPath, query, scopedParts, segment, ticketRouteSpecs,
+} from "./routes.js";
+
+export {isUncacheableTicketRoute, matchTicketRoute, ticketRouteSpecs};
 
 /** Address byte budget shared by edge, gateway and server, including `/v1/owner/web` on desktop. */
 export const targetBytes = 16_384;
@@ -126,32 +130,6 @@ export const ticketReads = {
   noteDeliveries: (project, message, cursor = null, limit = null) =>
     projectPath(project, `/messages/${segment(message)}/deliveries${query({limit: limitParam(limit), cursor})}`),
 };
-
-/** Closed table of the eleven new ticket-detail/group read routes for routing, caching and decoders. */
-export const ticketRouteSpecs = [
-  {pattern: /^\/v1\/projects\/[^/]+\/triages\/[^/]+\/stays$/, classes: ["tickets", "triages"], capability: "tickets_read", cacheable: true, decoder: "decodeTriageStays"},
-  {pattern: /^\/v1\/projects\/[^/]+\/triages\/[^/]+\/batches$/, classes: ["tickets", "triages"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeTriageBatches"},
-  {pattern: /^\/v1\/projects\/[^/]+\/batches\/[^/]+$/, classes: ["tickets", "triages"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeBatchDetail"},
-  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/requests$/, classes: ["tickets", "needs_you"], capability: "needs_you_read", capabilities: ["ticket_detail_read", "needs_you_read"], cacheable: true, decoder: "decodeTicketRequests"},
-  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/health$/, classes: ["tickets", "projects", "agents"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeTicketHealth"},
-  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/earlier-files$/, classes: ["tickets"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeEarlierFiles"},
-  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/sources$/, classes: ["tickets"], capability: "ticket_detail_read", cacheable: false, decoder: "decodeTicketSources"},
-  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/submissions$/, classes: ["tickets"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeSubmissions"},
-  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/submissions\/[^/]+$/, classes: ["tickets"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeSubmissionDetail"},
-  {pattern: /^\/v1\/projects\/[^/]+\/messages\/[^/]+$/, classes: ["history"], capability: "ticket_detail_read", cacheable: false, decoder: "decodeNoteDetail"},
-  {pattern: /^\/v1\/projects\/[^/]+\/messages\/[^/]+\/deliveries$/, classes: ["history"], capability: "ticket_detail_read", cacheable: false, decoder: "decodeNoteDeliveries"},
-];
-
-/** Match one of the eleven new ticket read routes; returns null for other routes. */
-export function matchTicketRoute(pathname) {
-  return ticketRouteSpecs.find(spec => spec.pattern.test(pathname)) ?? null;
-}
-
-/** True when `pathname` is a ticket read route that forbids ETag validators (Note, NoteDeliveries, TicketSources). */
-export function isUncacheableTicketRoute(pathname) {
-  const matched = matchTicketRoute(pathname);
-  return matched ? !matched.cacheable : false;
-}
 
 /** Shared entity-family to live projection class table (kept equal across server, web and Mac surface). */
 export const ticketChangeFamilies = Object.freeze({

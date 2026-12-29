@@ -159,6 +159,10 @@ export class DetailPane {
     const view = this.view;
     if (!view) return true;
     if (view.kind === "request" && view.row.kind === "media") { this.#render(mediaSummary(view.row, this.app, this.app.media(view.project)), mode); return true; }
+    if (view.kind === "item" || view.kind === "round") {
+      try { await this.app.ensureMedia(); } catch (error) { return this.#handleLoadError(view, error, mode); }
+      if (this.view !== view) return true;
+    }
     const read = this.#readerFor(view, mode);
     return read ? this.#loadView(read, view, mode) : true;
   }

@@ -44,6 +44,17 @@ test("every request of this app is known, and the web edge takes it", async () =
   assert.deepEqual(found.files.map(row => [row.method, row.path, isFileTaken(row)]), [["HEAD", "/checklist_web_core_bg.wasm", true]], "the page asks for its own release");
 });
 
+test("the bundled web package passes the exact same request check as deploy", async () => {
+  const staging = mkdtempSync(join(root, "stage-")), packages = mkdtempSync(join(root, "pkgs-"));
+  for (const file of ["checklist_web_core.js", "checklist_web_core_bg.wasm"]) writeFileSync(join(staging, file), "");
+  const pkg = (await run("python3", ["-B", join(here, "asset_manifest.py"), "--package", here, staging, packages])).stdout.trim();
+  const folder = mkdtempSync(join(root, "bundled-"));
+  for (const name of readdirSync(pkg).filter(file => file.endsWith(".js"))) cpSync(join(pkg, name), join(folder, name));
+  const found = JSON.parse((await run(process.execPath, [program, folder], {maxBuffer: 1 << 26})).stdout);
+  assert.deepEqual(faults(found), [], "bundled package must pass web_app_check.py request listing");
+  assert.ok(found.requests.length > 250, `only ${found.requests.length} requests`);
+});
+
 /** One script with a text replaced. The text is only an example: take another place when it is gone. */
 function changed(name, old, next) {
   const text = source(name);

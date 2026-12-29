@@ -1,5 +1,3 @@
-import {isUncacheableTicketRoute, matchTicketRoute} from "./ticket-routes.js";
-
 const encoder = new TextEncoder();
 const textLimit = 4000;
 const pathSafe = /^[A-Za-z0-9_~!$&'()+,;=:@.-]$/;
@@ -54,6 +52,9 @@ export function base64url(bytes) {
 export function scopedKey(project, id) {
   return JSON.stringify([project ?? "", id ?? ""]);
 }
+
+/** Stable list/selection key for one project-scoped Needs You or Media review request row. */
+export const requestKey = row => `request:${scopedKey(row.project_id, row.id)}`;
 
 /** The [project, id] pair of a composite key, or null when `key` is not one. */
 export function scopedParts(key) {
@@ -266,6 +267,32 @@ const routeTable = [
   [/^\/v1\/projects\/[^/]+\/requests\/[^/]+\/recipients$/, ["needs_you", "agents"], "needs_you_read"],
   [/^\/v1\/projects\/[^/]+\/media\/(types|rounds(\/[^/]+(\/counts|\/items(\/[^/]+(\/examples)?)?)?)?)$/, ["media"], "media_read"],
 ];
+
+/** Closed table of the eleven ticket-detail/group read routes for routing, caching and decoders. */
+export const ticketRouteSpecs = [
+  {pattern: /^\/v1\/projects\/[^/]+\/triages\/[^/]+\/stays$/, classes: ["tickets", "triages"], capability: "tickets_read", cacheable: true, decoder: "decodeTriageStays"},
+  {pattern: /^\/v1\/projects\/[^/]+\/triages\/[^/]+\/batches$/, classes: ["tickets", "triages"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeTriageBatches"},
+  {pattern: /^\/v1\/projects\/[^/]+\/batches\/[^/]+$/, classes: ["tickets", "triages"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeBatchDetail"},
+  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/requests$/, classes: ["tickets", "needs_you"], capability: "needs_you_read", capabilities: ["ticket_detail_read", "needs_you_read"], cacheable: true, decoder: "decodeTicketRequests"},
+  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/health$/, classes: ["tickets", "projects", "agents"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeTicketHealth"},
+  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/earlier-files$/, classes: ["tickets"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeEarlierFiles"},
+  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/sources$/, classes: ["tickets"], capability: "ticket_detail_read", cacheable: false, decoder: "decodeTicketSources"},
+  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/submissions$/, classes: ["tickets"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeSubmissions"},
+  {pattern: /^\/v1\/projects\/[^/]+\/tickets\/[^/]+\/submissions\/[^/]+$/, classes: ["tickets"], capability: "ticket_detail_read", cacheable: true, decoder: "decodeSubmissionDetail"},
+  {pattern: /^\/v1\/projects\/[^/]+\/messages\/[^/]+$/, classes: ["history"], capability: "ticket_detail_read", cacheable: false, decoder: "decodeNoteDetail"},
+  {pattern: /^\/v1\/projects\/[^/]+\/messages\/[^/]+\/deliveries$/, classes: ["history"], capability: "ticket_detail_read", cacheable: false, decoder: "decodeNoteDeliveries"},
+];
+
+/** Match one of the eleven ticket read routes; returns null for other routes. */
+export function matchTicketRoute(pathname) {
+  return ticketRouteSpecs.find(spec => spec.pattern.test(pathname)) ?? null;
+}
+
+/** True when `pathname` is a ticket read route that forbids ETag validators (Note, NoteDeliveries, TicketSources). */
+export function isUncacheableTicketRoute(pathname) {
+  const matched = matchTicketRoute(pathname);
+  return matched ? !matched.cacheable : false;
+}
 
 /** Describe a read path: its project selector (or null), projection classes and capability. */
 export function describe(path) {

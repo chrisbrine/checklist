@@ -1,11 +1,10 @@
 import {alignContinuationPath, cachePageFacets, cachedRead, canFilterDelta, fetchProjectFacets, mergeFacets} from "./cache.js";
-import {categoryAliases, ticketMatchesFilters} from "./filters-view.js";
-import {hasSourceFilterFields} from "./integrations-filter.js";
+import {hasSourceFilterFields, matchesSourceFilters} from "./integrations-filter.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, deadlineMilliseconds, readResponse} from "./read.js";
-import {describe, scopedKey} from "./routes.js";
+import {describe, scopedKey, scopedParts} from "./routes.js";
 import {encodeScope} from "./web-helpers.js";
 
-export {cachePageFacets, deadlineMilliseconds, fetchProjectFacets, mergeFacets, ticketMatchesFilters};
+export {cachePageFacets, deadlineMilliseconds, fetchProjectFacets, mergeFacets};
 
 const capabilityNames = {
   projects_read: "Project reading", tickets_read: "Ticket reading", epics_read: "Epic reading",
@@ -267,6 +266,65 @@ export async function loadSurfacePage(reader, current, existing, mode, signal, p
 export function appendPageBucket(existing, kind, path, cursor, data) {
   return makePage(kind, mergePage(kind, existing.data, data), (existing.pagesLoaded ?? 1) + 1, [...(existing.loadedPaths ?? []), path],
     {pageCursors: [...(existing.pageCursors ?? [null]), cursor], pageBuckets: [...(existing.pageBuckets ?? [existing.data]), data]});
+}
+
+export const categoryAliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
+const closedCategories = new Set(["done", "canceled"]);
+const scopedId = value => scopedParts(value)?.[1] || value || "";
+const matchesGroupFilter = (filterValue, actual) => { const want = scopedId(filterValue); return !want || want === "all" ? true : want === "none" ? !actual : actual === want; };
+
+/** Normalized active tag IDs from either `tag_ids` array or legacy single `tag`. */
+export function selectedTagIds(filters) {
+  if (Array.isArray(filters?.tag_ids) && filters.tag_ids.length) return [...filters.tag_ids];
+  return filters?.tag ? [filters.tag] : [];
+}
+
+function matchesAssignee(actual, filterVal) {
+  if (!filterVal || filterVal === "all") return true;
+  if (filterVal === "unassigned") return !actual;
+  return filterVal === "agent" ? Boolean(actual) : actual === filterVal;
+}
+
+function matchesTags(ticket, filters) {
+  const wanted = selectedTagIds(filters).map(scopedId).filter(id => id && id !== "all");
+  if (!wanted.length) return true;
+  const have = new Set((ticket.tags ?? []).map(item => item.id));
+  const mode = filters?.tag_mode || "any";
+  if (mode === "all") return wanted.every(id => have.has(id));
+  return mode === "none" ? wanted.every(id => !have.has(id)) : wanted.some(id => have.has(id));
+}
+
+const specialStatusChecks = {
+  archived: t => Boolean(t.archived), draft: (t, _r, closed) => t.readiness === "draft" && !closed,
+  ready: (t, raw) => t.readiness === "ready" && raw === "queued", queued: (t, raw) => raw === "queued" || (raw === "draft" && t.readiness === "draft"),
+};
+
+function matchesStatusFilter(ticket, status, closed) {
+  if (status === "all") return true;
+  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
+  if (status !== "active" && ticket.status_id === status) return true;
+  return specialStatusChecks[status] ? specialStatusChecks[status](ticket, raw, closed) : raw === status;
+}
+
+function matchesNonStatusFacets(ticket, filters) {
+  return matchesTags(ticket, filters)
+    && matchesGroupFilter(filters?.epic || filters?.epic_id, ticket.epic_id)
+    && matchesGroupFilter(filters?.triage || filters?.triage_id, ticket.triage_id)
+    && matchesAssignee(ticket.actual_assignee, filters?.actual_assignee || filters?.assignee)
+    && matchesAssignee(ticket.planned_assignee, filters?.planned_assignee)
+    && matchesSourceFilters(ticket, filters);
+}
+
+/** True when `ticket` satisfies the active non-text ticket view filters (including Trash, multi-tag modes and assignees). */
+export function ticketMatchesFilters(ticket, filters) {
+  const wantTrash = filters?.surface === "trash" || Boolean(filters?.trash);
+  if (Boolean(ticket.trashed) !== wantTrash) return false;
+  if (wantTrash) return matchesNonStatusFacets(ticket, filters);
+  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
+  const closed = Boolean(ticket.archived) || closedCategories.has(raw);
+  return closed === Boolean(filters?.archived)
+    && matchesStatusFilter(ticket, scopedId(filters?.status) || "all", closed)
+    && matchesNonStatusFacets(ticket, filters);
 }
 
 const normalizedCategory = t => { const r = categoryAliases[t.status_category] ?? t.status_category; return t.readiness === "draft" && r === "queued" ? "draft" : r; };

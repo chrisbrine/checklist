@@ -1,7 +1,8 @@
 /*
  * Registry and host bridge for shared workspace pages (CL-865 / CL-904 F web).
  * Coordinates AgentsPage (1B), ActivityPage (1B), workspaceOverview (2B) and workspaceInfo (2B)
- * under one lifecycle so app.js and main-pane.js stay strictly within the 270-code-line cap.
+ * under one lifecycle so app.js and main-pane.js stay well within the 400-code-line web JS file cap
+ * (owner decision, 28 December 2026; CL-1017 / .quality.toml).
  */
 import {setPager, setStatus, ui} from "./layout.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
