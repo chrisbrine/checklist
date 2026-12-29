@@ -8,10 +8,6 @@ mod create;
 mod edge;
 #[path = "file_scopes.rs"]
 mod file_scopes;
-#[path = "folder_binding.rs"]
-mod folder_binding;
-#[path = "http.rs"]
-mod http;
 #[path = "notes.rs"]
 mod notes;
 #[path = "resolution.rs"]
@@ -29,69 +25,13 @@ mod source;
 #[path = "work.rs"]
 mod work;
 
-use super::{
-    container_binding,
-    fixtures::{OTHER_PROJECT, add_other_project_workspace},
-    *,
-};
+use super::{fixtures::OTHER_PROJECT, *};
+use super::case::{Case, assert_project_ids, child_binding, enroll};
 use checklist_store_activity_service::activity::CursorKey;
-use checklist_store_runtime::identity::AgentEnroll;
-use http::Http;
+use super::http::Http;
 use reqwest::StatusCode;
 
-struct Case {
-    fixture: Fixture,
-    http: Http,
-    key: Key,
-    machine: Credentials,
-    binding: BrokerBinding,
-    root: Credentials,
-    child: Credentials,
-}
-
 impl Case {
-    async fn new(provider: &str, sibling: bool, all_projects: bool) -> Self {
-        Self::with_key(provider, sibling, all_projects, Key::new()).await
-    }
-
-    async fn with_key(provider: &str, sibling: bool, all_projects: bool, key: Key) -> Self {
-        let fixture = Fixture::new().await;
-        fixture.store.prepare_event_window().await.unwrap();
-        let http = Http::start(&fixture).await;
-        let mut binding = container_binding(provider);
-        binding.roles = ["worker".into()].into();
-        binding.capabilities = ["full".into()].into();
-        let mut approval = machine_approval(Permission::Write);
-        approval.all_projects = all_projects;
-        approval.providers = [provider.into()].into();
-        let primary = &mut approval.workspaces[0];
-        primary.binding_scope.clone_from(&binding.binding_scope);
-        primary.capabilities.clone_from(&binding.capabilities);
-        if sibling {
-            add_other_project_workspace(&mut approval);
-        }
-        let machine = fixture
-            .enroll_approved_machine(MACHINE_ID, &key, approval)
-            .await;
-        let root = enroll(&fixture, &machine, &key, &binding).await;
-        let child = enroll(
-            &fixture,
-            &machine,
-            &key,
-            &child_binding(&binding, &root, "first"),
-        )
-        .await;
-        Self {
-            fixture,
-            http,
-            key,
-            machine,
-            binding,
-            root,
-            child,
-        }
-    }
-
     async fn independent_reviewer(&self) -> Credentials {
         let mut binding = self.binding.clone();
         binding.conversation = Uuid::new_v4().to_string();
@@ -154,47 +94,6 @@ impl Case {
             self.assert_object(agent, project, false).await;
         }
     }
-}
-
-fn assert_project_ids(body: &Value, expected: &[&str]) {
-    let rows = body["data"]["projects"].as_array().expect("project list");
-    assert_eq!(rows.len(), expected.len(), "{body}");
-    for project in expected {
-        let present = rows.iter().any(|row| row["id"] == *project);
-        assert!(present, "{project}: {rows:?}");
-    }
-}
-
-fn child_binding(root: &BrokerBinding, parent: &Credentials, id: &str) -> BrokerBinding {
-    let mut binding = root.clone();
-    binding.subagent = Some(id.into());
-    binding.parent_session = Some(parent.issuer_id.clone());
-    binding
-}
-
-async fn enroll(
-    f: &Fixture,
-    machine: &Credentials,
-    key: &Key,
-    binding: &BrokerBinding,
-) -> Credentials {
-    let mut envelope = host_attestation::challenge(&f.service, &machine.access_token, binding)
-        .await
-        .unwrap()
-        .envelope;
-    envelope.command_id = Uuid::new_v4();
-    host_attestation::enroll(
-        &f.service,
-        &machine.access_token,
-        AgentEnroll {
-            challenge_id: envelope.challenge_id,
-            command_id: envelope.command_id,
-            binding: binding.clone(),
-            signature: key.sign(&envelope),
-        },
-    )
-    .await
-    .unwrap()
 }
 
 #[tokio::test]

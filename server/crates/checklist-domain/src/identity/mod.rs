@@ -3,7 +3,6 @@
 mod attestation;
 mod binding;
 mod browser;
-mod container_workspace;
 mod proof;
 mod route_conflict;
 
@@ -20,7 +19,6 @@ pub use browser::{
     BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid, browser_issuer_valid,
     browser_login_valid,
 };
-pub use container_workspace::{ContainerFolder, ContainerWorkspace, FolderBind, FolderPeer};
 pub use route_conflict::{ConflictRoute, RouteConflictReport};
 pub use proof::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret, encode_secret};
 

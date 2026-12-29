@@ -116,7 +116,7 @@ impl Host for RecoveringHost {
         let shared: Arc<[Value]> = Arc::from(Vec::new());
         Tools {
             shared,
-            host: Vec::new(),
+            ..Tools::default()
         }
     }
 

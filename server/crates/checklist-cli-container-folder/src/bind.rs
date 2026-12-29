@@ -1,6 +1,5 @@
 //! MCP schema and replies for binding an admitted container folder.
 
-use crate::Refusal;
 use checklist_client::commands::{
     Attestor, ContainerWorkspace, FolderPeer, Installation,
     mcp::{instructions::labelled, tool_error},
@@ -63,14 +62,14 @@ fn issuer_identity(credentials: &Value) -> Option<(&str, i64)> {
     ))
 }
 
-pub fn folder_refusal(id: &Value, error: Refusal) -> Value {
-    let message = match error {
-        Refusal::WorkspaceAlreadyApproved => {
-            "This directory already matches an approved workspace or its linked Git checkout."
-        }
-        _ => "Open a conversation at the root of a top-level /workspaces folder.",
+/// The folder cannot be bound: `approved` when it already has an approved route.
+pub fn folder_refusal(id: &Value, code: &str, approved: bool) -> Value {
+    let message = if approved {
+        "This directory already matches an approved workspace or its linked Git checkout."
+    } else {
+        "Open a conversation at the root of a top-level /workspaces folder."
     };
-    tool_error(id.clone(), error.code(), message, None)
+    tool_error(id.clone(), code, message, None)
 }
 
 pub fn reply(id: &Value, value: Value) -> Value {
@@ -84,7 +83,9 @@ pub fn reply(id: &Value, value: Value) -> Value {
         .as_str()
         .unwrap_or("CHECKLIST_UNAVAILABLE");
     let message = match code {
-        "CONFLICT" => "This folder belongs to another project or its binding was revoked.",
+        "CONFLICT" => {
+            "This folder is bound to another project, or the owner revoked its binding. An agent cannot change that: use another folder or ask the owner."
+        }
         "FORBIDDEN" => "The current session needs a live grant in the target project.",
         _ => "Checklist could not bind this folder.",
     };

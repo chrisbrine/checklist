@@ -111,6 +111,7 @@ fn multi_catalog_tools(supersede_older: bool) -> Vec<Tools> {
             sample_tool("host_overlap", false, "host-loses"),
             workspace_bind::schema(),
         ],
+        ..Tools::default()
     };
     let newer = Tools {
         shared: Arc::from([
@@ -119,6 +120,7 @@ fn multi_catalog_tools(supersede_older: bool) -> Vec<Tools> {
             sample_tool("host_overlap", false, "shared-wins"),
         ]),
         host: vec![workspace_bind::schema()],
+        ..Tools::default()
     };
     vec![older, newer]
 }
@@ -136,6 +138,7 @@ fn multi_catalog_tools_list_matches_legacy_bytes_for_all_channel_modes() {
             sample_tool("work_source_capture", true, "stored"),
         ]),
         host: vec![workspace_bind::schema()],
+        ..Tools::default()
     };
     assert_modes_match_legacy(&[], stored);
 }
@@ -176,6 +179,7 @@ fn realistic_143_tool_catalog() -> Tools {
     Tools {
         shared: Arc::from(shared),
         host: vec![workspace_bind::schema()],
+        ..Tools::default()
     }
 }
 

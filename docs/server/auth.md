@@ -872,22 +872,111 @@ creator's CL-585 workspace grant when present and stores ordinary per-issuer
 workspace grants for other providers, propagating a newly attached folder
 machine grant to existing active sessions on that machine via
 `add_container_session_projects` (revoking the folder immediately revokes both
-folder-bound and propagated cross-project access). The root reference combines
-the live Docker ID with the device and inode. The fingerprint uses the
-provisioning `checklist-container-workspace-v1` format and includes the path.
-Issuers in the same container resolve the same folder to the same project.
+folder-bound and propagated cross-project access). Issuers in the same
+container resolve the same folder to the same project.
+
+##### What identifies a bound folder (CL-1027)
+
+A binding outlives its container and a restart of the host. The root broker
+reads these facts from one open descriptor of the folder; no container user can
+set them:
+
+- the container name in the host's root-only configuration;
+- a digest of the host's `/etc/machine-id`, never the ID itself;
+- the file system's own ID, never its device number;
+- the kernel's file handle of the folder, which holds the inode and its
+  generation;
+- the folder's birth time.
+
+The server stores their digest as `workspace_grants.folder_key` and the path as
+`folder_path`. A folder fits its binding only when both are the same. The
+binding's name (`root_ref`) and `root_fingerprint` still come from the Docker
+ID, the device and the inode at the time of the bind. They never change, because
+conversations attested them and an older host still looks for them.
+
+The rules, in this order:
+
+1. A revoked binding of the folder blocks it for every issuer in the container,
+   for every project and for earlier conversations. When the key is missing on
+   one side, the same path, or a fingerprint of the same path, device and inode,
+   is enough to block.
+2. Bindings with this key, or with the name of the live container, decide. When
+   they name more than one project, the folder is not bound (`ambiguous`).
+   When the key fits but the path does not, the folder is not bound
+   (`not_recognised`), and the binding of the new path does not count either.
+3. A binding from before migration 070267 has no key. It gets the key without a
+   new bind when its name fits, or when all of this holds: it belongs to this
+   issuer, or to one that signs for it in the same container; its fingerprint
+   shows the same path, device and inode; and the folder was born before the
+   binding's first conversation. The folder of that time is then the present one.
+   Two such bindings of different projects are refused until a bind names one.
+4. Everything else is not bound. No rule picks the newest or the first binding.
+
+A generation or a birth time that is missing or different after a restart costs
+one new bind and never gives a grant. A bind of a moved or replaced folder to
+the same project moves the issuer's existing row, so rows do not pile up. Old
+rows that fit nothing stay, because they can also carry the issuer's access to
+the project.
+
+A conversation goes on with the binding that it enrolled with, in its own
+session, when that binding fits the folder. An ended or revoked conversation
+does not come back.
+
+Limits:
+
+- Root on the host and holders of the issuer keys are trusted.
+- A revocation blocks the folder, not the path. An agent with access to the
+  project can make a new folder at the same path and bind it.
+- The folder's project cannot be changed: a bind to another project returns
+  `CONFLICT` while the folder is bound, and after a revocation. Before CL-1027 a
+  recreated container ended that by accident. Use a new folder.
+- A file system without an ID or without file handles gives no key, for example
+  an overlay. The bind reply then has `lasting: false`, and the binding ends with
+  the container.
+- The server trusts the host's machine credential for these facts, as it did for
+  the folder coordinates before.
+
+Before the service extends a folder grant to another issuer, it verifies a
+signature from the issuer that holds the grant. The root broker signs with peer
+issuer keys configured for the same admitted Docker container and Checklist
+installation. The signature covers the request, the folder's name, path and
+lasting facts, and both issuer generations. The service also refuses when the
+issuers have different recorded physical hosts.
+
 `project_workspace_bind` returns `bound: true`, `binding_mode` (`configured` or
-`dynamic_folder`), `current_session_rebound: false` and `next_step` alongside
-`project_id`, `configured` and `root_ref` so active fallback sessions know
-dynamic binding succeeded and fresh conversations in the folder pick up
-`binding_source="folder"`, file reservations and `work_source_capture`. Before
-the service extends a folder grant to another issuer, it verifies a signature
-from the issuer that holds the grant. The root broker signs with peer issuer
-keys configured for the same admitted Docker container and Checklist
-installation. The signature covers the request, folder identity and both issuer
-generations. The service also refuses when the issuers have different recorded
-physical hosts. Different containers and replacement directories with different
-inodes have distinct folder identities.
+`dynamic_folder`), `lasting`, `current_session_rebound: false` and `next_step`
+alongside `project_id`, `configured` and `root_ref`. The binding conversation
+keeps its enrollment; new conversations in the folder pick up
+`binding_source="folder"`, file reservations and `work_source_capture`.
+
+##### What an agent reads without a binding (CL-1027)
+
+`project_resolve`, `service_info`, `work_claim` and `work_submit_prepare` carry a
+`folder_binding` block when the conversation sits in a bindable folder and did
+not enroll with its binding: `state`, `path`, `message` and `next_steps`. A
+refusal of `work_claim`, `work_submit_prepare`, `work_submit` or
+`work_source_capture` carries it in `error.details.folder_binding`, and its text
+ends with the same words.
+
+| `state` | Meaning | What helps |
+| --- | --- | --- |
+| `not_bound` | No binding fits. | `project_workspace_bind`, then a new conversation |
+| `not_recognised` | The folder was moved, replaced or restored. | The same two steps |
+| `ambiguous` | Bindings of several projects fit. | The same two steps; `CONFLICT` when both have the key |
+| `bound_for_new_conversations` | Bound, but this conversation enrolled before. | A new conversation |
+| `project_closed` | The project is archived or closed to this agent. | The owner |
+| `revoked` | The owner ended the binding. | The owner, or another folder |
+| `conversation_ended` | Checklist ended this conversation or its access. | A new conversation |
+
+A conversation that enrolled with a binding of the folder and cannot go on with
+it gets `FOLDER_BINDING_LOST` with the same block. Sending the call again does
+not help.
+
+##### Older hosts and servers
+
+The host sends the facts in `folder.lasting`. A host from before CL-1027 omits
+them and keeps the rule of the Docker ID. A server from before CL-1027 refuses
+the field with `INVALID_INPUT`; the host then asks once more without it.
 
 The broker checks all provider configurations for its container and refuses
 a bind when the directory is an approved workspace or a verified linked Git
@@ -1012,9 +1101,11 @@ To revoke a dynamic folder, use the signed owner command
 `root_ref` as `id` and body `{"project_id":"<uuid>"}`. Request an owner challenge
 with that method template and project UUID. The signed arguments include both
 `project_id` and `root_ref`. A successful receipt reports `revoked_grants`.
-Revocation fences every issuer's grant for that folder and retains the revoked
-rows so automatic discovery cannot recreate the binding. New conversations
-there use their issuer's configured fallback.
+Revocation fences every issuer's grant for that folder, also when their rows have
+other names but the same `folder_key` (CL-1027), and retains the revoked rows so
+automatic discovery cannot recreate the binding. That holds after the container
+was recreated and for earlier conversations. New conversations there use their
+issuer's configured fallback.
 
 #### T3 wake
 

@@ -57,6 +57,7 @@ axum-server.workspace = true
 checklist-client = { path = "../checklist-client" }
 checklist-client-transport = { path = "../checklist-client-transport" }
 checklist-server = { path = "../checklist-server", features = ["difftest-fixture"] }
+checklist-container-folder = { path = "../checklist-container-folder" }
 checklist-domain = { path = "../checklist-domain", features = ["difftest-fixture"] }
 checklist-store-activity = { path = "../checklist-store-activity" }
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }

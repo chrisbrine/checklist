@@ -1,9 +1,15 @@
 //! 10A container host proof level. All grants and conversations are fixture data.
 
+#[path = "native_container/case.rs"]
+pub mod case;
+#[path = "native_container/claim.rs"]
+pub mod claim;
 #[path = "native_container/cross_project.rs"]
 mod cross_project;
 #[path = "identity/fixtures.rs"]
 pub mod fixtures;
+#[path = "native_container/http.rs"]
+pub mod http;
 #[path = "identity/loopback.rs"]
 pub mod loopback;
 #[path = "browser_reader/reader.rs"]
@@ -14,17 +20,10 @@ use checklist_domain::identity::{
     BrokerBinding, ConversationProofTarget, Digest, Permission, encode_secret,
 };
 use checklist_store_identity::Credentials;
-use fixtures::{Fixture, Key, MACHINE_ID, PROJECT, machine_approval, native_binding, sign_command};
+use case::container_binding;
+use fixtures::{Fixture, Key, MACHINE_ID, PROJECT, machine_approval, sign_command};
 use serde_json::{Value, json};
 use uuid::Uuid;
-
-fn container_binding(provider: &str) -> BrokerBinding {
-    let mut binding = native_binding();
-    binding.provider = provider.into();
-    binding.binding_scope = format!("{provider}_container");
-    binding.conversation = Uuid::new_v4().to_string();
-    binding
-}
 
 async fn container_machine(f: &Fixture, binding: &BrokerBinding) -> (Key, Credentials) {
     let mut approval = machine_approval(Permission::Write);

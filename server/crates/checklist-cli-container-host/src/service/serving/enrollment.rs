@@ -1,14 +1,16 @@
 //! Enroll a proved container conversation, establishing its parent first when needed.
 
-use super::{Channel, MachineStore, Sessions, Stager, Workspace, proof::register_live};
+use super::{
+    Channel, MachineStore, Sessions, Stager, Workspace, folder::FolderRoute, proof::register_live,
+};
 use checklist_cli_container_relay::{
-    ActiveSession, CatalogMode, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey,
-    Tools, resume_or_enroll, route_conflict,
+    ActiveSession, CatalogMode, ConversationTarget, EnrollRefusal, ReuseTarget, SessionKey, Tools,
+    resume_or_enroll, route_conflict,
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{BrokerBinding, Machine, mcp::channel::SourceCapture};
 use serde_json::Value;
-use std::{fmt, sync::Arc};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// An enrolled session and its shared catalog, interned once by `resume_or_enroll`.
@@ -19,51 +21,21 @@ struct Location<'a> {
     binding: &'a BrokerBinding,
 }
 
-struct EnrollError(String, bool);
-
-impl EnrollError {
-    fn other(error: impl fmt::Display) -> Self {
-        Self(error.to_string(), false)
-    }
-
-    fn from_enrollment(error: EnrollmentFailure) -> Self {
-        Self(error.to_string(), error.may_be_stale_parent())
-    }
-
-    fn may_be_stale_parent(&self) -> bool {
-        self.1
-    }
-}
-
-impl fmt::Display for EnrollError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
 impl Sessions<'_> {
     pub(super) async fn enroll_target(
         &self,
         machine: Machine,
         target: &ConversationTarget,
-    ) -> Result<(ActiveSession, Tools), Box<dyn fmt::Display>> {
-        self.enroll_target_inner(machine, target)
-            .await
-            .map_err(|error| Box::new(error) as Box<dyn fmt::Display>)
-    }
-
-    async fn enroll_target_inner(
-        &self,
-        machine: Machine,
-        target: &ConversationTarget,
-    ) -> Result<(ActiveSession, Tools), EnrollError> {
+    ) -> Result<(ActiveSession, Tools), EnrollRefusal> {
         let fallback = self
             .fallback_binding(target.conversation)
-            .ok_or_else(|| EnrollError::other("workspace_binding"))?;
-        let selected = self
+            .ok_or_else(|| EnrollRefusal::other("workspace_binding"))?;
+        let FolderRoute {
+            bound: selected,
+            notice,
+        } = self
             .resolve_folder(&machine, &fallback, target.conversation)
-            .await
-            .map_err(EnrollError::other)?;
+            .await?;
         let (workspace, binding) = selected
             .as_ref()
             .map_or((self.workspace, &fallback), |(workspace, binding)| {
@@ -81,7 +53,9 @@ impl Sessions<'_> {
         }
         let location = Location { workspace, binding };
         let (active, schemas) = self.enroll_location(machine, target, &location).await?;
-        Ok((active, self.with_folder_tool(schemas)))
+        let mut tools = self.with_folder_tool(schemas);
+        tools.folder = notice;
+        Ok((active, tools))
     }
 
     async fn enroll_location(
@@ -89,7 +63,7 @@ impl Sessions<'_> {
         machine: Machine,
         target: &ConversationTarget,
         location: &Location<'_>,
-    ) -> Result<Enrolled, EnrollError> {
+    ) -> Result<Enrolled, EnrollRefusal> {
         let key = self.key(location.workspace, target.clone());
         if self.channel.read_only {
             return self.enroll_agent(machine, key, location, None).await;
@@ -108,24 +82,24 @@ impl Sessions<'_> {
             .enroll_child(
                 &root_key,
                 async || {
-                    let machine = self.store.machine().await.map_err(EnrollError::other)?;
+                    let machine = self.store.machine().await.map_err(EnrollRefusal::other)?;
                     let (root, _) = self
                         .enroll_agent(machine, root_key.clone(), location, None)
                         .await?;
                     drop(root);
                     sessions
                         .parent_session(&root_key)
-                        .ok_or_else(|| EnrollError::other("unverified parent enrollment"))
+                        .ok_or_else(|| EnrollRefusal::other("unverified parent enrollment"))
                 },
                 async |parent| {
                     let machine = match first_machine.take() {
                         Some(machine) => machine,
-                        None => self.store.machine().await.map_err(EnrollError::other)?,
+                        None => self.store.machine().await.map_err(EnrollRefusal::other)?,
                     };
                     self.enroll_agent(machine, key.clone(), location, Some(parent))
                         .await
                 },
-                EnrollError::may_be_stale_parent,
+                |refusal| refusal.stale_parent,
             )
             .await
     }
@@ -146,12 +120,12 @@ impl Sessions<'_> {
         key: SessionKey,
         location: &Location<'_>,
         parent: Option<Uuid>,
-    ) -> Result<Enrolled, EnrollError> {
+    ) -> Result<Enrolled, EnrollRefusal> {
         let conversation = key.2.conversation;
         let mut binding = location.binding.clone();
         binding.subagent = key.2.subagent.clone();
         binding.parent_session = parent.map(|id| id.to_string());
-        binding.validate().map_err(EnrollError::other)?;
+        binding.validate().map_err(EnrollRefusal::other)?;
         let verify = async |reenroll| self.current(conversation, reenroll).await;
         let make_source = || stager(self.channel, location.workspace, self.store, conversation);
         let target = ReuseTarget {
@@ -167,14 +141,13 @@ impl Sessions<'_> {
             resume_or_enroll(target, machine, &binding, verify, make_source, |s| {
                 register_live(self.channel, self.registry, &location.workspace.path, s)
             })
-            .await
-            .map_err(EnrollError::from_enrollment)?;
+            .await?;
         let Some(recipient) = active
             .parts()
             .and_then(|(_, _, s)| NativeRecipient::enrolled(&s.enrolled))
         else {
             active.revoke();
-            return Err(EnrollError::other("unverified enrollment identity"));
+            return Err(EnrollRefusal::other("unverified enrollment identity"));
         };
         active.record_parent(recipient.session, recipient.generation);
         Ok((active, schemas))

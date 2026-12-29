@@ -12,7 +12,7 @@ mod catalog;
 mod dispatch;
 mod refusal;
 
-use crate::{ConversationTarget, Refusal, Tools};
+use crate::{ConversationTarget, EnrollRefusal, Refusal, Tools};
 use catalog::Announced;
 use checklist_client::commands::mcp::{
     channel::{BeforeDispatch, BrokerIo, BrokerReply, Disposition, cancel_request, read_value},
@@ -41,7 +41,7 @@ use uuid::Uuid;
 /// The most conversation enrollments one channel holds at once.
 const CONVERSATION_LIMIT: usize = 64;
 
-pub type Enrollment<S> = BeforeDispatch<Result<(S, Tools), Box<dyn std::fmt::Display>>>;
+pub type Enrollment<S> = BeforeDispatch<Result<(S, Tools), EnrollRefusal>>;
 
 /// Log a refused call: its code, the time that it waited, and the reason. Both texts are fixed.
 pub type CallRefused = Box<dyn Fn(&'static str, std::time::Duration, &'static str)>;

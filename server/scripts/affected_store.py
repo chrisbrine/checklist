@@ -229,6 +229,11 @@ STORE_GATE_SPECS = {
         "native", "native-service", "agent-service", "activity-service",
         "communication-service", "owner-service", "project-access",
     )),
+    # CL-1027: folder bindings of container conversations, with the harness of native_container.
+    "container_folder": ("registry", ("checklist-client", "object_operations"), (
+        "native", "native-service", "agent-service", "activity-service",
+        "communication-service", "owner-service", "project-access",
+    )),
     **dict.fromkeys(("native_proof_level", "proof_fix8_machine_fence"), ("registry", (), ("native", "native-service", "activity-service"))),
     "conversation_proof": ("registry", ("checklist-client",), (
         "native", "native-service", "activity-service", "communication-service",

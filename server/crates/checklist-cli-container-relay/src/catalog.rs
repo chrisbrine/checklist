@@ -47,6 +47,8 @@ pub enum CatalogMode {
 pub struct Tools {
     pub shared: Arc<[Value]>,
     pub host: Vec<Value>,
+    /// Why the conversation's folder gives it no binding; `None` when it has one.
+    pub folder: Option<crate::FolderNotice>,
 }
 impl Tools {
     pub fn iter(&self) -> impl Iterator<Item = &Value> {

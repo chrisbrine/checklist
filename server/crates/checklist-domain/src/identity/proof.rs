@@ -88,7 +88,8 @@ pub fn decode_secret<const N: usize>(text: &str) -> Result<[u8; N], InvalidIdent
 pub struct Digest([u8; 32]);
 
 impl Digest {
-    pub(crate) fn valid_hex(value: &str, length: usize) -> bool {
+    /// Lowercase hex text of exactly `length` digits.
+    pub fn valid_hex(value: &str, length: usize) -> bool {
         value.len() == length
             && value
                 .bytes()

@@ -18,15 +18,16 @@ WITH prior AS MATERIALIZED (
     WHERE p.revoked_at IS NULL AND w.revoked_at IS NULL
 ), promoted AS (
     UPDATE checklist.workspace_grants w
-    SET root_ref=$3,root_fingerprint=$4,revision=w.revision+1
+    SET root_ref=$3,root_fingerprint=$4,folder_key=$10,folder_path=$11,revision=w.revision+1
     FROM prior p,eligible
     WHERE w.id=p.workspace_id AND w.id='agent-project:'||$2||':'||$1
       AND w.root_ref='agent-project:'||$2 AND w.binding_scope=$5
     RETURNING w.id
 ), created AS (
     INSERT INTO checklist.workspace_grants
-        (id,project_id,machine_id,revision,root_ref,root_fingerprint,binding_scope,permission)
-    SELECT $6,$2,$1,1,$3,$4,$5,e.permission FROM eligible e
+        (id,project_id,machine_id,revision,root_ref,root_fingerprint,binding_scope,permission,
+         folder_key,folder_path)
+    SELECT $6,$2,$1,1,$3,$4,$5,e.permission,$10,$11 FROM eligible e
     WHERE NOT EXISTS (SELECT FROM promoted)
     RETURNING id
 ), caps AS (

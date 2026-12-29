@@ -79,7 +79,7 @@ def load_registered_names(repo: Path) -> set[str]:
                 names.update(re.findall(pat, cleaned))
     int_cat = (repo / 'server/crates/checklist-api-catalog/src/families/integrations/catalog.rs').read_text()
     names.update(re.findall(r'\(\s*"(integration_[a-z0-9_]+)"\s*,', int_cat))
-    for rel, const in (('server/crates/checklist-client-transport/src/mcp.rs', 'SOURCE_TOOL'), ('server/crates/checklist-cli-container-relay/src/workspace_bind.rs', 'TOOL')):
+    for rel, const in (('server/crates/checklist-client-transport/src/mcp.rs', 'SOURCE_TOOL'), ('server/crates/checklist-cli-container-folder/src/bind.rs', 'TOOL')):
         names.add(re.search(rf'pub const {const}: &str = "([a-z0-9_]+)"', (repo / rel).read_text()).group(1))
     return names
 
@@ -103,7 +103,7 @@ def load_raw_definitions(repo: Path) -> dict[str, tuple[bool, tuple[str, ...], s
     defs['work_handoff'] = (False, tuple(re.search(r'let handoff = words\("([^"]+)"\)', work_src).group(1).split()[1:]), re.search(r'Tool::write\("work_handoff".*?\.described\("([^"]+)"\)', work_src, re.S).group(1))
     for name, rel, fn_re, desc_re in (
         ('work_source_capture', 'server/crates/checklist-client-transport/src/mcp.rs', r'pub fn source_tool\(\).*?\n\}', r'labelled\(SOURCE_TOOL,\s*"([^"]+)"\)'),
-        ('project_workspace_bind', 'server/crates/checklist-cli-container-relay/src/workspace_bind.rs', r'pub fn schema\(\).*?\n\}', r'labelled\(TOOL,\s*"([^"]+)"\)'),
+        ('project_workspace_bind', 'server/crates/checklist-cli-container-folder/src/bind.rs', r'pub fn schema\(\).*?\n\}', r'labelled\(TOOL,\s*"([^"]+)"\)'),
     ):
         block = re.search(fn_re, (repo / rel).read_text(), re.S).group(0)
         defs[name] = (False, tuple(re.findall(r'"([a-z0-9_]+)"', re.search(r'"required":\[(.*?)\]', block).group(1))), re.search(desc_re, block).group(1))

@@ -31,7 +31,7 @@ impl Host for RelayShimHost {
     fn stored_catalog(&self) -> Tools {
         Tools {
             shared: Arc::from(self.tools.as_slice()),
-            host: Vec::new(),
+            ..Tools::default()
         }
     }
     fn git_capture_available(&self) -> bool {

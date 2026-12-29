@@ -8,6 +8,7 @@ rust-version.workspace = true
 base64.workspace = true
 checklist-client-session.workspace = true
 checklist-client-transport = { path = "../checklist-client-transport" }
+checklist-container-folder = { path = "../checklist-container-folder" }
 checklist-domain = { path = "../checklist-domain" }
 reqwest = { workspace = true, features = ["stream"] }
 ring.workspace = true

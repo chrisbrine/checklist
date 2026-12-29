@@ -210,6 +210,7 @@ impl Cwd {
             container: container.into(),
             path: path.clone(),
             identity: self.dir.identity,
+            lasting: None,
         })
     }
 

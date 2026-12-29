@@ -35,7 +35,7 @@ CATALOG_SOURCES = (
     'server/crates/checklist-domain/src/media_decisions/mod.rs',
     'server/crates/checklist-domain/src/media_intake/mod.rs',
     'server/crates/checklist-client-transport/src/mcp.rs',
-    'server/crates/checklist-cli-container-relay/src/workspace_bind.rs',
+    'server/crates/checklist-cli-container-folder/src/bind.rs',
 )
 
 

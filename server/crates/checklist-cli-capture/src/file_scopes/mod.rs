@@ -47,6 +47,11 @@ struct Resolution<'a> {
     deadline: Instant,
 }
 
+/// The file system's own ID, which stays the same over a restart, unlike a device number.
+pub fn filesystem_id(directory: &File) -> io::Result<String> {
+    mount_layout::storage(directory)
+}
+
 pub fn resolve(
     roots: Roots<'_>,
     files: &[RequestedFile],

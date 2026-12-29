@@ -1,8 +1,9 @@
 use super::*;
-use checklist_domain::identity::{ContainerWorkspace, Installation};
+use checklist_container_folder::{ContainerFolder, ContainerWorkspace};
+use checklist_domain::identity::Installation;
 
-const PATH: &str = "/workspaces/folder-fixture";
-const REVOKE: &str = "POST /v1/auth/container-workspaces/{id}/revoke";
+pub(super) const PATH: &str = "/workspaces/folder-fixture";
+pub(super) const REVOKE: &str = "POST /v1/auth/container-workspaces/{id}/revoke";
 
 fn request(fallback: &BrokerBinding, container: char, path: &str, bind: Value) -> Value {
     json!({"fallback":fallback,"folder":{
@@ -10,18 +11,18 @@ fn request(fallback: &BrokerBinding, container: char, path: &str, bind: Value) -
     },"bind":bind})
 }
 
-fn bind(project: &str, session: &Credentials) -> Value {
+pub(super) fn bind(project: &str, session: &Credentials) -> Value {
     json!({"project_id":project,"session_id":session.issuer_id,
         "generation":session.issuer_generation.parse::<i64>().unwrap(),"configured":[]})
 }
 
-fn fresh(fallback: &BrokerBinding) -> BrokerBinding {
+pub(super) fn fresh(fallback: &BrokerBinding) -> BrokerBinding {
     let mut binding = fallback.clone();
     binding.conversation = Uuid::new_v4().to_string();
     binding
 }
 
-async fn create(case: &Case, name: &str) -> String {
+pub(super) async fn create(case: &Case, name: &str) -> String {
     case.http
         .call(
             &case.fixture,
@@ -78,14 +79,14 @@ fn sign_peer(case: &Case, recipient: &Credentials, body: &mut Value) {
     body["peers"] = json!([{"issuer":case.machine.issuer_id,"signature":signature}]);
 }
 
-fn issuer(credentials: &Credentials) -> (&str, i64) {
+pub(super) fn issuer(credentials: &Credentials) -> (&str, i64) {
     (
         &credentials.issuer_id,
         credentials.issuer_generation.parse().unwrap(),
     )
 }
 
-async fn assert_primary(case: &Case, agent: &Credentials, project: &str) {
+pub(super) async fn assert_primary(case: &Case, agent: &Credentials, project: &str) {
     let (status, result) = case.http.get(agent, "/v1/queries/project_resolve").await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["data"]["state"], "registered", "{result}");
@@ -131,7 +132,7 @@ async fn folder_bind_promotes_creator_grant_and_new_conversation_captures_its_pr
     let (_, resolved) = case.http.get(&worker, "/v1/queries/project_resolve").await;
     assert_eq!((&resolved["data"]["binding_source"], &resolved["data"]["selected_by"]), (&json!("folder"), &json!("binding")));
     let task = "folder-capture-work";
-    let claim = work::claim(&case, &project, &worker, task).await;
+    let claim = claim(&case, &project, &worker, task).await;
     let (status, result) = case.http.get(&worker, &format!("/v1/projects/{project}/tickets/{task}?source_attempt=true")).await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["data"]["source_attempt"], json!({"id":claim["id"],"project_id":project,"workspace_id":selected.workspace_id,"workspace_project_id":project}));
@@ -141,7 +142,7 @@ async fn sibling(case: &Case) -> (Key, Credentials, BrokerBinding) {
     sibling_with(case, "claude", false).await
 }
 
-async fn sibling_with(case: &Case, provider: &str, all_projects: bool) -> (Key, Credentials, BrokerBinding) {
+pub(super) async fn sibling_with(case: &Case, provider: &str, all_projects: bool) -> (Key, Credentials, BrokerBinding) {
     let mut fallback = fresh(&case.binding);
     fallback.provider = provider.into();
     fallback.binding_scope = format!("{provider}_container");
@@ -299,8 +300,6 @@ async fn folder_binding_rejects_invalid_locations_conflicting_projects_and_agent
 
 #[tokio::test]
 async fn folder_binding_checks_configured_grants_for_the_same_physical_directory() {
-    use checklist_domain::identity::ContainerFolder;
-
     let case = Case::new("codex", true, false).await;
     let project = create(&case, "Folder with existing approval").await;
     let mut body = request(&case.binding, 'a', PATH, bind(&project, &case.root));

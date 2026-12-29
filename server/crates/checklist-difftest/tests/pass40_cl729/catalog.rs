@@ -57,8 +57,8 @@ fn load_wire_map(repo: &Path) -> BTreeMap<String, Value> {
 }
 
 fn broker_bind_definition(repo: &Path) -> Value {
-    let path = repo.join("server/crates/checklist-cli-container-relay/src/workspace_bind.rs");
-    let src = fs::read_to_string(path).expect("workspace_bind.rs");
+    let path = repo.join("server/crates/checklist-cli-container-folder/src/bind.rs");
+    let src = fs::read_to_string(path).expect("bind.rs of the container folder crate");
     let desc_after = src
         .split_once("labelled(TOOL, \"")
         .expect("workspace_bind description")

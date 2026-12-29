@@ -6,6 +6,7 @@ use super::{
     refusal::{deadline_expired, enrollment_refusal, reject},
     *,
 };
+use crate::{FolderNotice, workspace_bind};
 use checklist_client::commands::mcp::channel::broker_deadline;
 
 fn cancelled(id: Value) -> Value {
@@ -93,14 +94,37 @@ pub(super) async fn execute_enrolled<H: Host>(
     if let Some(reply) = read_only_refusal(host.read_only(), &id, &request, &entry.tools) {
         return Ok(Some((reply, Disposition::Continue)));
     }
-    let reply = host
+    let tool = request["params"]["name"].as_str().map(str::to_owned);
+    let mut reply = host
         .exchange(&mut entry.session, io, request, deadline)
         .await?;
-    if matches!(reply, Some((_, Disposition::Revoked))) {
+    if let (Some(tool), Some((reply, _))) = (tool, &mut reply) {
+        note_folder(enrolled, conversation, &tool, reply);
+    }
+    if matches!(reply, Some((_, Disposition::Revoked)))
+        && let Some(mut entry) = enrolled.remove(conversation)
+    {
         host.revoke(&mut entry.session);
-        enrolled.remove(conversation);
     }
     Ok(reply)
+}
+
+/// Tell the agent about a folder without a usable binding, and keep that up to date after a
+/// bind on this channel (CL-1027).
+fn note_folder<S>(
+    enrolled: &mut Enrollments<S>,
+    conversation: &ConversationTarget,
+    tool: &str,
+    reply: &mut Value,
+) {
+    if tool == workspace_bind::TOOL && reply["result"]["isError"] == false {
+        let notices = enrolled.values_mut().map(|entry| &mut entry.tools.folder);
+        notices.flatten().for_each(FolderNotice::bound_now);
+    }
+    let notice = enrolled.get(conversation);
+    if let Some(notice) = notice.and_then(|entry| entry.tools.folder.as_ref()) {
+        notice.attach(tool, reply);
+    }
 }
 
 pub(super) async fn finalize_call<H: Host>(
@@ -187,7 +211,10 @@ fn retain_enrollment<S>(
             enrolled.insert(conversation, entry);
             return ControlFlow::Continue(());
         }
-        BeforeDispatch::Finished(Err(reason)) => enrollment_refusal(id.clone(), reason),
+        BeforeDispatch::Finished(Err(refusal)) => match refusal.folder {
+            Some(notice) => notice.stopped(id.clone()),
+            None => enrollment_refusal(id.clone(), refusal.reason),
+        },
         BeforeDispatch::Closed => return ControlFlow::Break(None),
         BeforeDispatch::Cancelled => cancelled(id.clone()),
         BeforeDispatch::Expired => deadline_expired(id.clone()),

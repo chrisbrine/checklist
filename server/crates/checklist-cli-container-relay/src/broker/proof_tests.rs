@@ -6,7 +6,7 @@ use checklist_client::commands::mcp::{
     channel::{stamp_deadline, write_frame},
     take_proof_mark,
 };
-use std::{cell::RefCell, sync::Arc, time::Duration};
+use std::{cell::RefCell, time::Duration};
 use tokio::io::{BufReader, duplex};
 
 /// A host whose call gets its proof at the look with number `proved`, from 1.
@@ -42,10 +42,7 @@ impl Host for LateHost {
     fn close(&self) {}
 
     fn stored_catalog(&self) -> Tools {
-        Tools {
-            shared: Arc::from([]),
-            host: Vec::new(),
-        }
+        Tools::default()
     }
 
     fn git_capture_available(&self) -> bool {

@@ -2437,18 +2437,6 @@
       ]
     },
     {
-      "id": "15904d5220ac",
-      "sql": "SELECT workspace_id::text FROM checklist.identity_broker_sessions WHERE session_id=$1",
-      "sites": [
-        {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/container_workspace.rs",
-          "function": "can_enroll",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "1597363e70c0",
       "sql": "SELECT o.bucket,o.object_key,o.size::bigint,o.sha256::bytea,o.object_version::bigint, e.scope_digest::bytea FROM checklist.portable_exports e JOIN checklist.objects m ON m.id=e.manifest_object JOIN checklist.portable_export_items i ON i.export_id=e.id JOIN checklist.objects o ON o.id=i.object_id WHERE e.id=$1 AND e.project_id=$2 AND e.issuer_id=$3 AND e.issuer_generation=$4 AND e.grant_generation=$5 AND e.incarnation=$6 AND e.principal=$7 AND e.revoked_at IS NULL AND e.manifest_digest=$8 AND m.sha256=$8 AND m.state='available' AND m.provider_version IS NULL AND m.kind='export' AND m.bucket=o.bucket AND m.object_key='portable/'||e.id::text||'/'||m.id::text AND o.id=$9 AND o.state='available' AND o.provider_version IS NULL AND o.kind='export' AND o.bucket_role='portable_export' AND o.object_key='portable/'||e.id::text||'/'||o.id::text FOR SHARE OF e,m,i,o",
       "sites": [
@@ -2456,6 +2444,18 @@
           "crate": "checklist-object-operations",
           "file": "server/crates/checklist-object-operations/src/portable_read.rs",
           "function": "load_member",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "15a2143e6e2a",
+      "sql": "SELECT w.id::text,w.root_ref LIKE 'container-folder:%' AS folder, s.state='active' AND s.ended_at IS NULL AND i.revoked_at IS NULL AND EXISTS ( SELECT FROM checklist.project_grants g WHERE g.issuer_id=s.id AND g.project_id=w.project_id AND g.workspace_id=w.id AND g.revoked_at IS NULL ) AS open FROM checklist.identity_broker_sessions b JOIN checklist.workspace_grants w ON w.id=b.workspace_id JOIN checklist.sessions s ON s.id=b.session_id JOIN checklist.issuer_bindings i ON i.id=s.id WHERE b.session_id=$1",
+      "sites": [
+        {
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/lib.rs",
+          "function": "pinned",
           "kind": "query_as"
         }
       ]
@@ -6574,8 +6574,8 @@
       "sql": "SELECT a.permission, checklist.capability_intersection( checklist.capability_intersection(a.agent,a.workspace),a.machine) AS capabilities FROM checklist.broker_project_access($1,$2) a JOIN checklist.projects p ON p.id=a.project_id AND NOT p.archived JOIN checklist.project_grants g ON g.project_id=a.project_id AND g.issuer_id=a.session_id AND g.revoked_at IS NULL FOR SHARE OF p,g",
       "sites": [
         {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/container_workspace.rs",
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/lib.rs",
           "function": "caller_scope",
           "kind": "query_as"
         }
@@ -6602,18 +6602,6 @@
           "file": "server/crates/checklist-store-admission/src/promotion.rs",
           "function": "recover_fenced",
           "kind": "query!"
-        }
-      ]
-    },
-    {
-      "id": "38df03580522",
-      "sql": "WITH prior AS MATERIALIZED ( SELECT workspace_id,capabilities,revoked_at FROM checklist.project_grants WHERE issuer_id=$1 AND project_id=$2 FOR UPDATE ), eligible AS ( SELECT CASE WHEN 'read' IN (w.permission,source.permission) THEN 'read' ELSE $7 END AS permission, checklist.capability_intersection( $8,checklist.capability_intersection( COALESCE(p.capabilities,$8),COALESCE(source_caps.capabilities,$8) ) ) AS capabilities FROM (SELECT 1) anchor LEFT JOIN prior p ON true LEFT JOIN checklist.workspace_grants w ON w.id=p.workspace_id LEFT JOIN checklist.workspace_grants source ON source.id=$9 LEFT JOIN checklist.identity_workspace_capabilities source_caps ON source_caps.workspace_id=source.id WHERE p.revoked_at IS NULL AND w.revoked_at IS NULL ), promoted AS ( UPDATE checklist.workspace_grants w SET root_ref=$3,root_fingerprint=$4,revision=w.revision+1 FROM prior p,eligible WHERE w.id=p.workspace_id AND w.id='agent-project:'||$2||':'||$1 AND w.root_ref='agent-project:'||$2 AND w.binding_scope=$5 RETURNING w.id ), created AS ( INSERT INTO checklist.workspace_grants (id,project_id,machine_id,revision,root_ref,root_fingerprint,binding_scope,permission) SELECT $6,$2,$1,1,$3,$4,$5,e.permission FROM eligible e WHERE NOT EXISTS (SELECT FROM promoted) RETURNING id ), caps AS ( INSERT INTO checklist.identity_workspace_capabilities(workspace_id,capabilities) SELECT w.id,e.capabilities FROM created w CROSS JOIN eligible e ), machine_grant AS ( INSERT INTO checklist.project_grants AS g(project_id,issuer_id,generation,workspace_id,capabilities) SELECT $2,$1,1,w.id,e.capabilities FROM created w CROSS JOIN eligible e ON CONFLICT (project_id,issuer_id) DO UPDATE SET workspace_id=NULL WHERE g.workspace_id IS NOT NULL AND g.revoked_at IS NULL ) SELECT id::text FROM promoted UNION ALL SELECT id::text FROM created",
-      "sites": [
-        {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/container_workspace/grant.rs",
-          "function": "attach",
-          "kind": "query_scalar"
         }
       ]
     },
@@ -11258,6 +11246,18 @@
       ]
     },
     {
+      "id": "649368c9f407",
+      "sql": "WITH prior AS MATERIALIZED ( SELECT workspace_id,capabilities,revoked_at FROM checklist.project_grants WHERE issuer_id=$1 AND project_id=$2 FOR UPDATE ), eligible AS ( SELECT CASE WHEN 'read' IN (w.permission,source.permission) THEN 'read' ELSE $7 END AS permission, checklist.capability_intersection( $8,checklist.capability_intersection( COALESCE(p.capabilities,$8),COALESCE(source_caps.capabilities,$8) ) ) AS capabilities FROM (SELECT 1) anchor LEFT JOIN prior p ON true LEFT JOIN checklist.workspace_grants w ON w.id=p.workspace_id LEFT JOIN checklist.workspace_grants source ON source.id=$9 LEFT JOIN checklist.identity_workspace_capabilities source_caps ON source_caps.workspace_id=source.id WHERE p.revoked_at IS NULL AND w.revoked_at IS NULL ), promoted AS ( UPDATE checklist.workspace_grants w SET root_ref=$3,root_fingerprint=$4,folder_key=$10,folder_path=$11,revision=w.revision+1 FROM prior p,eligible WHERE w.id=p.workspace_id AND w.id='agent-project:'||$2||':'||$1 AND w.root_ref='agent-project:'||$2 AND w.binding_scope=$5 RETURNING w.id ), created AS ( INSERT INTO checklist.workspace_grants (id,project_id,machine_id,revision,root_ref,root_fingerprint,binding_scope,permission, folder_key,folder_path) SELECT $6,$2,$1,1,$3,$4,$5,e.permission,$10,$11 FROM eligible e WHERE NOT EXISTS (SELECT FROM promoted) RETURNING id ), caps AS ( INSERT INTO checklist.identity_workspace_capabilities(workspace_id,capabilities) SELECT w.id,e.capabilities FROM created w CROSS JOIN eligible e ), machine_grant AS ( INSERT INTO checklist.project_grants AS g(project_id,issuer_id,generation,workspace_id,capabilities) SELECT $2,$1,1,w.id,e.capabilities FROM created w CROSS JOIN eligible e ON CONFLICT (project_id,issuer_id) DO UPDATE SET workspace_id=NULL WHERE g.workspace_id IS NOT NULL AND g.revoked_at IS NULL ) SELECT id::text FROM promoted UNION ALL SELECT id::text FROM created",
+      "sites": [
+        {
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/grant.rs",
+          "function": "attach",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "64e61ded4e89",
       "sql": "UPDATE checklist.identity_token_families SET revoked_at=clock_timestamp() WHERE id=$1 AND revoked_at IS NULL",
       "sites": [
@@ -13300,18 +13300,6 @@
       ]
     },
     {
-      "id": "7639967dd53a",
-      "sql": "SELECT w.id::text,w.machine_id::text,w.project_id::text, w.root_fingerprint::bytea AS fingerprint, w.revoked_at IS NOT NULL AS revoked, NOT p.archived AND m.revoked_at IS NULL AND g.issuer_id IS NOT NULL AS live FROM checklist.workspace_grants w JOIN checklist.projects p ON p.id=w.project_id JOIN checklist.issuer_bindings m ON m.id=w.machine_id LEFT JOIN checklist.project_grants g ON g.issuer_id=w.machine_id AND g.project_id=w.project_id AND (g.workspace_id IS NULL OR g.workspace_id=w.id) AND g.revoked_at IS NULL WHERE w.root_ref=$2 AND checklist.container_scope(w.binding_scope) ORDER BY revoked DESC,(w.machine_id=$1) DESC,live DESC,w.id LIMIT 1",
-      "sites": [
-        {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/container_workspace/grant.rs",
-          "function": "find",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "7647e4adac4b",
       "sql": "SELECT u.issuer_id::text AS session, u.principal::text AS principal, CASE op.method WHEN 'attachment_add' THEN op.intent->>'description' ELSE COALESCE(a.details->>'review_report_title', c.result->>'title') END AS description FROM checklist.attachments a JOIN checklist.object_references r ON r.project_id=a.project_id AND r.ticket_id=a.task_id AND r.ref_id=a.id AND r.ref_kind='attachment' AND r.representation='original' AND r.active JOIN checklist.objects o ON o.id=r.object_id AND o.project_id=a.project_id AND o.ticket_id=a.task_id JOIN checklist.uploads u ON u.object_id=o.id AND u.issuer_id IS NOT NULL JOIN checklist.operations op ON op.project_id=a.project_id AND op.principal=u.principal AND op.command_id=u.commit_command_id::text AND op.incarnation=u.incarnation AND op.state='succeeded' LEFT JOIN checklist.commands c ON op.method='review_evidence_add' AND c.principal=op.principal AND c.command_id=op.command_id AND c.project_id=a.project_id AND c.incarnation=op.incarnation AND c.method=op.method AND c.state='succeeded' AND c.semantic_committed AND c.result->>'artifact_id'=a.id AND c.result->>'sha256'=encode(o.sha256,'hex') WHERE a.project_id=$1 AND a.task_id=$2 AND a.id=$3 AND encode(a.sha256,'hex')=$4 AND a.mode='managed' AND a.availability='available' AND NOT a.unlinked AND a.details->>'origin'='worker' AND a.details->>'author'=u.principal AND o.kind='attachment' AND o.bucket_role='managed' AND o.state='available' AND o.sha256=a.sha256 AND o.size=a.size AND o.object_series_id::text=a.id AND u.state='published' AND u.previous_object_id IS NULL AND ((op.method='attachment_add' AND op.intent->>'upload_id'=u.id::text) OR (op.method='review_evidence_add' AND u.capability='review_evidence_add' AND a.details->>'evidence_class'='reviewer_report' AND a.details->>'review_object_id'=o.id::text AND a.details->>'author_session_id'=u.issuer_id AND op.intent->>'task_id'=a.task_id AND op.intent->>'sha256'=encode(o.sha256,'hex')))",
       "sites": [
@@ -15173,6 +15161,18 @@
       ]
     },
     {
+      "id": "86ba4799906d",
+      "sql": "UPDATE checklist.workspace_grants SET folder_key=$2,folder_path=$3 WHERE id=ANY($1) AND revoked_at IS NULL AND (folder_key,folder_path) IS DISTINCT FROM ($2::text,$3::text)",
+      "sites": [
+        {
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/grant.rs",
+          "function": "set_key",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "86c1b4ee7e14",
       "sql": "SELECT EXISTS (SELECT 1 FROM checklist.epics WHERE project_id=$1 AND id=$2)",
       "sites": [
@@ -16102,8 +16102,8 @@
       "sql": "SELECT w.id::text,w.project_id::text,w.root_ref::text,w.root_fingerprint::bytea FROM checklist.workspace_grants w JOIN checklist.issuer_bindings m ON m.id=w.machine_id AND m.revoked_at IS NULL JOIN checklist.project_grants g ON g.issuer_id=m.id AND g.project_id=w.project_id AND (g.workspace_id IS NULL OR g.workspace_id=w.id) AND g.revoked_at IS NULL WHERE w.id=ANY($1) AND w.revoked_at IS NULL AND checklist.container_scope(w.binding_scope)",
       "sites": [
         {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/container_workspace.rs",
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/lib.rs",
           "function": "configured_for_project",
           "kind": "query_as"
         }
@@ -18598,18 +18598,6 @@
       ]
     },
     {
-      "id": "a3ee72b2097f",
-      "sql": "UPDATE checklist.workspace_grants SET revision=revision+1,revoked_at=clock_timestamp() WHERE project_id=$1 AND root_ref=$2 AND revoked_at IS NULL AND checklist.container_scope(binding_scope)",
-      "sites": [
-        {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/owner/workspace.rs",
-          "function": "revoke",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "a410fea3326f",
       "sql": "DELETE FROM checklist.retention_record_proofs p WHERE CASE WHEN EXISTS (SELECT FROM checklist.installation WHERE singleton AND admission_mode='writable') AND NOT EXISTS (SELECT FROM checklist.epic_unproven_sources u WHERE u.source_project_id=p.source_project_id AND u.source_kind='record' AND u.source_id=p.source_id AND u.reason='payload_too_large') THEN pg_try_advisory_xact_lock(713,hashtext(p.source_project_id||'/'||p.source_id)) ELSE false END",
       "sites": [
@@ -19418,15 +19406,15 @@
       "sql": "SELECT checklist.add_container_session_projects($1,$2,NULL,false)",
       "sites": [
         {
-          "crate": "checklist-store-identity",
-          "file": "server/crates/checklist-store-identity/src/broker/enrollment.rs",
-          "function": "grant_setup_project",
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/grant.rs",
+          "function": "propagate",
           "kind": "query"
         },
         {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/container_workspace/grant.rs",
-          "function": "attach",
+          "crate": "checklist-store-identity",
+          "file": "server/crates/checklist-store-identity/src/broker/enrollment.rs",
+          "function": "grant_setup_project",
           "kind": "query"
         },
         {
@@ -20685,9 +20673,9 @@
       "sql": "SELECT EXISTS (SELECT FROM checklist.project_grants WHERE project_id=$1 AND issuer_id=$2 AND workspace_id=$3 AND revoked_at IS NULL)",
       "sites": [
         {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/container_workspace/grant.rs",
-          "function": "attach",
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/grant.rs",
+          "function": "propagate",
           "kind": "query_scalar"
         }
       ]
@@ -24881,8 +24869,8 @@
       "sql": "SELECT EXISTS ( SELECT FROM checklist.identity_machines caller, checklist.identity_machines peer WHERE caller.issuer_id=$1 AND peer.issuer_id=$2 AND caller.physical_host_id <> peer.physical_host_id )",
       "sites": [
         {
-          "crate": "checklist-store-identity-access",
-          "file": "server/crates/checklist-store-identity-access/src/container_workspace/grant.rs",
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/grant.rs",
           "function": "verify_physical_host",
           "kind": "query_scalar"
         }
@@ -26008,6 +25996,18 @@
           "file": "server/crates/checklist-store-records/src/importer/project.rs",
           "function": "existing_projection",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "e6a1198aded3",
+      "sql": "UPDATE checklist.workspace_grants SET revision=revision+1,revoked_at=clock_timestamp() WHERE project_id=$1 AND revoked_at IS NULL AND checklist.container_scope(binding_scope) AND (root_ref=$2 OR folder_key IN ( SELECT folder_key FROM checklist.workspace_grants WHERE project_id=$1 AND root_ref=$2 AND folder_key IS NOT NULL))",
+      "sites": [
+        {
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/lib.rs",
+          "function": "revoke",
+          "kind": "query"
         }
       ]
     },
@@ -27389,6 +27389,18 @@
           "crate": "checklist-store-retention-effects",
           "file": "server/crates/checklist-store-retention-effects/src/receipt_scan.rs",
           "function": "read_page",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "f5160494ee75",
+      "sql": "SELECT w.id::text,w.machine_id::text,w.project_id::text,w.root_ref::text, w.root_fingerprint::bytea AS fingerprint,w.folder_key::text,w.folder_path::text, w.revoked_at IS NOT NULL AS revoked, NOT p.archived AND m.revoked_at IS NULL AND g.issuer_id IS NOT NULL AS live, CASE WHEN w.folder_key IS NULL THEN ( SELECT floor(extract(epoch FROM min(i.created_at))*1000000)::bigint FROM checklist.identity_broker_sessions b JOIN checklist.issuer_bindings i ON i.id=b.session_id WHERE b.workspace_id=w.id ) END AS first_session FROM checklist.workspace_grants w JOIN checklist.projects p ON p.id=w.project_id JOIN checklist.issuer_bindings m ON m.id=w.machine_id LEFT JOIN checklist.project_grants g ON g.issuer_id=w.machine_id AND g.project_id=w.project_id AND (g.workspace_id IS NULL OR g.workspace_id=w.id) AND g.revoked_at IS NULL WHERE checklist.container_scope(w.binding_scope) AND w.root_ref LIKE 'container-folder:%' AND (w.root_ref=$1 OR w.folder_key=$2 OR w.machine_id=ANY($3)) ORDER BY w.id",
+      "sites": [
+        {
+          "crate": "checklist-store-container-folder",
+          "file": "server/crates/checklist-store-container-folder/src/recognise.rs",
+          "function": "load",
           "kind": "query_as"
         }
       ]

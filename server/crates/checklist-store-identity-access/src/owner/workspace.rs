@@ -1,5 +1,5 @@
 use super::*;
-use checklist_domain::identity::ContainerFolder;
+use checklist_container_folder::ContainerFolder;
 
 impl IdentityService {
     pub async fn revoke_container_workspace(
@@ -36,16 +36,7 @@ async fn revoke(
     project: &str,
     root: &str,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
-    let count = sqlx::query(
-        "UPDATE checklist.workspace_grants SET revision=revision+1,revoked_at=clock_timestamp()
-         WHERE project_id=$1 AND root_ref=$2 AND revoked_at IS NULL
-           AND checklist.container_scope(binding_scope)",
-    )
-    .bind(project)
-    .bind(root)
-    .execute(db)
-    .await?
-    .rows_affected();
+    let count = checklist_store_container_folder::revoke(db, project, root).await?;
     if count == 0 {
         return Err(Error::NotFound);
     }

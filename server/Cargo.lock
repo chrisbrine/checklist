@@ -1241,11 +1241,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-cli-container-folder"
+version = "0.1.0"
+dependencies = [
+ "checklist-cli-capture",
+ "checklist-client",
+ "libc",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-cli-container-host"
 version = "0.1.0"
 dependencies = [
  "checklist-cli-capture",
  "checklist-cli-codex-rollout",
+ "checklist-cli-container-folder",
  "checklist-cli-container-relay",
  "checklist-cli-host",
  "checklist-cli-native-proof",
@@ -1264,6 +1277,7 @@ name = "checklist-cli-container-relay"
 version = "0.1.0"
 dependencies = [
  "checklist-cli-claude-lineage",
+ "checklist-cli-container-folder",
  "checklist-client",
  "reqwest",
  "serde",
@@ -1398,6 +1412,7 @@ dependencies = [
  "base64 0.22.1",
  "checklist-client-session",
  "checklist-client-transport",
+ "checklist-container-folder",
  "checklist-domain",
  "reqwest",
  "ring",
@@ -1430,6 +1445,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-container-folder"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 
@@ -1480,6 +1505,7 @@ dependencies = [
  "checklist-api-registry",
  "checklist-client",
  "checklist-client-transport",
+ "checklist-container-folder",
  "checklist-domain",
  "checklist-object-delta",
  "checklist-object-operations",
@@ -2039,6 +2065,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-store-container-folder"
+version = "0.1.0"
+dependencies = [
+ "checklist-container-folder",
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-identity",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-store-core"
 version = "0.1.0"
 dependencies = [
@@ -2088,11 +2127,13 @@ dependencies = [
 name = "checklist-store-identity-access"
 version = "0.1.0"
 dependencies = [
+ "checklist-container-folder",
  "checklist-domain",
  "checklist-store-admission",
  "checklist-store-agent-service",
  "checklist-store-communication",
  "checklist-store-communication-service",
+ "checklist-store-container-folder",
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-identity",

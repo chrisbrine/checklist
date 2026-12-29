@@ -1,6 +1,6 @@
 //! Active conversation session wrapper and resume-or-enroll helper backed by `SessionCache`.
 
-use crate::{CatalogMode, Catalogs, Registration, SessionCache, SessionKey};
+use crate::{CatalogMode, Catalogs, EnrollRefusal, Registration, SessionCache, SessionKey};
 use checklist_client::commands::{
     BrokerBinding, Error, Machine,
     mcp::channel::{SharedEnrollment, SourceCapture},
@@ -102,11 +102,20 @@ pub struct EnrollmentFailure {
 impl EnrollmentFailure {
     /// Whether the fresh enrollment failed with an agent-enrollment auth refusal
     /// that can indicate a revoked or stale parent session.
-    pub fn may_be_stale_parent(&self) -> bool {
+    fn may_be_stale_parent(&self) -> bool {
         matches!(
             &self.fresh,
             EnrollmentStep::Enroll(Error::Http(status)) if matches!(status.as_u16(), 401 | 403)
         )
+    }
+}
+
+impl From<EnrollmentFailure> for EnrollRefusal {
+    fn from(failure: EnrollmentFailure) -> Self {
+        Self {
+            stale_parent: failure.may_be_stale_parent(),
+            ..Self::other(failure)
+        }
     }
 }
 

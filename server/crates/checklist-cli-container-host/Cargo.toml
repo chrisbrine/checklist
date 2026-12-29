@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-cli-container-folder = { path = "../checklist-cli-container-folder" }
 checklist-cli-codex-rollout = { path = "../checklist-cli-codex-rollout" }
 checklist-cli-container-relay = { path = "../checklist-cli-container-relay" }
 checklist-cli-host = { path = "../checklist-cli-host" }

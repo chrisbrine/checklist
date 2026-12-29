@@ -113,7 +113,7 @@ impl Host for Fake {
     fn stored_catalog(&self) -> Tools {
         Tools {
             shared: Arc::from(self.stored.as_slice()),
-            host: Vec::new(),
+            ..Tools::default()
         }
     }
 
@@ -148,7 +148,7 @@ impl Host for Fake {
                 .fail_after
                 .is_some_and(|after| self.enrolls.len() > after)
         {
-            return Ok(BeforeDispatch::Finished(Err(Box::new("test_enrollment"))));
+            return Ok(BeforeDispatch::Finished(Err(EnrollRefusal::other("test_enrollment"))));
         }
         let number = self.enrolls.len().min(self.discovered.len());
         let mut tools = number.checked_sub(1).map_or_else(
@@ -172,7 +172,7 @@ impl Host for Fake {
         };
         self.handed.push(Arc::clone(&shared));
         let host = self.host_tools.clone();
-        let tools = Tools { shared, host };
+        let tools = Tools { shared, host, ..Tools::default() };
         Ok(BeforeDispatch::Finished(Ok((conversation.clone(), tools))))
     }
 

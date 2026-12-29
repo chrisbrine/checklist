@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-container-folder = { path = "../checklist-container-folder" }
+checklist-store-container-folder = { path = "../checklist-store-container-folder" }
 checklist-store-events = { path = "../checklist-store-events" }
 checklist-store-project-service = { path = "../checklist-store-project-service" }
 checklist-store-projects = { path = "../checklist-store-projects" }

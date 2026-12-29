@@ -1,5 +1,5 @@
-use super::super::fixtures::{Fixture, sign_command};
-use super::super::loopback::{mcp_rpc, post_command, read_json};
+use super::fixtures::{Fixture, sign_command};
+use super::loopback::{mcp_rpc, post_command, read_json};
 use axum::{Json, response::IntoResponse};
 use checklist_domain::identity::{Audience, encode_secret};
 use checklist_object_operations::{backend::Maintenance, versions::Objects};
@@ -11,18 +11,18 @@ use tokio::{sync::Semaphore, task::JoinHandle};
 
 const REPLACE: &str = "POST /v1/auth/issuers/{issuer_id}/grants";
 
-pub(super) struct Http {
+pub struct Http {
     client: Client,
     base: String,
     server: JoinHandle<()>,
 }
 
 impl Http {
-    pub(super) async fn start(fixture: &Fixture) -> Self {
+    pub async fn start(fixture: &Fixture) -> Self {
         Self::start_with_objects(fixture, None).await
     }
 
-    pub(super) async fn start_with_objects(
+    pub async fn start_with_objects(
         fixture: &Fixture,
         objects: Option<(Arc<Objects>, Arc<Maintenance>)>,
     ) -> Self {
@@ -36,7 +36,7 @@ impl Http {
         }
     }
 
-    pub(super) async fn create_project(&self, fixture: &Fixture) -> String {
+    pub async fn create_project(&self, fixture: &Fixture) -> String {
         let args = json!({"name":"Additional fixture project","key_prefix":"AF"});
         let (status, result) = self
             .signed(
@@ -51,7 +51,7 @@ impl Http {
         result["data"]["id"].as_str().unwrap().into()
     }
 
-    pub(super) async fn replace_scope(
+    pub async fn replace_scope(
         &self,
         fixture: &Fixture,
         issuer: &str,
@@ -71,7 +71,7 @@ impl Http {
         assert_eq!(reply["data"]["all_projects"].as_bool(), scope);
     }
 
-    pub(super) async fn signed(
+    pub async fn signed(
         &self,
         fixture: &Fixture,
         path: &str,
@@ -85,7 +85,7 @@ impl Http {
     }
 
     /// Sign `logical` for `project` separately, as project-scoped commands bind it.
-    pub(super) async fn signed_in(
+    pub async fn signed_in(
         &self,
         fixture: &Fixture,
         path: &str,
@@ -133,7 +133,7 @@ impl Http {
         read_json(response).await
     }
 
-    pub(super) async fn command(
+    pub async fn command(
         &self,
         fixture: &Fixture,
         agent: &Credentials,
@@ -149,7 +149,7 @@ impl Http {
             .await
     }
 
-    pub(super) async fn admitted_post(
+    pub async fn admitted_post(
         &self,
         agent: &Credentials,
         path: &str,
@@ -160,7 +160,7 @@ impl Http {
         post_command(&self.client, url, &agent.access_token, args, admission).await
     }
 
-    pub(super) async fn call(
+    pub async fn call(
         &self,
         fixture: &Fixture,
         agent: &Credentials,
@@ -172,7 +172,7 @@ impl Http {
         reply["data"].to_owned()
     }
 
-    pub(super) async fn review_prepare(&self, agent: &Credentials, args: &Value) -> Value {
+    pub async fn review_prepare(&self, agent: &Credentials, args: &Value) -> Value {
         let (status, reply) = read_json(
             self.client
                 .post(format!("{}/v1/commands/review_prepare", self.base))
@@ -189,7 +189,7 @@ impl Http {
     }
 
     /// Call one MCP tool and return its structured content.
-    pub(super) async fn mcp(
+    pub async fn mcp(
         &self,
         agent: &Credentials,
         tool: &str,
@@ -209,7 +209,7 @@ impl Http {
         call.await["result"]["structuredContent"].to_owned()
     }
 
-    pub(super) async fn get(&self, agent: &Credentials, path: &str) -> (StatusCode, Value) {
+    pub async fn get(&self, agent: &Credentials, path: &str) -> (StatusCode, Value) {
         let response = self
             .client
             .get(format!("{}{path}", self.base))
@@ -220,12 +220,12 @@ impl Http {
         read_json(response).await
     }
 
-    pub(super) async fn folder(&self, machine: &Credentials, body: &Value) -> (StatusCode, Value) {
+    pub async fn folder(&self, machine: &Credentials, body: &Value) -> (StatusCode, Value) {
         self.machine_post(machine, "/v1/auth/container-workspaces", body)
             .await
     }
 
-    pub(super) async fn machine_post(
+    pub async fn machine_post(
         &self,
         machine: &Credentials,
         path: &str,
