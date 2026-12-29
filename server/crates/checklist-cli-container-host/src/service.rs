@@ -58,6 +58,7 @@ pub struct Channel {
     pub issuer: String,
     /// True when admitted over the read-only CLI socket.
     pub read_only: bool,
+    pub(crate) t3_container: bool,
     workspace: Option<workspace::Workspace>,
     configured: Vec<(String, String)>,
     /// The shim's stdin, which carries the provider's MCP requests.
@@ -276,8 +277,9 @@ impl Host {
         let ends = [peer::End::of(&requests, net.as_fd())?, peer::End::of(&replies, net.as_fd())?];
         let mut channel = Channel {
             container: admission.container.clone(), provider: admission.provider,
-            issuer: issuer.name.clone(), read_only, workspace: preset,
-            configured: self.configured_workspaces(&admission.container.name),
+            issuer: issuer.name.clone(), read_only,
+            t3_container: admission.container.name == self.config.t3_container,
+            workspace: preset, configured: self.configured_workspaces(&admission.container.name),
             requests, replies,
             shim: admission.shim, parent: admission.parent, user: (self.config.uid, self.config.gid),
             ends, net, proc: self.proc.clone(), entry: issuer.clone(), dynamic: Default::default(),

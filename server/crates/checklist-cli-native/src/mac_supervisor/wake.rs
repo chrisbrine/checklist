@@ -5,19 +5,15 @@ use checklist_cli_native_proof::desktop::{DeliveryHint, DeliveryHints, NativeRec
 use checklist_client::commands::{BrokerBinding, Error};
 use claude::ClaudeHost;
 use serde_json::json;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
     io,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
 };
-use tokio::{
-    net::{UnixListener, UnixStream},
-    sync::broadcast,
-    task::JoinHandle,
-    time::Instant,
-};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{broadcast, watch};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const BUFFER: usize = 64;
@@ -26,38 +22,31 @@ pub(super) struct Hints {
     sender: broadcast::Sender<DeliveryHint>,
     active: Arc<Mutex<BTreeMap<Uuid, usize>>>,
 }
-
 impl Default for Hints {
     fn default() -> Self {
         Self {
             sender: broadcast::channel(BUFFER).0,
-            active: Arc::new(Mutex::new(BTreeMap::new())),
+            active: Arc::default(),
         }
     }
 }
-
 impl Hints {
     fn register(&self, session: Uuid) -> Option<(Registration, broadcast::Receiver<DeliveryHint>)> {
         *self.active.lock().ok()?.entry(session).or_default() += 1;
-        Some((
-            Registration {
-                session,
-                active: self.active.clone(),
-            },
-            self.sender.subscribe(),
-        ))
+        let reg = Registration {
+            session,
+            active: self.active.clone(),
+        };
+        Some((reg, self.sender.subscribe()))
     }
-
     fn is_live(&self, session: Uuid) -> Option<bool> {
         Some(self.active.lock().ok()?.contains_key(&session))
     }
 }
-
 struct Registration {
     session: Uuid,
     active: Arc<Mutex<BTreeMap<Uuid, usize>>>,
 }
-
 impl Drop for Registration {
     fn drop(&mut self) {
         let Ok(mut active) = self.active.lock() else {
@@ -72,57 +61,40 @@ impl Drop for Registration {
         }
     }
 }
-
-pub(super) struct Worker(JoinHandle<()>);
-
+pub(super) struct Worker(Option<watch::Sender<bool>>, JoinHandle<()>);
 impl Worker {
     pub(super) fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Self {
-        Self(tokio::spawn(future))
+        Self(None, tokio::spawn(future))
     }
 }
-
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.0.abort();
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(true);
+        }
+        self.1.abort();
     }
 }
-
 pub(super) fn start(store: Arc<Store>) -> Worker {
-    Worker::spawn(async move {
-        if let Err(error) = consume(&store).await {
-            eprintln!("Checklist Mac wake stream unavailable: {error}");
-        }
-    })
+    use crate::mac_wake_loop::{DEFAULT_BACKOFF, run_reconnect_loop};
+    let (tx, rx) = watch::channel(false);
+    let task = async move {
+        run_reconnect_loop(DEFAULT_BACKOFF, rx, async |cp| {
+            consume_once(&store, cp).await
+        })
+        .await;
+    };
+    Worker(Some(tx), tokio::spawn(task))
 }
-
-async fn consume(store: &Store) -> io::Result<()> {
-    let mut checkpoint = None;
-    let mut retried = false;
-    loop {
-        let started = Instant::now();
-        let machine = store.wake_machine().await?;
-        let outcome = receive(&machine, store, &mut checkpoint).await;
-        if let Err(error @ (Error::Protocol(_) | Error::Invalid(_))) = outcome {
-            return Err(io::Error::other(error));
-        }
-        if outcome
-            .as_ref()
-            .err()
-            .is_some_and(|error| matches!(error, Error::Http(status) if status.as_u16() == 409))
-        {
-            checkpoint = None;
-        }
-        if started.elapsed() >= Duration::from_secs(20) {
-            retried = false;
-        }
-        if retried {
-            return Err(io::Error::other(
-                "delivery hint stream closed twice before establishing",
-            ));
-        }
-        // Transport reconnect resumes the same generation's encrypted cursor.
-        // No provider work starts without a scoped post-commit delivery hint.
-        retried = true;
+async fn consume_once(store: &Store, cp: &mut Option<String>) -> crate::mac_wake_loop::StepOutcome {
+    use crate::mac_wake_loop::StepOutcome;
+    let Ok(machine) = store.wake_machine().await else {
+        return StepOutcome::Error("wake_machine unavailable".to_owned());
+    };
+    match receive(&machine, store, cp).await {
+        Ok(()) => StepOutcome::Ended,
+        Err(Error::Http(s)) if s.as_u16() == 409 => StepOutcome::StaleCheckpoint,
+        Err(error) => StepOutcome::Error(error.to_string()),
     }
 }
 
@@ -197,17 +169,14 @@ pub(super) fn codex(
         else {
             return;
         };
-        let Some((_registration, mut stream)) = store.hints.register(recipient.session) else {
+        let Some((_reg, mut stream)) = store.hints.register(recipient.session) else {
             return;
         };
         let Ok(machine) = store.wake_machine().await else {
             return;
         };
-        if machine
-            .lease(json!({"target":target.wire(),"lease":{"action":"activate"}}))
-            .await
-            .is_err()
-        {
+        let lease = json!({"target": target.wire(), "lease": {"action": "activate"}});
+        if machine.lease(lease).await.is_err() {
             return;
         }
         let _ = run_codex(&store, recipient, &mut stream, &target, &mut host).await;
@@ -242,17 +211,15 @@ async fn claude_wake(
     stream: &mut broadcast::Receiver<DeliveryHint>,
     recipient: NativeRecipient,
 ) -> Option<ClaudeWake> {
-    crate::machine_host::mac_channel::first_ready(
-        async {
-            listener
-                .accept()
-                .await
-                .ok()
-                .map(|(socket, _)| ClaudeWake::Callback(socket))
-        },
-        async { next_for(stream, recipient).await.map(ClaudeWake::Hint) },
-    )
-    .await
+    let cb = async {
+        listener
+            .accept()
+            .await
+            .ok()
+            .map(|(s, _)| ClaudeWake::Callback(s))
+    };
+    let hint = async { next_for(stream, recipient).await.map(ClaudeWake::Hint) };
+    crate::machine_host::mac_channel::first_ready(cb, hint).await
 }
 
 pub(super) fn claude(
@@ -278,8 +245,7 @@ pub(super) fn claude(
         else {
             return;
         };
-
-        let Some((_registration, mut stream)) = store.hints.register(recipient.session) else {
+        let Some((_reg, mut stream)) = store.hints.register(recipient.session) else {
             return;
         };
         let _ = run_claude(&store, recipient, &listener, &mut stream, &target, &host).await;
@@ -331,15 +297,11 @@ fn claude_current(
     launch: &super::provider::VerifiedLaunch,
     shim: &super::launch::ObservedShim,
 ) -> bool {
-    let process = &shim.process;
-    let current = claude::macos::ClaudeLaunch::observe(
-        process.pid,
-        (process.uid, process.gid),
-        process.started,
-        &shim.audit_token,
-    );
-    current.is_ok_and(|current| Some(&current) == launch.app.as_ref())
-        && store.grant(launch).is_ok_and(|current| current == *binding)
+    let p = &shim.process;
+    let cur =
+        claude::macos::ClaudeLaunch::observe(p.pid, (p.uid, p.gid), p.started, &shim.audit_token);
+    cur.is_ok_and(|c| Some(&c) == launch.app.as_ref())
+        && store.grant(launch).is_ok_and(|c| c == *binding)
 }
 
 #[cfg(test)]

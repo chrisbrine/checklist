@@ -14,17 +14,11 @@ const SCOPE: &str = "codex_container";
 
 fn template(subagent: Option<&str>, parent_session: Option<&str>) -> Value {
     json!({
-        "provider": "codex",
-        "native_installation": "nalgrove-agent-codex-1",
-        "conversation": "template",
-        "subagent": subagent,
-        "parent_session": parent_session,
-        "workspace_id": "workspace-1",
-        "root_ref": "root-1",
-        "root_fingerprint": "ab".repeat(32),
-        "binding_scope": SCOPE,
-        "roles": ["worker"],
-        "capabilities": ["full"],
+        "provider": "codex", "native_installation": "nalgrove-agent-codex-1",
+        "conversation": "template", "subagent": subagent, "parent_session": parent_session,
+        "workspace_id": "workspace-1", "root_ref": "root-1",
+        "root_fingerprint": "ab".repeat(32), "binding_scope": SCOPE,
+        "roles": ["worker"], "capabilities": ["full"],
     })
 }
 
@@ -32,10 +26,8 @@ fn record(workspaces: Value) -> Value {
     json!({
         "origin": "https://checklist.example.test",
         "installation": {"server_id": Uuid::new_v4(), "incarnation": Uuid::new_v4()},
-        "ca_pem": null,
-        "attestor_pkcs8": [1, 2, 3],
-        "machine_credentials": {"generation": 1},
-        "workspaces": workspaces,
+        "ca_pem": null, "attestor_pkcs8": [1, 2, 3],
+        "machine_credentials": {"generation": 1}, "workspaces": workspaces,
     })
 }
 
@@ -43,14 +35,13 @@ fn one_workspace() -> Value {
     record(json!([{"path": WORKSPACE, "binding": template(None, None)}]))
 }
 
-/// An owned scratch state directory, removed when the test ends.
 pub(crate) struct State(PathBuf);
 
 impl State {
-    fn new(record: &Value) -> Self {
+    fn new(rec: &Value) -> Self {
         let dir = std::env::temp_dir().join(format!("cl-machine-{}", Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
-        fs::write(dir.join(FILE), serde_json::to_vec(record).unwrap()).unwrap();
+        fs::write(dir.join(FILE), serde_json::to_vec(rec).unwrap()).unwrap();
         let state = Self(dir);
         state.modes(0o700, 0o600);
         state
@@ -90,13 +81,11 @@ fn state_that_is_not_private_or_not_exact_refuses() {
         state.modes(dir, file);
         assert!(MachineStore::open(&state.0).is_err(), "{dir:o} {file:o}");
     }
-
     let linked = State::new(&one_workspace());
     let target = linked.0.join("target.json");
     fs::rename(linked.0.join(FILE), &target).unwrap();
     symlink(&target, linked.0.join(FILE)).unwrap();
     assert!(MachineStore::open(&linked.0).is_err(), "symlink");
-
     let mut extra = one_workspace();
     extra["unknown"] = json!(true);
     assert!(
@@ -117,35 +106,19 @@ fn binding_comes_only_from_a_matching_root_conversation_template() {
         {"path": "/workspaces/parent", "binding": template(None, Some("parent"))},
     ])));
     let store = MachineStore::open(&state.0).unwrap();
-    let conversation = Uuid::new_v4();
-
-    let binding = store
-        .binding(WORKSPACE, SCOPE, conversation, None, None)
-        .unwrap();
-    assert_eq!(binding.conversation, conversation.hyphenated().to_string());
-    assert_eq!(binding.binding_scope, SCOPE);
-    assert!(binding.subagent.is_none() && binding.parent_session.is_none());
-
-    assert!(
-        store
-            .binding(WORKSPACE, "claude_container", conversation, None, None)
-            .is_none()
-    );
-    assert!(
-        store
-            .binding("/workspaces/other", SCOPE, conversation, None, None)
-            .is_none()
-    );
-    assert!(
-        store
-            .binding("/workspaces/subagent", SCOPE, conversation, None, None)
-            .is_none()
-    );
-    assert!(
-        store
-            .binding("/workspaces/parent", SCOPE, conversation, None, None)
-            .is_none()
-    );
+    let conv = Uuid::new_v4();
+    let b = store.binding(WORKSPACE, SCOPE, conv, None, None).unwrap();
+    assert_eq!(b.conversation, conv.hyphenated().to_string());
+    assert_eq!(b.binding_scope, SCOPE);
+    assert!(b.subagent.is_none() && b.parent_session.is_none());
+    for (ws, scope) in [
+        (WORKSPACE, "claude_container"),
+        ("/workspaces/other", SCOPE),
+        ("/workspaces/subagent", SCOPE),
+        ("/workspaces/parent", SCOPE),
+    ] {
+        assert!(store.binding(ws, scope, conv, None, None).is_none());
+    }
 }
 
 #[test]
@@ -156,16 +129,23 @@ fn rotated_credential_replaces_only_that_field_atomically() {
     fs::write(&next, b"stale").unwrap();
     fs::set_permissions(&next, Permissions::from_mode(0o644)).unwrap();
     let store = MachineStore::open(&state.0).unwrap();
-
     store.save(&json!({"generation": 2})).unwrap();
-
     let mut after = state.raw();
     assert_eq!(after["machine_credentials"], json!({"generation": 2}));
     after["machine_credentials"] = before["machine_credentials"].clone();
     assert_eq!(after, before);
-    assert!(!next.exists());
-    let mode = fs::metadata(state.0.join(FILE)).unwrap().mode() & 0o7777;
-    assert_eq!(mode, 0o600);
+    assert_eq!(fs::read(&next).unwrap(), b"stale");
+    let prefix = format!(".{FILE}.");
+    let leftovers = fs::read_dir(&state.0)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .count();
+    assert_eq!(leftovers, 0);
+    assert_eq!(
+        fs::metadata(state.0.join(FILE)).unwrap().mode() & 0o7777,
+        0o600
+    );
     assert!(MachineStore::open(&state.0).is_ok());
 }
 
@@ -177,7 +157,6 @@ fn a_credential_write_over_a_new_pairing_refuses() {
     let mut paired = one_workspace();
     paired["machine_credentials"] = json!({"generation": 7});
     fs::write(state.0.join(FILE), serde_json::to_vec(&paired).unwrap()).unwrap();
-
     assert!(store.save(&json!({"generation": 3})).is_err());
     assert_eq!(state.raw(), paired, "the new pairing stays");
 }
@@ -189,7 +168,7 @@ fn issuer_state_opens_at_first_use_after_pairing() {
     fs::create_dir_all(&dir).unwrap();
     fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
     let issuers = Issuers::new(&root);
-    let no_folder = issuers.get("agent-claude-1-claude").unwrap().is_none();
+    let absent = issuers.get("agent-claude-1-claude").unwrap().is_none();
     let unpaired = issuers.get("agent-codex-1-codex").unwrap().is_none();
     let path = dir.join(FILE);
     fs::write(&path, serde_json::to_vec(&one_workspace()).unwrap()).unwrap();
@@ -199,42 +178,32 @@ fn issuer_state_opens_at_first_use_after_pairing() {
     fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
     let cached = issuers.get("agent-codex-1-codex").is_ok();
     fs::remove_dir_all(&root).unwrap();
-    assert!(no_folder && unpaired && cached);
+    assert!(absent && unpaired && cached && std::sync::Arc::ptr_eq(&paired, &again));
     assert_eq!(paired.origin(), "https://checklist.example.test");
-    assert!(std::sync::Arc::ptr_eq(&paired, &again));
 }
-
 #[test]
 fn child_binding_copies_full_root_authority_and_requires_parent_identity() {
     let state = State::new(&one_workspace());
-    let store = state.open();
-    let conversation = Uuid::new_v4();
-    let parent = Uuid::new_v4().to_string();
-    let root = store
-        .binding(WORKSPACE, SCOPE, conversation, None, None)
-        .unwrap();
+    let (store, conv, parent) = (state.open(), Uuid::new_v4(), Uuid::new_v4().to_string());
+    let root = store.binding(WORKSPACE, SCOPE, conv, None, None).unwrap();
     let child = store
-        .binding(
-            WORKSPACE,
-            SCOPE,
-            conversation,
-            Some("agent-one"),
-            Some(&parent),
-        )
+        .binding(WORKSPACE, SCOPE, conv, Some("agent-one"), Some(&parent))
         .unwrap();
     assert_eq!(child.conversation, root.conversation);
-    assert_eq!(child.roles, root.roles);
-    assert_eq!(child.capabilities, root.capabilities);
+    assert_eq!(
+        (child.roles, child.capabilities),
+        (root.roles, root.capabilities)
+    );
     assert_eq!(child.subagent.as_deref(), Some("agent-one"));
     assert_eq!(child.parent_session.as_deref(), Some(parent.as_str()));
     assert!(
         store
-            .binding(WORKSPACE, SCOPE, conversation, Some("agent-one"), None)
+            .binding(WORKSPACE, SCOPE, conv, Some("agent-one"), None)
             .is_none()
     );
     assert!(
         store
-            .binding(WORKSPACE, SCOPE, conversation, None, Some(&parent))
+            .binding(WORKSPACE, SCOPE, conv, None, Some(&parent))
             .is_none()
     );
 }

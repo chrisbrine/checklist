@@ -38,8 +38,11 @@ pub(crate) use checklist_cli_container_relay::unavailable;
 pub fn run_from_config(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::load(path)?;
     let issuers = config.issuers.iter().map(|issuer| issuer.name.as_str());
-    let stores =
-        service::serving::Stores::open(std::path::Path::new(service::serving::STATE_ROOT), issuers);
+    let stores = service::serving::Stores::open(
+        std::path::Path::new(service::serving::STATE_ROOT),
+        issuers,
+        config.uid,
+    );
     service::run_with_registry(config, stores.registry(), move |channel| {
         stores.serve(channel)
     })?;

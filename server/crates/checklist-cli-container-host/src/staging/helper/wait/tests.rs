@@ -1,5 +1,4 @@
-//! Linux tests of the root side's bounded wait. They need no privilege: the test
-//! process signals only its own children.
+//! Linux tests of the root side's bounded wait (signals only test-owned children).
 
 use super::*;
 use crate::staging::helper::code;
@@ -46,7 +45,6 @@ async fn a_lingering_helper_keeps_its_slot_until_exit() {
     );
 }
 
-/// The helper's own child (as a Git child would be) ends with it at the deadline.
 #[test]
 fn the_deadline_kills_the_whole_process_group() {
     let mut child = Command::new("/bin/sh")
@@ -57,24 +55,48 @@ fn the_deadline_kills_the_whole_process_group() {
         .spawn()
         .unwrap();
     let mut line = String::new();
-    let stdout = child.stdout.take().unwrap();
-    BufReader::new(stdout).read_line(&mut line).unwrap();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
     let grandchild: libc::pid_t = line.trim().parse().unwrap();
     let start = Instant::now();
     let refused = finish(&mut child, Duration::from_millis(300)).unwrap_err();
     assert_eq!(code(&refused), "SOURCE_CAPTURE_TIMEOUT");
     assert!(start.elapsed() < Duration::from_secs(5));
-    // The orphan is gone or a zombie that its new parent has not reaped yet.
-    let state = (0..50).find_map(|_| {
-        let stat = std::fs::read_to_string(format!("/proc/{grandchild}/stat"));
-        match stat {
-            Err(_) => Some('-'),
-            Ok(text) if text.rsplit(") ").next().is_some_and(|s| s.starts_with('Z')) => Some('Z'),
-            Ok(_) => {
-                std::thread::sleep(Duration::from_millis(20));
-                None
-            }
-        }
-    });
+    let state =
+        (0..50).find_map(
+            |_| match std::fs::read_to_string(format!("/proc/{grandchild}/stat")) {
+                Err(_) => Some('-'),
+                Ok(text) if text.rsplit(") ").next().is_some_and(|s| s.starts_with('Z')) => {
+                    Some('Z')
+                }
+                Ok(_) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    None
+                }
+            },
+        );
     assert!(state.is_some(), "the group member {grandchild} still runs");
+}
+
+fn eintr_twice_then_ok(attempts: &mut usize) -> io::Result<ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
+    *attempts += 1;
+    let err = || io::Error::from_raw_os_error(libc::EINTR);
+    (*attempts >= 3)
+        .then(|| ExitStatus::from_raw(0))
+        .ok_or_else(err)
+}
+
+#[tokio::test]
+async fn reap_retries_eintr_without_leaking_semaphore_permit() {
+    let cap = Arc::new(tokio::sync::Semaphore::new(2));
+    let acq = || Arc::clone(&cap).try_acquire_owned().unwrap();
+    let mut attempts = 0usize;
+    reap_with(|| eintr_twice_then_ok(&mut attempts), acq());
+    assert_eq!((attempts, cap.available_permits()), (3, 2));
+    reap_with(|| Err(io::Error::from_raw_os_error(libc::ECHILD)), acq());
+    assert_eq!(cap.available_permits(), 2);
+    reap_with(|| Err(io::Error::from_raw_os_error(libc::EACCES)), acq());
+    assert_eq!(cap.available_permits(), 1);
 }
