@@ -13,6 +13,7 @@ import {loadWebCore} from "./testing/web-core.js";
 installDom();
 const {App} = await import("./app.js");
 const {ui} = await import("./layout.js");
+const {setNeedsYouLoader} = await import("./list-page.js");
 const {core, skip} = await loadWebCore();
 
 const project = "project";
@@ -193,4 +194,82 @@ test("snoozing clears Open selection while pending Not checked stays open", {ski
   assert.equal(page.pane.row?.id, "ask", "pending Not checked keeps the request open");
   await page.pane.commands.send("snooze");
   assert.equal(page.pane.row, null, "snoozing clears the Open selection");
+});
+
+test("failed lazy Needs You chunk clears prior surface before await, routes to #failed/onFailed, and retries cleanly", {skip}, async t => {
+  const {app} = await setupApp(t, path => {
+    if (path.startsWith("/v1/workspace")) return jsonReply(inboxBody([]));
+    return jsonReply(requestBody());
+  });
+  let deckClears = 0, failedErrors = [], rejectLoad, unhandled = 0;
+  const onUnhandled = () => { unhandled += 1; };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => { process.off("unhandledRejection", onUnhandled); setNeedsYouLoader(); });
+  app.deck = {clear() { deckClears += 1; }, place() {}, wake() {}};
+  app.onFailed = error => failedErrors.push(error);
+  await app.go({surface: "all"});
+  ui.list.append(document.createElement("div"));
+  setNeedsYouLoader(() => new Promise((_, reject) => { rejectLoad = reject; }));
+  const pending = app.go({surface: "inbox"});
+  assert.ok(deckClears >= 1, "prior surface media cleared before dynamic import settles");
+  assert.equal(ui.list.childNodes.length, 0, "prior surface DOM cleared before dynamic import settles");
+  assert.equal(ui.mainHeading.textContent, "Needs You");
+  assert.equal(app.main.page, null);
+  rejectLoad(new TypeError("Failed to fetch dynamically imported module"));
+  const result = await pending;
+  assert.ok(result instanceof Error, "reread receives error instead of unhandled rejection");
+  assert.equal(failedErrors.length, 1, "app.onFailed invoked for retry");
+  assert.equal(unhandled, 0, "no unhandled promise rejections");
+  assert.ok(ui.list.querySelector(".warning"), "warning banner shown on chunk load failure");
+  assert.equal(app.main.needsYou, null);
+  setNeedsYouLoader();
+  await app.reread("enter");
+  assert.ok(app.main.needsYou, "retry mounts Needs You after loader recovers");
+});
+
+test("overlapping mountNeedsYou calls enter once and navigating away cancels an in-flight chunk load", {skip}, async t => {
+  const {app} = await setupApp(t, () => jsonReply(emptyTickets));
+  t.after(() => setNeedsYouLoader());
+  let constructed = 0, entered = 0, resolveFirst, resolveSecond;
+  class StubNeedsYou {
+    constructor() { constructed += 1; }
+    enter() { entered += 1; return Promise.resolve(true); }
+    applyGrants() { return Promise.resolve(true); }
+    clear() {}
+    paths() { return []; }
+  }
+  setNeedsYouLoader(() => new Promise(resolve => { resolveFirst = () => resolve({NeedsYouPage: StubNeedsYou}); }));
+  const p1 = app.go({surface: "inbox"});
+  const p2 = app.main.load("passive");
+  const p3 = app.reread("enter");
+  resolveFirst();
+  await Promise.all([p1, p2, p3]);
+  assert.equal(constructed, 1, "NeedsYouPage constructed exactly once");
+  assert.equal(entered, 1, "NeedsYouPage.enter called exactly once across overlapping loads");
+
+  app.main.clear();
+  setNeedsYouLoader(() => new Promise(resolve => { resolveSecond = () => resolve({NeedsYouPage: StubNeedsYou}); }));
+  const stale = app.go({surface: "inbox"});
+  await app.go({surface: "all"});
+  resolveSecond();
+  await stale;
+  assert.equal(constructed, 1, "navigating away cancels stale NeedsYouPage construction");
+  assert.equal(app.main.needsYou, null);
+});
+
+test("failed ensureMedia on legacy media fallback routes through MainPane.#failed and app.onFailed", {skip}, async t => {
+  const {app} = await setupApp(t, () => jsonReply(emptyTickets));
+  const failedErrors = [];
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled += 1; };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+  app.rounds.isOld = true;
+  app.onFailed = error => failedErrors.push(error);
+  app.ensureMedia = () => Promise.reject(new TypeError("media chunk 503"));
+  const result = await app.go({surface: "project", project, tab: "media"});
+  assert.ok(result instanceof Error, "media fallback error routed through #failed");
+  assert.equal(failedErrors.length, 1, "app.onFailed invoked on media chunk failure");
+  assert.equal(unhandled, 0, "no unhandled rejection on media chunk failure");
+  assert.ok(ui.list.querySelector(".warning"), "warning rendered on media chunk failure");
 });

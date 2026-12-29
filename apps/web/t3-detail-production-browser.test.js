@@ -1,7 +1,7 @@
 /* Packaged App + DetailPane + Reader + real 44/48-decoder Wasm + MediaInspector browser regressions (CL-864 T3). */
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {readFileSync} from "node:fs";
+import {existsSync, readFileSync} from "node:fs";
 import http from "node:http";
 import {extname, join} from "node:path";
 import {after, before, test} from "node:test";
@@ -11,6 +11,7 @@ import {Tab, findBrowser} from "./testing/browser.js";
 import {packageDirectory} from "./testing/web-core.js";
 
 const webDir = process.env.CHECKLIST_WEB_PACKAGE ?? fileURLToPath(new URL("./", import.meta.url));
+const bundled = existsSync(join(webDir, "asset-manifest.json")) && !existsSync(join(webDir, "app.js"));
 const repliesDir = fileURLToPath(new URL("../../server/crates/checklist-web-core/tests/ticket-replies/", import.meta.url));
 const chromeBin = findBrowser();
 const pkgDir = packageDirectory();
@@ -27,9 +28,10 @@ const noteEnvelope = JSON.stringify({
   blocks: [{block_id: "m1", type: "media", fallback: "See verified page-2 capture.", attachment_ref: {attachment_id: "img-2", sha256: pngSha, representation: "original"}}],
 });
 
+const appImport = bundled ? 'import {$m} from "/workspace-boot.js";\nconst {App} = $m["app.js"];' : 'import {App} from "/app.js";';
 const harnessScript = `
 import * as core from "/checklist_web_core.js";
-import {App} from "/app.js";
+${appImport}
 
 await core.default({module_or_path: "/checklist_web_core_bg.wasm"});
 const app = new App(core, () => {});
@@ -190,8 +192,10 @@ function serveStatic(path, res, headers) {
     return res.writeHead(200, {...headers, "Content-Type": mime[extname(path)]}).end(readFileSync(join(pkgDir, path.slice(1))));
   }
   if (/^\/[A-Za-z0-9._-]+\.(js|css)$/.test(path)) {
-    try { return res.writeHead(200, {...headers, "Content-Type": mime[extname(path)]}).end(readFileSync(join(webDir, path.slice(1)))); }
-    catch { return res.writeHead(404, headers).end(); }
+    try {
+      const body = readFileSync(join(webDir, path.slice(1)));
+      return res.writeHead(200, {...headers, "Content-Type": mime[extname(path)]}).end(body);
+    } catch { return res.writeHead(404, headers).end(); }
   }
   return res.writeHead(404, headers).end();
 }

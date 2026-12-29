@@ -66,25 +66,84 @@ async function openNeedsYouTicket(app, project, id) {
 }
 
 let needsYouModule = null;
+let needsYouPending = null;
+let needsYouLoader = () => import("./needs-you.js");
+const mountGens = new WeakMap();
+const loadingNeedsYou = new WeakSet();
 
-/** Mount or refresh the shared Needs You page inside MainPane, releasing any Media review canvases on entry. */
-export async function mountNeedsYou(pane, mode, nameMainFn, setListed) {
-  const {app} = pane, isNew = !pane.needsYou;
-  if (!pane.needsYou) {
-    const mod = needsYouModule ??= await import("./needs-you.js");
-    if (app.state.surface !== "inbox") return true;
-    pane.needsYou ??= new mod.NeedsYouPage(app, {openTicket: (project, id) => openNeedsYouTicket(app, project, id)});
+/** Test hook to override or reset the lazy Needs You module loader. */
+export function setNeedsYouLoader(loader = null) {
+  needsYouLoader = loader ?? (() => import("./needs-you.js"));
+  needsYouModule = needsYouPending = null;
+}
+
+function loadNeedsYouModule() {
+  if (needsYouModule) return Promise.resolve(needsYouModule);
+  if (!needsYouPending) {
+    let loaded;
+    try { loaded = Promise.resolve(needsYouLoader()); }
+    catch (error) { return Promise.reject(error); }
+    needsYouPending = loaded.then(
+      mod => { needsYouModule = mod; needsYouPending = null; return mod; },
+      error => { needsYouPending = null; throw error; },
+    );
   }
-  if (mode === "passive" && !isNew) return pane.needsYou.applyGrants();
+  return needsYouPending;
+}
+
+function isNeedsYouCurrent(pane, gen) {
+  return mountGens.get(pane) === gen && pane.app.state.surface === "inbox";
+}
+
+function finishNeedsYouLoad(pane, gen) {
+  if (mountGens.get(pane) === gen) loadingNeedsYou.delete(pane);
+  return isNeedsYouCurrent(pane, gen);
+}
+
+function prepareNeedsYouSurface(pane, nameMainFn) {
+  const {app} = pane;
   pane.abort(); app.pages?.clear(); app.deck.clear(); app.reviewPage.sounds.clear();
   nameMainFn({kind: "inbox", title: "Needs You"});
-  setListed(placeOf(app.state)); pane.page = pane.next = null;
-  setPager({hasMore: false}); setStatus("");
+  pane.page = pane.next = null;
+  if (!pane.needsYou) { ui.toolbar.replaceChildren(); ui.list.replaceChildren(); }
+  setPager({hasMore: false});
+  setStatus(pane.needsYou ? "" : "Loading…");
+}
+
+async function ensureNeedsYouPage(pane, gen, mode, onFailed) {
+  loadingNeedsYou.add(pane);
+  let mod;
+  try { mod = await loadNeedsYouModule(); }
+  catch (error) {
+    if (!finishNeedsYouLoad(pane, gen)) return true;
+    return onFailed ? onFailed(error, mode) : Promise.reject(error);
+  }
+  if (!finishNeedsYouLoad(pane, gen)) return true;
+  const {app} = pane;
+  pane.needsYou = new mod.NeedsYouPage(app, {openTicket: (project, id) => openNeedsYouTicket(app, project, id)});
+  return null;
+}
+
+/** Mount or refresh the shared Needs You page inside MainPane, releasing any Media review canvases on entry. */
+export async function mountNeedsYou(pane, mode, nameMainFn, setListed, onFailed) {
+  if (pane.needsYou && mode === "passive") return pane.needsYou.applyGrants();
+  if (!pane.needsYou && mode === "passive" && loadingNeedsYou.has(pane)) return true;
+  const gen = (mountGens.get(pane) ?? 0) + 1;
+  mountGens.set(pane, gen);
+  prepareNeedsYouSurface(pane, nameMainFn);
+  if (!pane.needsYou) {
+    const settled = await ensureNeedsYouPage(pane, gen, mode, onFailed);
+    if (settled !== null) return settled;
+  }
+  setListed(placeOf(pane.app.state));
+  setStatus("");
   return pane.needsYou.enter();
 }
 
 /** Tear down the Needs You page when switching to another surface or clearing the pane. */
 export function leaveNeedsYou(pane) {
+  mountGens.set(pane, (mountGens.get(pane) ?? 0) + 1);
+  loadingNeedsYou.delete(pane);
   if (!pane.needsYou) return;
   pane.needsYou.clear(); pane.needsYou = null;
   delete ui.shell.dataset.request;

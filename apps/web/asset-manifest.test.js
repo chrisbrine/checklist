@@ -1,11 +1,11 @@
 import {strict as assert} from "node:assert";
 import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
-import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, utimesSync, writeFileSync} from "node:fs";
+import {cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, utimesSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import {test} from "node:test";
-import {fileURLToPath} from "node:url";
+import {fileURLToPath, pathToFileURL} from "node:url";
 import {servePage} from "./testing/take-server.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -275,9 +275,59 @@ test("real apps/web package isolates admin from workspace and splits lazy chunks
   const mainJs = readFileSync(join(folder, "main.js"), "utf8");
   assert.match(mainJs, /import\("\.\/workspace-boot\.js"\)/);
   assert.match(mainJs, /import\("\.\/workspace-admin\.js"\)/);
-  const adminJs = readFileSync(join(folder, "workspace-admin.js"), "utf8");
-  assert.doesNotMatch(adminJs, /workspace-boot\.js/, "admin sheets must never import or parse workspace-boot.js");
-  assert.match(adminJs, /workspace-admin\.css/);
+  for (const adminFile of ["workspace-admin.js", "workspace-admin-intake-page.js", "workspace-admin-rounds-page.js",
+    "workspace-admin-settings-page.js", "workspace-admin-storage-page.js"]) {
+    const body = readFileSync(join(folder, adminFile), "utf8");
+    assert.doesNotMatch(body, /workspace-boot\.js|media-chunk\.js|needs-you\.js/, `${adminFile} must stay isolated from workspace/media/needs-you`);
+  }
+  assert.match(readFileSync(join(folder, "workspace-admin.js"), "utf8"), /workspace-admin\.css/);
   const wsJs = readFileSync(join(folder, "workspace-boot.js"), "utf8");
   assert.doesNotMatch(wsJs, /^import .*from "\.\/(media-chunk|needs-you|workspace-admin|webcodecs-player)\.js"/m);
+});
+
+test("bundler fails closed on mutable let/var exports and unbundled refs to bundled modules", () => {
+  for (const badExport of ["export let count = 0;\n", "export var count = 0;\n", "let count = 0;\nexport {count};\n"]) {
+    const fx = bundledFixture();
+    writeFileSync(join(fx.source, "helper.js"), `${badExport}export const label = () => count;\n`);
+    const run = fx.publish();
+    assert.equal(run.status, 2, badExport);
+    assert.match(run.stderr, /mutable live-binding/);
+  }
+  const stray = bundledFixture();
+  writeFileSync(join(stray.source, "stray.js"), "import {label} from './helper.js';\nexport const x = label();\n");
+  const refused = stray.publish();
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /unbundled JS module stray\.js imports bundled module helper\.js/);
+});
+
+test("bundler handles property-access division, control-header regex, destructured defaults, and nested lazy chunks", async () => {
+  const fx = bundledFixture();
+  writeFileSync(join(fx.source, "lex.js"), [
+    "export function div(o) { return o.delete / 2 + o.in / 2 + o.if(4) / 2; }",
+    'export function rx(x) { if (x) /"/.test(x); while (false) /\'/.test(x); for (const a of [x]) /\\//.test(a); return x; }',
+    "const fallbackVal = 7, fn = (a, b) => a + b;",
+    'export const {a = fallbackVal, b: localB = fn(1, 2), c: {d = {k: 9}}, ["k"]: e = 3, ...rest} = {b: 4, c: {}, k: 5, z: 6};',
+    "export const [first = fallbackVal, , [second = fn(3, 4)], ...tail] = [10, 20, [], 30];",
+    "export const after = 42;",
+  ].join("\n") + "\n");
+  writeFileSync(join(fx.source, "lazy-b.js"), "import {after} from './lex.js';\nimport {tag} from './lazy-a.js';\nexport const deep = () => `${tag}:${after}`;\n");
+  writeFileSync(join(fx.source, "lazy-a.js"), "import {after} from './lex.js';\nexport const tag = 'lazy-a';\nexport async function loadDeep() { return (await import('./lazy-b.js')).deep() + ':' + after; }\n");
+  writeFileSync(join(fx.source, "workspace-boot.js"), [
+    "import {label} from './helper.js';",
+    "import {div, rx, a, localB, d, e, rest, first, second, tail, after} from './lex.js';",
+    "export const startWorkspace = () => ({label: label(), div: div({delete: 8, in: 6, if: n => n}), rx: rx('ok'), a, localB, d, e, rest, first, second, tail, after});",
+    "export const loadNested = async () => (await import('./lazy-a.js')).loadDeep();",
+  ].join("\n") + "\n");
+  const run = fx.publish();
+  assert.equal(run.status, 0, run.stderr);
+  const folder = run.stdout.trim();
+  assert.equal(build("--verify", folder, "--source", fx.source).status, 0);
+  const evalDir = mkdtempSync(join(tmpdir(), "web-bundle-eval-"));
+  cpSync(folder, evalDir, {recursive: true});
+  writeFileSync(join(evalDir, "package.json"), '{"type":"module"}');
+  const mod = await import(pathToFileURL(join(evalDir, "workspace-boot.js")).href);
+  assert.deepEqual(mod.startWorkspace(), {
+    label: "web:ok", div: 9, rx: "ok", a: 7, localB: 4, d: {k: 9}, e: 5, rest: {z: 6}, first: 10, second: 7, tail: [30], after: 42,
+  });
+  assert.equal(await mod.loadNested(), "lazy-a:42:42");
 });

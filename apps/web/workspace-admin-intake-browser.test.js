@@ -1,16 +1,18 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {readFileSync, writeFileSync} from "node:fs";
+import {existsSync, readFileSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createServer} from "node:http";
 import {fileURLToPath} from "node:url";
 import {findBrowser, Tab} from "./testing/browser.js";
 
 const browser = findBrowser();
-const app = fileURLToPath(new URL(".", import.meta.url));
-const css = ["tokens.css", "style.css", "workspace-admin-intake-style.css"];
-const assets = new Set([...css, "dom.js", "web-helpers.js", "workspace-admin-controller.js",
-  "workspace-admin-intake-page.js", "workspace-admin-intake-view.js"]);
+const source = process.env.CHECKLIST_WEB_PACKAGE || fileURLToPath(new URL(".", import.meta.url));
+const bundled = existsSync(join(source, "workspace-admin.css"));
+const css = bundled ? ["style.css", "workspace-admin.css"] : ["tokens.css", "style.css", "workspace-admin-intake-style.css"];
+const assets = new Set(bundled
+  ? [...css, "host.js", "read.js", "workspace-admin.js", "workspace-admin-intake-page.js"]
+  : [...css, "dom.js", "web-helpers.js", "workspace-admin-controller.js", "workspace-admin-intake-page.js", "workspace-admin-intake-view.js"]);
 
 function scenario(mountAdmin) {
   const root = document.querySelector("main");
@@ -113,7 +115,7 @@ function serve({url}, res) {
     '<link rel="stylesheet" href="' + path + '">').join("") + '<main></main><script type="module" src="run.js"></script>');
   }
   if (name === "run.js") return res.end('import {mountAdmin} from "./workspace-admin-intake-page.js"; (' + scenario + ')(mountAdmin);');
-  if (assets.has(name)) return res.end(readFileSync(join(process.env.CHECKLIST_WEB_PACKAGE || app, name)));
+  if (assets.has(name)) return res.end(readFileSync(join(source, name)));
   res.writeHead(404).end();
 }
 

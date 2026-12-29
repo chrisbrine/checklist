@@ -55,6 +55,7 @@ mkdir -p "$packages"
 staging="$(mktemp -d "$packages/.incoming.XXXXXX")"
 trash="$server/../../.trash"
 if [[ "$OSTYPE" == darwin* ]]; then trash="$HOME/.Trash"; fi
+mkdir -p "$trash"
 trap 'if [[ -d "$staging" ]]; then mv "$staging" "$trash/"; fi' EXIT
 "$bindgen" --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$staging" "$products/checklist_web_core.wasm"
 if command -v wasm-opt >/dev/null 2>&1; then

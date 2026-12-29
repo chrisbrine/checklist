@@ -1,157 +1,67 @@
-"""Minimal JS lexer and ES-module import/export parser for offline web bundling."""
+"""ES-module import/export parser for offline web bundling."""
 
 import re
 
-REGEX_PREV = {
-    "start", "kw_expr", "(", "[", "{", ",", ";", ":", "=", "?", "!", "~",
-    "&", "|", "^", "+", "-", "*", "/", "%", "<", ">", "=>",
-}
-EXPR_KEYWORDS = {
-    "return", "throw", "case", "in", "of", "typeof", "void", "delete",
-    "new", "await", "yield", "else", "do",
-}
-STMT_KEYWORDS = {"import", "export", "const", "let", "var", "function", "class", "async", "if", "for", "while", "try"}
+from bundle_js_tokens import REGEX_PREV, STMT_KEYWORDS, scan_tokens, step_depth
+
+WORD_KINDS = ("ident", "kw_expr", "kw_ctrl")
 
 
-def _skip_string(src, i):
-    quote, n = src[i], len(src)
-    i += 1
-    while i < n:
-        ch = src[i]
-        if ch == "\\":
-            i += 2
-        elif ch == quote:
-            return i + 1
-        else:
-            i += 1
-    return n
-
-
-def _skip_template(src, i):
-    i, n = i + 1, len(src)
-    while i < n:
-        ch = src[i]
-        if ch == "\\":
-            i += 2
-        elif ch == "`":
-            return i + 1
-        elif src.startswith("${", i):
-            i = _skip_balanced_brace(src, i + 2)
-        else:
-            i += 1
-    return n
-
-
-def _skip_balanced_brace(src, i):
-    depth, prev, n = 1, "start", len(src)
-    while i < n and depth > 0:
-        kind, _, end, _ = _next_token(src, i, prev)
-        if kind == "eof":
-            return n
-        depth += 1 if kind == "{" else -1 if kind == "}" else 0
-        prev, i = kind, end
-    return i
-
-
-def _skip_regex(src, i):
-    i, n, in_class = i + 1, len(src), False
-    while i < n:
-        ch = src[i]
-        if ch == "\\":
-            i += 2
-        elif ch == "[":
-            in_class, i = True, i + 1
-        elif ch == "]":
-            in_class, i = False, i + 1
-        elif ch == "/" and not in_class:
-            i += 1
-            while i < n and src[i].isalpha():
-                i += 1
-            return i
-        else:
-            i += 1
-    return n
-
-
-def _skip_ws_and_comments(src, i):
-    n = len(src)
-    while i < n:
-        if src[i].isspace():
-            i += 1
-        elif src.startswith("//", i):
-            nl = src.find("\n", i + 2)
-            i = n if nl < 0 else nl + 1
-        elif src.startswith("/*", i):
-            end = src.find("*/", i + 2)
-            i = n if end < 0 else end + 2
-        else:
-            break
-    return i
-
-
-def _scan_word(src, i):
-    end, n = i + 1, len(src)
-    while end < n and (src[end].isalnum() or src[end] in ("_", "$")):
-        end += 1
-    word = src[i:end]
-    return ("kw_expr" if word in EXPR_KEYWORDS else "ident"), i, end, word
-
-
-def _scan_num(src, i):
-    end, n = i + 1, len(src)
-    while end < n and (src[end].isalnum() or src[end] in (".", "_")):
-        end += 1
-    return "num", i, end, src[i:end]
-
-
-def _next_token(src, i, prev_kind):
-    i = _skip_ws_and_comments(src, i)
-    if i >= len(src):
-        return "eof", len(src), len(src), ""
-    ch = src[i]
-    if ch in ("'", '"'):
-        end = _skip_string(src, i)
-        return "str", i, end, src[i:end]
-    if ch == "`":
-        end = _skip_template(src, i)
-        return "tpl", i, end, src[i:end]
-    if ch == "/" and prev_kind in REGEX_PREV:
-        end = _skip_regex(src, i)
-        return "regex", i, end, src[i:end]
-    if ch.isalpha() or ch in ("_", "$"):
-        return _scan_word(src, i)
-    if ch.isdigit():
-        return _scan_num(src, i)
-    if src.startswith(("=>", "++", "--"), i):
-        op = src[i:i + 2]
-        return op, i, i + 2, op
-    return ch, i, i + 1, ch
-
-
-def _scan_tokens(src):
-    tokens, i, prev = [], 0, "start"
-    while True:
-        tok = _next_token(src, i, prev)
-        if tok[0] == "eof":
-            return tokens
-        tokens.append(tok)
-        prev, i = tok[0], tok[2]
-
-
-def _extract_pattern_names(tokens, idx):
-    names, depth = [], 0
+def _skip_expr_until(tokens, idx, stop_kinds):
+    depth = 0
     while idx < len(tokens):
-        kind, _, _, text = tokens[idx]
-        if depth == 0 and kind in ("=", ",", ";"):
-            break
-        if kind in ("{", "["):
-            depth += 1
-        elif kind in ("}", "]"):
-            depth -= 1
-        elif kind == "ident" and (idx + 1 >= len(tokens) or tokens[idx + 1][0] != ":"):
-            names.append(text)
+        kind = tokens[idx][0]
+        if depth == 0 and kind in stop_kinds:
+            return idx
+        depth = step_depth(depth, kind)
         idx += 1
-    return names, idx
+    return idx
+
+
+def _object_entry_name(tokens, idx, names):
+    if tokens[idx][0] == "[":
+        return _skip_expr_until(tokens, idx + 1, {"]"}) + 1
+    if idx + 1 < len(tokens) and tokens[idx + 1][0] == ":":
+        return idx + 1
+    if tokens[idx][0] in WORD_KINDS:
+        names.append(tokens[idx][3])
+    return idx + 1
+
+
+def _extract_object_pattern(tokens, idx, names):
+    idx += 1
+    while idx < len(tokens) and tokens[idx][0] != "}":
+        if tokens[idx][0] in (",", "."):
+            idx += 1
+            continue
+        idx = _object_entry_name(tokens, idx, names)
+        if idx < len(tokens) and tokens[idx][0] == ":":
+            idx = _extract_binding(tokens, idx + 1, names)
+        if idx < len(tokens) and tokens[idx][0] == "=":
+            idx = _skip_expr_until(tokens, idx + 1, {",", "}"})
+    return idx + 1 if idx < len(tokens) else idx
+
+
+def _extract_binding(tokens, idx, names):
+    if idx >= len(tokens):
+        return idx
+    kind = tokens[idx][0]
+    if kind == "{":
+        return _extract_object_pattern(tokens, idx, names)
+    if kind == "[":
+        idx += 1
+        while idx < len(tokens) and tokens[idx][0] != "]":
+            if tokens[idx][0] in (",", "."):
+                idx += 1
+                continue
+            idx = _extract_binding(tokens, idx, names)
+            if idx < len(tokens) and tokens[idx][0] == "=":
+                idx = _skip_expr_until(tokens, idx + 1, {",", "]"})
+        return idx + 1 if idx < len(tokens) else idx
+    if kind in WORD_KINDS:
+        names.append(tokens[idx][3])
+        return idx + 1
+    return idx
 
 
 def _is_asi_break(src, tokens, idx):
@@ -161,20 +71,13 @@ def _is_asi_break(src, tokens, idx):
     return "\n" in src[prev[2]:tokens[idx][1]] and prev[0] not in REGEX_PREV and tokens[idx][3] in STMT_KEYWORDS
 
 
-def _step_depth(depth, kind):
-    if kind in ("(", "[", "{"):
-        return depth + 1
-    return max(0, depth - 1) if kind in (")", "]", "}") else depth
-
-
 def _extract_var_exports(src, tokens, idx):
     names, depth, expect_name = [], 0, True
     while idx < len(tokens):
         kind, _, _, text = tokens[idx]
         if depth == 0 and expect_name:
             if kind in ("{", "["):
-                found, idx = _extract_pattern_names(tokens, idx)
-                names.extend(found)
+                idx = _extract_binding(tokens, idx, names)
                 expect_name = False
                 continue
             if kind == "ident":
@@ -187,7 +90,7 @@ def _extract_var_exports(src, tokens, idx):
         elif depth == 0 and (kind == ";" or _is_asi_break(src, tokens, idx)):
             break
         else:
-            depth = _step_depth(depth, kind)
+            depth = step_depth(depth, kind)
         idx += 1
     return names
 
@@ -245,9 +148,11 @@ def _parse_import_stmt(src, tokens, idx):
 
 
 def _parse_export_decl(src, tokens, idx, start, nxt):
-    if nxt[3] in ("const", "let", "var"):
+    if nxt[3] in ("let", "var"):
+        raise ValueError(f"mutable live-binding export 'export {nxt[3]}' is not supported at {start}")
+    if nxt[3] == "const":
         names = _extract_var_exports(src, tokens, idx + 2)
-        return idx + 2, ("export_decl", start, nxt[1], nxt[3], [(name, name) for name in names])
+        return idx + 2, ("export_decl", start, nxt[1], "const", [(name, name) for name in names])
     offset = 3 if nxt[3] == "async" else 2 if nxt[3] in ("function", "class") else 0
     if offset:
         name_idx = idx + offset + (1 if tokens[idx + offset][0] == "*" else 0)
@@ -293,10 +198,18 @@ def _collect_static_deps(imports, exports):
     return list(dict.fromkeys(deps))
 
 
+def _check_mutable_exports(name, exports, top_mut):
+    for exp in exports:
+        if exp[0] == "export_list":
+            mut = [orig for orig, _ in exp[4] if orig in top_mut]
+            if mut:
+                raise ValueError(f"mutable live-binding export {mut!r} in {name} is not supported")
+
+
 def parse_module(name, src):
     """Parse top-level ES imports, exports and dynamic imports for one module."""
-    tokens = _scan_tokens(src)
-    imports, exports, dynamic_deps = [], [], []
+    tokens = scan_tokens(src)
+    imports, exports, dynamic_deps, top_mut = [], [], [], set()
     depth, idx = 0, 0
     while idx < len(tokens):
         kind, _, _, text = tokens[idx]
@@ -308,11 +221,14 @@ def parse_module(name, src):
             idx, exp = _parse_export_stmt(src, tokens, idx)
             exports.append(exp)
             continue
+        if depth == 0 and text in ("let", "var"):
+            top_mut.update(_extract_var_exports(src, tokens, idx + 1))
         target = _dynamic_target(tokens, idx)
         if target:
             dynamic_deps.append(target)
-        depth = _step_depth(depth, kind)
+        depth = step_depth(depth, kind)
         idx += 1
+    _check_mutable_exports(name, exports, top_mut)
     return {
         "name": name, "src": src, "imports": imports, "exports": exports,
         "static_deps": _collect_static_deps(imports, exports), "dynamic_deps": list(dict.fromkeys(dynamic_deps)),

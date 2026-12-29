@@ -65,12 +65,12 @@ def _shared_across(closures):
 def _assign_group(modules, parent_name, parent_mods, chunks, assigned):
     children = _dynamic_targets(modules, parent_mods, assigned | parent_mods)
     child_closures = {child: _static_closure(modules, [child], assigned | parent_mods) for child in children}
-    shared = _shared_across(child_closures)
+    shared = _shared_across(child_closures) - set(children)
     chunks[parent_name] = parent_mods | shared
     assigned |= chunks[parent_name]
     for child, mods in child_closures.items():
-        chunks[child] = mods - assigned
-        assigned |= chunks[child]
+        if child not in assigned:
+            _assign_group(modules, child, mods - assigned, chunks, assigned)
 
 
 def _assign_chunks(modules):
@@ -120,7 +120,7 @@ def _format_import_binding(specs, expr):
 def _export_entries_for(exp, chunk_name, mod_vars, owner, used_parents):
     kind, _, _, info, specs = exp
     if kind == "export_decl":
-        return [(local, f"get {local}() {{ return {orig}; }}" if info in ("let", "var") else local) for orig, local in specs]
+        return [(local, local) for _, local in specs]
     if kind == "export_list":
         return [(local, orig if orig == local else f"{local}: {orig}") for orig, local in specs]
     expr = _ref_expr(info[2:], chunk_name, mod_vars, owner, used_parents)
@@ -218,6 +218,19 @@ def _parse_js_sources(raw_files):
     }
 
 
+def _validate_bundle_refs(parsed, chunks, assigned, outputs):
+    emitted = set(chunks) | set(outputs) | EXTERNAL_JS
+    for name in sorted(assigned):
+        for dep in parsed[name]["dynamic_deps"]:
+            if dep in parsed and dep not in emitted:
+                raise ValueError(f"dynamic import target {dep} from {name} is not an emitted chunk")
+    hidden = assigned - emitted
+    for name in sorted(set(parsed) - assigned):
+        for dep in (*parsed[name]["static_deps"], *parsed[name]["dynamic_deps"]):
+            if dep in hidden:
+                raise ValueError(f"unbundled JS module {name} imports bundled module {dep}")
+
+
 def _copy_passthrough(raw_files, outputs, consumed_css, assigned):
     skip = set(outputs) | consumed_css | assigned
     for name, data in raw_files.items():
@@ -238,5 +251,6 @@ def bundle_assets(raw_files):
     for cname, mods in sorted(chunks.items()):
         outputs[cname] = _emit_chunk(cname, mods, parsed, owner, css_rewrites)
     _emit_shims(owner, outputs)
+    _validate_bundle_refs(parsed, chunks, assigned, outputs)
     _copy_passthrough(raw_files, outputs, consumed_css, assigned)
     return outputs

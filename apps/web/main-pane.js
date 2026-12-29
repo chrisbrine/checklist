@@ -156,7 +156,9 @@ export class MainPane {
 
   async load(mode) {
     if (mode === "initial" && this.host.can("view")) await this.#restoreWindow();
-    if (this.app.state.surface === "inbox") return mountNeedsYou(this, mode, c => this.#name(c), p => { this.#listed = p; });
+    if (this.app.state.surface === "inbox") {
+      return mountNeedsYou(this, mode, c => this.#name(c), p => { this.#listed = p; }, (e, m) => this.#failed(e, m));
+    }
     leaveNeedsYou(this);
     if (["enter", "initial"].includes(mode)) this.#enterList();
     const current = this.#currentSpec();
@@ -167,10 +169,7 @@ export class MainPane {
     if (this.app.pages?.handles(current.kind)) return this.app.pages.load(this, current, mode);
     this.app.pages?.clear();
     if (current.kind === "rounds") return this.#rounds(mode);
-    return this.app.run(this.lane, async s => {
-      if (current.kind === "media") { await this.app.ensureMedia(); s.throwIfAborted(); }
-      return current.kind === "integrations" ? loadIntegrations(this, s, mode) : this.#page(current, s, mode);
-    });
+    return this.app.run(this.lane, s => current.kind === "integrations" ? loadIntegrations(this, s, mode) : this.#page(current, s, mode));
   }
 
   async #rounds(mode) {
@@ -244,6 +243,7 @@ export class MainPane {
   async #page(current, signal, mode) {
     const before = this.page;
     try {
+      if (current.kind === "media") { await this.app.ensureMedia(); signal.throwIfAborted(); }
       let next = await loadSurfacePage(this.app.reader, current, this.page, mode, signal);
       if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, signal);
       this.wantsMore ||= mode === "passive" && this.page !== before;
