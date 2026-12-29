@@ -136,6 +136,85 @@ test("CL-1000: live.js halts on terminal errors, recheck cancels pending retry, 
   assert.equal(iconReloaded, "p1");
 });
 
+test("CL-1000: live.js unhalts on navigation/filter/detail close and ignores unrelated SSE frames while halted", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const sel1 = projectSelector("p1"), sel2 = projectSelector("p2");
+  const projects = [
+    {id: "p1", selector: sel1, name: "P1", tickets_readable: true},
+    {id: "p2", selector: sel2, name: "P2", tickets_readable: true},
+  ];
+  const app = new App({...core, decodeProjects: text => text, decodeChange: text => text}, () => {});
+  const ws = new Workspace(app);
+  app.session = {active: true, csrfToken: null, generation: 1, protect: async (_signal, fn) => fn()};
+  app.state.projects = projects;
+  app.state.surface = "project";
+  app.state.project = "p1";
+  const projectsJson = JSON.stringify({projects, has_more: false, next_cursor: null});
+  t.mock.method(globalThis, "fetch", async () => new Response(projectsJson, {status: 200, headers: {"Content-Type": "application/json"}}));
+
+  const seen = [];
+  app.main.paths = () => [`/v1/projects/${app.state.project === "p1" ? sel1 : sel2}/tickets`];
+  app.main.load = async mode => {
+    seen.push([app.state.project, mode]);
+    if (app.state.project === "p1") throw new ReadRefused(400, "INVALID_INPUT", `/v1/projects/${sel1}/tickets`);
+    return true;
+  };
+
+  // 1. Terminal 400 on p1 halts SSE reconciliation.
+  ws.receive({type: "change", cursor: "c1"}, JSON.stringify({project_id: "p1", projection: "tickets"}));
+  t.mock.timers.tick(500);
+  await flush();
+  assert.deepEqual(seen, [["p1", "passive"]]);
+  ws.receive({type: "change", cursor: "c2"}, JSON.stringify({project_id: "p1", projection: "tickets"}));
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(seen.length, 1, "still halted on broken p1");
+
+  // 2. Navigating to healthy p2 via app.go() unhalts and SSE tickets changes on p2 reconcile cleanly.
+  await app.go({surface: "project", project: "p2", tab: "tickets"});
+  await flush();
+  const afterGo = seen.length;
+  ws.receive({type: "change", cursor: "c3"}, JSON.stringify({project_id: "p2", projection: "tickets"}));
+  t.mock.timers.tick(500);
+  await flush();
+  assert.equal(seen.length, afterGo + 1, "SSE change on healthy p2 reconciled after app.go()");
+  assert.deepEqual(seen.at(-1), ["p2", "passive"]);
+
+  // 3. #tryAgain() batch.all + non-transient failure halts after bounded retries; unrelated SSE frames must NOT retrigger retries.
+  app.state.project = "p1";
+  let p1Loads = 0;
+  app.main.load = async () => { p1Loads += 1; throw new ReadRefused(413, "RESULT_TOO_LARGE", `/v1/projects/${sel1}/tickets`); };
+  app.onFailed(new ReadRefused(413, "RESULT_TOO_LARGE", `/v1/projects/${sel1}/tickets`));
+  for (let step = 0; step < 6; step += 1) { t.mock.timers.tick(30000); await flush(); await flush(); }
+  assert.equal(p1Loads, 4, "bounded retries (<= 3 retries after initial) before halting");
+  ws.receive({type: "change", cursor: "c4"}, JSON.stringify({project_id: "p2", projection: "tickets"}));
+  t.mock.timers.tick(60000);
+  await flush();
+  assert.equal(p1Loads, 4, "unrelated SSE frame must not unhalt #tryAgain() batch.all");
+
+  // 4. Explicit projects SSE frame DOES unhalt, and app.filter() / detail.close() also unhalt.
+  ws.receive({type: "change", cursor: "c5"}, JSON.stringify({project_id: "p1", projection: "projects"}));
+  t.mock.timers.tick(500);
+  await flush();
+  assert.equal(p1Loads, 5, "explicit projects SSE frame unhalted reconciliation");
+
+  // Halt again with terminal 400, then verify detail.close() unhalts for healthy p2.
+  app.main.load = async () => {
+    if (app.state.project === "p1") throw new ReadRefused(400, "INVALID_INPUT", `/v1/projects/${sel1}/tickets`);
+    p1Loads += 1;
+    return true;
+  };
+  ws.recheck();
+  await flush();
+  await flush();
+  app.state.project = "p2";
+  app.detail.close();
+  ws.receive({type: "change", cursor: "c6"}, JSON.stringify({project_id: "p2", projection: "tickets"}));
+  t.mock.timers.tick(500);
+  await flush();
+  assert.equal(p1Loads, 6, "detail.close() unhalted reconciliation");
+});
+
 test("CL-1000: DetailPane aborts openMessage on closeMessage, guards stale section/received completions, and handles null data", async () => {
   const app = new App(core, () => {});
   const pane = app.detail;

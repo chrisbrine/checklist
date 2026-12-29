@@ -99,7 +99,7 @@ export class DetailPane {
   back() { const prev = this.history.pop(); return prev ? this.show(prev.view, prev.trigger, {preserveHistory: true}) : (this.close(), null); }
   openRelated(ref) { return ref?.id && ref?.project_id ? this.show({kind: "ticket", project: ref.project_id, id: ref.id, title: ref.title || ref.key || "Ticket", row: ref}, this.trigger, {pushHistory: true}) : null; }
 
-  close() { this.clear(); this.app.state.selected = null; showList(this.trigger); this.app.main?.rememberWindow?.(); this.app.main?.render?.("passive"); }
+  close() { this.clear(); this.app.state.selected = null; this.app.onViewChanged?.(); showList(this.trigger); this.app.main?.rememberWindow?.(); this.app.main?.render?.("passive"); }
 
   clear() { this.host.deselect(this.view); this.history.clear(); this.#reset(); this.view = null; ui.detailHeading.textContent = "Details"; ui.detailBody.replaceChildren(note(placeholder, "hint")); }
 

@@ -58,6 +58,7 @@ export class App {
     /** Runs when a long background read ended before its last page. */
     this.onOlder = () => {};
     this.onAccessLost = null;
+    this.onViewChanged = () => {};
   }
 
   status(text, stale = false) { setStatus(text, stale); }
@@ -248,6 +249,7 @@ export class App {
   }
 
   open(view, trigger) {
+    this.onViewChanged?.();
     if (view.kind === "request" && this.main.needsYou) {
       return this.main.needsYou.openRow({...view.row, id: view.id, project_id: view.project}, true);
     }
@@ -294,6 +296,7 @@ export class App {
     this.paintRail();
     setHeadingIcon(state.surface === "project" ? this.icon("heading", state.project) : null);
     if (state.surface === "project") this.#learnProject(state.project);
+    this.onViewChanged?.();
     focusMain();
     return this.reread("enter");
   }
@@ -314,12 +317,14 @@ export class App {
     if (this.state.surface === "all" && facet) return this.go({surface: "project", project: facet[0], filters});
     this.state.filters = filters;
     this.persistNav();
+    this.onViewChanged?.();
     return this.reread("filter");
   }
 
   filterInbox(filters) {
     this.state.inbox = filters;
     this.persistNav();
+    this.onViewChanged?.();
     return this.main.needsYou ? this.main.needsYou.setFilter(filters) : this.reread("filter");
   }
 

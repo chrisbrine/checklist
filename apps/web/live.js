@@ -47,9 +47,7 @@ export async function refreshIntegrationsFlag(app, signal) {
 
 const projectsInfo = {project: null, classes: ["projects"], capability: "projects_read"};
 
-function projectsChanged(batch) {
-  return batch.all || [...batch.changes.values()].some(classes => classes.has("projects"));
-}
+const projectsChanged = batch => batch.all || [...batch.changes.values()].some(classes => classes.has("projects"));
 
 // Only project links change rail availability. Installation checks update the status page alone.
 function refreshFlagFor(batch, state) {
@@ -80,29 +78,17 @@ async function allCurrent(work) {
  * The applied SSE frontier moves only after every affected visible read is current.
  */
 export class Workspace {
-  frontier = new LiveFrontier();
-  boot = new Lane();
-  rail = new Lane();
-  integrationsLane = new Lane();
-  #connection = null;
-  #flush = null;
-  #retry = null;
-  #pause = null;
-  #running = false;
-  disconnected = false;
-  #epoch = 0;
-  #backoff = new Backoff();
-  #rest = null;
-  #restFrom = null;
-  #restPause = new Backoff();
-  #halted = false;
-  #nonTransientFailures = 0;
+  frontier = new LiveFrontier(); boot = new Lane(); rail = new Lane(); integrationsLane = new Lane();
+  #connection = null; #flush = null; #retry = null; #pause = null; #running = false; disconnected = false;
+  #epoch = 0; #backoff = new Backoff(); #rest = null; #restFrom = null; #restPause = new Backoff();
+  #halted = false; #nonTransientFailures = 0;
 
   constructor(app) {
     this.app = app;
     app.onFailed = error => this.#tryAgain(error);
     app.onOlder = () => this.#readRest();
     app.onAccessLost = message => { this.revoke(message); };
+    app.onViewChanged = () => this.resumeView();
   }
 
   /** A long background read ended early. Its next part comes after a pause, and the pauses grow while the same page stops it. */
@@ -130,29 +116,19 @@ export class Workspace {
 
   /** Explicit auth refusal or pagehide: cancel every read, stop reconnecting and clear the page. */
   revoke(message) {
-    this.boot.abort();
-    this.rail.abort();
-    this.integrationsLane.abort();
+    this.boot.abort(); this.rail.abort(); this.integrationsLane.abort();
     this.stop();
     this.app.wipe(message);
   }
 
   /** Stop the event stream and any pending retry; forget both frontiers. */
   stop() {
-    this.#connection?.stop();
-    this.#connection = null;
-    clearTimeout(this.#flush);
-    this.#flush = null;
-    clearTimeout(this.#retry);
+    this.#connection?.stop(); this.#connection = null;
+    clearTimeout(this.#flush); clearTimeout(this.#retry); clearTimeout(this.#rest);
     this.#pause?.abort();
-    clearTimeout(this.#rest);
-    this.#rest = null;
-    this.#retry = null;
-    this.#pause = null;
-    this.disconnected = false; this.#halted = false; this.#nonTransientFailures = 0;
-    this.#epoch += 1;
-    this.#backoff.reset();
-    this.frontier.reset(null);
+    this.#flush = this.#retry = this.#rest = this.#pause = null;
+    this.disconnected = this.#halted = false; this.#nonTransientFailures = 0;
+    this.#epoch += 1; this.#backoff.reset(); this.frontier.reset(null);
   }
 
   /** Establish the browser session and render the workspace. `preserve` keeps navigation. */
@@ -325,10 +301,22 @@ export class Workspace {
       void this.bootstrap(true);
       return false;
     }
-    this.frontier.receive(frame, data, text => this.#decodeChange(text));
-    if (this.#halted && this.frontier.pending && projectsChanged(this.frontier.pending)) { this.#halted = false; this.#nonTransientFailures = 0; }
+    let isProjects = false;
+    this.frontier.receive(frame, data, text => {
+      const decoded = this.#decodeChange(text);
+      if (changeClasses(decoded).has("projects")) isProjects = true;
+      return decoded;
+    });
+    if (this.#halted && isProjects) { this.#halted = false; this.#nonTransientFailures = 0; }
     this.#schedule();
     return true;
+  }
+
+  /** Clear terminal/non-transient halt state when the owner switches view, filter or detail. */
+  resumeView() {
+    clearTimeout(this.#retry); this.#retry = null;
+    this.#halted = false; this.#nonTransientFailures = 0; this.#backoff.reset();
+    this.#schedule();
   }
 
   /** Refresh the visible views once and resume replay at the last successfully applied change. */

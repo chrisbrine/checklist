@@ -18,6 +18,7 @@ const {ui} = await import("./layout.js");
 const {Popover} = await import("./popover.js");
 const {MediaShelf} = await import("./project-view.js");
 const {clearTakeCanvasSurface} = await import("./take-canvas.js");
+const {openRowMenu} = await import("./ticket-row.js");
 const {prepareTicketsRender} = await import("./ticket-views.js");
 const {renderMainPane} = await import("./main-render.js");
 const {offerHostCommands} = await import("./ticket-select.js");
@@ -131,10 +132,28 @@ test("CL-1000: TextFileInspector.teardown zeroes protected bytes and aborts late
   }
 });
 
-test("CL-1000: App.wipe clears rail search/archived hosts, Popover anchor, and shared OffscreenCanvas", async () => {
-  const prevOffscreen = globalThis.OffscreenCanvas;
-  const prevImageData = globalThis.ImageData;
-  const created = [];
+async function withPopoverDom(run) {
+  const prevCreate = document.createElement;
+  document.createElement = tag => {
+    const node = prevCreate.call(document, tag);
+    const origMatches = node.matches.bind(node);
+    node.matches = sel => (sel === ":popover-open" ? Boolean(node._popOpen) : origMatches(sel));
+    node.showPopover = () => {
+      node._popOpen = true;
+      for (const fn of node.listeners.get("beforetoggle") ?? []) fn({newState: "open"});
+      for (const fn of node.listeners.get("toggle") ?? []) fn({newState: "open"});
+    };
+    node.hidePopover = () => {
+      node._popOpen = false;
+      for (const fn of node.listeners.get("toggle") ?? []) fn({newState: "closed"});
+    };
+    return node;
+  };
+  try { return await run(); } finally { document.createElement = prevCreate; }
+}
+
+test("CL-1000: App.wipe clears rail search/archived hosts, browser row menu, Popover anchor, and shared OffscreenCanvas", async () => {
+  const prevOffscreen = globalThis.OffscreenCanvas, prevImageData = globalThis.ImageData, created = [];
   globalThis.ImageData = class { constructor(w, h) { this.width = w; this.height = h; } };
   globalThis.OffscreenCanvas = class {
     constructor(width, height) { this.width = width; this.height = height; created.push(this); }
@@ -142,44 +161,43 @@ test("CL-1000: App.wipe clears rail search/archived hosts, Popover anchor, and s
     transferToImageBitmap() { return {width: this.width, height: this.height, close() {}}; }
   };
   try {
-    const app = new App(core, () => {});
-    app.state.projects = Array.from({length: 12}, (_, i) => ({id: `p${i}`, selector: projectSelector(`p${i}`), name: `Project ${i}`, tickets_readable: true}));
-    app.main.rail.mount(app);
-    app.paintRail();
-    const rail = document.getElementById("rail");
-    const searchHost = rail.querySelector(".rail-search-host");
-    const archivedHost = rail.querySelector(".rail-archived-host");
-    assert.ok(searchHost && searchHost.childNodes.length > 0 && !searchHost.hidden);
-    assert.ok(archivedHost && archivedHost.childNodes.length > 0);
+    await withPopoverDom(async () => {
+      const app = new App(core, () => {});
+      app.state.projects = Array.from({length: 12}, (_, i) => ({id: `p${i}`, selector: projectSelector(`p${i}`), name: `Project ${i}`, tickets_readable: true}));
+      app.main.rail.mount(app);
+      app.paintRail();
+      const rail = document.getElementById("rail");
+      const searchHost = rail.querySelector(".rail-search-host"), archivedHost = rail.querySelector(".rail-archived-host");
+      assert.ok(searchHost && searchHost.childNodes.length > 0 && !searchHost.hidden);
+      assert.ok(archivedHost && archivedHost.childNodes.length > 0);
 
-    const anchor = document.createElement("button");
-    document.body.append(anchor);
-    const pop = new Popover({name: "test-pop", label: "Test"}, () => []);
-    pop.bind(anchor);
-    pop.clear();
-    pop.open();
-    assert.equal(pop.isOpen, false);
-    anchor.remove();
+      const anchor = document.createElement("button");
+      document.body.append(anchor);
+      const pop = new Popover({name: "test-pop", label: "Test"}, () => []);
+      pop.bind(anchor); pop.clear(); pop.open();
+      assert.equal(pop.isOpen, false);
 
-    // Create a player that allocates the shared OffscreenCanvas, then wipe() zeroes it.
-    const canvas = {width: 4, height: 4};
-    canvas.getContext = () => ({canvas, clearRect() {}, drawImage() {}});
-    const frames = [new ImageData(4, 4), new ImageData(4, 4)];
-    const player = await createTakePlayer(
-      [{canvas, bytes: new Uint8Array([1]), filename: "a.mp4", target: "t1"}],
-      {rate: 24, hostFrameFallback: async () => frames},
-    );
-    player.seek(0);
-    assert.ok(created.length >= 1 && created[0].width > 0);
-    app.wipe("Signed out");
-    assert.equal(ui.projects.childNodes.length, 0);
-    assert.equal(archivedHost.childNodes.length, 0);
-    assert.equal(searchHost.childNodes.length, 0);
-    assert.equal(searchHost.hidden, true);
-    assert.deepEqual([created[0].width, created[0].height], [0, 0]);
-    clearTakeCanvasSurface();
-    clearSharedSurface();
-    player.dispose();
+      openRowMenu({id: "t1", project_id: "p0", key: "CL-1", title: "Secret"}, anchor, {host: null, onSelect() {}, announce() {}});
+      const rowMenu = document.body.querySelector(".row-menu-pop");
+      assert.ok(rowMenu && rowMenu.matches(":popover-open"), "browser row menu opened");
+      assert.match(rowMenu.textContent, /Open.*Copy key.*CL-1/);
+
+      const canvas = {width: 4, height: 4};
+      canvas.getContext = () => ({canvas, clearRect() {}, drawImage() {}});
+      const player = await createTakePlayer(
+        [{canvas, bytes: new Uint8Array([1]), filename: "a.mp4", target: "t1"}],
+        {rate: 24, hostFrameFallback: async () => [new ImageData(4, 4), new ImageData(4, 4)]},
+      );
+      player.seek(0);
+      assert.ok(created.length >= 1 && created[0].width > 0);
+      app.wipe("Signed out");
+      assert.deepEqual([ui.projects.childNodes.length, archivedHost.childNodes.length, searchHost.childNodes.length, searchHost.hidden], [0, 0, 0, true]);
+      assert.equal(rowMenu.matches(":popover-open"), false, "app.wipe() closes browser row menu");
+      assert.equal(rowMenu.childNodes.length, 0, "app.wipe() empties browser row menu DOM");
+      assert.deepEqual([created[0].width, created[0].height], [0, 0]);
+      anchor.remove(); rowMenu.remove();
+      clearTakeCanvasSurface(); clearSharedSurface(); player.dispose();
+    });
   } finally {
     globalThis.OffscreenCanvas = prevOffscreen;
     globalThis.ImageData = prevImageData;
@@ -269,30 +287,63 @@ test("CL-1000: WorkspacePages onAccessLost triggers forgetNav and workspace.revo
   pages.clear();
 });
 
-test("CL-1000: workspace-overview and overview-view guard null result, missing projects, and null parts", async () => {
+test("CL-1000: workspace-overview render() while result is null and overview-view missing projects do not throw", async () => {
   const root = document.createElement("div");
+  let hang = false;
+  const reqRow = {id: "r1", kind: "request", project_id: "p1", key: "CL-1", task_key: "CL-1", title: "Req", state: "open"};
+  const initialRead = async query => {
+    if (hang) return new Promise(() => {});
+    if (query.surface === "summary") {
+      return {schema_version: 1, tickets_page: {
+        requests_available: true, tickets_available: true, overview_requests: [reqRow],
+        overview_request_count: "1", overview_snoozed_count: "0", tasks: [], matched_count: "0", has_more: false, next_cursor: null,
+      }};
+    }
+    return {schema_version: 1, workspace_version: 1, surface: "overview", groups: {
+      project_counts: {rows: [{id: "p1", project_id: "p1", ticket_count: "2"}], total: "2", has_more: true, next_cursor: "c2", previous_cursor: null},
+      needs_active: {rows: [], total: "0", has_more: false, next_cursor: null, previous_cursor: null},
+    }};
+  };
   const ov = workspaceOverview(root, {
-    read: async () => new Promise(() => {}),
+    read: initialRead,
     openTicket() {}, openProject() {}, openInbox() {}, onAccessLost() {},
-    projects: [],
+    projects: [{id: "p1", name: "P1"}],
   });
-  // Calling scope() before first read resolves triggers render() while result is null.
-  assert.doesNotThrow(() => ov.scope(null, []));
+  await ov.ready;
+  const showAllBtn = root.querySelector('[data-key="project_counts"]');
+  const reqBtn = root.querySelector(".ov-request");
+  const aside = root.querySelector("aside");
+  assert.ok(showAllBtn && reqBtn && aside, "initial overview rendered request and Show all buttons");
+  // Trigger focus() -> go(null) which sets result = null while leaving rendered DOM in place during pending load.
+  hang = true;
+  for (const fn of showAllBtn.listeners.get("click") ?? []) fn();
+  // Clicking the request button calls preview() -> render() while result === null; clicking again calls closePreview(true) -> render().
+  assert.doesNotThrow(() => { for (const fn of reqBtn.listeners.get("click") ?? []) fn(); });
+  assert.equal(aside.hidden, false, "preview opened cleanly while result === null");
+  assert.doesNotThrow(() => { for (const fn of reqBtn.listeners.get("click") ?? []) fn(); });
+  assert.equal(aside.hidden, true, "closePreview(true) ran render() cleanly while result === null");
   ov.dispose();
 
   const ctx = {projects: new Map(), selected: null, text: "", visit: null, canClear: false,
-    preview() {}, inbox() {}, focus() {}, openProject() {}, openTicket() {}, clear() {}};
+    preview() {}, inbox() {}, focus() {}, openProject() {}, openTicket() {}, clear() {}, retry() {}};
   assert.deepEqual(overviewView(ctx, null), []);
   const nodes = overviewView(ctx, {
-    groups: {
-      requests: {rows: [{id: "r1", project_id: "missing-p", task_key: "CL-1", title: "Req", state: "open"}], total: "1"},
-      project_counts: {rows: [{project_id: "missing-p", ticket_count: "2"}], total: "1"},
+    summary: {requests: {rows: [{id: "r1", kind: "request", project_id: "missing-p", task_key: "CL-1", title: "Req", state: "open"}], total: "1"}},
+    overview: {
+      groups: {
+        project_counts: {rows: [{project_id: "missing-p", ticket_count: "2"}], total: "1"},
+        needs_active: {rows: [{id: "t1", project_id: "missing-p", key: "CL-1", title: "Work", group: "needs_active"}], total: "1"},
+      },
+      projects: [{project_id: "missing-p", ticket_count: "2"}],
+      working: [{id: "t1", project_id: "missing-p", key: "CL-1", title: "Work", group: "needs_active"}],
+      results: [], completed: [],
     },
-    projects: [{project_id: "missing-p", ticket_count: "2"}],
-    working: [{id: "t1", project_id: "missing-p", key: "CL-1", title: "Work", group: "needs_active"}],
-    results: [], completed: [],
   });
-  assert.ok(nodes.length > 0);
+  assert.equal(nodes.some(n => n.classes?.has("ov-error") || n.querySelector?.(".ov-error")), false, "no error fallback nodes");
+  const text = nodes.map(n => n.textContent).join(" | ");
+  assert.match(text, /Owner requests.*CL-1.*Req/);
+  assert.match(text, /Working now.*CL-1.*Work/);
+  assert.match(text, /Projects.*Project.*2/);
 });
 
 test("CL-1000: isUnfilteredTickets checks all T2 filter fields and parseRichText ignores tables inside fences", () => {
