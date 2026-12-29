@@ -53,11 +53,11 @@ export const look = tab => tab.run(() => {
 /** With nine tenths of its pictures a take is whole. */
 const fullness = share => Math.min(1, share / .9);
 
-/** The card, the ribbon and the strip name one take, no other shows more of itself, and only this one can be decided. */
+/** The card, the ribbon and the strip name one take, no other shows clearly more of itself (2 percent, and the numbers here are rounded), and only this one can be decided. */
 export async function agrees(tab, what, wanted) {
   const seen = await look(tab), own = seen.all.find(({item}) => item === seen.marked), words = `${what}: ${JSON.stringify(seen)}`;
   assert.deepEqual([seen.ribbon ?? seen.marked, seen.selected, seen.decides], [seen.marked, seen.marked, seen.marked], words);
-  assert.ok(own && fullness(own.share) >= fullness(seen.most) - .02, words);
+  assert.ok(own && fullness(own.share) >= fullness(seen.most) - .035, words);
   if (wanted) assert.equal(seen.marked, wanted, words);
   return seen;
 }
@@ -72,6 +72,12 @@ export function useStrip(ready) {
     ready({page, tab, clip, open: (round = players(clip), options = {}) => openBesideStrip(page, round, options), agrees: (what, wanted) => agrees(tab, what, wanted)});
   });
 }
+
+/** So far the page has to go until `part` of the pictures of a take stands above the lower edge ("in"), or is gone above the upper one ("out"). */
+export const fromEdge = (tab, item, part, edge) => tab.run((id, wanted, isLower) => {
+  const {top, height} = document.querySelector(`.card[data-item="${id}"] .body > .main`).getBoundingClientRect(), head = document.querySelector(".list-pane > .pane-head").getBoundingClientRect().bottom;
+  return Math.round(top + height * wanted - (isLower ? innerHeight : Math.max(0, head)));
+}, item, part, edge === "in");
 
 /** What the app asks of the page: to "look" again at what is on the screen, to "show" the take of the strip, or to choose "again" after a note. */
 export const ask = (tab, what) => tab.run(wanted => window.strip.ask(wanted), what);

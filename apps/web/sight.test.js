@@ -20,7 +20,7 @@ test("the take that shows the most counts, whatever was chosen before", () => {
   for (const [shift, before, wanted] of [[0, "a", "a"], [240, "b", "a"], [260, "a", "b"], [600, "a", "b"], [600, "b", "b"], [0, null, "a"]]) {
     for (const isChosen of [false, true]) assert.equal(lookedAt(at(shift), view, middle, before, isChosen), wanted, `${shift} from ${before}, ${isChosen}`);
   }
-  for (const before of ["a", "b"]) assert.equal(lookedAt(at(250), view, middle, before), before, "exactly half and half stays");
+  for (const before of ["a", "b"]) for (const shift of [247, 250, 253]) assert.equal(lookedAt(at(shift), view, middle, before), before, `about half and half stays, ${shift}`);
   assert.equal(lookedAt([take("a", -900)], view, middle, "a"), null, "nothing is on the screen");
 });
 

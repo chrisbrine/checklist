@@ -18,8 +18,9 @@ export class Sight {
   #own = null;
   #item = null;
   #isStirred = false;
-  /** A scroll rested, and nothing could be chosen: the owner had something open, or writes a note in the app. */
-  #isOwed = false;
+  /** A scroll rested, and nothing could be chosen because of a "menu", a dialog too, or because the "app" kept its take for a note. Only the end of that one
+   * brings another look. A menu that closes is no word about a note. */
+  #owed = null;
   #isPressed = false;
   #input = -Infinity;
   #timer = null;
@@ -42,7 +43,7 @@ export class Sight {
     listen("pointermove", ({buttons}) => { if (!buttons) this.#isPressed = false; });
     window.addEventListener("checklistSight", ({detail}) => this.#asked(detail));
     // The end of a menu, and that of a dialog.
-    for (const type of ["toggle", "close"]) document.addEventListener(type, () => this.#again(), {capture: true});
+    for (const type of ["toggle", "close"]) document.addEventListener(type, () => this.#again("menu"), {capture: true});
     if (typeof ResizeObserver === "function") for (const node of [ui.list, ui.main]) new ResizeObserver(() => this.resized()).observe(node);
   }
 
@@ -55,14 +56,14 @@ export class Sight {
   #asked({ask, number}) {
     this.#heard = String(number);
     if (ask === "show") return this.page.show();
-    if (ask === "again") this.#again();
+    if (ask === "again") this.#again("app");
     this.look(true);
   }
 
   /** Looks at the last scroll again that nothing could be chosen for. */
-  #again() {
-    if (!this.#isOwed || !this.#isOn) return;
-    this.#isOwed = false;
+  #again(from) {
+    if (this.#owed !== from || !this.#isOn) return;
+    this.#owed = null;
     this.#isStirred = true;
     this.#wait();
   }
@@ -109,7 +110,8 @@ export class Sight {
 
   /** The page brought a take into view. A scroll before that has nothing to say any more. */
   arrived() {
-    this.#isStirred = this.#isOwed = false;
+    this.#isStirred = false;
+    this.#owed = null;
     this.#question = null;
   }
 
@@ -149,17 +151,19 @@ export class Sight {
   #rested() {
     if (!this.#isOn) return;
     if (this.#isPressed) return this.#wait();
-    const isBusy = this.#isBusy(), next = this.#isStirred && !isBusy ? this.#next() : null;
-    if (this.#isStirred) this.#isOwed = isBusy;
+    const {keys, quick, rounds: {currentId}} = this.page, isFree = this.#isStirred && !this.#isBusy(), next = isFree ? this.#next() : currentId;
+    if (this.#isStirred) this.#owed = !isFree && keys.hasMenu ? "menu" : null;
     this.#isStirred = false;
+    // Quick details of a take that the owner has passed. The focus goes back to where it was before, as with Escape, and the page stays where it is.
+    if (next !== currentId) quick.close();
     this.#stay();
-    if (next && next !== this.page.rounds.currentId) return void this.#follow(next);
+    if (next && next !== currentId) return void this.#follow(next);
     this.look();
   }
 
   #isBusy() {
     const {isCovered, keys, rounds} = this.page;
-    return isCovered || keys.hasOverlay || Boolean(rounds.visit) || rounds.header.summary.id !== rounds.roundId;
+    return isCovered || keys.hasMenu || Boolean(rounds.visit) || rounds.header.summary.id !== rounds.roundId;
   }
 
   /** The take that the owner looks at now. How it became the current one matters only among whole takes. */
@@ -176,7 +180,7 @@ export class Sight {
     this.#question = null;
     if (answer?.follow === "yes") return rounds.follow(item);
     this.look(true);
-    this.#isOwed = answer?.follow === "no";
+    this.#owed = answer?.follow === "no" ? "app" : null;
     if (answer?.follow !== "later") return;
     this.#isStirred = true;
     this.#wait();
@@ -203,7 +207,8 @@ export class Sight {
   clear() {
     clearTimeout(this.#timer);
     this.#own = this.#told = this.#question = this.#item = null;
-    this.#isStirred = this.#isPressed = this.#isOwed = false;
+    this.#isStirred = this.#isPressed = false;
+    this.#owed = null;
   }
 }
 
