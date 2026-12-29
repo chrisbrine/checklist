@@ -223,7 +223,6 @@ final class TicketWindowIntegrationTests: XCTestCase {
             watcher.query.text = "release"
             watcher.query.sourceProvider = "github"
             watcher.query.externalState = "closed"
-            watcher.suppressListingReads = true
             let host = TicketPageHost(client: fixture.client, watcher: watcher, defaults: defaults)
             let page = try mounted(host)
             await page.prepare()
@@ -298,17 +297,21 @@ extension TicketWindowIntegrationTests {
         XCTAssertNil(watcher.query.sourceProvider)
     }
 
-    func testOpeningFromRowMenuRetainsEpicAndAllTicketsContext() throws {
+    private func rowMenuSetup(task: String) throws -> (WatchModel, TicketPageHost, WatchRow, RowMenuIntent) {
         let watcher = WatchModel()
         let client = try offlineClient()
         watcher.client = client
         watcher.status = .current
-        watcher.suppressListingReads = true
         let host = TicketPageHost(client: client, watcher: watcher)
-        let menu = RowMenuIntent(project: TicketID("p"), task: TicketID("t"), key: TicketID("P-3"),
-                                 anchor: TicketAnchor(x: 10, y: 20, width: 10, height: 10))
         let row = try XCTUnwrap(WatchRow(.object(["id": .string("p"), "project_id": .string("p")])))
         watcher.projects = .loaded([row])
+        let menu = RowMenuIntent(project: TicketID("p"), task: TicketID(task), key: TicketID("P-3"),
+                                 anchor: TicketAnchor(x: 10, y: 20, width: 10, height: 10))
+        return (watcher, host, row, menu)
+    }
+
+    func testOpeningFromRowMenuRetainsEpicAndAllTicketsContext() throws {
+        let (watcher, host, row, menu) = try rowMenuSetup(task: "t")
         XCTAssertTrue(host.router.receive(.rowMenu(menu)))
         XCTAssertTrue(host.router.chooseRowMenu(.open, at: .greatestFiniteMagnitude))
         XCTAssertNil(watcher.selectedProject)
@@ -325,15 +328,7 @@ extension TicketWindowIntegrationTests {
     }
 
     func testCleanupFromAllProjectsChecksTheRowProjectAgainAtClickTime() throws {
-        let watcher = WatchModel()
-        let client = try offlineClient()
-        watcher.client = client
-        watcher.status = .current
-        let host = TicketPageHost(client: client, watcher: watcher)
-        let menu = RowMenuIntent(project: TicketID("p"), task: TicketID("task"), key: TicketID("P-3"),
-                                 anchor: TicketAnchor(x: 10, y: 20, width: 10, height: 10))
-        let row = try XCTUnwrap(WatchRow(.object(["id": .string("p"), "project_id": .string("p")])))
-        watcher.projects = .loaded([row])
+        let (watcher, host, _, menu) = try rowMenuSetup(task: "task")
         XCTAssertNil(watcher.selectedProject)
         XCTAssertTrue(host.router.receive(.rowMenu(menu)))
         XCTAssertTrue(host.router.chooseRowMenu(.cleanup, at: .greatestFiniteMagnitude))

@@ -2,37 +2,12 @@ import ChecklistWatchCore
 import Foundation
 import XCTest
 @testable import ChecklistApp
-@testable import ChecklistDetailFeatures
 @testable import ChecklistOwner
 @testable import ChecklistTransport
 @testable import ChecklistWorkReview
 
 @MainActor
 final class OwnerTicketContextTests: XCTestCase {
-    func testTicketRequestHistoryUsesTheExactSavedResponse() async throws {
-        let fixture = try WatchFixture { request, reply, _ in TicketContextFixture.requests(request, reply) }
-        defer { fixture.server.close() }
-        let stream = try await fixture.start(WatchModel())
-        defer { stream.cancel() }
-        let ticket = TicketContextFixture.ticket
-        let query = OwnerTicketContextQuery(ticket: ticket, revision: 4, generation: "1")
-        let first = try await query.read(using: fixture.client)
-        XCTAssertTrue(first?.rows("human_requests").isEmpty == true)
-        XCTAssertEqual(first?.next, "older")
-        let second = try await query.read(using: fixture.client, cursor: try XCTUnwrap(first?.next))
-        let summaries = try XCTUnwrap(second).rows("human_requests")
-        XCTAssertEqual(summaries.count, 1)
-        let row = try XCTUnwrap(DetailRequestHistoryRow(try XCTUnwrap(summaries.first), ticket: ticket))
-        let request = try await row.reference.read(using: fixture.client)
-        let responses = scopedSavedResponses(request, selected: row.savedResponse)
-        XCTAssertEqual(row.savedResponse, "saved-first".opaqueID)
-        XCTAssertEqual(responses.map { $0["id"].string }, ["saved-first"])
-        XCTAssertEqual(responses.first?["continuation_message_id"].string, "first-note")
-        XCTAssertTrue(scopedSavedResponses(request, selected: "missing".opaqueID).isEmpty)
-        let wrongTicket = DetailRequestReference(summary: summaries[0], ticket: .init("p", "other"))
-        XCTAssertNil(wrongTicket)
-    }
-
     func testTicketContextDistinguishesUnavailableFromRefusalAndRejectsStaleEnvelopes() async throws {
         let replies = Record<String>()
         let fixture = try WatchFixture { request, reply, _ in TicketContextFixture.refusals(request, reply, replies: replies) }
@@ -51,28 +26,6 @@ final class OwnerTicketContextTests: XCTestCase {
             } catch { XCTAssertEqual(WatchIssue(error), issue) }
         }
         XCTAssertEqual(replies.values, ["old-route", "unimplemented", "denied", "wrong-ticket", "changed-revision"])
-    }
-
-    func testAttemptAndCheckpointHistoryRestartsAtTheCurrentTicketRevision() async throws {
-        let reads = Record<String>()
-        let fixture = try WatchFixture { request, reply, _ in TicketContextFixture.work(request, reply, reads: reads) }
-        defer { fixture.server.close() }
-        let stream = try await fixture.start(WatchModel())
-        defer { stream.cancel() }
-        let ticket = TicketContextFixture.ticket
-        var navigation = WatchNavigation()
-        navigation.open(.ticket(ticket), source: .search)
-        navigation.setPanel(.evidence)
-        let entry = try XCTUnwrap(navigation.current)
-        let first = try await WatchDetail.read(fixture.client, entry: entry, cursor: nil, generation: "1")
-        XCTAssertEqual(first.next, "old")
-        XCTAssertEqual(Self.snapshot(first).rows("attempts").first?["id"].string, "attempt")
-        XCTAssertEqual(Self.snapshot(first).rows("checkpoints").first?["attempt_id"].string, "attempt-on-another-page")
-        let restarted = try await WatchDetail.read(fixture.client, entry: entry, cursor: "old", generation: "1")
-        XCTAssertTrue(restarted.reset)
-        XCTAssertNil(restarted.next)
-        XCTAssertEqual(Self.snapshot(restarted).rows("attempts").map { $0["id"].string }, ["replacement"])
-        XCTAssertEqual(reads.values, ["first", "old", "first"])
     }
 
     func testCurrentVerdictReportOpensOnlyTheExactRetainedVersion() async throws {
@@ -140,10 +93,6 @@ final class OwnerTicketContextTests: XCTestCase {
         fixture.device.permit(2)
         do { try await run(); XCTFail("Expected refusal") }
         catch { XCTAssertEqual(WatchIssue(error), issue) }
-    }
-
-    private static func snapshot(_ detail: WatchDetail) -> WorkReviewSnapshot {
-        .init(ticket: TicketContextFixture.ticket, task: detail.primary, context: detail.sections["Work & evidence"] ?? .null, health: .null)
     }
 }
 
@@ -251,25 +200,6 @@ private enum TicketContextFixture {
     static let ticket = WatchID("p", "ticket")
     static let path = "/v1/projects/p/tickets/ticket"
 
-    static func requests(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) -> Bool {
-        switch request.path {
-        case path + "/context":
-            guard let cursor = contextCursor(request) else { return false }
-            if cursor == "first" {
-                context(reply, rows: ["human_requests": [row("foreign", ["task_id": "other"])]], next: "older")
-            } else if cursor == "older" {
-                context(reply, rows: ["human_requests": [row("request", ["latest_response_id": "saved-first"])]])
-            } else { return false }
-        case "/v1/projects/p/requests/request":
-            reply.json(["data": row("request", ["responses": [
-                ["id": "saved-first", "origin": "human_ui", "continuation_message_id": "first-note"],
-                ["id": "saved-current", "origin": "human_ui", "continuation_message_id": "current-note"],
-            ]])])
-        default: return base(request, reply)
-        }
-        return true
-    }
-
     static func refusals(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, replies: Record<String>) -> Bool {
         guard request.path == path + "/context" else { return base(request, reply) }
         guard let cursor = contextCursor(request) else { return false }
@@ -282,18 +212,6 @@ private enum TicketContextFixture {
         case "changed-revision": context(reply, task: task.merging(["revision": 5]) { _, new in new })
         default: return false
         }
-        return true
-    }
-
-    static func work(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, reads: Record<String>) -> Bool {
-        guard request.path == path + "/context" else { return base(request, reply) }
-        guard let cursor = contextCursor(request) else { return false }
-        reads.add(cursor)
-        if cursor == "old" { reply.json(409, ["error": ["code": "CURSOR_RESET"]]) }
-        else if reads.values.count == 1 {
-            context(reply, rows: ["attempts": [row("attempt"), row("foreign-attempt", ["project_id": "q"])],
-                                  "checkpoints": [row("checkpoint", ["attempt_id": "attempt-on-another-page"])]], next: "old")
-        } else { context(reply, rows: ["attempts": [row("replacement")]]) }
         return true
     }
 
@@ -319,7 +237,6 @@ private enum TicketContextFixture {
     static func base(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) -> Bool {
         switch (request.method, request.path) {
         case ("GET", "/v1/projects"): WatchFixture.projects(reply)
-        case ("GET", "/v1/tickets"): reply.json(WatchFixture.page(tasks: []))
         case ("GET", path): reply.json(["data": task])
         case ("GET", path + "/health"): reply.json(["data": ["state": "active"]])
         default: return false

@@ -33,23 +33,9 @@ final class MediaAdminHandoffTests: XCTestCase {
         XCTAssertEqual(fileMap["assignments"].array.last?["source"]["index"].integer, 2)
     }
 
-    func testReadySetPublishRefusesChangedSetAndContextRequiresExactFence() async throws {
-        let changed = Record<Bool>()
-        let fixture = try OwnerFixture(onPresence: { changed.add(true) }) { request, reply, _ in
-            guard request.path == "/v1/commands/media_publication_preview" else { return false }
-            OwnerFixture.respond(reply, data: MediaAdminFixture.previewData(changed: !changed.values.isEmpty))
-            return true
-        }
-        try await fixture.withSession { scope in
-            let ready = try await MediaReadySet.read(fixture.client, project: "p", round: "round-1")
-            XCTAssertEqual(ready.titles, ["Hero frame"])
-            let action = try await ready.action(fixture.client, project: "p")
-            fixture.device.permit()
-            do { _ = try await action.send(using: fixture.client, scope: scope); XCTFail("Changed ready set must refuse") }
-            catch { XCTAssertEqual(error as? WatchIssue, .changed) }
-            XCTAssertEqual(fixture.requests("/v1/commands/media_publication_preview").count, 3)
-            XCTAssertTrue(fixture.requests("/v1/commands/media_round_publish").isEmpty)
-
+    func testContextRequiresExactFence() async throws {
+        let fixture = try OwnerFixture { _, _, _ in false }
+        try await fixture.withSession { _ in
             let review = try MediaAdminFixture.contextReview()
             let approve = try JSONDecoder().decode([String: WatchValue].self, from: review.approveContext(client: fixture.client).intent.arguments)
             XCTAssertEqual(approve["context_id"], .string("ctx-doc-1"))
@@ -138,18 +124,6 @@ final class MediaAdminHandoffTests: XCTestCase {
 }
 
 private enum MediaAdminFixture {
-    static func previewData(changed: Bool) -> [String: Any] {
-        let basis = changed ? String(repeating: "d", count: 64) : fixtureDigest
-        return [
-            "round": ["id": "round-1", "project_id": "p", "state": "draft", "revision": 3, "observed_context_token": "ctx-1"],
-            "items": [
-                ["item_id": "item-1", "expected_revision": 2, "target_id": "target-1", "review_basis_signature": basis, "title": "Hero frame", "publication_ready": true],
-                ["item_id": "item-2", "expected_revision": 1, "target_id": "target-2", "review_basis_signature": fixtureDigest, "title": "Incomplete", "publication_ready": false]
-            ],
-            "has_more": false, "next_cursor": NSNull(), "selection": ["item_count": 1, "digest": basis, "window": "win-1"]
-        ]
-    }
-
     static func contextReview() throws -> MediaReview {
         let entry = try InboxEntry(wire(mediaEntry("item-1", state: "draft", target: "draft-1")))
         let round = try wire([

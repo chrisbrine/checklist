@@ -1,3 +1,4 @@
+import ChecklistOwner
 import ChecklistTransport
 import Foundation
 
@@ -52,5 +53,16 @@ struct AgentNoteDestination: Equatable, Sendable {
         (data["deliveries"].array + data["delivery_omissions"].array)
             .filter { $0["recipient_session_id"].string.opaqueID == session.opaqueID }
             .map { AgentDeliveryEvidence($0, received: $0["received"].bool) }
+    }
+}
+
+package func agentActionIssue(_ error: any Error) -> String {
+    switch error {
+    case WatchIssue.changed:
+        "The destination changed. Select it again before signing."
+    case ClientError.refused(_, let code):
+        code.map { "Request refused · \($0)" } ?? "Request refused."
+    default:
+        ownerIssue(error)
     }
 }

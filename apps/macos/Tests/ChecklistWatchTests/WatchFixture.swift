@@ -105,6 +105,21 @@ final class WatchFixture: @unchecked Sendable {
         return try! JSONSerialization.jsonObject(with: bytes) as! [String: Any]
     }
 
+    @MainActor static func withProjectsOnly(
+        _ body: @MainActor (WatchFixture, WatchModel) async throws -> Void
+    ) async throws {
+        let fixture = try WatchFixture { request, reply, _ in
+            guard request.path == "/v1/projects" else { return false }
+            Self.projects(reply)
+            return true
+        }
+        defer { fixture.server.close() }
+        let model = WatchModel()
+        let watch = try await fixture.start(model)
+        defer { watch.cancel() }
+        try await body(fixture, model)
+    }
+
     static func projects(_ reply: LoopbackHTTPS.Reply) {
         reply.json(["data": ["projects": [
             ["id": "p", "name": "Project P", "grant_generation": "1"],

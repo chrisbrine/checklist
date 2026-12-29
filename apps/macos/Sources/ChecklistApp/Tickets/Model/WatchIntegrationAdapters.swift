@@ -2,41 +2,6 @@ import ChecklistIntegrations
 import ChecklistTransport
 import Foundation
 
-extension WatchTicketPage {
-    static func decodeSourcesFacet(from page: WatchValue) -> SourcesFacet? {
-        guard case .array(let items) = page["sources"] else { return nil }
-        let entries = items.compactMap { item -> SourcesFacetEntry? in
-            guard let id = item["id"].string, !id.isEmpty,
-                  let name = item["name"].string, !name.isEmpty else { return nil }
-            return SourcesFacetEntry(id: id, name: name, count: Int(item["count"].integer ?? 0))
-        }
-        return SourcesFacet(entries: entries)
-    }
-}
-
-extension WatchRow {
-    package var externalSourceSummary: TicketSourceSummary? {
-        let raw = value["source"]
-        guard raw != .null, let data = try? JSONEncoder().encode(raw) else { return nil }
-        return try? IntegrationsJSONCodec.makeDecoder().decode(TicketSourceSummary.self, from: data)
-    }
-}
-
-extension WatchValue {
-    package var externalItemRefs: [ExternalItemRef] {
-        guard case .array(let items) = self["external_refs"], !items.isEmpty,
-              let data = try? JSONEncoder().encode(WatchValue.array(items)) else { return [] }
-        return (try? IntegrationsJSONCodec.makeDecoder().decode([ExternalItemRef].self, from: data)) ?? []
-    }
-}
-
-extension WatchDetail {
-    package var externalItemRefs: [ExternalItemRef] {
-        let inline = primary.externalItemRefs
-        return inline.isEmpty ? (sections["External items"]?.externalItemRefs ?? []) : inline
-    }
-}
-
 extension WatchQuery {
     func sourceWireFields(includeSources: Bool) -> [String: WatchValue] {
         let selection = TicketSourceFilterSelection(
@@ -47,37 +12,9 @@ extension WatchQuery {
             selection: selection, serverReturnedSourcesFacet: includeSources
         ).mapValues(WatchValue.string)
     }
-
-    func matchesSourceFilter(_ row: WatchRow) -> Bool {
-        guard let sourceProvider else { return true }
-        let source = row.value["source"]
-        if sourceProvider == TicketSourceFilterSelection.noneValue { return source == .null }
-        guard source != .null, source["provider_id"].string.opaqueID == sourceProvider.opaqueID else { return false }
-        guard let externalState else { return true }
-        return matchesExternalState(externalState, source: source)
-    }
-
-    private func matchesExternalState(_ wanted: String, source: WatchValue) -> Bool {
-        let state = (source["normalized_state"].string ?? source["state_label"].string ?? "").lowercased()
-        switch wanted {
-        case ExternalStateFilter.updateFailed.rawValue:
-            return source["update_failed"].bool == true
-        case ExternalStateFilter.open.rawValue:
-            return state == "open"
-        case ExternalStateFilter.closed.rawValue:
-            return ["closed", "resolved", "ignored"].contains(state)
-        default:
-            return false
-        }
-    }
 }
 
 extension WatchModel {
-    package func integrationItemNoun(for row: WatchRow) -> String? {
-        guard let providerID = row.value["source"]["provider_id"].string else { return nil }
-        return integrationProviders[providerID]?.itemNoun.singular
-    }
-
     func scheduleIntegrationProvidersLoad(client: ChecklistClient) {
         providerRead?.cancel()
         providerRead = Task { [weak self] in

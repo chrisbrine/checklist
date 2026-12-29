@@ -11,13 +11,14 @@ package struct ProviderReadinessSettings: View {
 
     package var body: some View {
         Section("Message readiness") {
-            if case let .ticket(ticket)? = model.navigation.current?.destination, let client = model.client,
-               let row = model.providerTicket(ticket, using: client), let revision = row["revision"].integer {
-                CurrentHandlerReadiness(ticket: ticket, revision: revision, client: client,
-                                        selected: { model.providerTicket(ticket, using: client) })
-                    .id(ticket)
-                    .id(revision)
-                    .id(ObjectIdentifier(client))
+            if case let .ticket(ticket)? = model.navigation.current?.destination,
+               model.status == .current, let client = model.client {
+                CurrentHandlerReadiness(ticket: ticket, client: client) {
+                    model.status == .current && model.client === client &&
+                        model.navigation.current?.destination == .ticket(ticket)
+                }
+                .id(ticket)
+                .id(ObjectIdentifier(client))
             } else {
                 Text("Open a ticket with a current agent handler to check delivery readiness.")
                     .checklistFont(.caption).foregroundStyle(.secondary)
@@ -28,20 +29,20 @@ package struct ProviderReadinessSettings: View {
 
 private struct CurrentHandlerReadiness: View {
     let ticket: WatchID
-    let revision: Int64
     let client: ChecklistClient
-    let selected: @MainActor () -> WatchValue?
+    let isSelected: @MainActor () -> Bool
 
     @State private var current: TicketConversation?
+    @State private var revision: Int64?
     @State private var issue: String?
     @State private var loading = false
 
     var body: some View {
         Group {
-            if let current, let address = current.readinessAddress {
+            if let current, let address = current.readinessAddress, revision != nil {
                 LabeledContent("Current handler", value: current.label)
                 ConversationReadinessView(address: address, provider: current.provider, client: client) {
-                    selected()?.fields["revision"]?.integer == revision
+                    isSelected()
                 }
                 .id(address)
             } else if let issue {
@@ -58,13 +59,20 @@ private struct CurrentHandlerReadiness: View {
         guard !loading else { return }
         loading = true
         current = nil
+        revision = nil
         issue = nil
         defer { loading = false }
         do {
             let scope = try await client.currentProjectScope(ticket.project)
+            let reply = try await client.ownerRead(
+                ["v1", "projects", ticket.project, "tickets", ticket.id], project: ticket.project
+            )
+            let record = reply["task"].fields.isEmpty ? reply : reply["task"]
+            guard NativeTicketTarget.matches(ticket, record), let currentRevision = record["revision"].integer else { return }
             let rows = try await TicketConversation.read(ticket, using: client)
             guard try await client.currentProjectScope(ticket.project) == scope,
-                  !Task.isCancelled, let record = selected(), record["revision"].integer == revision else { return }
+                  !Task.isCancelled, isSelected() else { return }
+            revision = currentRevision
             current = TicketConversation.readinessHandler(rows, for: ticket, record: record)
         } catch let error as ClientError where error.isUnavailableProjection {
             return

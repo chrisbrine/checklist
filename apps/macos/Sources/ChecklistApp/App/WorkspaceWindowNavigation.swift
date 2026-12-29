@@ -79,7 +79,6 @@ struct WorkspaceWindowDetail: Codable, Equatable {
         case .batch: kind = .batch
         case .epic: kind = .epic
         case .project: kind = .project
-        case .evidence: return nil
         }
         project = entry.destination.id.project.opaqueID
         record = entry.destination.id.id.opaqueID

@@ -270,22 +270,7 @@ extension WorkReviewTests {
             XCTAssertNil(state.message)
             XCTAssertNil(state.pending)
             XCTAssertEqual(fixture.closureReads.values.count, 1)
-            try await checkMissingHealth(using: transactions.read.client, fixture: fixture)
         }
-    }
-
-    @MainActor private func checkMissingHealth(using client: ChecklistClient, fixture: WorkReviewFixtureState) async throws {
-        var navigation = WatchNavigation()
-        navigation.open(.ticket(ticket), source: .search)
-        navigation.setPanel(.evidence)
-        let entry = try XCTUnwrap(navigation.current)
-        for code in [404, 501, 403] {
-            fixture.healthStatuses.add(code)
-            let detail = try await WatchDetail.read(client, entry: entry, cursor: nil, generation: nil)
-            XCTAssertNil(detail.sections["Work health"])
-            XCTAssertEqual(detail.issues["Work health"], code == 403 ? .denied : nil)
-        }
-        XCTAssertEqual(fixture.healthReads.values, [404, 501, 403])
     }
 
     @MainActor private func withOwnerWork(

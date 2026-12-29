@@ -13,18 +13,14 @@ final class TicketMenuTests: XCTestCase {
         return WorkspaceWindowState(windowID: nil, preferences: defaults)
     }
 
-    func testSharedMenuMovesBothWaysWithoutNativeRowsAndIgnoresStaleNativeOrder() throws {
+    func testSharedMenuMovesBothWaysAndBackRestoresLinkedDetailFirst() throws {
         let state = try window(), page = PageCommands(hasSearch: true)
         let watcher = state.watcher
-        watcher.suppressListingReads = true
-        XCTAssertNil(watcher.tickets.value)
         XCTAssertNil(state.ticketMove(page: nil))
         let move = try XCTUnwrap(state.ticketMove(page: page))
         move(1)
         move(-1)
-        watcher.tickets = .loaded(try reversePage())
         watcher.expandedTriages = [WatchID("p", "g")]
-        XCTAssertEqual(watcher.tickets.value?.tasks.map(\.id.id), ["second", "first"])
         let shared = try XCTUnwrap(state.ticketMove(page: page))
         shared(-1)
         shared(1)
@@ -39,18 +35,6 @@ final class TicketMenuTests: XCTestCase {
         state.back(on: page)
         XCTAssertEqual(watcher.navigation.current?.destination, .ticket(WatchID("p", "second")))
         XCTAssertEqual(page.waiting.count, 4)
-    }
-
-    private func reversePage() throws -> WatchTicketPage {
-        let rows: [WatchValue] = ["second", "first"].map {
-            .object(["id": .string($0), "status_category": .string("active")])
-        }
-        let group: WatchValue = .object(["id": .string("g"), "page_member_ids": .array([.string("second")])])
-        let data: WatchValue = .object(["schema_version": .integer(1), "tickets_page": .object([
-            "tasks": .array(rows), "triages": .array([group]), "ordinary_ids": .array([.string("first")]),
-            "matched_count": .integer(2), "scoped_count": .integer(2),
-        ])])
-        return try WatchTicketPage(data, project: "p", excluding: [])
     }
 
     func testBackUsesThePageHistoryInBothTabsAndMoveStaysInTickets() throws {

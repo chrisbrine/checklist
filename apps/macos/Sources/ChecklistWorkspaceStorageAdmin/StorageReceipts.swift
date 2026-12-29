@@ -14,8 +14,7 @@ extension StorageVisit {
         }
         if result.succeeded { try await verifyResult(result, for: request) }
         try await validate(request.target.projectID)
-        guard let scope, let feature = try request.expectedFeature() else { throw ClientError.stale }
-        try await client.retireStorageCommand(request.id, feature: feature, in: scope, clearDraft: result.succeeded)
+        try await retireCommand(for: request, clearDraft: result.succeeded)
         pending = nil
         try await validate(request.target.projectID)
         receipt = receiptGroup(result)
@@ -28,6 +27,22 @@ extension StorageVisit {
             try await resetPage()
         }
         return try page.snapshot(result.succeeded ? .recorded : .refused, result.statusText)
+    }
+
+    private func retireCommand(for request: StoragePending, clearDraft: Bool) async throws {
+        guard let scope, let feature = try request.expectedFeature() else { throw ClientError.stale }
+        let expected = feature.content
+        var matchDraft: (@Sendable (Data) -> Bool)?
+        if clearDraft, let expected {
+            matchDraft = { data in
+                (try? JSONDecoder().decode(StorageDraft.self, from: data))?.submitted == expected
+            }
+        }
+        try await journal(for: feature.scope).retire(
+            request.id, matching: expected, in: scope,
+            clearingDraft: clearDraft ? feature.scope.storageEditor : nil,
+            whenDraftMatches: matchDraft
+        )
     }
 
     private func receiptGroup(_ result: StorageResult) -> StorageGroup {

@@ -1,3 +1,4 @@
+@testable import ChecklistNeedsYou
 @testable import ChecklistTestFixtures
 import SwiftUI
 import XCTest
@@ -58,17 +59,31 @@ final class OpenedOriginalTests: XCTestCase {
         }
     }
 
-    /// CL-817: a change of media or of a request ends the form's read, and the form reads again.
+    /// CL-817: a change of media or of a request ends a held media read, whereas a task change does not.
     func testAChangeDoesNotLeaveTheReviewUnopened() async throws {
         try await withHeldRead("/v1/queries/media_item_get", []) { fixture, held in
-            let view = HostedView(OwnerMediaView(entry: try InboxEntry(wire(mediaEntry())), client: fixture.client, didSend: {}))
-            defer { view.close() }
+            let entry = try InboxEntry(wire(mediaEntry()))
+            let read = Task {
+                for namespace in sequence(first: UUID().uuidString, next: { _ in UUID().uuidString }) {
+                    do {
+                        return try await OwnerReadNamespace.$current.withValue(namespace) {
+                            try await MediaReview.read(fixture.client, entry: entry)
+                        }
+                    } catch is CancellationError where !Task.isCancelled { continue }
+                }
+                throw CancellationError()
+            }
+            defer { read.cancel() }
             for (count, family) in ["media_round", "request", "task"].enumerated() {
-                try await view.wait("a held read") { held.values.count == min(count + 1, 3) }
+                for _ in 0..<250 where held.values.count != min(count + 1, 3) {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                XCTAssertEqual(held.values.count, min(count + 1, 3))
                 await fixture.client.invalidateProjections(for: [Self.change(family)])
             }
             held.values.last?()
-            try await view.wait("the review") { view.isEnabled("Inspect original") }
+            let review = try await read.value
+            XCTAssertFalse(review.evidence.isEmpty)
             XCTAssertEqual(held.values.count, 3, "A task change must not end the read")
         }
     }
@@ -124,16 +139,14 @@ final class OpenedOriginalTests: XCTestCase {
 
     func testTicketEvidenceKeepsItsOwnInspectedButton() async throws {
         try await withReview([]) { review, fixture in
-            let marks = InspectionMarks()
-            let view = HostedView(InspectionSurface(targets: review.evidence, client: fixture.client, marks: marks,
-                                                    openingInspects: false))
-            defer { view.close() }
-            fixture.device.permit(2)
-            try await view.press("Inspect original")
-            try await view.wait("the explicit button") { view.isEnabled("Mark inspected") }
-            XCTAssertTrue(marks.inspected.isEmpty)
-            try await view.press("Mark inspected")
-            try await view.wait("the explicit mark") { marks.inspected == Set(review.evidence) }
+            try await withInspection(review, client: fixture.client, openingInspects: false) { view, marks in
+                fixture.device.permit(2)
+                try await view.press("Inspect original")
+                try await view.wait("the explicit button") { view.isEnabled("Mark inspected") }
+                XCTAssertTrue(marks.inspected.isEmpty)
+                try await view.press("Mark inspected")
+                try await view.wait("the explicit mark") { marks.inspected == Set(review.evidence) }
+            }
         }
     }
 
@@ -146,97 +159,84 @@ final class OpenedOriginalTests: XCTestCase {
     }
 }
 
-/// CL-814: after a relaunch the marks are gone, so both retry buttons must say what to do.
+/// CL-814 & CL-824: inspection requirements stay enforced across relaunch, and acknowledging a decision receipt retires its companion publication.
 @MainActor
 final class RetryAfterRelaunchTests: XCTestCase {
     private let hint = "Open each original above first: proof.txt."
 
-    func testRetryOriginalPublicationNamesTheMissingInspection() async throws {
-        let model = MediaFixture([.dropBeforeCommit])
-        let fixture = try OwnerFixture(route: model.route)
-        try await fixture.withSession { scope in
-            let entry = try InboxEntry(wire(mediaEntry()))
-            let review = try await MediaReview.read(fixture.client, entry: entry)
-            let plan = try await MediaPublication.read(fixture.client, project: "p", round: "round")
-            let content = try JSONEncoder().encode(MediaPublicationConfirmation(item: entry.id.id, plan: plan))
-            fixture.device.permit()
-            let sent = try await plan.action(review: review, client: fixture.client, inspected: review.inspection)
-                .send(using: fixture.client, scope: scope,
-                      feature: .init(scope: MediaFeature.publication.scope(for: entry), content: content))
-            XCTAssertTrue(sent.isPending)
-            try await assertOpeningEnables("Retry original publication", entry: entry, fixture: fixture)
+    func testRetryOriginalPublicationAndDecisionNameTheMissingInspection() async throws {
+        try await withPublishedReview { review, fixture in
+            let approval = MediaDecisionConfirmation(disposition: "accepted", note: "", winner: nil)
+            XCTAssertEqual(MediaDecisionStep.inspection(review, inspected: []), hint)
+            XCTAssertEqual(MediaDecisionStep.decision(review, inspected: [], choice: approval), hint)
+            try await withInspection(review, client: fixture.client) { view, marks in
+                fixture.device.permit(2)
+                try await view.press("Inspect original")
+                try await view.wait("inspected") { marks.inspected == Set(review.evidence) }
+                XCTAssertNil(MediaDecisionStep.inspection(review, inspected: marks.inspected))
+                XCTAssertNil(MediaDecisionStep.decision(review, inspected: marks.inspected, choice: approval))
+            }
         }
     }
 
-    func testRetryOriginalDecisionNamesTheMissingInspection() async throws {
-        let model = MediaFixture([])
-        model.publicationIDs.add("already-published")
-        let fixture = try OwnerFixture { request, reply, service in
-            guard request.path == "/v1/commands/media_decide" else { return model.route(request, reply, service) }
-            reply.drop()
-            return true
-        }
-        try await fixture.withSession { _ in
-            let entry = try InboxEntry(wire(mediaEntry(state: "open", target: "published-target")))
-            let review = try await MediaReview.read(fixture.client, entry: entry)
-            fixture.device.permit()
-            let sent = try await MediaDecisionConfirmation(disposition: "accepted", note: "", winner: nil)
-                .send(review: review, inspected: review.inspection, using: fixture.client)
-            XCTAssertTrue(sent.isPending)
-            try await assertOpeningEnables("Retry original decision", entry: entry, fixture: fixture)
-        }
-    }
-
-    /// CL-817: "Keep selected" opens this view with Approve chosen.
-    func testAChosenDispositionStillNeedsTheOpenedOriginal() async throws {
+    private func withPublishedReview(
+        _ body: (MediaReview, OwnerFixture) async throws -> Void
+    ) async throws {
         let model = MediaFixture([])
         model.publicationIDs.add("already-published")
         let fixture = try OwnerFixture(route: model.route)
         try await fixture.withSession { _ in
-            let entry = try InboxEntry(wire(mediaEntry(state: "open", target: "published-target")))
-            let title = try await MediaReview.read(fixture.client, entry: entry).target.text("title") ?? "published-target"
-            try await assertOpeningEnables("Sign decision for \(title)", entry: entry, fixture: fixture, choice: "accepted")
+            let raw = try wire(mediaEntry(state: "open", target: "published-target"))
+            try await body(try await MediaReview.read(fixture.client, entry: InboxEntry(raw)), fixture)
         }
     }
 
     /// CL-824: this Mac published the round and decided the take. Until the owner acknowledges it, the receipt stands alone, and both leave together.
     func testTheReceiptOfADecisionComesBeforeTheKeptPublication() async throws {
-        let model = MediaFixture([.dropDecision]), fixture = try OwnerFixture(route: model.route)
+        let fixture = try OwnerFixture(route: MediaFixture([.dropDecision]).route)
         try await fixture.withSession { scope in
-            let draft = try InboxEntry(wire(mediaEntry())), client = fixture.client
-            let review = try await MediaReview.read(client, entry: draft), plan = try await MediaPublication.read(client, project: "p", round: "round")
-            let content = try JSONEncoder().encode(MediaPublicationConfirmation(item: draft.id.id, plan: plan))
-            fixture.device.permit(2)
-            _ = try await plan.action(review: review, client: client, inspected: review.inspection)
-                .send(using: client, scope: scope, feature: .init(scope: MediaFeature.publication.scope(for: draft), content: content))
-            let published = try await MediaReview.read(client, entry: draft, checkListedTarget: false)
-            _ = try await MediaDecisionConfirmation(disposition: "accepted", note: "", winner: nil)
-                .send(review: published, inspected: published.inspection, using: client)
-            let kept = try await MediaDecisionHistory.entries(using: client), told = Record<Bool>()
-            let view = HostedView(ScrollView { OwnerMediaView(entry: kept[0], client: client, didSend: { told.add(true) }) })
+            let draft = try InboxEntry(wire(mediaEntry()))
+            try await self.publishAndDecide(draft, scope: scope, fixture: fixture)
+            let kept = try await MediaDecisionHistory.entries(using: fixture.client), told = Record<Bool>()
+            let view = HostedView(ScrollView { MediaReceiptDetail(entry: kept[0], client: fixture.client, didSend: { told.add(true) }) })
             defer { view.close() }
             try await view.wait("the receipt alone") { view.isEnabled("Acknowledge receipt") && !view.texts.contains { $0.hasPrefix("Sign decision") } }
             XCTAssertTrue(told.values.isEmpty, "The list knows this receipt")
             try await view.press("Acknowledge receipt")
             try await view.wait("the told list") { told.values.count == 1 }
-            let left = try await MediaDecisionHistory.entries(using: client), publication = try await client.featureCommand(for: MediaFeature.publication.scope(for: draft))
-            XCTAssertTrue(left.isEmpty)
-            XCTAssertNil(publication)
+            let left = try await MediaDecisionHistory.entries(using: fixture.client)
+            let publication = try await fixture.client.featureCommand(for: MediaFeature.publication.scope(for: draft))
+            XCTAssertTrue(left.isEmpty && publication == nil)
         }
     }
 
-    private func assertOpeningEnables(_ button: String, entry: InboxEntry, fixture: OwnerFixture, choice: String = "") async throws {
-        let view = HostedView(ScrollView {
-            OwnerMediaView(entry: entry, client: fixture.client, didSend: {}, preferredDisposition: choice)
-        })
-        defer { view.close() }
-        try await view.wait("the reason above “\(button)”") { view.shows(hint) && view.shows(button) }
-        XCTAssertFalse(view.isEnabled(button))
+    private func publishAndDecide(_ draft: InboxEntry, scope: InstallationScope, fixture: OwnerFixture) async throws {
         fixture.device.permit(2)
-        try await view.press("Inspect original")
-        try await view.wait("an enabled “\(button)”") { view.isEnabled(button) }
-        XCTAssertFalse(view.shows(hint))
+        let plan = try await MediaPublication.read(fixture.client, project: "p", round: "round")
+        let confirmation = try MediaPublicationConfirmation(item: draft.id.id, plan: plan)
+        let review = try await MediaReview.read(fixture.client, entry: draft)
+        let publicationScope = MediaFeature.publication.scope(for: draft)
+        let feature = CommandFeature(scope: publicationScope, content: try JSONEncoder().encode(confirmation))
+        _ = try await plan.action(review: review, client: fixture.client, inspected: review.inspection)
+            .send(using: fixture.client, scope: scope, feature: feature)
+        let openReview = try await MediaReview.read(fixture.client, entry: draft, checkListedTarget: false)
+        let approval = MediaDecisionConfirmation(disposition: "accepted", note: "", winner: nil)
+        _ = try await approval.send(review: openReview, inspected: openReview.inspection, using: fixture.client)
     }
+}
+
+@MainActor
+private func withInspection(
+    _ review: MediaReview,
+    client: ChecklistClient,
+    openingInspects: Bool = true,
+    _ body: (HostedView, InspectionMarks) async throws -> Void
+) async throws {
+    let marks = InspectionMarks()
+    let view = HostedView(InspectionSurface(targets: review.evidence, client: client, marks: marks,
+                                            openingInspects: openingInspects))
+    defer { view.close() }
+    try await body(view, marks)
 }
 
 @MainActor @Observable

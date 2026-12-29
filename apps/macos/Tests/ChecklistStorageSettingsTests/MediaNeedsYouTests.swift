@@ -5,48 +5,41 @@ import XCTest
 @testable import ChecklistOwner
 @testable import ChecklistTransport
 
-/// CL-824: exercise the trusted form and its local receipt sheet without a second request list.
+/// CL-824: exercise the media round desk and its local receipt sheet without a second request list.
 final class MediaNeedsYouTests: MediaPageCase {
-    private struct Decision: View {
+    private struct ReceiptsHost: View {
         let model: OwnerInboxModel
         let client: ChecklistClient
-        let entry: InboxEntry
-        @State private var showing = true
-        @State private var receipts = false
+        let openMedia: (String, String) -> Void
 
         var body: some View {
-            VStack {
-                if receipts {
-                    InboxMediaReceipts(model: model, client: client, visible: ["p".opaqueID])
-                } else if showing {
-                    Button("Back") { showing = false }
-                    Button("Receipts") { receipts = true }
-                    ScrollView { OwnerMediaView(entry: entry, client: client, didSend: model.invalidate) }
-                }
-            }
-            .task(id: model.refreshID) { try? await model.read(using: client) }
+            InboxMediaReceipts(model: model, client: client, visible: ["p".opaqueID], openMedia: openMedia)
+                .task(id: model.refreshID) { try? await model.read(using: client) }
         }
     }
 
     private let pair = MediaPageNetwork.Take(files: [("take", "take.mp4"), ("take", "earlier.mp4")], isPair: true)
-    private let sign = "Sign decision for Item 0", receipt = "Media decision · item-0"
+    private let receipt = "Media decision · item-0"
     private let changed = "The target changed. Refresh and inspect the current version."
 
-    /// No live event arrives. Only the callback can cause a read after the owner acts.
     private func open(_ takes: [MediaPageNetwork.Take], _ prepare: (MediaPageNetwork) -> Void = { _ in },
-                      _ test: (HostedView, OwnerInboxModel, MediaPageNetwork, OwnerFixture) async throws -> Void) async throws {
+                      _ test: (OwnerInboxModel, MediaRoundDesk, MediaCardState, MediaPageNetwork, OwnerFixture) async throws -> Void) async throws {
         let network = try await MediaPageNetwork(takes)
         prepare(network)
         try await network.open(windows: 0) { _, fixture in
             fixture.device.permit(8)
             let model = OwnerInboxModel(windowID: UUID())
+            try await model.read(using: fixture.client)
             let page = try await OwnerInboxPage.read(fixture.client, status: .open)
             let entry = try XCTUnwrap(page.entries.first)
-            let view = HostedView(Decision(model: model, client: fixture.client, entry: entry), size: CGSize(width: 1_300, height: 1_500))
-            defer { view.close() }
-            try await view.wait("the waiting takes") { page.entries.count == takes.count && model.count == takes.count }
-            try await view.wait("the form") { view.isEnabled("Inspect original") }
-            try await test(view, model, network, fixture)
+            XCTAssertEqual(page.entries.count, takes.count)
+            XCTAssertEqual(model.count, takes.count)
+            let desk = MediaRoundDesk.of(fixture.client, .init("p", "round"))
+            let state = desk.state(entry)
+            desk.open(state, isCard: false)
+            try await desk.refresh(state)
+            defer { desk.close(state, isCard: false, didSend: model.invalidate) }
+            try await test(model, desk, state, network, fixture)
         }
     }
 
@@ -55,123 +48,119 @@ final class MediaNeedsYouTests: MediaPageCase {
         try await view.press(try XCTUnwrap(view.texts.first { $0.contains(title) }))
     }
 
-    private func box(_ view: HostedView) throws -> NSTextField { try XCTUnwrap(notes(view).last) }
-
     /// Both candidates, with and without a suggestion, each with the words that the agent also used.
-    func testTheFormSignsTheCandidateAndTheWordsThatItShows() async throws {
-        try await signs("accepted", "Approve", pick: "Candidate 1", winner: "candidate-0")
-        try await signs("accepted", "Approve", pick: "Candidate 2", winner: "candidate-0-b")
-        try await signs("changes_requested", "Changes Requested", pick: nil, winner: "")
+    func testTheDeskSignsTheCandidateAndTheWordsThatItShows() async throws {
+        try await signs("accepted", winner: "candidate-0")
+        try await signs("accepted", winner: "candidate-0-b")
+        try await signs("changes_requested", winner: nil)
     }
 
-    private func signs(_ choice: String, _ title: String, pick: String?, winner: String) async throws {
+    private func signs(_ choice: String, winner: String?) async throws {
         let words = "The arms jump.", advice = MediaPageNetwork.Advice(item: 0, disposition: choice, note: words, winner: "candidate-0-b")
-        try await open([pair, alone], { $0.advice.add(advice) }) { view, _, network, fixture in
-            try await view.pressEach("Inspect original", until: "Inspected")
-            XCTAssertEqual(try box(view).stringValue, "")
-            try await view.pick(title, from: "Choose…")
-            if let pick { try await view.pick(pick, from: "Choose…") }
-            type(words, into: try box(view))
-            try await Task.sleep(for: .milliseconds(200))
+        try await open([pair, alone], { $0.advice.add(advice) }) { _, desk, state, network, fixture in
+            let review = try XCTUnwrap(state.review)
+            XCTAssertEqual(state.note.own, "")
+            desk.typeOwn(words, in: state)
+            if let winner { desk.chooseOwn(winner, in: state) }
+            await desk.flushSaves()
             let saved = try await MediaPageNetwork.notes(fixture)["item-0".opaqueID]
             XCTAssertEqual(saved?["note"].string, words)
-            try await view.press(sign)
-            try await view.wait("the decision") { network.decisions.values.count == 1 }
+            await desk.decide(.init(disposition: choice, note: words, winner: winner), on: review, Set(review.evidence), in: state)
+            XCTAssertEqual(network.decisions.values.count, 1)
             XCTAssertEqual(network.decisions.values.first?.method, "media_decide")
-            XCTAssertEqual(network.decisions.values.first?.fields, ["item": "item-0", "disposition": choice, "note": words, "winner": winner, "suggestion": ""])
+            XCTAssertEqual(network.decisions.values.first?.fields, [
+                "item": "item-0", "disposition": choice, "note": words, "winner": winner ?? "", "suggestion": "",
+            ])
         }
+    }
+
+    private func assertSingleTakeRemains(_ model: OwnerInboxModel, fixture: OwnerFixture) async throws {
+        try await model.read(using: fixture.client)
+        XCTAssertEqual(model.count, 1)
+        let remaining = try await OwnerInboxPage.read(fixture.client, status: .open)
+        XCTAssertEqual(remaining.entries.map(\.id.id), ["item-1"])
     }
 
     /// The waiting count and saved receipts follow each step of the owner at once.
     func testTheListsFollowADecisionAndItsReceipt() async throws {
-        try await open([alone, alone]) { view, model, _, fixture in
-            try await view.press("Inspect original")
-            try await view.pick("Approve", from: "Choose…")
-            try await view.press(sign)
-            try await view.wait("the receipt") { view.shows("Decision recorded") && view.isEnabled("Acknowledge receipt") }
-            try await view.wait("one waiting take") { model.count == 1 }
-            let remaining = try await OwnerInboxPage.read(fixture.client, status: .open)
-            XCTAssertEqual(remaining.entries.map(\.id.id), ["item-1"])
-            try await view.press("Receipts")
-            try await openRow(receipt, in: view)
-            try await view.wait("the receipt of the earlier visit") { view.shows("Decision recorded") && view.isEnabled("Acknowledge receipt") }
-            XCTAssertFalse(view.shows(sign), "A receipt stands alone")
-            try await view.press("Acknowledge receipt")
-            try await view.wait("the empty list") { model.mediaHistory.isEmpty && !view.texts.contains { $0.contains(self.receipt) } }
-            XCTAssertTrue(view.shows("Decision recorded"), "The form still says what was recorded")
-            XCTAssertFalse(view.shows("Acknowledge receipt"))
+        try await open([alone, alone]) { model, desk, state, _, fixture in
+            let review = try XCTUnwrap(state.review)
+            await desk.decide(.init(disposition: "accepted", note: "", winner: nil), on: review, Set(review.evidence), in: state)
+            XCTAssertTrue(state.decision.isReceipt)
+            try await assertSingleTakeRemains(model, fixture: fixture)
+
+            let openedMedia = Record<String>()
+            let sheet = HostedView(
+                ReceiptsHost(model: model, client: fixture.client) { project, item in
+                    openedMedia.add("\(project):\(item)")
+                },
+                size: CGSize(width: 960, height: 680)
+            )
+            defer { sheet.close() }
+            try await openRow(receipt, in: sheet)
+            try await sheet.wait("the receipt of the earlier visit") { sheet.shows("Decision recorded") && sheet.isEnabled("Acknowledge receipt") }
+            try await sheet.press("Acknowledge receipt")
+            try await sheet.wait("the empty list") { model.mediaHistory.isEmpty && !sheet.texts.contains { $0.contains(self.receipt) } }
+            XCTAssertTrue(sheet.shows("Decision recorded"), "The sheet still says what was recorded")
+            XCTAssertFalse(sheet.shows("Acknowledge receipt"))
+            try await sheet.press("Open in Media review")
+            XCTAssertEqual(openedMedia.values, ["p:item-0"])
         }
     }
 
-    /// The owner signs and goes back to the list before the reply is there.
+    /// The owner signs and leaves before the reply arrives; the callback still fires when the send ends.
     func testTheListsHearOfADecisionWhoseFormIsGone() async throws {
-        try await open([alone, alone], { $0.sending.add(0.7) }) { view, model, network, fixture in
-            try await view.press("Inspect original")
-            try await view.pick("Approve", from: "Choose…")
-            try await view.press(sign)
-            try await view.wait("the running decision") { !view.isEnabled(sign) }
-            try await view.press("Back")
-            try await view.wait("no form") { !view.shows(sign) }
-            XCTAssertEqual(model.count, 2)
-            try await view.wait("one waiting take") { model.count == 1 }
-            let remaining = try await OwnerInboxPage.read(fixture.client, status: .open)
-            XCTAssertEqual(remaining.entries.map(\.id.id), ["item-1"])
+        try await open([alone, alone], { $0.sending.add(0.4) }) { model, desk, state, network, fixture in
+            let review = try XCTUnwrap(state.review)
+            let told = Record<Bool>()
+            let send = Task { await desk.decide(.init(disposition: "accepted", note: "", winner: nil), on: review, Set(review.evidence), in: state) }
+            for _ in 0..<50 where !state.isSending { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(state.isSending)
+            desk.close(state, isCard: false) { told.add(true); model.invalidate() }
+            await send.value
+            XCTAssertEqual(told.values.count, 1)
+            try await assertSingleTakeRemains(model, fixture: fixture)
             XCTAssertEqual(network.decisions.values.count, 1)
         }
     }
 
-    /// A refusal leaves the lists, the note and the choice as they are and says why, until the owner reads the review again.
-    func testARefusedDecisionKeepsTheFormAndTheLists() async throws {
-        try await open([alone, alone], { $0.denied.add(true) }) { view, model, network, _ in
-            try await view.press("Inspect original")
-            try await view.pick("Changes Requested", from: "Choose…")
-            type("The arms jump.", into: try box(view))
-            try await view.press(sign)
-            try await view.wait("the reason") { view.shows(changed) && view.isEnabled(sign) }
-            XCTAssertEqual(try box(view).stringValue, "The arms jump.")
+    /// A refusal leaves the lists, the note and the choice as they are and says why, until the owner retries.
+    func testARefusedDecisionKeepsTheDraftAndTheLists() async throws {
+        try await open([alone, alone], { $0.denied.add(true) }) { model, desk, state, network, fixture in
+            let review = try XCTUnwrap(state.review)
+            desk.typeOwn("The arms jump.", in: state)
+            await desk.decide(.init(disposition: "changes_requested", note: "The arms jump.", winner: nil), on: review, Set(review.evidence), in: state)
+            XCTAssertEqual(state.issue, changed)
+            XCTAssertEqual(state.note.own, "The arms jump.")
             XCTAssertEqual(model.count, 2)
-            try await view.press("Refresh review")
-            try await view.wait("the review without the reason") { !view.shows(changed) && view.isEnabled(sign) }
+            state.issue = nil
+            try await desk.refresh(state)
             network.denied.add(false)
-            try await view.press(sign)
-            try await view.wait("the decision") { network.decisions.values.first?.fields["note"] == "The arms jump." && model.count == 1 }
+            let fresh = try XCTUnwrap(state.review)
+            await desk.decide(.init(disposition: "changes_requested", note: state.note.own, winner: nil), on: fresh, Set(fresh.evidence), in: state)
+            try await model.read(using: fixture.client)
+            XCTAssertEqual(network.decisions.values.first?.fields["note"], "The arms jump.")
+            XCTAssertEqual(model.count, 1)
         }
     }
 
-    /// The owner decides after a failed Refresh. Its reason goes with the next step.
-    func testTheReasonOfAFailedRefreshGoesWithTheNextStep() async throws {
-        let reason = "Request refused · STORE_UNAVAILABLE"
-        try await open([alone, alone]) { view, _, network, _ in
-            try await view.press("Inspect original")
-            try await view.pick("Approve", from: "Choose…")
-            try await view.wait("the form") { view.isEnabled(sign) }
-            network.failing.add("media_item_get")
-            try await view.press("Refresh review")
-            try await view.wait("the reason") { view.shows(reason) && view.isEnabled(sign) }
-            network.failing.add(nil)
-            try await view.press(sign)
-            try await view.wait("the receipt") { view.shows("Decision recorded") }
-            XCTAssertFalse(view.shows(reason))
-        }
-    }
-
-    /// Another take stands there meanwhile. The old view signs nothing, and the new take needs a new look, choice and pick.
+    /// Another take stands there meanwhile. The old review signs nothing, and the new take keeps the saved note.
     func testAChangeFromElsewhereNeedsANewLook() async throws {
-        try await open([pair, alone]) { view, model, network, _ in
-            try await view.pressEach("Inspect original", until: "Inspected")
-            try await view.pick("Approve", from: "Choose…")
-            try await view.pick("Candidate 1", from: "Choose…")
-            type("Fine.", into: try box(view))
+        try await open([pair, alone]) { model, desk, state, network, _ in
+            let review = try XCTUnwrap(state.review)
+            desk.typeOwn("Fine.", in: state)
+            desk.chooseOwn("candidate-0", in: state)
             network.replaced.add(0)
-            try await view.press(sign)
-            try await view.wait("the reason") { view.shows(changed) }
+            await desk.decide(.init(disposition: "accepted", note: "Fine.", winner: "candidate-0"), on: review, Set(review.evidence), in: state)
+            XCTAssertEqual(state.issue, changed)
             XCTAssertTrue(network.decisions.values.isEmpty)
-            try await view.press("Refresh review")
-            try await view.wait("the new take") { !view.shows(changed) && view.isEnabled("Inspect original") && !view.isEnabled(sign) }
-            XCTAssertEqual(try box(view).stringValue, "Fine.", "The note stays")
-            try await view.pressEach("Inspect original", until: "Inspected")
-            try await view.pick("Approve", from: "Choose…")
-            try await view.wait("no pick") { view.shows("Choose the approved candidate.") }
+            state.issue = nil
+            try await desk.refresh(state)
+            let fresh = try XCTUnwrap(state.review)
+            XCTAssertEqual(state.note.own, "Fine.", "The note stays")
+            XCTAssertEqual(MediaDecisionStep.decision(fresh, inspected: Set(fresh.evidence),
+                                                      choice: .init(disposition: "accepted", note: "Fine.", winner: nil)),
+                           "Choose the approved candidate.")
             XCTAssertEqual(model.count, 2)
         }
     }

@@ -22,7 +22,7 @@ extension IntakeVisit {
     func restore() async throws {
         guard let scope else { throw ClientError.revoked }
         let target = try state.editor(project: api.project)
-        let saved = try await api.client.draftSnapshot(target, in: scope).data
+        let saved = try await draftJournal(for: target).readDraft(in: scope)
         try await validate()
         state.savedDraft = saved?.ownerDigest
         if state.section == .plan {
@@ -39,8 +39,7 @@ extension IntakeVisit {
     }
 
     func draft(_ name: String, _ values: [String: String]) async throws -> AdminSnapshot {
-        guard !requiresRefresh, let limits = controls?.drafts[name], limits.count == values.count,
-              values.allSatisfy({ $0.value.utf8.count <= (limits[$0.key] ?? -1) }),
+        guard !requiresRefresh, AdminFields.validDraft(name, values: values, in: controls?.drafts ?? [:]),
               try JSONEncoder().encode(values).count <= 65_536 else { throw WatchIssue.changed }
         try await validate()
         if try await hasPending() { return try waiting() }
@@ -59,7 +58,7 @@ extension IntakeVisit {
         var next = state
         next.fields = values
         let data = try next.draftBytes()
-        guard try await api.client.replaceIntakeDraft(data, at: target, in: scope, matching: state.savedDraft)
+        guard try await draftJournal(for: target).replaceDraft(data, matchingDigest: state.savedDraft, in: scope)
         else { throw WatchIssue.changed }
         try await validate()
         next.savedDraft = data?.ownerDigest
@@ -123,16 +122,5 @@ extension IntakeVisit {
         let exact = try await api.exact(.item(round: state.round.requiredText("id"), id: id))
         guard row["revision"] == exact["revision"] else { throw WatchIssue.changed }
         state.item = exact
-    }
-}
-
-extension ChecklistClient {
-    /// Keep another window's later edit when an earlier save or receipt finishes.
-    func replaceIntakeDraft(_ data: Data?, at target: DraftScope, in scope: InstallationScope,
-                            matching digest: String?) throws -> Bool {
-        let saved = try draftSnapshot(target, in: scope).data
-        guard saved?.ownerDigest == digest else { return false }
-        try storeDraft(data, at: target, in: scope)
-        return true
     }
 }

@@ -6,13 +6,21 @@ import XCTest
 @testable import ChecklistTransport
 
 final class MediaExampleLeaseTests: XCTestCase, @unchecked Sendable {
+    private func runLease(
+        _ model: ExampleLeaseFixture,
+        check: (OwnerFixture, NativeAssets, AssetKey) async throws -> Void
+    ) async throws {
+        let fixture = try OwnerFixture(route: model.respond)
+        try await fixture.withSession { _ in
+            let assets = NativeAssets(client: fixture.client, project: "p", view: "example")
+            try await check(fixture, assets, try model.exampleKey())
+        }
+    }
+
     func testNativeAssetsRequireHistoricalWinnerAndConfirmedRelease() async throws {
         for released in [true, false] {
             let model = ExampleLeaseFixture(released: released)
-            let fixture = try OwnerFixture(route: model.respond)
-            try await fixture.withSession { _ in
-                let assets = NativeAssets(client: fixture.client, project: "p", view: "example")
-                let key = try model.exampleKey()
+            try await runLease(model) { fixture, assets, key in
                 do {
                     let loaded = try await assets.load(key, size: Int64(model.content.count))
                     XCTAssertTrue(released)
@@ -25,40 +33,11 @@ final class MediaExampleLeaseTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testApprovedExampleDownloadsOnlyWinnerAndReleasesExactHold() async throws {
-        let model = ExampleLeaseFixture()
-        let fixture = try OwnerFixture(route: model.respond)
-        try await fixture.withSession { _ in
-            let api = MediaClient(client: fixture.client, project: "p")
-            let historical = try wire(model.historical())
-            let item = try await api.exact(.item(round: "source", id: "item"))
-            let evidence = try MediaExampleEvidence.inspect(item, example: historical, displayRound: "display")
-            XCTAssertEqual(evidence.count, 1)
-            XCTAssertEqual(evidence.first?.objectVersion, 7)
-            XCTAssertEqual(evidence.first?.comparisonOnly, true)
-            let file = try await XCTUnwrap(evidence.first).readOriginal(using: fixture.client)
-            defer { file.discard() }
-            XCTAssertEqual(try Data(contentsOf: file.url), model.content)
-            XCTAssertTrue(file.released)
-            XCTAssertEqual(fixture.requests(ExampleLeaseFixture.leasePath).count, 1)
-            XCTAssertEqual(fixture.requests(ExampleLeaseFixture.releasePath).count, 1)
-            XCTAssertEqual(fixture.requests(ExampleLeaseFixture.objectPath).count, 1)
-            XCTAssertTrue(fixture.requests("/v1/commands/attachment_read").isEmpty)
-            XCTAssertTrue(fixture.requests("/v1/commands/media_original_read").isEmpty)
-            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
-        }
-    }
-
     func testStaleExampleNeverAdmitsWrongBytesAndReleasesAcquiredHold() async throws {
         let model = ExampleLeaseFixture(version: 8)
-        let fixture = try OwnerFixture(route: model.respond)
-        try await fixture.withSession { _ in
-            let historical = try wire(model.historical())
-            let item = try wire(model.item())
-            XCTAssertThrowsError(try MediaExampleEvidence.inspect(item, example: historical, displayRound: "source"))
-            let evidence = try MediaExampleEvidence.inspect(item, example: historical, displayRound: "display")
+        try await runLease(model) { fixture, assets, key in
             do {
-                _ = try await XCTUnwrap(evidence.first).readOriginal(using: fixture.client)
+                _ = try await assets.load(key, size: Int64(model.content.count))
                 XCTFail("Accepted a replacement version")
             } catch WatchIssue.changed {}
             XCTAssertTrue(fixture.requests(ExampleLeaseFixture.objectPath).isEmpty)
@@ -69,12 +48,9 @@ final class MediaExampleLeaseTests: XCTestCase, @unchecked Sendable {
     func testExampleLeaseRefusalDoesNotTryGeneralOriginalRoute() async throws {
         for status in [404, 501, 403] {
             let model = ExampleLeaseFixture(refusal: status)
-            let fixture = try OwnerFixture(route: model.respond)
-            try await fixture.withSession { _ in
-                let evidence = try MediaExampleEvidence.inspect(wire(model.item()), example: wire(model.historical()),
-                                                                displayRound: "display")
+            try await runLease(model) { fixture, assets, key in
                 do {
-                    _ = try await XCTUnwrap(evidence.first).readOriginal(using: fixture.client)
+                    _ = try await assets.load(key, size: Int64(model.content.count))
                     XCTFail("Inspected an unavailable original")
                 } catch ClientError.refused(let observed, _) { XCTAssertEqual(observed, status) }
                 XCTAssertTrue(fixture.requests(ExampleLeaseFixture.releasePath).isEmpty)
@@ -109,14 +85,6 @@ private struct ExampleLeaseFixture: Sendable {
     private var slot: [String: Any] {
         ["slot_id": "video", "object_id": reference, "object_version": 7,
          "sha256": content.ownerDigest, "size": content.count]
-    }
-
-    func historical() -> [String: Any] {
-        ["round_id": "source", "item_id": "item", "target_id": "target", "decision_id": "decision",
-         "winner_id": "winner", "review_basis_signature": fixtureDigest, "slots": [slot],
-         "display_only": true, "grants_current_approval": false,
-         "original_references": [["slot_id": "video", "reference_id": reference,
-                                  "size": content.count, "sha256": content.ownerDigest]]]
     }
 
     func item() -> [String: Any] {

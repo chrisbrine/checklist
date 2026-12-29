@@ -1,5 +1,6 @@
 import ChecklistDetailFeatures
 import ChecklistOwner
+import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 #if canImport(ChecklistPreferences)
@@ -21,33 +22,78 @@ struct LinkedTicketNote: View {
     let link: OwnerNoteLink
     let client: ChecklistClient
     let didChange: () -> Void
-    @State private var page: DetailHistoryPage?
+    let openInTicket: () -> Void
+    @State private var record: DetailHistoryRecord?
     @State private var cursor: String?
     @State private var seen: Set<String> = []
     @State private var issue: String?
     @State private var loadID = UUID()
+    @State private var correcting = false
 
     var body: some View {
         section("Linked note") {
-            if let page {
-                DetailHistory(page: page, subject: .ticket(link.ticket), client: client,
-                              connected: true, didChange: didChange)
-                if let delivery = link.delivery {
-                    DetailDeliveryView(subject: .ticket(link.ticket), message: link.message.opaqueID, client: client,
-                                       connected: true, exact: .init(id: delivery.delivery, generation: delivery.generation))
-                }
+            if let record {
+                noteContent(record)
             } else if let issue {
                 Text(issue)
-                earlierPages
+                if cursor != nil { Button("Search earlier notes", action: searchEarlier) }
             } else {
                 ProgressView("Finding the linked note…")
             }
         }
         .task(id: loadID) { await load() }
+        .sheet(isPresented: $correcting) {
+            if let record {
+                DetailCorrectionView(note: record, client: client, didChange: didChange)
+            }
+        }
     }
 
-    @ViewBuilder private var earlierPages: some View {
-        if cursor != nil { Button("Search earlier notes", action: searchEarlier) }
+    @ViewBuilder private func noteContent(_ note: DetailHistoryRecord) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.control) {
+            noteHeader(note)
+            if let body = note.value.text("body", "text"), !body.isEmpty {
+                Text(verbatim: body).textSelection(.enabled)
+            }
+            if note.value["content"] != .null {
+                Text("Formatted content is shown in the ticket history behind this sheet.")
+                    .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
+            }
+            HStack(spacing: Spacing.control) {
+                Button("Open in Ticket", action: openInTicket)
+                if note.canRequestCorrection {
+                    Button("Correct or retract…") { correcting = true }
+                }
+            }
+            deliverySection
+        }
+    }
+
+    private func noteHeader(_ note: DetailHistoryRecord) -> some View {
+        let author = note.value.text("author_display", "author_session_id", "origin") ?? "Note"
+        let state = note.value["note_revision_state"].string
+        return HStack(spacing: Spacing.small) {
+            Text(verbatim: author).checklistFont(.sectionTitle)
+            if let state, state != "current" {
+                Text(verbatim: label(state)).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
+            }
+            Spacer()
+            if let created = note.value.text("created_at") {
+                Text(verbatim: created).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
+            }
+        }
+    }
+
+    @ViewBuilder private var deliverySection: some View {
+        if let delivery = link.delivery {
+            DetailDeliveryView(subject: .ticket(link.ticket), message: link.message.opaqueID, client: client,
+                               connected: true, exact: .init(id: delivery.delivery, generation: delivery.generation))
+        } else {
+            DisclosureGroup("Delivery status") {
+                DetailDeliveryView(subject: .ticket(link.ticket), message: link.message.opaqueID,
+                                   client: client, connected: true)
+            }
+        }
     }
 
     private func searchEarlier() {
@@ -58,11 +104,11 @@ struct LinkedTicketNote: View {
     private func load() async {
         do {
             for _ in 0..<8 {
-                let projection = try await read()
-                let history = try projection.decode(WatchValue.self)
+                let history = try await read()
                 try Task.checkCancellation()
-                if let note = history["messages"].array.first(where: matches) {
-                    page = .init(value: .object(["messages": .array([note])]), raw: projection.body)
+                if let match = history["messages"].array.first(where: matches),
+                   let scoped = DetailHistoryRecord(match, within: .ticket(link.ticket)) {
+                    record = scoped
                     return
                 }
                 guard let next = history["next_cursor"].string else {
@@ -79,12 +125,15 @@ struct LinkedTicketNote: View {
         }
     }
 
-    private func read() async throws -> Projection {
+    private func read() async throws -> WatchValue {
         let id = link.ticket
         var args = [URLQueryItem(name: "task_id", value: id.id), .init(name: "limit", value: "40")]
         if let cursor { args.append(.init(name: "cursor", value: cursor)) }
-        return try await client.read(.init(["v1", "projects", id.project, "history"], arguments: args,
-                                           projectID: id.project, scopeGeneration: "linked-note:" + link.message, reusable: false))
+        let projection = try await client.read(.init(
+            ["v1", "projects", id.project, "history"], arguments: args,
+            projectID: id.project, scopeGeneration: "linked-note:" + link.message, reusable: false
+        ))
+        return try projection.decode(WatchValue.self)
     }
 
     private func matches(_ record: WatchValue) -> Bool {
@@ -120,7 +169,7 @@ struct LinkedTicketNotePresenter: ViewModifier {
     private func note(_ item: OwnerNoteLink, client: ChecklistClient) -> some View {
         VStack(alignment: .trailing, spacing: Spacing.section) {
             ScrollView {
-                LinkedTicketNote(link: item, client: client, didChange: model.refresh)
+                LinkedTicketNote(link: item, client: client, didChange: model.refresh, openInTicket: close)
             }
             Button("Close", action: close).keyboardShortcut(.cancelAction)
         }

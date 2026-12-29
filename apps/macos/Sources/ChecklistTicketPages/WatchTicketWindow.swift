@@ -244,7 +244,6 @@ package final class WatchTicketWindow: TicketPageWindow {
         case .batch(let id): OpenedRecord(project: TicketID(id.project), id: TicketID(id.id), kind: .batch)
         case .epic(let id): OpenedRecord(project: TicketID(id.project), id: TicketID(id.id), kind: .epic)
         case .project(let id): OpenedRecord(project: TicketID(id.project), id: TicketID(id.id), kind: .project)
-        case .evidence: nil
         }
     }
 

@@ -37,3 +37,28 @@ package struct ProjectMediaConfiguration: Sendable {
         catch { waitingIssue = "Checklist could not read which takes wait for you. \(ownerIssue(error))" }
     }
 }
+
+struct MediaNavigation {
+    let projection: MediaProjection
+    let types: [MediaRow]
+
+    init(_ response: Projection, project: String) throws {
+        let value = try response.decode(WatchValue.self)
+        types = try value.requireArray("types").map { try MediaRow($0) }
+        guard Set(types.map { $0.id.opaqueID }).count == types.count,
+              types.allSatisfy({ $0.record["project_id"].string.opaqueID == project.opaqueID }) else {
+            throw ClientError.invalidResponse
+        }
+        projection = .init(value: value, etag: response.etag)
+    }
+}
+
+extension MediaClient {
+    func navigation() async throws -> MediaNavigation? {
+        do {
+            return try await MediaNavigation(projection("media_navigation", reusable: true), project: project)
+        } catch let error as ClientError where error.isUnavailableProjection {
+            return nil
+        }
+    }
+}

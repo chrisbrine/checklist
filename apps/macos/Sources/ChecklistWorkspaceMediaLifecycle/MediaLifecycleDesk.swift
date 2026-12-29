@@ -16,7 +16,8 @@ import ChecklistWorkspaceAdminHost
     private var visit: RoundVisit?
     private var working = false
     var confirm: (@MainActor (String, String) -> Bool)?
-    private(set) var alert: NSAlert?
+    private let modal = AdminConfirmationModal()
+    var alert: NSAlert? { modal.alert }
 
     package init(client: ChecklistClient, project: String, round: String,
                  authorized: @escaping @MainActor () -> Bool, changed: @escaping @MainActor () -> Void) {
@@ -52,13 +53,7 @@ import ChecklistWorkspaceAdminHost
     package func end() {
         visit?.active = false
         visit = nil
-        guard let alert else { return }
-        self.alert = nil
-        alert.informativeText = ""
-        let scroll = alert.accessoryView as? NSScrollView
-        (scroll?.documentView as? NSTextView)?.string = ""
-        if NSApp.modalWindow === alert.window { NSApp.abortModal() }
-        alert.window.orderOut(nil)
+        modal.cancel()
     }
 
     private func use(_ action: (RoundVisit) async throws -> AdminSnapshot) async throws -> AdminSnapshot {
@@ -83,24 +78,12 @@ import ChecklistWorkspaceAdminHost
     }
 
     private func showConfirmation(_ title: String, _ detail: String) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.alertStyle = .warning
-        if detail.count > 500 || detail.split(separator: "\n").count > 10 {
-            let scroll = NSTextView.scrollableTextView()
-            scroll.frame = NSRect(x: 0, y: 0, width: 440, height: 240)
-            guard let text = scroll.documentView as? NSTextView else { return false }
-            text.isEditable = false
-            text.string = detail
-            alert.accessoryView = scroll
-        } else {
-            alert.informativeText = detail
-        }
-        alert.addButton(withTitle: "Go back").keyEquivalent = "\r"
-        alert.addButton(withTitle: "Confirm").keyEquivalent = ""
-        self.alert = alert
-        defer { self.alert = nil }
-        return alert.runModal() == .alertSecondButtonReturn && self.alert === alert && authorized
+        var prompt = AdminConfirmationModal.Prompt(title: title, detail: detail)
+        prompt.cancelTitle = "Go back"
+        prompt.alertStyle = .warning
+        prompt.scrollChars = 500
+        prompt.scrollLines = 10
+        return modal.confirm(prompt) { self.authorized }
     }
 }
 
@@ -167,9 +150,8 @@ import ChecklistWorkspaceAdminHost
     }
 
     func edit(_ name: String, values: [String: String]) async throws -> AdminSnapshot {
-        guard let limits = controls.drafts[name], limits.count == values.count,
-              limits.allSatisfy({ (values[$0.key]?.utf8.count ?? Int.max) <= $0.value })
-        else { throw ClientError.invalidRequest }
+        guard AdminFields.validDraft(name, values: values, in: controls.drafts),
+              let limits = controls.drafts[name] else { throw ClientError.invalidRequest }
         return try await apply(name, values: values, pagingOnly: limits.count == 1)
     }
 

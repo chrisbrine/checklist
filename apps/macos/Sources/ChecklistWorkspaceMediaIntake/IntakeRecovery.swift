@@ -51,14 +51,14 @@ extension IntakeVisit {
 
     private func restoreOriginalDraft(_ record: IntakePending) async throws {
         guard let scope, let digest = record.draftDigest, state.savedDraft == nil else { return }
-        let client = api.client
         let target = try state.editor(project: api.project)
-        let data = try await client.draftSnapshot(record.editor, in: scope).data
+        let prior = draftJournal(for: record.editor)
+        let data = try await prior.readDraft(in: scope)
         try await validate()
         guard let data, data.ownerDigest == digest, target != record.editor else { return }
-        if try await client.replaceIntakeDraft(data, at: target, in: scope, matching: nil) {
+        if try await draftJournal(for: target).replaceDraft(data, matchingDigest: nil, in: scope) {
             try await validate()
-            _ = try await client.replaceIntakeDraft(nil, at: record.editor, in: scope, matching: digest)
+            _ = try await prior.replaceDraft(nil, matchingDigest: digest, in: scope)
         }
         try await restore()
     }

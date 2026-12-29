@@ -1,46 +1,36 @@
 import AppKit
+import ChecklistWorkspaceAdminHost
 import UniformTypeIdentifiers
 
 @MainActor
 final class IntakeDialogs {
     var review: ((String, String) -> Bool)?
     var picker: (() -> [URL]?)?
-    private weak var presented: NSWindow?
+    private weak var panel: NSOpenPanel?
+    private let modal = AdminConfirmationModal()
 
     func choose() -> [URL]? {
         if let picker { return picker() }
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.data]
-        panel.canChooseDirectories = false
-        presented = panel
-        defer { presented = nil }
-        return panel.runModal() == .OK ? panel.urls : nil
+        let openPanel = NSOpenPanel()
+        openPanel.allowsMultipleSelection = true
+        openPanel.allowedContentTypes = [.data]
+        openPanel.canChooseDirectories = false
+        panel = openPanel
+        defer { panel = nil }
+        return openPanel.runModal() == .OK ? openPanel.urls : nil
     }
 
     func confirm(_ title: String, detail: String) -> Bool {
         if let review { return review(title, detail) }
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.alertStyle = .informational
-        if detail.count > 400 || detail.split(separator: "\n").count > 8 {
-            let scroll = NSTextView.scrollableTextView()
-            scroll.frame = NSRect(x: 0, y: 0, width: 440, height: 230)
-            guard let text = scroll.documentView as? NSTextView else { return false }
-            text.isEditable = false
-            text.string = detail
-            alert.accessoryView = scroll
-        } else { alert.informativeText = detail }
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: title)
-        presented = alert.window
-        defer { presented = nil }
-        return alert.runModal() == .alertSecondButtonReturn
+        var prompt = AdminConfirmationModal.Prompt(title: title, detail: detail, confirmTitle: title)
+        prompt.cancelKey = ""
+        return modal.confirm(prompt)
     }
 
     func dismiss() {
-        guard let presented, NSApp.modalWindow === presented else { return }
+        modal.cancel()
+        guard let panel, NSApp.modalWindow === panel else { return }
         NSApp.abortModal()
-        presented.orderOut(nil)
+        panel.orderOut(nil)
     }
 }

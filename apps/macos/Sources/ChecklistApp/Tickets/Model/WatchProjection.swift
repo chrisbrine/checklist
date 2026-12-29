@@ -1,4 +1,3 @@
-import ChecklistIntegrations
 import ChecklistOwner
 import ChecklistTransport
 import Foundation
@@ -37,17 +36,6 @@ package struct WatchRow: Identifiable, Equatable, Sendable {
 
     fileprivate var pageMemberIDs: [OpaqueID] {
         value["page_member_ids"].array.compactMap { $0.string.opaqueID }
-    }
-
-    fileprivate func removingMembers(_ removed: Set<WatchID>) -> Self {
-        guard !removed.isEmpty else { return self }
-        var fields = value.fields
-        let kept = value["page_member_ids"].array.filter { item in
-            guard let memberID = item.string else { return true }
-            return !removed.contains(WatchID(id.project, memberID))
-        }
-        fields["page_member_ids"] = .array(kept)
-        return Self(id: id, value: .object(fields))
     }
 
     fileprivate func includingMembers(from other: Self) -> Self {
@@ -145,12 +133,6 @@ package struct WatchQuery: Codable, Equatable, Sendable {
             lhs.grouping == rhs.grouping && lhs.order == rhs.order
     }
 
-    package var isUnfilteredManualCurrent: Bool {
-        text.isEmpty && surface == .current && status == "all" && tag == "all" && tagIDs.isEmpty
-            && epic == nil && triage == nil && plannedAssignee == nil && actualAssignee == nil
-            && sourceProvider == nil && externalState == nil && order == .manual
-    }
-
     private func sameExtendedFilters(_ other: Self) -> Bool {
         plannedAssignee.opaqueID == other.plannedAssignee.opaqueID && tagMode == other.tagMode &&
             tagIDs.map(\.opaqueID) == other.tagIDs.map(\.opaqueID) &&
@@ -170,7 +152,6 @@ package struct WatchTicketPage: Sendable {
     package let next: String?
     package let loadedPages: Int
     package let facets: [String: [WatchRow]]
-    package let sourcesFacet: SourcesFacet?
 
     package init(_ result: WatchValue, project: String?, excluding denied: Set<OpaqueID>) throws {
         let page = result["tickets_page"]
@@ -186,7 +167,6 @@ package struct WatchTicketPage: Sendable {
         let grouped = Self.groupedIDs(triages)
         ordinary = tasks.filter { ids.contains($0.id.id.opaqueID) && !grouped.contains($0.id) }
         facets = Dictionary(uniqueKeysWithValues: ["statuses", "tags", "epics", "filter_triages"].map { ($0, rows($0)) })
-        sourcesFacet = Self.decodeSourcesFacet(from: page)
         self.matched = matched
         self.scoped = scoped
         next = page["has_more"].bool == true ? page["next_cursor"].string : nil
@@ -196,70 +176,6 @@ package struct WatchTicketPage: Sendable {
     }
 
     package func appending(_ page: Self) -> Self { Self(loaded: self, continuation: page) }
-
-    package func patching(task row: WatchRow) -> Self? {
-        guard tasks.contains(where: { $0.id == row.id }) else { return nil }
-        return applyingDelta(updated: [row], removed: [])
-    }
-
-    package func applyingDelta(updated: [WatchRow], removed: Set<WatchID>, scoped newScoped: Int64? = nil) -> Self {
-        let replacements = Dictionary(uniqueKeysWithValues: updated.map { ($0.id, $0) })
-        let nextTasks = tasks.compactMap { row -> WatchRow? in
-            if removed.contains(row.id) { return nil }
-            return replacements[row.id] ?? row
-        }
-        let nextOrdinary = ordinary.compactMap { row -> WatchRow? in
-            if removed.contains(row.id) { return nil }
-            return replacements[row.id] ?? row
-        }
-        let nextTriages = removed.isEmpty ? triages : triages.map { $0.removingMembers(removed) }
-        let removedCount = Int64(max(0, tasks.count - nextTasks.count))
-        let nextMatched = max(0, matched - removedCount)
-        let resolvedScoped = max(nextMatched, newScoped ?? scoped)
-        let update = DeltaCopy(
-            readID: readID, tasks: nextTasks, triages: nextTriages,
-            ordinary: nextOrdinary, matched: nextMatched, scoped: resolvedScoped
-        )
-        return Self(copying: self, update: update)
-    }
-
-    package func preservingIdentity(from previous: Self) -> Self {
-        let sameOrder = tasks.map(\.id) == previous.tasks.map(\.id)
-            && triages.map(\.id) == previous.triages.map(\.id)
-            && ordinary.map(\.id) == previous.ordinary.map(\.id)
-            && triages.map(\.pageMemberIDs) == previous.triages.map(\.pageMemberIDs)
-            && next.opaqueID == previous.next.opaqueID
-            && matched == previous.matched
-        guard sameOrder else { return self }
-        let update = DeltaCopy(
-            readID: previous.readID, tasks: tasks, triages: triages,
-            ordinary: ordinary, matched: matched, scoped: scoped
-        )
-        return Self(copying: self, update: update)
-    }
-
-    private struct DeltaCopy {
-        let readID: UUID
-        let tasks: [WatchRow]
-        let triages: [WatchRow]
-        let ordinary: [WatchRow]
-        let matched: Int64
-        let scoped: Int64
-    }
-
-    private init(copying base: Self, update: DeltaCopy) {
-        readID = update.readID
-        contentRevision = UUID()
-        tasks = update.tasks
-        triages = update.triages
-        ordinary = update.ordinary
-        matched = update.matched
-        scoped = update.scoped
-        next = base.next
-        loadedPages = base.loadedPages
-        facets = base.facets
-        sourcesFacet = base.sourcesFacet
-    }
 
     private init(loaded: Self, continuation: Self) {
         readID = loaded.readID
@@ -275,7 +191,6 @@ package struct WatchTicketPage: Sendable {
         next = continuation.next
         loadedPages = loaded.loadedPages + 1
         facets = loaded.facets
-        sourcesFacet = loaded.sourcesFacet
     }
 
     private static func mergeTriages(_ rows: [WatchRow]) -> [WatchRow] {
@@ -301,12 +216,5 @@ package struct WatchTicketPage: Sendable {
     package func members(in triage: WatchRow) -> [WatchRow] {
         let ids = Set(triage.pageMemberIDs)
         return tasks.filter { $0.id.project.opaqueID == triage.id.project.opaqueID && ids.contains($0.id.id.opaqueID) }
-    }
-
-    package func isGroupedMember(_ id: WatchID) -> Bool {
-        triages.contains { triage in
-            triage.id.project.opaqueID == id.project.opaqueID
-                && triage.pageMemberIDs.contains(id.id.opaqueID)
-        }
     }
 }

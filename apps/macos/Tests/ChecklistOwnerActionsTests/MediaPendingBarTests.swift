@@ -115,13 +115,15 @@ final class MediaPendingBarTests: XCTestCase {
             XCTAssertEqual(connection.pendingCount, 0)
 
             let entry = try InboxEntry(wire(mediaEntry(state: "open", target: "published-target")))
-            let form = HostedView(OwnerMediaView(entry: entry, client: fixture.client, didSend: {}))
-            defer { form.close() }
-            try await form.wait("ready") { form.isEnabled("Inspect original") }
+            let desk = MediaRoundDesk.of(fixture.client, .init("p", "round"))
+            let state = desk.state(entry)
+            try await desk.refresh(state)
+            let review = try XCTUnwrap(state.review)
             fixture.device.permit(4); network.loss.add(loss)
-            try await form.press("Inspect original")
-            try await form.pick("Approve", from: "Choose…")
-            try await form.press("Sign decision for Synthetic item")
+            let choice = MediaDecisionConfirmation(disposition: "accepted", note: "", winner: nil)
+            await desk.decide(choice, on: review, Set(review.evidence), in: state)
+            let form = HostedView(MediaReceiptDetail(entry: entry, client: fixture.client, didSend: {}))
+            defer { form.close() }
             try await form.wait("open pending") { form.shows("Decision pending") && connection.pendingCount == 1 }
 
             network.loss.add(nil); trigger(network)

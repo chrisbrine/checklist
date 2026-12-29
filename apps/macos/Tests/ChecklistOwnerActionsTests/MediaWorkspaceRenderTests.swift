@@ -30,14 +30,15 @@ final class MediaWorkspaceRenderTests: XCTestCase {
         let entry = try InboxEntry(wire(mediaEntry("opening", state: "open", target: "opening-target")))
         let review = try await MediaReview.read(client, entry: entry)
         let inspected = Set(review.evidence)
-        func form(_ disposition: String, note: String = "", inspected: Set<MediaOriginal>) -> some View {
-            MediaDecisionForm(review: review, inspected: inspected, disposition: .constant(disposition), note: .constant(note),
-                              winner: .constant("")) { _ in }
+        func blockedButton(_ title: String, disposition: String, note: String = "", inspected: Set<MediaOriginal>) -> some View {
+            let choice = MediaDecisionConfirmation(disposition: disposition, note: note, winner: nil)
+            return OwnerStepButton(title, blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: choice)) {}
         }
         let saved = MediaDecisionConfirmation(disposition: "accepted", note: "", winner: "stranger")
         return VStack(alignment: .leading, spacing: Spacing.group) {
-            form("needs_look", note: String(repeating: "Slower cast. ", count: 1_300), inspected: inspected).frame(maxHeight: 200)
-            form("changes_requested", inspected: inspected)
+            blockedButton("Sign long note", disposition: "needs_look",
+                          note: String(repeating: "Slower cast. ", count: 1_300), inspected: inspected)
+            blockedButton("Sign missing note", disposition: "changes_requested", inspected: inspected)
             OwnerStepButton("Retry original decision", blocked: MediaDecisionStep.decision(review, inspected: [], choice: saved)) {}
             OwnerStepButton("Sign without a candidate",
                             blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: saved), prominent: true) {}

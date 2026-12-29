@@ -54,7 +54,7 @@ package struct TicketRowsPreview: View {
                 ForEach(targets, id: \.self) { Text($0.name).tag(Optional($0)) }
             }
             if let selected {
-                Button("Inspect evidence") { model.open(.evidence(selected)) }
+                Button("Open in Ticket") { dismiss(); model.open(.ticket(ticket)) }
                 ScrollView { EvidenceView(target: selected, client: model.client, connected: visible).id(selected) }
                     .frame(maxHeight: 410)
             }

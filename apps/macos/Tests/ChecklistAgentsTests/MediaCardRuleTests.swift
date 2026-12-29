@@ -125,15 +125,6 @@ final class MediaCardRuleTests: XCTestCase {
         XCTAssertEqual(try [hasPlayer("trailer.mp4", loop: nil), hasPlayer("trailer.mov", loop: false)], [true, true])
     }
 
-    func testStillPicturesStandInOneRowWhileTheyFit() {
-        func columns(_ width: CGFloat, _ pictures: Int, still: Bool = true) -> Int {
-            TakePlan(room: CGSize(width: width, height: 700), pictures: pictures, panelHeight: 120, scale: 1, inOneRow: still).columns
-        }
-        XCTAssertEqual([columns(828, 1), columns(828, 2), columns(828, 3), columns(828, 4)], [1, 2, 3, 4])
-        XCTAssertEqual([columns(600, 4), columns(1_300, 8), columns(828, 0)], [2, 2, 1])
-        XCTAssertEqual(columns(1_300, 4, still: false), 2, "Moving takes keep two columns")
-    }
-
     /// Two choices with one name would let the owner approve another picture than the one that the button names.
     func testCandidatesGoByTheirFileNamesOnlyWhenThoseTellThemApart() {
         let numbers = ["Candidate 1", "Candidate 2"], oils = "Old master oils.png"
@@ -145,28 +136,5 @@ final class MediaCardRuleTests: XCTestCase {
         }
         XCTAssertEqual(names(oils), numbers, "A candidate without a picture")
         XCTAssertEqual(TakeKind.names(of: 2, [(0, oils), (1, "Painted theater.png"), (1, "Second page.png")]), numbers, "A candidate with two pictures")
-    }
-
-    func testThePicturesShrinkBeforeTheDecisionLeavesTheScreen() {
-        func plan(_ width: CGFloat, _ height: CGFloat, _ pictures: Int, panel: CGFloat = 130, scale: CGFloat = 1) -> TakePlan {
-            TakePlan(room: CGSize(width: width, height: height), pictures: pictures, panelHeight: panel, scale: scale)
-        }
-        let two = plan(828, 596, 2), one = plan(828, 596, 1), wide = plan(1_200, 700, 2)
-        XCTAssertFalse(two.beside)
-        XCTAssertTrue((380...400).contains(two.side), "\(two.side)")
-        XCTAssertTrue(one.beside && wide.beside)
-        XCTAssertEqual(one.side, 512)
-        XCTAssertGreaterThanOrEqual(wide.side, 400)
-        let rooms = stride(from: 200, through: 1_600, by: 100).flatMap { width in stride(from: 80, through: 900, by: 60).map { (width, $0) } }
-        for (width, height) in rooms {
-            for scale in [0.8, 1, 1.8] {
-                let plan = plan(CGFloat(width), CGFloat(height), 2, panel: 300, scale: scale)
-                for shape in [CGSize(width: 512, height: 512), CGSize(width: 1_600, height: 562), CGSize(width: 1_024, height: 1_536)] {
-                    let fitted = TakePlan.fit(shape, in: plan.limit)
-                    XCTAssertLessThanOrEqual(fitted.height, CGFloat(height), "\(width) x \(height), text \(scale)")
-                    XCTAssertLessThanOrEqual(fitted.width, plan.side)
-                }
-            }
-        }
     }
 }

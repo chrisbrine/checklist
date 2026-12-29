@@ -155,7 +155,8 @@ struct ChecklistWorkspace: View {
         if watcher.status == .current, let client = watcher.client, let visit = routes.state?.needsYou {
             NeedsYouPlace(watcher: watcher, inbox: inbox, host: (client, visit, routes.runtime?.connection.desktopEvents),
                           openStorage: actions.openStorage,
-                          links: (openTicket, { open(.project(WatchID($0, $0))) }))
+                          links: (openTicket, { open(.project(WatchID($0, $0))) }),
+                          openMedia: { project, take in routes.openInbox(project: project, kind: "media", id: take) })
         } else {
             ContentUnavailableView("Needs You unavailable", systemImage: ChecklistSymbol.needsYou,
                                    description: Text(connectionLabel))

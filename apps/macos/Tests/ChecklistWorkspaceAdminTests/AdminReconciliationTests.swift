@@ -1,4 +1,5 @@
 @testable import ChecklistMedia
+@testable import ChecklistOwner
 @testable import ChecklistPreferences
 @testable import ChecklistTestFixtures
 @testable import ChecklistTransport
@@ -78,22 +79,20 @@ final class AdminReconciliationTests: XCTestCase {
         }
     }
 
-    func testMediaChangedRevisionRefusesStarterAndClosureAndRejectsClosedRound() async throws {
+    func testMediaChangedRevisionRefusesClosureAndRejectsClosedRound() async throws {
         let phase = Record<String>()
         let fixture = try OwnerFixture { request, reply, _ in
             Self.mediaRevisionDrift(request, reply, phase: phase.values.last ?? "open-v6")
         }
-        try await fixture.withSession { _ in
-            let api = MediaClient(client: fixture.client, project: "p"), status = MediaCommandState()
-            let loadedStarter = try await MediaStarterObservation.read(using: api)
+        try await fixture.withSession { scope in
+            let api = MediaClient(client: fixture.client, project: "p")
             let loadedClosure = try await MediaRoundClosure.read("round-1", using: api)
-            let starterObs = try XCTUnwrap(loadedStarter), closure = try XCTUnwrap(loadedClosure)
+            let closure = try XCTUnwrap(loadedClosure)
             phase.add("open-v7")
-            _ = await status.send(starterObs.command(.generic, title: "Docs", using: api), using: api)
-            XCTAssertEqual(status.issue, WatchIssue.stale.title)
-            _ = await status.send(try closure.command(using: api), using: api)
-            XCTAssertEqual(status.issue, WatchIssue.stale.title)
-            XCTAssertFalse(status.hasPending)
+            do {
+                _ = try await closure.command(using: api).action(using: api).send(using: fixture.client, scope: scope)
+                XCTFail("Expected stale closure refusal")
+            } catch ClientError.stale {}
             XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
 
             phase.add("closed")
@@ -106,31 +105,31 @@ final class AdminReconciliationTests: XCTestCase {
     func testMediaLostReplyReconcilesSingleAdmissionOnSendResultAndSuccessor() async throws {
         let loss = LostReply(media: true)
         let fixture = try OwnerFixture { request, reply, service in loss.handle(request, reply, service) }
-        try await fixture.withSession { _ in
-            let api = MediaClient(client: fixture.client, project: "p"), sendState = MediaCommandState(), succState = MediaCommandState()
+        try await fixture.withSession { scope in
+            let api = MediaClient(client: fixture.client, project: "p")
             let fence = try MediaRoundFence(header: wire([
                 "id": "round-1", "revision": 8, "observed_context_token": "ctx-8", "manifest": ["id": "man-8", "digest": fixtureDigest]
             ]))
             let sendCmd = try MediaCommand(title: "Send result", method: "media_round_send_result", subject: "round-1", fields: fence.revision())
             fixture.device.permit()
-            _ = await sendState.send(sendCmd, using: api)
-            XCTAssertTrue(sendState.hasPending)
-            let recovered = await sendState.recover(using: api, retry: false)
-            XCTAssertEqual(recovered?["sends"].array.first?["delivery_state"].string, "saved_for_pickup")
-            XCTAssertFalse(sendState.hasPending)
+            let pendingSend = try await sendCmd.action(using: api).send(using: fixture.client, scope: scope)
+            guard case .pending(let sendID) = pendingSend else { return XCTFail("Expected pending send result") }
+            let recovered = try await OwnerResult.recover(sendID, project: "p", using: fixture.client, scope: scope)
+            guard case .committed(_, let sendData) = recovered else { return XCTFail("Expected committed send result") }
+            XCTAssertEqual(sendData["sends"].array.first?["delivery_state"].string, "saved_for_pickup")
 
             var next = try fence.manifest(idKey: "source_round_id")
             next["title"] = .string("Round 2")
             next["items"] = .array([.object(["item_id": .string("i-1"), "carry_decision_id": .string("d-1")])])
-            let succCmd = MediaCommand(title: "Create successor", method: "media_round_successor", subject: "round-1", fields: next)
+            let succAction = try MediaCommand(title: "Create successor", method: "media_round_successor", subject: "round-1", fields: next).action(using: api)
             fixture.device.permit(2)
-            _ = await succState.send(succCmd, using: api)
-            XCTAssertTrue(succState.hasPending)
-            _ = await succState.recover(using: api, retry: false)
-            XCTAssertTrue(succState.hasPending)
-            let retriedSucc = await succState.recover(using: api, retry: true)
-            XCTAssertEqual(retriedSucc?["id"].string, "round-2")
-            XCTAssertFalse(succState.hasPending)
+            let pendingSucc = try await succAction.send(using: fixture.client, scope: scope)
+            guard case .pending(let succID) = pendingSucc else { return XCTFail("Expected pending successor") }
+            let checked = try await OwnerResult.recover(succID, project: "p", using: fixture.client, scope: scope)
+            XCTAssertTrue(checked.isPending)
+            let retried = try await succAction.retry(succID, using: fixture.client, scope: scope)
+            guard case .committed(_, let succData) = retried else { return XCTFail("Expected committed successor") }
+            XCTAssertEqual(succData["id"].string, "round-2")
             try loss.assertRetry(in: fixture, method: "media_round_successor")
         }
     }

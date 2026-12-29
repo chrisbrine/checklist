@@ -1,5 +1,5 @@
 import ChecklistStyle
-import SwiftUI
+import Foundation
 
 extension MediaReview {
     /// The server refuses a longer decision note or context reason.
@@ -27,7 +27,7 @@ extension MediaReview {
 /// The one thing that still blocks a media action, in the order the owner meets it.
 /// `MediaReview.decision` refuses exactly the choices that have a step here.
 package enum MediaDecisionStep {
-    static func inspection(_ review: MediaReview, inspected: Set<MediaOriginal>) -> String? {
+    package static func inspection(_ review: MediaReview, inspected: Set<MediaOriginal>) -> String? {
         if review.evidence.isEmpty { return "This item has no original to inspect, so it cannot be decided." }
         if review.hasUnversionedOriginal { return ownerIssue(MediaInspectionIssue.heldVersionMissing) }
         let left = review.evidence.filter { !inspected.contains($0) }
@@ -72,51 +72,5 @@ package enum MediaDecisionStep {
         return "Shorten the \(name) to \(limit.formatted()) characters. It has \(count.formatted())."
     }
 
-    static func title(_ disposition: String) -> String { disposition == "accepted" ? "Approve" : label(disposition) }
-}
-
-struct MediaDecisionForm: View {
-    let review: MediaReview
-    let inspected: Set<MediaOriginal>
-    @Binding var disposition: String
-    @Binding var note: String
-    @Binding var winner: String
-    var choices: [(id: String, name: String)]? = nil
-    let decide: (MediaDecisionConfirmation) -> Void
-
-    var body: some View {
-        if !review.dispositions.isEmpty {
-            Picker("Disposition", selection: $disposition) {
-                Text("Choose…").tag("")
-                ForEach(review.dispositions, id: \.self) { Text(MediaDecisionStep.title($0)).tag($0) }
-            }
-            if disposition == "accepted", review.candidates.count > 1 {
-                MediaCandidatePicker(review: review, winner: $winner, choices: choices)
-            }
-            TextField("Decision note", text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
-            OwnerStepButton("Sign decision for \(review.target.text("title") ?? review.targetID)",
-                            blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: choice),
-                            prominent: true) { decide(choice) }
-        }
-    }
-
-    /// A saved draft can hold a candidate that this item no longer asks for.
-    private var choice: MediaDecisionConfirmation {
-        .init(disposition: disposition, note: note, winner: review.candidates.count > 1 && !winner.isEmpty ? winner : nil)
-    }
-}
-
-struct MediaCandidatePicker: View {
-    let review: MediaReview
-    @Binding var winner: String
-    var choices: [(id: String, name: String)]? = nil
-
-    var body: some View {
-        Picker("Approved candidate", selection: Binding(get: { winner.opaqueID }, set: { winner = $0.rawValue })) {
-            Text("Choose…").tag("".opaqueID)
-            ForEach(choices ?? review.choices, id: \.id.opaqueID) { choice in
-                Text(choice.name).tag(choice.id.opaqueID)
-            }
-        }
-    }
+    package static func title(_ disposition: String) -> String { disposition == "accepted" ? "Approve" : label(disposition) }
 }

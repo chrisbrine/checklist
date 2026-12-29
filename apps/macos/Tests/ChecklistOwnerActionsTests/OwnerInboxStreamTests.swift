@@ -80,8 +80,9 @@ final class OwnerInboxStreamTests: XCTestCase {
         defer { watch.cancel() }
         try await waitUntil { watcher.status == .current && inbox.count == 0 && events.values.count == 1 }
         watcher.selectProject(WatchID("p", "p"))
-        try await waitUntil { watcher.tickets.value != nil }
+        try await waitUntil { watcher.projects.value != nil }
         let ticketReads = fixture.requests("/v1/projects/p/tickets").count
+        XCTAssertEqual(ticketReads, 0)
 
         let stream = try XCTUnwrap(events.values.first)
         state.add("created")

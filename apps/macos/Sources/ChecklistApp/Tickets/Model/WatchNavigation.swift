@@ -1,5 +1,4 @@
 import ChecklistOwner
-
 import Foundation
 
 package enum WatchTab: String, CaseIterable { case tickets = "Tickets", epics = "Epics" }
@@ -9,12 +8,10 @@ package enum TicketPanel: String, CaseIterable {
 
 package enum WatchDestination: Hashable {
     case ticket(WatchID), triage(WatchID), batch(WatchID), epic(WatchID), project(WatchID)
-    case evidence(EvidenceTarget)
 
     package var id: WatchID {
         switch self {
         case .ticket(let id), .triage(let id), .batch(let id), .epic(let id), .project(let id): id
-        case .evidence(let target): target.ticket
         }
     }
 }
@@ -28,8 +25,6 @@ package struct WatchNavigation {
         package let destination: WatchDestination
         package let source: WatchFocus
         package var panel: TicketPanel = .summary
-        package var archived = false
-        package var cursors: [String] = []
     }
 
     package init() {}
@@ -59,34 +54,7 @@ package struct WatchNavigation {
     package mutating func setPanel(_ panel: TicketPanel) {
         guard !entries.isEmpty else { return }
         entries[entries.count - 1].panel = panel
-        entries[entries.count - 1].cursors = []
         requestFocus(.details)
-    }
-
-    package mutating func setArchived(_ archived: Bool) {
-        guard !entries.isEmpty else { return }
-        entries[entries.count - 1].archived = archived
-        entries[entries.count - 1].cursors = []
-        if let entry = current { requestFocus(.members(entry.destination.id)) }
-    }
-
-    package mutating func advance(_ cursor: String) {
-        guard !entries.isEmpty else { return }
-        entries[entries.count - 1].cursors.append(cursor)
-    }
-
-    package mutating func previousPage() {
-        guard current?.cursors.isEmpty == false else { return }
-        entries[entries.count - 1].cursors.removeLast()
-    }
-
-    package mutating func resetCurrentPage() {
-        guard !entries.isEmpty else { return }
-        entries[entries.count - 1].cursors = []
-    }
-
-    package mutating func resetPages() {
-        for index in entries.indices { entries[index].cursors = [] }
     }
 
     private mutating func requestFocus(_ focus: WatchFocus) {

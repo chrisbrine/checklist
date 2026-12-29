@@ -110,11 +110,11 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     /// A form of a round in preparation has its own steps, so only its own buttons read it again.
     private func follows(_ state: MediaCardState) -> Bool { state.cards > 0 || state.viewers > 0 && state.review?.state == "open" }
     /// The notes, and a decision that this Mac sent earlier. Returns whether the caller should skip loading the item.
-    func recover(_ state: MediaCardState) async throws -> Bool {
+    package func recover(_ state: MediaCardState) async throws -> Bool {
         try await loadNotes(); state.restore(saved?[state.id]); await reconcile(state)
         return state.decision.isReceipt && state.cards == 0 || state.review == nil && state.issue == ownerIssue(MediaDecisionIssue.roundDeleted)
     }
-    func refresh(_ state: MediaCardState) async throws { if try await !recover(state) { try await load(state) } }
+    package func refresh(_ state: MediaCardState) async throws { if try await !recover(state) { try await load(state) } }
     /// Reads one item. `listed` refuses another target than the one of the entry.
     func load(_ state: MediaCardState, listed: Bool = false) async throws {
         state.reads.begun += 1

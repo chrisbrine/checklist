@@ -9,14 +9,22 @@ extension RoundVisit {
         .init(projectID: api.project, form: "media-management:\(purpose):\(round)")
     }
 
+    private var commandJournal: AdminJournal<RoundEffect> {
+        AdminJournal(raw: api.client, scope: key("command"))
+    }
+
+    private func draftJournal(_ purpose: String) -> AdminJournal<Data> {
+        AdminJournal(bytes: api.client, scope: key(purpose))
+    }
+
     private func store(_ value: Data?, purpose: String) async throws {
         try await validate()
         guard let scope else { throw ClientError.stale }
-        try await api.client.storeDraft(value, at: key(purpose), in: scope)
+        try await draftJournal(purpose).storeDraft(value, in: scope)
     }
 
     func loadNotes() async throws -> [String: String] {
-        guard let data = try await api.client.draft(for: key("text")) else { return [:] }
+        guard let data = try await draftJournal("text").readDraft() else { return [:] }
         return try JSONDecoder().decode([String: String].self, from: data)
     }
 
@@ -26,7 +34,7 @@ extension RoundVisit {
     }
 
     func savedOperation() async throws -> String? {
-        try await api.client.draft(for: key("group")).map { String(decoding: $0, as: UTF8.self) }
+        try await draftJournal("group").readDraft().map { String(decoding: $0, as: UTF8.self) }
     }
 
     func rememberOperation(_ id: String) async throws {
@@ -36,7 +44,7 @@ extension RoundVisit {
     func dismissGroup(_ id: String) async throws {
         try await validate()
         guard let scope else { throw ClientError.stale }
-        try await api.client.dismissRoundGroup(id, at: key("group"), in: scope)
+        _ = try await draftJournal("group").replaceDraft(nil, in: scope) { $0 == Data(id.utf8) }
     }
 
     func perform(_ name: String, confirm: @MainActor (String, String) -> Bool) async throws -> AdminSnapshot {
@@ -65,7 +73,7 @@ extension RoundVisit {
         let action = try OwnerAction(expected.method, project: api.project, subject: round, fields: expected.fields) { [self] in
             try await recheck(expected, against: shown)
         }
-        let feature = CommandFeature(scope: key("command"), content: Data(kind.rawValue.utf8))
+        let feature = try commandJournal.feature(kind)
         let result = try await action.send(using: api.client, scope: scope, feature: feature)
         try await settle(result, kind: kind)
         return try snapshot(pending ? .pending : .recorded, completionMessage(kind))
@@ -89,29 +97,28 @@ extension RoundVisit {
     enum Recovery { case none, receipt, absent }
 
     func recover() async throws -> Recovery {
-        let target = key("command")
-        guard let saved = try await api.client.featureCommand(for: target) else { pending = false; return .none }
-        guard let content = saved.content, let kind = RoundEffect(rawValue: String(decoding: content, as: UTF8.self))
-        else { throw WatchIssue.changed }
+        guard let saved = try await commandJournal.pending() else { pending = false; return .none }
         pending = true
         try await validate()
         do {
             // Only the transport can verify an authoritative absence and rule out an in-flight send.
-            guard let result = try await api.client.recoverCommand(saved.id, retiringAbsence: true) else {
-                try await validate()
-                guard try await api.client.featureCommand(for: target) == nil else { throw WatchIssue.changed }
+            switch try await commandJournal.recover(saved.id, retiringAbsence: true) {
+            case .absent:
                 try await validate()
                 pending = false
                 preview = nil
                 operation = nil
                 receipt = []
                 return .absent
+            case .pending(let pendingID):
+                try await validate()
+                try await settle(.pending(pendingID), kind: saved.state)
+            case .committed(let committedID, let data):
+                try await validate()
+                try await settle(.committed(committedID, data), kind: saved.state)
             }
-            try await validate()
-            let reply = try await OwnerResult.observe(result, feature: target, using: api.client)
-            try await settle(reply, kind: kind)
         } catch {
-            pending = try await api.client.featureCommand(for: target) != nil
+            pending = try await commandJournal.hasPending()
             throw error
         }
         return .receipt
@@ -135,7 +142,7 @@ extension RoundVisit {
         }
         if receipt.isEmpty { receipt = ["Recorded."] }
         try await validate()
-        try await api.client.retireFeature(key("command"), commandID: id)
+        try await commandJournal.retire(id)
         pending = false
         didChange = true
     }
@@ -165,13 +172,5 @@ extension RoundVisit {
             if let value = count.integer { receipt.append(mediaTitle(key) + " · \(value)") }
         }
         return try snapshot(done ? .recorded : .pending)
-    }
-}
-
-private extension ChecklistClient {
-    // A stale window can close a receipt after another window has picked a different group.
-    func dismissRoundGroup(_ id: String, at key: DraftScope, in scope: InstallationScope) throws {
-        guard try currentScope() == scope else { throw ClientError.stale }
-        try updateDraft(key) { value in value == Data(id.utf8) ? nil : value }
     }
 }

@@ -8,7 +8,7 @@ struct StorageEditor {
     var stored: Data?
 }
 
-private struct StorageDraft: Codable, Sendable {
+struct StorageDraft: Codable, Sendable {
     var generation = UUID()
     let baseline: [String: String]
     let edits: [String: String]
@@ -44,7 +44,7 @@ private struct StorageDraft: Codable, Sendable {
     }
 }
 
-private extension DraftScope {
+extension DraftScope {
     var storageEditor: DraftScope? {
         let editor: String
         switch form {
@@ -66,7 +66,7 @@ extension StorageVisit {
     func restored(_ section: StorageGroup) async throws -> StorageGroup {
         guard let scope, let name = section.editor else { throw ClientError.stale }
         let target = try target(name)
-        let data = try await client.draftSnapshot(target, in: scope).data
+        let data = try await journal(for: target).readDraft(in: scope)
         try await validate()
         editors[target] = StorageEditor(current: section.values, stored: data)
         guard let data, let draft = try? JSONDecoder().decode(StorageDraft.self, from: data),
@@ -82,7 +82,7 @@ extension StorageVisit {
         let edits = values.filter { editor.current[$0.key] != $0.value }
         let draft = StorageDraft(baseline: editor.current, edits: edits)
         let data = edits.isEmpty ? nil : try JSONEncoder().encode(draft)
-        try await client.replaceStorageDraft(target, in: scope, matching: editor.stored, with: data)
+        try await replaceStorageDraft(target, in: scope, matching: editor.stored, with: data)
         try await validate()
         editor.stored = data
         editors[target] = editor
@@ -99,30 +99,16 @@ extension StorageVisit {
         var draft = try JSONDecoder().decode(StorageDraft.self, from: stored)
         draft.submitted = feature.content
         let marked = try JSONEncoder().encode(draft)
-        try await client.replaceStorageDraft(target, in: scope, matching: stored, with: marked)
+        try await replaceStorageDraft(target, in: scope, matching: stored, with: marked)
         editor.stored = marked
         editors[target] = editor
     }
-}
 
-extension ChecklistClient {
-    fileprivate func replaceStorageDraft(_ target: DraftScope, in scope: InstallationScope, matching old: Data?, with new: Data?) throws {
-        guard try currentScope() == scope else { throw ClientError.stale }
-        try updateDraft(target) { existing in
-            guard StorageDraft.sameEdit(old, existing) else { throw ClientError.stale }
-            return new
+    private func replaceStorageDraft(_ target: DraftScope, in scope: InstallationScope,
+                                     matching old: Data?, with new: Data?) async throws {
+        let replaced = try await journal(for: target).replaceDraft(new, in: scope) { existing in
+            StorageDraft.sameEdit(old, existing)
         }
-    }
-
-    // The exact feature check and both removals run in one client actor turn.
-    // Another visit must not clear the draft of a replacement with equal content.
-    func retireStorageCommand(_ id: String, feature: CommandFeature, in scope: InstallationScope, clearDraft: Bool) throws {
-        guard try currentScope() == scope, let current = try featureCommand(for: feature.scope),
-              current.id.opaqueID == id.opaqueID, current.content == feature.content else { throw ClientError.stale }
-        try retireFeature(feature.scope, commandID: id)
-        guard clearDraft, let target = feature.scope.storageEditor, let content = feature.content,
-              let data = try draft(for: target),
-              let stored = try? JSONDecoder().decode(StorageDraft.self, from: data), stored.submitted == content else { return }
-        try storeDraft(nil, at: target, in: scope)
+        guard replaced else { throw ClientError.stale }
     }
 }

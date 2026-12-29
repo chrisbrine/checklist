@@ -14,7 +14,6 @@ final class NeedsYouTicketLinkTests: XCTestCase {
             defaults.set(shared, forKey: "workspace.page.tickets.primary.shared")
             let state = WorkspaceWindowState(windowID: nil, preferences: defaults)
             let watcher = state.watcher
-            XCTAssertTrue(watcher.suppressListingReads)
             watcher.projects = .loaded([project])
             watcher.selectProject(project.id)
             watcher.selectTab(.epics)

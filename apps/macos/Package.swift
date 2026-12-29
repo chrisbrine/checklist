@@ -27,9 +27,8 @@ let package = Package(
             path: "Sources/ChecklistApp",
             exclude: ["App", "Connection", "Agents", "Tickets", "NativeHandoff", "Style", "Transport",
                       "Capture", "Overview", "Media", "ProjectSettings", "Settings", "Storage", "Evidence",
-                      "NeedsYou/MediaCardRules.swift", "NeedsYou/MediaDecisionCard.swift", "NeedsYou/MediaDecisionForm.swift",
-                      "NeedsYou/OwnerInspectionView.swift", "NeedsYou/OwnerMediaView.swift",
-                      "NeedsYou/OwnerNoteView.swift", "OwnerActions/MediaAction.swift",
+                      "NeedsYou/MediaCardRules.swift", "NeedsYou/MediaDecisionForm.swift",
+                      "NeedsYou/OwnerInspectionView.swift", "OwnerActions/MediaAction.swift",
                       "OwnerActions/MediaCardState.swift", "OwnerActions/MediaDecisionHistory.swift",
                       "OwnerActions/MediaDeskPort.swift", "OwnerActions/MediaPublication.swift",
                       "OwnerActions/MediaRoundDesk.swift", "OwnerActions/MediaWorkspaceBridge.swift",
@@ -44,7 +43,7 @@ let package = Package(
         ]),
         // The page alone. It gets values and a desk protocol, never the client.
         .target(name: "ChecklistSharedNeedsYou", dependencies: ["ChecklistSharedWeb"]),
-        .target(name: "ChecklistWorkspaceAdminHost", dependencies: ["ChecklistSharedWeb", "ChecklistTransport"]),
+        .target(name: "ChecklistWorkspaceAdminHost", dependencies: ["ChecklistSharedWeb", "ChecklistOwner", "ChecklistTransport"]),
         .target(name: "ChecklistWorkspaceProjectAdmin", dependencies: adminBase + ["ChecklistProjectSettings"]),
         .target(name: "ChecklistWorkspaceStorageAdmin", dependencies: adminBase + ["ChecklistPreferences", "ChecklistWatchCore"]),
         .target(name: "ChecklistWorkspaceMediaIntake", dependencies: adminBase + ["ChecklistMedia"]),
@@ -90,10 +89,8 @@ let package = Package(
             dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistOverview", "ChecklistTrustedControls"],
             path: "Sources/ChecklistApp",
             exclude: ["App", "Connection", "Tickets", "Style", "Transport", "NeedsYou", "OwnerActions",
-                      "Evidence", "Capture", "Overview", "Media", "ProjectSettings", "Settings", "Storage",
-                      "Agents/AgentNote.swift", "Agents/AgentNoteView.swift", "Agents/AgentReads.swift",
-                      "Agents/SharedAgentSheet.swift"],
-            sources: ["NativeHandoff", "Agents/T3Ticket.swift", "Agents/T3TicketActions.swift"]
+                      "Evidence", "Capture", "Overview", "Media", "ProjectSettings", "Settings", "Storage", "Agents"],
+            sources: ["NativeHandoff"]
         ),
         .target(name: "ChecklistGroups", dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistTrustedControls"], path: "Sources/ChecklistApp/Tickets/Groups"),
         .target(name: "ChecklistTicketActions", dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistTrustedControls"], path: "Sources/ChecklistApp/Tickets/Actions"),
@@ -131,8 +128,7 @@ let package = Package(
             path: "Sources/ChecklistApp",
             exclude: ["Transport", "Style", "NeedsYou", "OwnerActions", "Evidence", "Tickets/Model", "Capture", "Overview",
                       "App/QuickCapture", "NativeHandoff", "Tickets/Groups", "Tickets/Actions", "Tickets/ListOptions",
-                      "Tickets/WorkReview", "Tickets/DetailFeatures", "ProjectSettings", "Settings", "Storage", "Media",
-                      "Agents/T3Ticket.swift", "Agents/T3TicketActions.swift"]
+                      "Tickets/WorkReview", "Tickets/DetailFeatures", "ProjectSettings", "Settings", "Storage", "Media"]
         ),
         // The web view class of all shared pages, with its presses and its keyboard rule. It knows no page.
         .target(name: "ChecklistPageBrowser", dependencies: ["ChecklistTrustedControls"]),
@@ -283,7 +279,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ChecklistWorkspaceAdminHostTests",
-            dependencies: ["ChecklistWorkspaceAdminHost", "ChecklistSharedWeb", "ChecklistTransport"]
+            dependencies: ["ChecklistWorkspaceAdminHost", "ChecklistSharedWeb", "ChecklistOwner", "ChecklistTransport", "ChecklistTestFixtures"]
         ),
         .testTarget(name: "ChecklistWorkspaceProjectAdminTests",
                     dependencies: adminTestBase + ["ChecklistWorkspaceProjectAdmin", "ChecklistProjectSettings"]),

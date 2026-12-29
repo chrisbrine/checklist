@@ -32,7 +32,7 @@ extension IntakeVisit {
     }
 
     func hasPending(includeUploads: Bool = false) async throws -> Bool {
-        let recorded = try await api.client.featureCommand(for: feature)
+        let recorded = try await journal.pending()
         try await validate()
         guard let recorded else {
             pending = nil
@@ -41,8 +41,7 @@ extension IntakeVisit {
             return !interrupted.isEmpty
         }
         interrupted = [:]
-        guard let content = recorded.content else { throw WatchIssue.changed }
-        pending = try JSONDecoder().decode(IntakePending.self, from: content)
+        pending = recorded.state
         pendingID = recorded.id
         return true
     }
@@ -71,7 +70,7 @@ extension IntakeVisit {
             for upload in uploads.values { record.uploads.merge(upload.receipts) { first, _ in first } }
         }
         record.publicationCount = state.publication?.items.count
-        let retained = try CommandFeature(scope: feature, content: JSONEncoder().encode(record))
+        let retained = try journal.feature(record)
         let action = try command(record, request.fields)
         let result = try await action.send(using: api.client, scope: scope, feature: retained)
         return try await receive(result, record: record)
@@ -85,10 +84,10 @@ extension IntakeVisit {
     }
 
     func recover(retry: Bool) async throws -> AdminSnapshot {
-        guard let pending, let saved = try await api.client.featureCommand(for: feature),
-              saved.id.opaqueID == pendingID.opaqueID, let content = saved.content else { throw WatchIssue.changed }
+        guard let pending, let saved = try await journal.pending(),
+              saved.id.opaqueID == pendingID.opaqueID else { throw WatchIssue.changed }
         try await validate()
-        let record = try JSONDecoder().decode(IntakePending.self, from: content)
+        let record = saved.state
         guard record.effect == pending.effect, record.subject.opaqueID == pending.subject.opaqueID,
               record.editor == pending.editor else { throw WatchIssue.changed }
         if retry, try await api.client.answerAbsent(saved.id, at: feature) {
@@ -109,11 +108,11 @@ extension IntakeVisit {
     }
 
     private func checkReceipt(_ id: String, arguments: Data, record: IntakePending) async throws -> AdminSnapshot {
-        guard let receipt = try await api.client.recoverCommand(id, retiringAbsence: true) else {
-            return try await resolveAbsence(record, arguments: arguments)
+        switch try await journal.recover(id, retiringAbsence: true) {
+        case .absent: return try await resolveAbsence(record, arguments: arguments)
+        case .pending(let pendingID): return try await receive(.pending(pendingID), record: record)
+        case .committed(let committedID, let data): return try await receive(.committed(committedID, data), record: record)
         }
-        let result = try await OwnerResult.observe(receipt, feature: feature, using: api.client)
-        return try await receive(result, record: record)
     }
 
     private func receive(_ result: OwnerResult, record: IntakePending) async throws -> AdminSnapshot {
@@ -122,7 +121,7 @@ extension IntakeVisit {
             guard try await hasPending() else { throw WatchIssue.changed }
             return try waiting()
         }
-        let saved = try await api.client.featureCommand(for: feature)
+        let saved = try await journal.pending()
         guard saved?.id.opaqueID == id.opaqueID, data["project_id"].string.opaqueID == api.project.opaqueID
         else { throw WatchIssue.changed }
         try await validate()
@@ -168,9 +167,9 @@ extension IntakeVisit {
         try await validate()
         guard let scope else { throw ClientError.revoked }
         if let saved = record.draftDigest {
-            _ = try await api.client.replaceIntakeDraft(nil, at: record.editor, in: scope, matching: saved)
+            _ = try await draftJournal(for: record.editor).replaceDraft(nil, matchingDigest: saved, in: scope)
         }
-        try await api.client.retireFeature(feature, commandID: id)
+        try await journal.retire(id)
     }
 
     private func install(_ record: IntakePending, returned: String) async throws {

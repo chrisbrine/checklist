@@ -9,15 +9,8 @@ import XCTest
 
 @MainActor
 final class WorkspaceWindowTests: XCTestCase {
-    func testEqualQueriesPublishInBothWindowsOnTheSameClient() async throws {
-        let held = Record<LoopbackHTTPS.Reply>()
-        let fixture = try WatchFixture { request, reply, _ in
-            if request.path == "/v1/tickets", WatchFixture.args(request)["text"] == "overlap" {
-                held.add(reply)
-                return true
-            }
-            return WindowNetwork.reply(request, reply)
-        }
+    func testWindowsShareOneClientAndKeepIndependentNavigationWithoutListingReads() async throws {
+        let fixture = try WatchFixture { request, reply, _ in WindowNetwork.reply(request, reply) }
         defer { fixture.server.close() }
         let primary = WatchModel()
         let secondary = WatchModel(windowID: UUID())
@@ -25,19 +18,15 @@ final class WorkspaceWindowTests: XCTestCase {
         let watch = try await fixture.start(primary)
         defer { watch.cancel() }
         peers.register(secondary)
-        try await waitForWatch { secondary.tickets.value != nil }
+        XCTAssertEqual(secondary.projects.value?.map(\.id.id), ["p", "q", "old"])
 
         var search = WatchQuery()
         search.text = "overlap"
         primary.setQuery(search)
-        try await waitForWatch { held.values.count == 1 }
         secondary.setQuery(search)
-        try await waitForWatch { held.values.count == 2 }
-        for reply in held.values { WindowNetwork.tickets(reply) }
-        try await waitForWatch { primary.tickets.value?.tasks.count == 2 && secondary.tickets.value?.tasks.count == 2 }
         XCTAssertTrue(primary.client === secondary.client)
         XCTAssertEqual(fixture.streams.values.count, 1)
-        XCTAssertEqual(fixture.server.requests.filter { $0.path == WindowNetwork.detail }.count, 0)
+        XCTAssertFalse(fixture.server.requests.contains { $0.path.contains("/tickets") || $0.path.contains("/epics") })
 
         secondary.selectProject(WatchID("p", "p"))
         XCTAssertEqual(secondary.selectedProject, WatchID("p", "p"))
@@ -49,7 +38,7 @@ final class WorkspaceWindowTests: XCTestCase {
         let deferRead = Record<Bool>()
         let held = Record<LoopbackHTTPS.Reply>()
         let fixture = try WatchFixture { request, reply, _ in
-            if request.path == "/v1/tickets", !deferRead.values.isEmpty, held.values.isEmpty {
+            if request.path == "/v1/projects", !deferRead.values.isEmpty {
                 held.add(reply)
                 return true
             }
@@ -62,11 +51,9 @@ final class WorkspaceWindowTests: XCTestCase {
         let watch = try await fixture.start(primary)
         defer { watch.cancel() }
         peers.register(secondary)
-        try await waitForWatch { secondary.tickets.value != nil }
 
         let ticket = WatchDestination.ticket(.init("p", "p-ticket"))
         for watcher in [primary, secondary] { watcher.open(ticket) }
-        try await waitForWatch { primary.detail.value != nil && secondary.detail.value != nil }
         let prior = secondary.invalidationID
         deferRead.add(true)
         let stream = try XCTUnwrap(fixture.streams.values.first)
@@ -76,14 +63,16 @@ final class WorkspaceWindowTests: XCTestCase {
         try await waitForWatch { !held.values.isEmpty }
         for watcher in [primary, secondary] {
             XCTAssertNil(watcher.navigation.current)
-            XCTAssertNil(watcher.detail.value)
             XCTAssertFalse(watcher.projects.value?.contains(where: { $0.id.project == "p" }) ?? true)
-            XCTAssertTrue(watcher.tickets.isLoading)
         }
         XCTAssertNotEqual(prior, secondary.invalidationID)
-        WindowNetwork.tickets(try XCTUnwrap(held.values.first))
-        try await waitForWatch { secondary.tickets.value?.tasks.map(\.id.project) == ["q"] }
-        XCTAssertEqual(primary.tickets.value?.tasks.map(\.id.project), ["q"])
+        WatchFixture.projects(try XCTUnwrap(held.values.first))
+        try await waitForWatch { held.values.count == 2 }
+        WatchFixture.projects(try XCTUnwrap(held.values.last))
+        try await waitForWatch {
+            primary.projects.value?.map(\.id.project) == ["q", "old"]
+                && secondary.projects.value?.map(\.id.project) == ["q", "old"]
+        }
     }
 
     func testReopenUsesSavedIdentityAndRejectsOtherInstallationOrMissingGrant() async throws {
@@ -164,24 +153,10 @@ final class WorkspaceWindowTests: XCTestCase {
 }
 
 private enum WindowNetwork {
-    static let detail = "/v1/projects/p/tickets/p-ticket"
-
     static func reply(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) -> Bool {
-        switch request.path {
-        case "/v1/projects": WatchFixture.projects(reply)
-        case "/v1/tickets": tickets(reply)
-        case "/v1/projects/p/tickets": reply.json(WatchFixture.page(tasks: [WatchFixture.record("p-ticket", "p", "active")]))
-        case detail: reply.json(["data": WatchFixture.record("p-ticket", "p", "active")])
-        case detail + "/relations": reply.json(["data": ["relations": []]])
-        case detail + "/attachments": reply.json(["data": ["attachments": [], "has_more": false]])
-        default: return false
-        }
+        guard request.path == "/v1/projects" else { return false }
+        WatchFixture.projects(reply)
         return true
-    }
-
-    static func tickets(_ reply: LoopbackHTTPS.Reply) {
-        reply.json(WatchFixture.page(tasks: [WatchFixture.record("p-ticket", "p", "active"),
-                                             WatchFixture.record("q-ticket", "q", "active")]))
     }
 }
 

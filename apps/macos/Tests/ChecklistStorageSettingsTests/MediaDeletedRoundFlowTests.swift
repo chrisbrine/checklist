@@ -1,3 +1,4 @@
+@testable import ChecklistNeedsYou
 import SwiftUI
 import XCTest
 @testable import ChecklistOwner
@@ -63,19 +64,16 @@ final class MediaDeletedRoundFlowTests: MediaPageCase {
         network.loss.add(.request)
         try await network.open(windows: 0) { _, fixture in
             fixture.device.permit(6)
-            let entry = try MediaDeskWorld.entry("item-0")
-            let sheet = HostedView(OwnerMediaView(entry: entry, client: fixture.client, didSend: {}))
-            defer { sheet.close() }
-            try await sheet.press("Inspect original")
-            try await sheet.pick("Approve", from: "Choose…")
-            try await sheet.press("Sign decision for Item 0")
+            let (entry, desk, state) = try openDesk(fixture)
+            try await submitDecision(desk, state: state, note: "")
+            let sheet = HostedView(MediaReceiptDetail(entry: entry, client: fixture.client, didSend: {}))
+            defer { sheet.close(); desk.close(state, isCard: false) }
             try await sheet.wait("sheet pending") { sheet.shows("Decision pending") && sheet.shows(waiting) }
 
             network.loss.add(nil); network.isDeleted.add(true)
-            let desk = MediaRoundDesk.of(fixture.client, .init("p", "round"))
             desk.follow()
             try await sheet.wait("sheet ended") { sheet.shows(deleted) && !sheet.shows("Decision pending") }
-            XCTAssertFalse(sheet.shows("Request refused · NOT_FOUND") || sheet.shows(waiting) || sheet.shows("Sign decision for Item 0"))
+            XCTAssertFalse(sheet.shows("Request refused · NOT_FOUND") || sheet.shows(waiting))
         }
     }
 

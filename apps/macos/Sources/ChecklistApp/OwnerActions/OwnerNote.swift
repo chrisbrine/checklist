@@ -1,5 +1,6 @@
 import ChecklistTransport
 import Foundation
+import SwiftUI
 
 public enum NoteSubject: Identifiable, Hashable, Sendable {
     case ticket(WatchID)
@@ -233,4 +234,13 @@ struct OwnerNoteMentions {
             return Choice(id: index, title: (choice.text("label", "key") ?? id) + " · " + id, target: target)
         }
     }
+}
+
+package struct OwnerNoteDeliveryChanged {
+    let send: (NoteSubject, String) -> Void
+    package init(send: @escaping (NoteSubject, String) -> Void) { self.send = send }
+}
+
+package extension EnvironmentValues {
+    @Entry var ownerNoteDeliveryChanged = OwnerNoteDeliveryChanged { _, _ in }
 }

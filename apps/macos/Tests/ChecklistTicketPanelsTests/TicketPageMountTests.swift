@@ -131,7 +131,6 @@ final class TicketPageMountTests: XCTestCase {
                 let project = try wire(["id": "p", "project_id": "p", "name": "Demo"])
                 watcher.projects = .loaded([try XCTUnwrap(WatchRow(project))])
                 watcher.selectedProject = WatchID("p", "p")
-                watcher.suppressListingReads = true
                 watcher.open(.ticket(WatchID("p", "linked")))
                 let prefs = TicketPagePreferences(window: nil, defaults: defaults)
                 XCTAssertNil(defaults.object(forKey: "workspace.page.tickets.primary.shared"))
@@ -202,7 +201,6 @@ extension TicketPageMountTests {
         let watcher = WatchModel()
         watcher.client = client
         watcher.status = .current
-        watcher.suppressListingReads = true
         watcher.projects = .loaded(try ["p", "q"].map { id in
             try XCTUnwrap(WatchRow(wire(["id": id, "project_id": id, "name": id])))
         })

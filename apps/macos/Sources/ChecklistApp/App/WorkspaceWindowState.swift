@@ -45,7 +45,6 @@ final class WorkspaceWindowState {
         administration = AdminPreferences(window: windowID, defaults: preferences)
         watcher = WatchModel(windowID: windowID)
         inbox = OwnerInboxModel(windowID: windowID)
-        watcher.suppressListingReads = true
     }
 
     var captureDraftKey: String { windowID?.uuidString.lowercased() ?? "primary" }

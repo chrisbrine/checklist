@@ -6,11 +6,9 @@ import XCTest
 
 @MainActor
 final class TicketLinkedDetailTests: XCTestCase {
-    func testOnlyProjectAndEvidenceLinksNeedSeparatePresentation() throws {
+    func testOnlyProjectLinksNeedSeparatePresentation() {
         let id = WatchID("p", "item")
         XCTAssertTrue(TicketLinkedDetail.handles(.project(id)))
-        let target = try XCTUnwrap(EvidenceTarget(.object(["id": .string("file"), "revision": .integer(1)]), ticket: id))
-        XCTAssertTrue(TicketLinkedDetail.handles(.evidence(target)))
         for destination: WatchDestination in [.ticket(id), .triage(id), .epic(id), .batch(id)] {
             XCTAssertFalse(TicketLinkedDetail.handles(destination))
         }
@@ -18,34 +16,26 @@ final class TicketLinkedDetailTests: XCTestCase {
     }
 
     func testWorkspaceRetainsDirectLinksWithoutParallelListOrDetailReads() async throws {
-        let fixture = try WatchFixture { request, reply, _ in
-            guard request.path == "/v1/projects" else { return false }
-            WatchFixture.projects(reply)
-            return true
+        try await WatchFixture.withProjectsOnly { fixture, model in
+            let project = WatchID("p", "p")
+            let ticket = WatchID("p", "original")
+            model.selectProject(project)
+            model.open(.ticket(ticket))
+            await model.action?.value
+            model.open(.project(project))
+            model.refresh()
+            await model.action?.value
+            XCTAssertFalse(model.projects.isLoading)
+            model.back()
+            await model.action?.value
+            XCTAssertEqual(model.navigation.current?.destination, .ticket(ticket))
+            let adapter = WatchTicketWindow(watcher: model)
+            XCTAssertEqual(adapter.opened.last?.id.rawValue, ticket.id)
+            XCTAssertEqual(adapter.query.project?.rawValue, project.project)
+            XCTAssertFalse(fixture.server.requests.contains {
+                $0.path.contains("/tickets") || $0.path.contains("/epics") || $0.path.hasSuffix("/settings")
+            })
         }
-        defer { fixture.server.close() }
-        let model = WatchModel()
-        model.suppressListingReads = true
-        let watch = try await fixture.start(model)
-        defer { watch.cancel() }
-        let project = WatchID("p", "p")
-        let ticket = WatchID("p", "original")
-        model.selectProject(project)
-        model.open(.ticket(ticket))
-        await model.action?.value
-        model.open(.project(project))
-        model.refresh()
-        await model.action?.value
-        XCTAssertFalse(model.projects.isLoading)
-        model.back()
-        await model.action?.value
-        XCTAssertEqual(model.navigation.current?.destination, .ticket(ticket))
-        let adapter = WatchTicketWindow(watcher: model)
-        XCTAssertEqual(adapter.opened.last?.id.rawValue, ticket.id)
-        XCTAssertEqual(adapter.query.project?.rawValue, project.project)
-        XCTAssertFalse(fixture.server.requests.contains {
-            $0.path.contains("/tickets") || $0.path.contains("/epics") || $0.path.hasSuffix("/settings")
-        })
     }
 
     func testKeyboardBackAndCloseRestoreOpeningFocus() async throws {

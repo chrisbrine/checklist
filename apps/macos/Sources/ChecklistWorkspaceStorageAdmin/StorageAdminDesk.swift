@@ -175,9 +175,7 @@ final class StorageVisit {
 
     func draft(_ name: String, values: [String: String]) async throws -> AdminSnapshot {
         try await validate()
-        guard let limits = page.drafts[name], limits.count == values.count, values.allSatisfy({
-            $0.value.utf8.count <= (limits[$0.key] ?? -1)
-        }) else { throw ClientError.invalidRequest }
+        guard AdminFields.validDraft(name, values: values, in: page.drafts) else { throw ClientError.invalidRequest }
         if let ref = values["ref"] {
             guard let choice = page.choices[ref] else { throw ClientError.invalidRequest }
             return try await select(choice)

@@ -24,6 +24,7 @@ package final class ProjectAdminDesk: AdminDesk {
     var waiting: String?
     var conflict = false
     var target: DraftScope { .init(projectID: id, form: "project-settings:v1") }
+    var journal: AdminJournal<SettingsAction> { AdminJournal(client: client, scope: target) }
 
     package init(client: ChecklistClient, projectID: String, authorized: @escaping @MainActor () -> Bool,
                  refresh: @escaping @MainActor () -> Void, openRequirements: Bool = false) {
@@ -85,8 +86,8 @@ package final class ProjectAdminDesk: AdminDesk {
         if let project = taxonomy["project_id"].string, project.opaqueID != id.opaqueID { throw ClientError.stale }
         try await channel.verify(ProjectRevision(record, project: id))
         var current = try ProjectEditor(project: record, id: id, taxonomy: taxonomy)
-        let data = try await client.draftSnapshot(target, in: channel.scope).data
-        let pending = try await client.featureCommand(for: target)
+        let data = try await journal.readDraft(in: channel.scope)
+        let pending = try await journal.pending()
         try await channel.authorize()
         conflict = false
         if let data {
@@ -145,12 +146,9 @@ package final class ProjectAdminDesk: AdminDesk {
         let data = try SettingsDraft(edited).content()
         let previous = saved
         try await channel.verify(edited.basis)
-        guard try await client.featureCommand(for: target) == nil else { throw ClientError.stale }
+        guard try await !journal.hasPending() else { throw ClientError.stale }
         try await channel.authorize()
-        try await client.updateDraft(target) { current in
-            guard current == previous else { throw ClientError.stale }
-            return data
-        }
+        try await journal.replaceDraft(data, matching: previous, in: channel.scope)
         try await channel.authorize()
         saved = data
         editor = edited
@@ -195,8 +193,8 @@ package final class ProjectAdminDesk: AdminDesk {
         guard latest["id"].string.opaqueID == id.opaqueID, latest["revision"].integer == current.basis.revision,
               latest["policy"] == current.project["policy"], latest["archived"] == current.project["archived"],
               latest["workspace_binding"] == current.project["workspace_binding"] else { throw ClientError.stale }
-        guard try await client.featureCommand(for: target) == nil,
-              try await client.draftSnapshot(target, in: channel.scope).data == saved else { throw ClientError.stale }
+        guard try await !journal.hasPending(),
+              try await journal.readDraft(in: channel.scope) == saved else { throw ClientError.stale }
         try await channel.authorize()
     }
 
@@ -205,11 +203,7 @@ package final class ProjectAdminDesk: AdminDesk {
         guard prompts.confirm("Discard draft", project: editor?.title ?? "Project settings",
                               summary: "Discard the draft from the previous revision?") else { return try snapshot(.cancelled) }
         try await channel.authorize()
-        let previous = saved
-        try await client.updateDraft(target) { current in
-            guard previous == current else { throw ClientError.stale }
-            return nil
-        }
+        try await journal.replaceDraft(nil, matching: saved, in: channel.scope)
         try await reload(channel)
         return try snapshot()
     }

@@ -42,7 +42,7 @@ package enum MediaDecisionState: Equatable {
     /// Counts what this item changed on the server, for the lists around it.
     package var changes = 0
     /// Counts the changes that a form without a review can try again after.
-    var chances = 0
+    package var chances = 0
 
     // How many views show the item, and how many of them are cards of the page.
     @ObservationIgnored var viewers = 0
@@ -184,17 +184,6 @@ package enum MediaDecisionState: Equatable {
         let kept = review?.suggestion.flatMap { $0.keeps(disposition, note: text, winner: winner) ? $0.id : nil }
         return .init(disposition: disposition, note: text, winner: winner, suggestion: kept)
     }
-}
-
-/// The originals that this view has shown as a whole. They count only for the review that they belong to.
-struct MediaWatched {
-    private var version: MediaReviewVersion?
-    private var seen = Set<MediaOriginal>()
-
-    init() {}
-    init(originals: Set<MediaOriginal>, of review: MediaReview) { (seen, version) = (originals, review.version) }
-
-    func originals(of review: MediaReview) -> Set<MediaOriginal> { version == review.version ? seen : [] }
 }
 
 /// What the owner's inspection and choice belong to. Another round, item, target or original needs a new one.

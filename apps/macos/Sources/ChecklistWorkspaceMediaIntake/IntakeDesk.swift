@@ -88,6 +88,11 @@ final class IntakeVisit {
     var interrupted: [DraftScope: String] = [:]
     var requiresRefresh = false
     var feature: DraftScope { DraftScope(projectID: api.project, form: "shared-media-intake-v1") }
+    var journal: AdminJournal<IntakePending> { AdminJournal(client: api.client, scope: feature) }
+
+    func draftJournal(for scope: DraftScope) -> AdminJournal<Data> {
+        AdminJournal(bytes: api.client, scope: scope)
+    }
 
     init(_ owner: IntakeDesk) {
         self.owner = owner

@@ -17,14 +17,16 @@ package struct NeedsYouPlace: View {
     let openStorage: (StorageLink) -> Void
     let openTicket: (WatchID) -> Void
     let openProject: (String) -> Void
+    let openMedia: ((String, String) -> Void)?
     @State private var backupAttentionReader = UUID()
     @State private var showsReceipts = false
 
     package init(watcher: WatchModel, inbox: OwnerInboxModel, host: (ChecklistClient, NeedsYouVisit, DesktopEvents?),
                  openStorage: @escaping (StorageLink) -> Void,
-                 links: (ticket: (WatchID) -> Void, project: (String) -> Void)) {
+                 links: (ticket: (WatchID) -> Void, project: (String) -> Void),
+                 openMedia: ((String, String) -> Void)? = nil) {
         (self.watcher, self.inbox, (client, visit, events)) = (watcher, inbox, host)
-        (self.openStorage, self.openTicket, self.openProject) = (openStorage, links.ticket, links.project)
+        (self.openStorage, self.openTicket, self.openProject, self.openMedia) = (openStorage, links.ticket, links.project, openMedia)
     }
 
     package var body: some View {
@@ -49,7 +51,7 @@ package struct NeedsYouPlace: View {
                                                 comparison: EvidenceFramePreview.comparison))
         .environment(\.requestProjectNames, Dictionary(watcher.projects.value?.map { ($0.id.project.opaqueID, $0.title) } ?? []) { first, _ in first })
         .sheet(isPresented: $showsReceipts) {
-            InboxMediaReceipts(model: inbox, client: client, visible: visibleProjects ?? [])
+            InboxMediaReceipts(model: inbox, client: client, visible: visibleProjects ?? [], openMedia: openMedia)
         }
         .sheet(isPresented: Binding(get: { visit.approval != nil }, set: { if !$0 { visit.approval = nil } })) {
             if let approval = visit.approval {

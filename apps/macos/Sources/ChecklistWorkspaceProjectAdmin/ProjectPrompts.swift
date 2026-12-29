@@ -1,5 +1,6 @@
 import AppKit
 import ChecklistProjectSettings
+import ChecklistWorkspaceAdminHost
 import Foundation
 import UniformTypeIdentifiers
 
@@ -7,7 +8,7 @@ import UniformTypeIdentifiers
 @MainActor
 class ProjectPrompts {
     private var panel: NSOpenPanel?
-    private var alert: NSAlert?
+    private let modal = AdminConfirmationModal()
 
     func choose(folder: Bool) -> URL? {
         let picker = NSOpenPanel()
@@ -21,32 +22,17 @@ class ProjectPrompts {
     }
 
     func confirm(_ title: String, project: String, summary: String) -> Bool {
-        let prompt = NSAlert()
-        alert = prompt
-        defer { alert = nil }
-        prompt.messageText = project
-        if summary.count > 400 { prompt.accessoryView = details(summary) }
-        else { prompt.informativeText = summary }
-        prompt.addButton(withTitle: "Cancel").keyEquivalent = "\r"
-        prompt.addButton(withTitle: title.replacingOccurrences(of: "…", with: "")).keyEquivalent = ""
-        return prompt.runModal() == .alertSecondButtonReturn
-    }
-
-    private func details(_ text: String) -> NSView {
-        let scroll = NSScrollView(frame: .init(x: 0, y: 0, width: 440, height: 280))
-        let view = NSTextView(frame: scroll.bounds)
-        view.isEditable = false
-        view.isVerticallyResizable = true
-        view.textContainer?.widthTracksTextView = true
-        view.font = .systemFont(ofSize: NSFont.systemFontSize)
-        view.string = text
-        scroll.hasVerticalScroller = true
-        scroll.documentView = view
-        return scroll
+        var prompt = AdminConfirmationModal.Prompt(
+            title: project,
+            detail: summary,
+            confirmTitle: title.replacingOccurrences(of: "…", with: "")
+        )
+        prompt.scrollLines = Int.max
+        return modal.confirm(prompt)
     }
 
     func cancel() {
         panel?.cancel(nil)
-        if let alert, NSApp.modalWindow == alert.window { NSApp.abortModal() }
+        modal.cancel()
     }
 }

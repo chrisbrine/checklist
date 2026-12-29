@@ -55,10 +55,14 @@ extension StorageVisit {
         return nil
     }
 
+    func journal(for scope: DraftScope) -> AdminJournal<Data> {
+        AdminJournal(bytes: client, scope: scope)
+    }
+
     func owns(_ request: StoragePending) async throws -> Bool {
         guard includes(request), let expected = try request.expectedFeature(),
-              let actual = try await client.featureCommand(for: request.target) else { return false }
-        return actual.id.opaqueID == request.id.opaqueID && actual.content == expected.content
+              let actual = try await journal(for: request.target).pending() else { return false }
+        return actual.id.opaqueID == request.id.opaqueID && actual.state == expected.content
     }
 
     private func includes(_ request: StoragePending) -> Bool {
@@ -96,7 +100,8 @@ extension StorageVisit {
         guard dialogs.confirm(change) else { return try page.snapshot(.cancelled, "Cancelled. No change sent.") }
         try await validate(intent.target.projectID)
         let expected = try change.target.feature()
-        if let prior = try await client.featureCommand(for: intent.target) {
+        let entryJournal = journal(for: intent.target)
+        if let prior = try await entryJournal.pending() {
             let retained = try StoragePending(id: prior.id, target: intent.target, method: intent.method,
                                               arguments: prior.arguments, original: nil)
             guard try await owns(retained) else { throw ClientError.stale }
@@ -124,8 +129,8 @@ extension StorageVisit {
             }
         } catch ClientError.outcomeUnknown(let id) {
             try await validate(intent.target.projectID)
-            guard let saved = try await client.featureCommand(for: intent.target), saved.id == id,
-                  saved.content == (try change.target.feature()).content else { throw ClientError.stale }
+            guard let saved = try await journal(for: intent.target).pending(), saved.id == id,
+                  saved.state == (try change.target.feature()).content else { throw ClientError.stale }
             pending = try pendingRecord(change, id: id)
             return try waiting("Reply lost. Check the original operation before trying again.")
         }
@@ -138,11 +143,10 @@ extension StorageVisit {
         try await validate(pending.target.projectID)
         if let current = try await leaveObsoleteWait() { return current }
         let afterRestart = pending.original == nil
-        let result = try await client.recoverCommand(pending.id, retiringAbsence: afterRestart)
+        let result = try await journal(for: pending.target).recoverReceipt(pending.id, retiringAbsence: afterRestart)
         try await validate(pending.target.projectID)
         if let result { return try await record(StorageResult(result)) }
         if afterRestart {
-            guard try await client.featureCommand(for: pending.target) == nil else { throw ClientError.stale }
             try await validate(pending.target.projectID)
             self.pending = nil
             receipt = nil

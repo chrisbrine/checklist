@@ -13,22 +13,13 @@ enum StorageExport {
 @MainActor
 struct StorageDialogs {
     var confirm: (StorageChange) -> Bool = { change in
-        let alert = NSAlert()
-        alert.messageText = change.title
-        alert.informativeText = change.detail
-        if let review = change.review {
-            let box = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 140))
-            let list = NSTextView(frame: box.bounds)
-            list.isEditable = false
-            list.string = review
-            list.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-            box.hasVerticalScroller = true
-            box.documentView = list
-            alert.accessoryView = box
-        }
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "Confirm")
-        return alert.runModal() == .alertSecondButtonReturn
+        var prompt = AdminConfirmationModal.Prompt(title: change.title, detail: change.detail)
+        prompt.accessory = change.review
+        prompt.cancelKey = "\u{1b}"
+        prompt.monospacedAccessory = true
+        prompt.scrollChars = Int.max
+        prompt.scrollLines = Int.max
+        return AdminConfirmationModal().confirm(prompt)
     }
 
     var destination: (StorageExport) -> URL? = { export in

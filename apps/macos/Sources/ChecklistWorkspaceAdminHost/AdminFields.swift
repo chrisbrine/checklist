@@ -2,7 +2,7 @@ import ChecklistSharedWeb
 import ChecklistTransport
 import Foundation
 
-enum AdminFields {
+package enum AdminFields {
     static func validName(_ name: String) -> Bool {
         (1...64).contains(name.utf8.count) &&
             name.range(of: #"\A[a-z][a-z0-9_]*\z"#, options: .regularExpression) != nil
@@ -33,6 +33,14 @@ enum AdminFields {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.hasPrefix("/") && !trimmed.hasPrefix("~/") && !trimmed.hasPrefix("\\") &&
             !trimmed.lowercased().hasPrefix("file:") && !trimmed.contains(":\\") && !trimmed.contains("\0")
+    }
+
+    package static func validDraft(_ name: String, values: [String: String], in drafts: [String: [String: Int]]) -> Bool {
+        guard let limits = drafts[name], limits.count == values.count else { return false }
+        return values.allSatisfy { key, value in
+            guard let limit = limits[key] else { return false }
+            return value.utf8.count <= limit
+        }
     }
 
     static func decode(_ encoded: String, limits: [String: Int]) throws -> [String: String] {

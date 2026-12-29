@@ -8,7 +8,6 @@ public struct EvidenceView: View {
     let target: EvidenceTarget
     let client: ChecklistClient?
     let connected: Bool
-    let inspect: ((EvidenceFile) -> AnyView)?
     @State private var pending: EvidenceRepresentation?
     @State private var file: EvidenceFile?
     @State private var issue: FileIssue?
@@ -17,11 +16,10 @@ public struct EvidenceView: View {
     @State private var attempt = 0
     @State private var showQuickLook = false
 
-    public init(target: EvidenceTarget, client: ChecklistClient?, connected: Bool, inspect: ((EvidenceFile) -> AnyView)? = nil) {
+    public init(target: EvidenceTarget, client: ChecklistClient?, connected: Bool) {
         self.target = target
         self.client = client
         self.connected = connected
-        self.inspect = inspect
     }
 
     public var body: some View {
@@ -88,7 +86,6 @@ public struct EvidenceView: View {
                 Button("Open with default app") { NSWorkspace.shared.open(file.url) }
                 Button("Open in…") { chooseApp(for: file) }
             }
-            if let inspect, file.representation == .original { inspect(file).id(file.url) }
         }
         if showQuickLook {
             EvidenceQuickLook(url: file.url)

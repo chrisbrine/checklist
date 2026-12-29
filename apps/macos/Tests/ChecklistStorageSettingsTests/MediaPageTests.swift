@@ -8,15 +8,7 @@ import XCTest
 
 @MainActor
 class MediaPageCase: XCTestCase {
-    static var isActive = true
     let alone = MediaPageNetwork.Take()
-
-    override func setUp() async throws {
-        Self.isActive = true
-        TakeSight.current = TakeSight(isSeen: { _ in true }, isActive: { _ in Self.isActive })
-    }
-
-    override func tearDown() async throws { TakeSight.current = TakeSight() }
 
     /// The note boxes from the top of the page down.
     func notes(_ view: HostedView) -> [NSTextField] { view.views(NSTextField.self).filter(\.isEditable) }

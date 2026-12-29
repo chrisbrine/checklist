@@ -42,7 +42,7 @@ final class ConnectionRecoveryTests: XCTestCase {
             try await waitForWatch { connection.streamStatus == .current && fixture.model.available }
             XCTAssertFalse(connection.startupPending)
             XCTAssertTrue(connection.settingsClient === client)
-            XCTAssertEqual(fixture.model.tickets.value?.tasks.first?.id.id, "restored")
+            XCTAssertEqual(fixture.model.projects.value?.first?.title, "restored")
             XCTAssertEqual(fixture.pairingCount, 1); XCTAssertEqual(fixture.service.refreshCount, 1)
         }
     }
@@ -65,7 +65,6 @@ final class ConnectionRecoveryTests: XCTestCase {
             fixture.set(.restored)
             try await waitForWatch { fixture.model.status == .current }
             XCTAssertEqual(fixture.cursors.values, ["cursor=boot", "frontier"])
-            XCTAssertEqual(fixture.model.tickets.value?.tasks.first?.id.id, "restored")
             XCTAssertEqual(fixture.model.projects.value?.first?.title, "restored")
             XCTAssertEqual(fixture.pairingCount, 1)
         }
@@ -75,16 +74,13 @@ final class ConnectionRecoveryTests: XCTestCase {
         try await withStartedFixture { fixture, _ in
             try await fixture.disconnect(); await fixture.client.expireAccessForRecoveryTest()
             fixture.model.refresh()
-            try await waitForWatch { fixture.model.continuationIssue != nil }
-            XCTAssertEqual(fixture.model.continuationIssue, .stale)
-            XCTAssertEqual(fixture.model.tickets.value?.tasks.first?.id.id, "initial")
+            await fixture.model.action?.value
             XCTAssertEqual(fixture.model.projects.value?.first?.title, "initial")
             fixture.set(.restored)
             try await waitForWatch { fixture.model.status == .current && fixture.model.canRefresh }
-            XCTAssertEqual(fixture.model.tickets.value?.tasks.first?.id.id, "restored")
+            XCTAssertEqual(fixture.model.projects.value?.first?.title, "restored")
             fixture.set(.refreshed); fixture.model.refresh()
-            try await waitForWatch { fixture.model.tickets.value?.tasks.first?.id.id == "refreshed" }
-            XCTAssertEqual(fixture.model.projects.value?.first?.title, "refreshed")
+            try await waitForWatch { fixture.model.projects.value?.first?.title == "refreshed" }
             XCTAssertEqual(fixture.pairingCount, 1)
         }
     }
@@ -94,10 +90,10 @@ final class ConnectionRecoveryTests: XCTestCase {
             try await fixture.disconnect(); await fixture.client.expireAccessForRecoveryTest()
             fixture.set(.badPage)
             try await waitForWatch { fixture.model.status == .current }
-            try await waitForWatch { fixture.model.tickets.value == nil && !fixture.model.tickets.isLoading }
+            try await waitForWatch { fixture.model.projects.value == nil && !fixture.model.projects.isLoading }
             XCTAssertTrue(fixture.model.canRefresh)
             fixture.set(.restored); fixture.model.refresh()
-            try await waitForWatch { fixture.model.tickets.value?.tasks.first?.id.id == "restored" }
+            try await waitForWatch { fixture.model.projects.value?.first?.title == "restored" }
             XCTAssertEqual(fixture.pairingCount, 1)
         }
     }
@@ -117,7 +113,7 @@ final class ConnectionRecoveryTests: XCTestCase {
             fixture.set(.restored)
             try await waitForWatch { connection.streamStatus == .current }
             XCTAssertTrue(connection.settingsClient === fixture.client)
-            XCTAssertEqual(fixture.model.tickets.value?.tasks.first?.id.id, "restored")
+            XCTAssertEqual(fixture.model.projects.value?.first?.title, "restored")
             XCTAssertEqual(fixture.pairingCount, 1)
         }
     }
@@ -129,7 +125,7 @@ final class ConnectionRecoveryTests: XCTestCase {
             try await waitForWatch { fixture.failedRequests.values.contains("/v1/auth/token/challenge") }
             fixture.set(.restored)
             try await waitForWatch { fixture.model.status == .current }
-            XCTAssertEqual(fixture.model.tickets.value?.tasks.first?.id.id, "restored")
+            XCTAssertEqual(fixture.model.projects.value?.first?.title, "restored")
             XCTAssertEqual(fixture.service.refreshCount, 1); XCTAssertEqual(fixture.pairingCount, 1)
         }
     }
@@ -141,7 +137,6 @@ final class ConnectionRecoveryTests: XCTestCase {
             XCTAssertEqual(fixture.model.status, .current); XCTAssertTrue(fixture.model.available)
             XCTAssertEqual(fixture.model.projects.value?.map(\.id.id), ["p"])
             XCTAssertEqual(fixture.model.projects.value?.first?.title, "restored")
-            XCTAssertEqual(fixture.model.tickets.value?.tasks.map(\.id.id), ["restored"])
             XCTAssertTrue(fixture.server.requests.contains { $0.path == "/v1/auth/owner/reauth/finish" })
             XCTAssertEqual(fixture.pairingCount, 1)
         }
@@ -153,7 +148,7 @@ final class ConnectionRecoveryTests: XCTestCase {
             do { try await watch.value; XCTFail("Expected revoked watch failure") } catch ClientError.revoked {}
             XCTAssertEqual(fixture.model.status, .revoked); XCTAssertFalse(fixture.model.available)
             XCTAssertEqual(Array(fixture.statuses.values.suffix(2)), [.authenticationRequired, .revoked])
-            assertDenied(fixture.model.projects); assertDenied(fixture.model.tickets)
+            assertDenied(fixture.model.projects)
             let projectReads = fixture.server.requests.count { $0.path == "/v1/projects" }
             fixture.model.refresh(); await fixture.model.action?.value
             XCTAssertEqual(fixture.server.requests.count { $0.path == "/v1/projects" }, projectReads)
@@ -201,13 +196,14 @@ private struct RecoveryRouter: Sendable {
             cursors.add(request.headers["last-event-id"] ?? request.query ?? "")
             streams.add(reply); reply.stream(); reply.write(ActivityFrame.ready("frontier"))
         case "/v1/projects":
-            var rows = [["id": "p", "name": label]]
-            if includeExtraProject && phase == .initial { rows.append(["id": "q", "name": "revoked"]) }
-            reply.json(["data": ["projects": rows]])
+            if phase == .badPage {
+                reply.json(["data": [:]])
+            } else {
+                var rows = [["id": "p", "name": label]]
+                if includeExtraProject && phase == .initial { rows.append(["id": "q", "name": "revoked"]) }
+                reply.json(["data": ["projects": rows]])
+            }
         case "/v1/orchestrator": reply.json(["data": ["designation": NSNull()]])
-        case "/v1/tickets":
-            if phase == .badPage { reply.json(["data": [:]]) }
-            else { reply.json(WatchFixture.page(tasks: [WatchFixture.record(label, "p", "active")], cursors: .init(next: "next"))) }
         default: return false
         }
         return true

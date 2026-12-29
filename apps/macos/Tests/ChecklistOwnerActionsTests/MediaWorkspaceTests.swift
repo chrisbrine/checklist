@@ -141,16 +141,6 @@ final class MediaWorkspaceTests: XCTestCase {
         XCTAssertEqual(chunk.chunkID, unsent)
     }
 
-    func testHistoricalOriginalRequiresTheSameTargetBasisAndWinner() throws {
-        let item = try wire(["published": true, "decision": ["id": "decision", "disposition": "accepted", "winner_id": "win"],
-                             "target": ["id": "sample", "review_basis_signature": "example-basis"]])
-        var historical = try wire(["decision_id": "decision", "winner_id": "win", "target_id": "sample",
-                                   "review_basis_signature": "example-basis"]).fields
-        XCTAssertNoThrow(try MediaExampleEvidence.verify(item, matches: .object(historical)))
-        historical["winner_id"] = .string("different")
-        XCTAssertThrowsError(try MediaExampleEvidence.verify(item, matches: .object(historical)))
-    }
-
     func testAnimationStarterAndFilenameMappingsRespectExactFieldIDs() throws {
         let schema = MediaStarter.animationVideo.schema(title: "Test animation")
         XCTAssertEqual(schema["layout"]["review_in_draft"].bool, true)

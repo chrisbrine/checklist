@@ -1,6 +1,5 @@
 import Foundation
 import XCTest
-@testable import ChecklistDetailFeatures
 
 private struct NextStepFixture: Decodable {
     let cases: [NextStepCase]
@@ -78,9 +77,6 @@ private struct ExpectedStep: Decodable, Equatable {
     static let empty = ExpectedStep(kind: nil, sentence: nil, button: nil, action: nil, targetId: nil)
     enum CodingKeys: String, CodingKey { case kind, sentence, button, action; case targetId = "target_id" }
 }
-
-private struct LinksFixture: Decodable { let cases: [LinkScanCase] }
-private struct LinkScanCase: Decodable { let name: String; let text: String; let links: [String] }
 
 private struct StepFaults {
     var unknownRequestsAsZero = false
@@ -263,17 +259,6 @@ final class NextStepAndLinksParityTests: XCTestCase {
         for (label, fault) in faults {
             let diffs = fixture.cases.filter { NextStepReference.evaluate($0, faults: fault) != $0.expected }
             XCTAssertFalse(diffs.isEmpty, "Planted fault (\(label)) must fail shared fixture")
-        }
-    }
-
-    @MainActor func testSharedLinksAreAllAllowedByDetailInline() throws {
-        let data = try Data(contentsOf: sharedDir.appending(path: "links.json"))
-        let fixture = try JSONDecoder().decode(LinksFixture.self, from: data)
-        for item in fixture.cases {
-            for link in item.links {
-                let url = try XCTUnwrap(URL(string: link), "\(item.name): \(link)")
-                XCTAssertTrue(DetailInline.allowed(url), "\(item.name): \(link)")
-            }
         }
     }
 }
