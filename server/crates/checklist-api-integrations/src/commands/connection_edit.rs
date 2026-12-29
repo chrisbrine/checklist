@@ -116,7 +116,7 @@ async fn prepare_edit(
 ) -> ApiRes<(EditConnectionInput, bool)> {
     if let Some(h) = a.credential_handle.as_deref() {
         let mat = consume_staged_handle(svc, &cur.provider_id, &cur.id, h, principal).await?;
-        let acct = require_valid_account(svc, &cur.provider_id, mat.edge_cred).await?;
+        let acct = require_valid_account(svc, &cur.provider_id, mat.edge_cred, false).await?;
         return Ok((
             build_edit(
                 a,
@@ -134,7 +134,7 @@ async fn prepare_edit(
             host: cur.host.clone(),
             account_hint: a.account_display.clone(),
         };
-        let acct = require_valid_account(svc, &cur.provider_id, cred).await?;
+        let acct = require_valid_account(svc, &cur.provider_id, cred, false).await?;
         let storage = (
             CredentialKind::VaultReference,
             CredentialStorage::VaultSecret {
@@ -145,7 +145,7 @@ async fn prepare_edit(
     }
     if a.validate_only {
         let (_, cred) = load_usable_connection_credential(svc, &cur.id).await?;
-        let acct = require_valid_account(svc, &cur.provider_id, cred).await?;
+        let acct = require_valid_account(svc, &cur.provider_id, cred, true).await?;
         return Ok((build_edit(a, None, Some((acct, None))), true));
     }
     Ok((build_edit(a, None, None), false))

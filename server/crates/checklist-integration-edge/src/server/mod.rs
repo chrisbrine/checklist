@@ -21,8 +21,8 @@ use crate::{
     protocol::{
         ConsumeHandleRequest, ConsumeHandleResponse, EdgeExecuteRequest, EdgeExecuteResponse,
         EdgeHealthResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_HEALTH_LIVE,
-        ROUTE_HEALTH_READY, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,
-        ROUTE_WEBHOOK_VERIFY, encode_ciphertext_b64,
+        ROUTE_HEALTH_READY, ROUTE_REFRESH_OAUTH, ROUTE_STAGE_CREDENTIAL,
+        ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY, encode_ciphertext_b64,
     },
     rate_limit::RateLimitScheduler,
     vault::VaultSecretResolver,
@@ -117,6 +117,7 @@ impl EdgeService {
             .route(ROUTE_STAGE_CREDENTIAL, post(h::handle_stage_credential))
             .route(ROUTE_CONSUME_HANDLE, post(h::handle_consume_handle))
             .route(ROUTE_EXECUTE, post(h::handle_execute))
+            .route(ROUTE_REFRESH_OAUTH, post(h::handle_refresh_oauth))
             .route(
                 ROUTE_WEBHOOK_SECRET_PROVISION,
                 post(h::handle_webhook_secret_provision),

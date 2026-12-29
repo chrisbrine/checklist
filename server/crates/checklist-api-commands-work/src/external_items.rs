@@ -7,7 +7,7 @@
 use std::sync::{Arc, Once};
 
 use crate::Command;
-use checklist_api_catalog::{edge_client_from_env, shared_provider_registry};
+use checklist_api_catalog::{edge_client_for_store, shared_provider_registry};
 use checklist_api_registry_core::RegistryCore;
 use checklist_domain::identity::{Audience, Permission};
 use checklist_integration_intake::external_items::{
@@ -102,7 +102,9 @@ fn build_intake(core: &RegistryCore) -> IntegrationIntakeService {
     IntegrationIntakeService::new(
         core.config().store.primary(),
         registry,
-        Arc::new(EdgeClientFetcher::new(edge_client_from_env())),
+        Arc::new(EdgeClientFetcher::new(edge_client_for_store(
+            &core.config().store,
+        ))),
         Arc::new(MemoryAttachmentStager::new()),
     )
 }

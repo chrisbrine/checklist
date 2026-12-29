@@ -11,8 +11,9 @@ use checklist_integration_core::{CredentialKind, IntegrationReasonCode, SetupMet
 use checklist_store_projects::new_id;
 pub(crate) use queries::decode_credential_storage;
 pub use queries::{
-    get_connection, get_connections_by_ids, has_eligible_active_link, list_all_connections,
-    list_connections, load_connection_credential,
+    StoredCiphertextMeta, get_connection, get_connections_by_ids, has_eligible_active_link,
+    list_all_connections, list_connections, load_connection_ciphertext_meta,
+    load_connection_credential, rotate_connection_credential,
 };
 pub(crate) use row::conn_columns;
 use row::{
@@ -153,12 +154,10 @@ fn prepare_connection_edit<'a>(
         serde_json::to_value(updated.as_deref().unwrap_or(original))
             .map_err(|_| IntegrationStoreError::invalid("invalid connection permissions"))
     };
-    let granted = encode(&input.granted_scopes, &current.granted_scopes)?;
-    let missing = encode(&input.missing_permissions, &current.missing_permissions)?;
     Ok(PreparedEdit {
         account_display,
-        granted,
-        missing,
+        granted: encode(&input.granted_scopes, &current.granted_scopes)?,
+        missing: encode(&input.missing_permissions, &current.missing_permissions)?,
         summary: input
             .permission_summary
             .as_deref()
@@ -219,10 +218,7 @@ pub async fn set_connection_health(
          WHERE id = $1 AND state <> 'revoked' RETURNING ",
         conn_columns!()
     ))
-    .bind(id)
-    .bind(enum_to_wire(&state)?)
-    .bind(reason_code.map(|r| r.as_str()))
-    .bind(missing)
+    .bind(id).bind(enum_to_wire(&state)?).bind(reason_code.map(|r| r.as_str())).bind(missing)
     .fetch_optional(db)
     .await?
     .ok_or(IntegrationStoreError::NotFound)?;

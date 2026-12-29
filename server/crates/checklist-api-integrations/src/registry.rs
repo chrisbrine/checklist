@@ -5,8 +5,9 @@ use checklist_integration_edge::auth::zeroize_bytes;
 pub use checklist_integration_edge::catalog::shared_provider_registry;
 use checklist_integration_edge::{
     BridgeSecret, EdgeClientConfig, IntegrationEdgeClient, MAX_SECRET_FILE_BYTES,
-    read_private_file, read_public_pem_file,
+    integration_store_rotation, read_private_file, read_public_pem_file,
 };
+use checklist_store_integrations::IntegrationStore;
 use checklist_store_runtime::{Store, identity::IdentityService};
 
 use crate::IntegrationApiService;
@@ -15,11 +16,16 @@ pub fn shared_edge_client() -> Arc<IntegrationEdgeClient> {
     static CLIENT: OnceLock<Arc<IntegrationEdgeClient>> = OnceLock::new();
     Arc::clone(CLIENT.get_or_init(|| Arc::new(build_edge_client_from_env())))
 }
-pub fn edge_client_from_env() -> IntegrationEdgeClient {
-    shared_edge_client().as_ref().clone()
+pub fn edge_client_for_store(store: &Store) -> IntegrationEdgeClient {
+    let rotation = integration_store_rotation!(IntegrationStore, store.integrations().clone());
+    shared_edge_client()
+        .as_ref()
+        .clone()
+        .with_rotation_store(rotation)
 }
 pub fn service_from_runtime(store: Arc<Store>, id: Arc<IdentityService>) -> IntegrationApiService {
-    IntegrationApiService::new(store, id, shared_edge_client(), shared_provider_registry())
+    let edge = Arc::new(edge_client_for_store(&store));
+    IntegrationApiService::new(store, id, edge, shared_provider_registry())
 }
 fn build_edge_client_from_env() -> IntegrationEdgeClient {
     try_edge_client_from_env().unwrap_or_else(|| {
@@ -76,6 +82,5 @@ mod tests {
         let first = shared_edge_client();
         let second = shared_edge_client();
         assert!(Arc::ptr_eq(&first, &second));
-        let _cloned = edge_client_from_env();
     }
 }

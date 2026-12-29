@@ -119,6 +119,7 @@ pub enum EdgeError {
     CredentialHandleInvalid,
     CredentialDecryptFailed,
     CredentialEncryptFailed,
+    OAuthRefreshRequired,
     HandleCapacityExceeded,
     Refusal(IntegrationRefusalCode),
     Source(SourceError),
@@ -133,6 +134,7 @@ impl EdgeError {
         match self {
             Self::Source(err) => err.reason_code(),
             Self::CredentialDecryptFailed => Some(IntegrationReasonCode::CredentialRejected),
+            Self::OAuthRefreshRequired => Some(IntegrationReasonCode::CredentialExpired),
             _ => None,
         }
     }

@@ -6,7 +6,7 @@ use checklist_api_integrations::auth::authorized_read_projects;
 use checklist_api_integrations::error::ApiError;
 use checklist_api_integrations::queries::{INTEGRATION_QUERY_NAMES, dispatch_query};
 use checklist_api_integrations::registry::{
-    edge_client_from_env, service_from_runtime, shared_provider_registry,
+    edge_client_for_store, service_from_runtime, shared_provider_registry,
 };
 use checklist_api_integrations::sanitize::reject_raw_credentials_in_json;
 use checklist_api_registry_core::{ObjectServices, RegistryCore};
@@ -101,7 +101,7 @@ async fn read_external_item(
     let intake = IntegrationIntakeService::new(
         primary,
         registry,
-        Arc::new(EdgeClientFetcher::new(edge_client_from_env())),
+        Arc::new(EdgeClientFetcher::new(edge_client_for_store(&cfg.store))),
         Arc::new(MemoryAttachmentStager::new()),
     );
     let result = intake

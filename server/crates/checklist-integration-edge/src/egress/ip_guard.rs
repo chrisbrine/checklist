@@ -1,65 +1,12 @@
 //! IP-range SSRF guard and host allowlist validation (§8.2).
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 use checklist_integration_core::IntegrationProviderManifest;
 use reqwest::Url;
 
+pub use crate::protocol::is_disallowed_ip;
 use crate::{config::PinnedGiteaTarget, error::EgressError};
 
-pub fn is_disallowed_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_disallowed_ipv4(v4),
-        IpAddr::V6(v6) => is_disallowed_ipv6(v6),
-    }
-}
-const DISALLOWED_V4_CIDRS: &[([u8; 4], u8)] = &[
-    ([0, 0, 0, 0], 8),
-    ([10, 0, 0, 0], 8),
-    ([100, 64, 0, 0], 10),
-    ([127, 0, 0, 0], 8),
-    ([169, 254, 0, 0], 16),
-    ([172, 16, 0, 0], 12),
-    ([192, 0, 0, 0], 24),
-    ([192, 0, 2, 0], 24),
-    ([192, 88, 99, 0], 24),
-    ([192, 168, 0, 0], 16),
-    ([198, 18, 0, 0], 15),
-    ([198, 51, 100, 0], 24),
-    ([203, 0, 113, 0], 24),
-    ([224, 0, 0, 0], 4),
-    ([240, 0, 0, 0], 4),
-];
-const DISALLOWED_V6_CIDRS: &[([u16; 8], u8)] = &[
-    ([0, 0, 0, 0, 0, 0, 0, 0], 96),
-    ([0, 0, 0, 0, 0, 0xffff, 0, 0], 96),
-    ([0, 0, 0, 0, 0xffff, 0, 0, 0], 96),
-    ([0x0064, 0xff9b, 0, 0, 0, 0, 0, 0], 96),
-    ([0x0064, 0xff9b, 1, 0, 0, 0, 0, 0], 48),
-    ([0x0100, 0, 0, 0, 0, 0, 0, 0], 64),
-    ([0x2001, 0x0000, 0, 0, 0, 0, 0, 0], 32),
-    ([0x2001, 0x0002, 0, 0, 0, 0, 0, 0], 48),
-    ([0x2001, 0x0010, 0, 0, 0, 0, 0, 0], 28),
-    ([0x2001, 0x0020, 0, 0, 0, 0, 0, 0], 28),
-    ([0x2001, 0x0db8, 0, 0, 0, 0, 0, 0], 32),
-    ([0x2002, 0, 0, 0, 0, 0, 0, 0], 16),
-    ([0x3fff, 0, 0, 0, 0, 0, 0, 0], 20),
-    ([0xfc00, 0, 0, 0, 0, 0, 0, 0], 7),
-    ([0xfe80, 0, 0, 0, 0, 0, 0, 0], 10),
-    ([0xfec0, 0, 0, 0, 0, 0, 0, 0], 10),
-    ([0xff00, 0, 0, 0, 0, 0, 0, 0], 8),
-];
-fn is_disallowed_ipv4(v4: Ipv4Addr) -> bool {
-    let bits = u32::from(v4);
-    DISALLOWED_V4_CIDRS
-        .iter()
-        .any(|&(oct, p)| (bits & (!0u32 << (32 - p))) == u32::from_be_bytes(oct))
-}
-fn is_disallowed_ipv6(v6: Ipv6Addr) -> bool {
-    let bits = u128::from(v6);
-    DISALLOWED_V6_CIDRS
-        .iter()
-        .any(|&(seg, p)| (bits & (!0u128 << (128 - p))) == u128::from(Ipv6Addr::from(seg)))
-}
 pub(super) fn is_pinned_gitea_target(
     pid: &str,
     host: &str,

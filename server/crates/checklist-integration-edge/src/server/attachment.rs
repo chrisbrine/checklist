@@ -224,7 +224,7 @@ async fn upload_to_managed_target(
     (sha_bytes, payload): (&[u8; 32], Vec<u8>),
 ) -> Result<(), EdgeError> {
     let url = parse_internal_url(upload_url, true)
-        .map_err(|()| EdgeError::BadRequest("managed upload URL must use https"))?;
+        .ok_or(EdgeError::BadRequest("managed upload URL must use https"))?;
     match loc {
         (Some(b), Some(k)) => validate_staging_locator(b, k, url.path())?,
         (None, None) => {}

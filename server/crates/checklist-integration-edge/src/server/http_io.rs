@@ -232,7 +232,7 @@ pub(super) fn build_internal_upload_client(ca_pem: Option<&[u8]>) -> Result<Clie
     let mut b =
         base_http_client_builder(INTERNAL_UPLOAD_CONNECT_TIMEOUT).timeout(INTERNAL_UPLOAD_TIMEOUT);
     if let Some(pem) = ca_pem {
-        let certs = parse_ca_pem_bundle(pem).map_err(|()| EdgeError::Internal("bad CA bundle"))?;
+        let certs = parse_ca_pem_bundle(pem).ok_or(EdgeError::Internal("bad CA bundle"))?;
         b = b.tls_certs_only(certs);
     }
     b.build()

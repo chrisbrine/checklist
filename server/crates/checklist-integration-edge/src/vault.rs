@@ -69,8 +69,8 @@ impl FleetVaultClient {
     /// Construct a `FleetVaultClient` from validated config (enforcing mode-0600 token file
     /// and Fleet CA trust when configured).
     pub fn from_config(config: &VaultClientConfig) -> Result<Self, KeyFileError> {
-        let base_url = parse_internal_url(&config.base_url, false)
-            .map_err(|()| KeyFileError::InvalidFormat)?;
+        let base_url =
+            parse_internal_url(&config.base_url, false).ok_or(KeyFileError::InvalidFormat)?;
         let mut raw_token = read_private_file(&config.token_file, MAX_SECRET_FILE_BYTES)?;
         while matches!(raw_token.last(), Some(b'\n' | b'\r')) {
             raw_token.pop();
@@ -84,7 +84,7 @@ impl FleetVaultClient {
             .https_only(base_url.scheme() == "https");
         if let Some(ca_path) = &config.fleet_ca_file {
             let pem = read_public_pem_file(ca_path)?;
-            let certs = parse_ca_pem_bundle(&pem).map_err(|()| KeyFileError::InvalidFormat)?;
+            let certs = parse_ca_pem_bundle(&pem).ok_or(KeyFileError::InvalidFormat)?;
             builder = builder.tls_certs_only(certs);
         }
         let client = builder.build().map_err(|_| KeyFileError::InvalidFormat)?;

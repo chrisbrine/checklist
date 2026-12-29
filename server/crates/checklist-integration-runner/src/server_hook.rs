@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use checklist_integration_activity::IntegrationActivityService;
 use checklist_integration_core::IntegrationProviderRegistry;
-use checklist_integration_edge::IntegrationEdgeClient;
+use checklist_integration_edge::{IntegrationEdgeClient, integration_store_rotation};
 use checklist_integration_intake::{EdgeClientFetcher, IntegrationIntakeService};
 use checklist_store_core::{Identity, Primary};
 use checklist_store_integrations::{
@@ -98,6 +98,8 @@ impl IntegrationRuntime {
         registry: Arc<IntegrationProviderRegistry>,
         edge_client: IntegrationEdgeClient,
     ) -> Self {
+        let edge_client = edge_client
+            .with_rotation_store(integration_store_rotation!(IntegrationStore, store.clone()));
         let primary_id = primary.identity();
         let admission = Arc::new(PrimaryWriteAdmissionGate::new(
             Arc::clone(&primary),

@@ -1,5 +1,36 @@
 //! Typed private server<->edge HTTP wire protocol (`docs/external-integrations.md` §7.2).
 
+mod http_helpers;
+mod oauth_bundle;
+mod oauth_reply;
+mod rotation;
+mod webhook;
+
+pub use http_helpers::{
+    HostPort, MAX_REDIRECT_HOPS, RedirectHopState, ResponseRateHeaders, apply_redirect_hop,
+    base_http_client_builder, extract_backoff_until, is_disallowed_ip, is_redirect_status,
+    parse_ca_pem_bundle, parse_edge_refusal, parse_internal_url, resolve_redirect_url,
+    simple_edge_error,
+};
+pub use oauth_bundle::{
+    OAUTH_RENEWAL_MARGIN_SECONDS, OAuthDeviceReply, OAuthProviderSpec, OAuthTokenBundle,
+    ResolvedEdgeCred, is_refreshable_auth_error, is_valid_oauth_client_id, oauth_provider_spec,
+    oauth_registration_error, oauth_start_error, resolve_ciphertext_credential,
+};
+pub use oauth_reply::{
+    OAuthTokenReply, decode_oauth_refresh_response, map_oauth_refresh_egress_err,
+};
+pub use rotation::{
+    CredentialRotationStore, OAUTH_REFRESH_REQUIRED_CODE, ROUTE_REFRESH_OAUTH, RefreshOAuthRequest,
+    RefreshOAuthResponse, RotatedCiphertextUpdate, RotationFuture, StoredCiphertext,
+    build_refresh_request, derive_scope_key, expired_oauth_refusal, is_oauth_refresh_required,
+    oauth_ciphertext_fields, rejected_oauth_refusal, with_updated_ciphertext,
+};
+pub use webhook::{
+    ProvisionWebhookSecretRequest, ProvisionWebhookSecretResponse, VerifyWebhookNudgeRequest,
+    VerifyWebhookNudgeResponse,
+};
+
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -7,7 +38,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use checklist_integration_core::{
     ChangedItemsPage, CredentialKind, DownloadedAttachment, ExternalAction, ExternalActionReceipt,
     ExternalAttachmentRef, ExternalItem, ExternalScope, IntegrationReasonCode, LinkCursorState,
-    LinkFilterConfig, ScopePage, ValidatedAccount, WebhookHeaders,
+    LinkFilterConfig, ScopePage, ValidatedAccount,
 };
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, serde::rfc3339::option as opt_rfc3339};
@@ -278,49 +309,3 @@ pub fn decode_ciphertext_b64(encoded: &str) -> Result<Vec<u8>, EdgeError> {
         .decode(encoded)
         .map_err(|_| EdgeError::BadRequest("invalid base64 ciphertext"))
 }
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProvisionWebhookSecretRequest {
-    pub correlation_id: String,
-    pub provider_id: String,
-    pub link_id: String,
-}
-
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ProvisionWebhookSecretResponse {
-    pub webhook_secret: String,
-    pub webhook_secret_ciphertext_b64: String,
-    pub key_version: i16,
-}
-
-impl Drop for ProvisionWebhookSecretResponse {
-    fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.webhook_secret);
-    }
-}
-
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VerifyWebhookNudgeRequest {
-    pub correlation_id: String,
-    pub provider_id: String,
-    pub link_id: String,
-    pub webhook_secret_ciphertext_b64: String,
-    pub headers: WebhookHeaders,
-    pub raw_body_b64: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct VerifyWebhookNudgeResponse {
-    pub verified: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery_id: Option<String>,
-}
-
-redacted_debug!(
-    ProvisionWebhookSecretResponse => "ProvisionWebhookSecretResponse([REDACTED])",
-    VerifyWebhookNudgeRequest => "VerifyWebhookNudgeRequest([REDACTED])",
-);

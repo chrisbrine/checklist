@@ -1,15 +1,15 @@
 //! Row projection, decoding and validation helpers for `integration_connections`.
-
+use crate::{
+    codec::{col_enum, col_json, col_opt_enum, require_non_empty, validate_provider_id},
+    connections::CreateConnectionInput,
+    error::IntegrationStoreError,
+    types::{ConnectionRecord, ConnectionState, CredentialStorage},
+};
 use checklist_integration_core::{
     IntegrationReasonCode, IntegrationRefusalCode, contains_raw_credential,
 };
 use serde_json::Value;
 use sqlx::{FromRow, postgres::PgRow};
-
-use crate::codec::{col_enum, col_json, col_opt_enum, require_non_empty, validate_provider_id};
-use crate::connections::CreateConnectionInput;
-use crate::error::IntegrationStoreError;
-use crate::types::{ConnectionRecord, ConnectionState, CredentialStorage};
 
 macro_rules! conn_columns {
     () => {
@@ -21,7 +21,6 @@ macro_rules! conn_columns {
     };
 }
 pub(crate) use conn_columns;
-
 #[derive(FromRow)]
 struct ConnCore {
     id: String,
@@ -40,7 +39,6 @@ struct ConnCore {
     updated_at: time::OffsetDateTime,
     revoked_at: Option<time::OffsetDateTime>,
 }
-
 impl<'r> FromRow<'r, PgRow> for ConnectionRecord {
     fn from_row(r: &'r PgRow) -> Result<Self, sqlx::Error> {
         let c = ConnCore::from_row(r)?;
@@ -69,7 +67,6 @@ impl<'r> FromRow<'r, PgRow> for ConnectionRecord {
         })
     }
 }
-
 #[derive(Default)]
 pub(super) struct CredentialColumns<'a> {
     pub ciphertext: Option<&'a [u8]>,
@@ -105,38 +102,33 @@ pub(super) fn validate_credential(
             }
             require_non_empty(vault_secret_name, "vault_secret_name", 255)?;
             Ok(CredentialColumns {
-                ciphertext: None,
-                key_version: None,
                 vault_secret_name: Some(vault_secret_name.trim()),
+                ..CredentialColumns::default()
             })
         }
     }
 }
-
 pub(super) fn validate_account_health(
     state: ConnectionState,
     reason_code: Option<IntegrationReasonCode>,
 ) -> Result<(), IntegrationStoreError> {
-    match state {
-        ConnectionState::Revoked => Err(IntegrationStoreError::invalid("use revoke_connection")),
-        ConnectionState::Active if reason_code.is_some() => Err(IntegrationStoreError::invalid(
-            "active connection cannot retain reason_code",
-        )),
-        ConnectionState::NeedsAttention if !reason_code.is_some_and(|c| c.is_account_level()) => {
-            Err(IntegrationStoreError::invalid(
-                "needs_attention requires account reason_code",
-            ))
+    let err = match state {
+        ConnectionState::Revoked => "use revoke_connection",
+        ConnectionState::Active if reason_code.is_some() => {
+            "active connection cannot retain reason_code"
         }
-        ConnectionState::Active | ConnectionState::NeedsAttention => Ok(()),
-    }
+        ConnectionState::NeedsAttention if !reason_code.is_some_and(|c| c.is_account_level()) => {
+            "needs_attention requires account reason_code"
+        }
+        ConnectionState::Active | ConnectionState::NeedsAttention => return Ok(()),
+    };
+    Err(IntegrationStoreError::invalid(err))
 }
-
 pub(super) struct PreparedCreate<'a> {
     pub creds: CredentialColumns<'a>,
     pub granted: Value,
     pub missing: Value,
 }
-
 pub(super) fn validate_create_connection(
     input: &CreateConnectionInput,
 ) -> Result<PreparedCreate<'_>, IntegrationStoreError> {
@@ -146,13 +138,11 @@ pub(super) fn validate_create_connection(
     require_non_empty(&input.created_by, "created_by", 512)?;
     validate_account_health(input.initial_state, input.reason_code)?;
     let creds = validate_credential(&input.credential)?;
-    let granted = serde_json::to_value(&input.granted_scopes)
-        .map_err(|_| IntegrationStoreError::invalid("invalid granted_scopes"))?;
-    let missing = serde_json::to_value(&input.missing_permissions)
-        .map_err(|_| IntegrationStoreError::invalid("invalid missing_permissions"))?;
+    let json =
+        |v: &[String], m| serde_json::to_value(v).map_err(|_| IntegrationStoreError::invalid(m));
     Ok(PreparedCreate {
         creds,
-        granted,
-        missing,
+        granted: json(&input.granted_scopes, "invalid granted_scopes")?,
+        missing: json(&input.missing_permissions, "invalid missing_permissions")?,
     })
 }

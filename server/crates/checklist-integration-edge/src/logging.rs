@@ -13,6 +13,7 @@ pub enum EdgeRouteLabel {
     StageCredential,
     ConsumeHandle,
     Execute,
+    RefreshOAuth,
     WebhookSecretProvision,
     WebhookVerify,
     Unknown,
@@ -20,13 +21,14 @@ pub enum EdgeRouteLabel {
 
 impl EdgeRouteLabel {
     pub const fn as_str(self) -> &'static str {
-        const LABELS: [&str; 9] = [
+        const LABELS: [&str; 10] = [
             "internal_health",
             "health_live",
             "health_ready",
             "stage_credential",
             "consume_handle",
             "execute",
+            "refresh_oauth",
             "webhook_secret_provision",
             "webhook_verify",
             "unknown_route",
@@ -48,6 +50,7 @@ pub enum EdgeOperationLabel {
     FetchItemFull,
     DownloadAttachment,
     ApplyAction,
+    RefreshOAuth,
     ProvisionWebhookSecret,
     VerifyWebhookNudge,
     OutboundHttp,
@@ -56,7 +59,7 @@ pub enum EdgeOperationLabel {
 
 impl EdgeOperationLabel {
     pub const fn as_str(self) -> &'static str {
-        const LABELS: [&str; 14] = [
+        const LABELS: [&str; 15] = [
             "none",
             "stage_token",
             "stage_app_flow_code",
@@ -67,6 +70,7 @@ impl EdgeOperationLabel {
             "fetch_item_full",
             "download_attachment",
             "apply_action",
+            "refresh_oauth",
             "provision_webhook_secret",
             "verify_webhook_nudge",
             "outbound_http",

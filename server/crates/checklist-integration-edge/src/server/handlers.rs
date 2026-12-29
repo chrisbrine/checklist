@@ -12,9 +12,9 @@ use crate::client::simple_edge_error;
 use crate::logging::{EdgeOperationLabel, EdgeRouteLabel};
 use crate::protocol::{
     ConsumeHandleRequest, EdgeErrorEnvelope, EdgeExecuteRequest, ProvisionWebhookSecretRequest,
-    ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_STAGE_CREDENTIAL,
-    ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY, StageCredentialRequest, StageMethodKind,
-    VerifyWebhookNudgeRequest,
+    ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_REFRESH_OAUTH, ROUTE_STAGE_CREDENTIAL,
+    ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY, RefreshOAuthRequest,
+    StageCredentialRequest, StageMethodKind, VerifyWebhookNudgeRequest,
 };
 use crate::server::EdgeService;
 use crate::server::dispatch::{execute_for_http, operation_label};
@@ -40,6 +40,7 @@ bridge_req!(
     },
     ConsumeHandleRequest => |_s| EdgeOperationLabel::ConsumeHandle,
     EdgeExecuteRequest => |s| operation_label(&s.operation),
+    RefreshOAuthRequest => |_s| EdgeOperationLabel::RefreshOAuth,
     ProvisionWebhookSecretRequest => |_s| EdgeOperationLabel::ProvisionWebhookSecret,
     VerifyWebhookNudgeRequest => |_s| EdgeOperationLabel::VerifyWebhookNudge,
 );
@@ -102,6 +103,8 @@ post_handler!(
         |svc, q| std::future::ready(svc.consume_handle(q));
     handle_execute, EdgeRouteLabel::Execute, ROUTE_EXECUTE,
         |svc, q| execute_for_http(&svc, q);
+    handle_refresh_oauth, EdgeRouteLabel::RefreshOAuth, ROUTE_REFRESH_OAUTH,
+        |svc, q| svc.refresh_oauth(q);
     handle_webhook_secret_provision, EdgeRouteLabel::WebhookSecretProvision, ROUTE_WEBHOOK_SECRET_PROVISION,
         |svc, q| std::future::ready(svc.provision_webhook_secret(q));
     handle_webhook_verify, EdgeRouteLabel::WebhookVerify, ROUTE_WEBHOOK_VERIFY,

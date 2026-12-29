@@ -2,7 +2,7 @@ use super::*;
 use checklist_integration_core::CredentialKind;
 use serde_json::json;
 
-fn request(method_kind: StageMethodKind, payload: &str) -> StageCredentialRequest {
+pub(super) fn request(method_kind: StageMethodKind, payload: &str) -> StageCredentialRequest {
     StageCredentialRequest {
         correlation_id: "offline".into(),
         caller_principal: "owner".into(),
@@ -71,7 +71,7 @@ fn reject_expired_or_malformed_grants() {
 use crate::ConsumeHandleRequest;
 use axum::{Json, Router, http::StatusCode, routing::post};
 
-async fn offline_service(router: Router) -> EdgeService {
+pub(super) async fn offline_service(router: Router) -> EdgeService {
     let mut service = super::super::hardening_tests::build_edge_with_hosts(
         &["github.com", "sentry.io"],
         router,
@@ -83,7 +83,7 @@ async fn offline_service(router: Router) -> EdgeService {
     service
 }
 
-async fn start(body: String) -> Json<serde_json::Value> {
+pub(super) async fn start(body: String) -> Json<serde_json::Value> {
     assert!(body.contains("client_id=test-"));
     assert!(
         body.contains("scope=repo+read%3Aorg")
@@ -107,7 +107,7 @@ async fn approve(body: String) -> Json<serde_json::Value> {
     )
 }
 
-fn allow_poll(service: &EdgeService, handle: &str) {
+pub(super) fn allow_poll(service: &EdgeService, handle: &str) {
     service
         .oauth
         .grants
@@ -188,7 +188,7 @@ async fn verify_grant(service: &EdgeService, id: &str) {
     consume.caller_principal = "owner".into();
     let material = service.consume_handle(consume.clone()).unwrap();
     assert_eq!(material.credential_kind, CredentialKind::OauthToken);
-    assert!(material.expires_at.unwrap() > OffsetDateTime::now_utc());
+    assert_eq!(material.expires_at, None);
     assert!(service.consume_handle(consume).is_err());
     assert_eq!(
         service.stage_credential(req).await.unwrap().oauth,
@@ -268,11 +268,13 @@ fn require_bearer_permissions_and_known_sentry_expiry() {
         ("github", "repo"),
         ("sentry", "org:read project:read event:write"),
     ] {
-        let mut reply: TokenReply = serde_json::from_value(
+        let mut reply: OAuthTokenReply = serde_json::from_value(
             json!({"scope":scope,"access_token":"test","token_type":"bearer"}),
         )
         .unwrap();
-        assert!(reply.credential(id, "host".into(), now).is_err());
+        assert!(
+            device::staged_oauth_secret(&mut reply, id, "test-client", "host".into(), now).is_err()
+        );
     }
 }
 

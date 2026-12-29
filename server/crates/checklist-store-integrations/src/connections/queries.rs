@@ -1,13 +1,20 @@
 //! Read and listing queries for `checklist.integration_connections`.
-
+use crate::{
+    codec::enum_to_wire,
+    error::IntegrationStoreError,
+    types::{ConnectionRecord, ConnectionState, CredentialStorage},
+};
 use sqlx::PgConnection;
-
-use crate::codec::enum_to_wire;
-use crate::error::IntegrationStoreError;
-use crate::types::{ConnectionRecord, ConnectionState, CredentialStorage};
+use time::OffsetDateTime;
 
 use super::row::conn_columns;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredCiphertextMeta {
+    pub ciphertext: Vec<u8>,
+    pub key_version: i16,
+    pub expires_at: Option<OffsetDateTime>,
+}
 pub async fn get_connection(
     db: &mut PgConnection,
     id: &str,
@@ -22,7 +29,6 @@ pub async fn get_connection(
     .await?
     .ok_or(IntegrationStoreError::NotFound)
 }
-
 pub(crate) fn decode_credential_storage(
     ciphertext: Option<Vec<u8>>,
     key_version: Option<i16>,
@@ -42,7 +48,6 @@ pub(crate) fn decode_credential_storage(
         )),
     }
 }
-
 pub async fn load_connection_credential(
     db: &mut PgConnection,
     id: &str,
@@ -57,7 +62,55 @@ pub async fn load_connection_credential(
     .ok_or(IntegrationStoreError::NotFound)?;
     decode_credential_storage(ct, kv, vault)
 }
+type CiphertextRow = (Option<Vec<u8>>, Option<i16>, Option<OffsetDateTime>);
 
+pub async fn load_connection_ciphertext_meta(
+    db: &mut PgConnection,
+    id: &str,
+) -> Result<Option<StoredCiphertextMeta>, IntegrationStoreError> {
+    let row: Option<CiphertextRow> = sqlx::query_as(
+        "SELECT credential_ciphertext, credential_key_version, expires_at
+         FROM checklist.integration_connections WHERE id = $1 AND state <> 'revoked'",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|(ct, kv, expires_at)| {
+        Some(StoredCiphertextMeta {
+            ciphertext: ct?,
+            key_version: kv?,
+            expires_at,
+        })
+    }))
+}
+pub async fn rotate_connection_credential(
+    db: &mut PgConnection,
+    id: &str,
+    expected_ciphertext: &[u8],
+    new_ciphertext: &[u8],
+    new_key_version: i16,
+    new_expires_at: Option<OffsetDateTime>,
+) -> Result<bool, IntegrationStoreError> {
+    if expected_ciphertext.is_empty() || new_ciphertext.is_empty() || new_key_version <= 0 {
+        return Err(IntegrationStoreError::invalid(
+            "ciphertext and key_version > 0 required",
+        ));
+    }
+    let res = sqlx::query(
+        "UPDATE checklist.integration_connections
+         SET credential_ciphertext = $2, credential_key_version = $3,
+             expires_at = $4, updated_at = clock_timestamp()
+         WHERE id = $1 AND state <> 'revoked' AND credential_ciphertext = $5",
+    )
+    .bind(id)
+    .bind(new_ciphertext)
+    .bind(new_key_version)
+    .bind(new_expires_at)
+    .bind(expected_ciphertext)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
 pub async fn get_connections_by_ids(
     db: &mut PgConnection,
     ids: &[String],
@@ -68,15 +121,12 @@ pub async fn get_connections_by_ids(
     Ok(sqlx::query_as::<_, ConnectionRecord>(concat!(
         "SELECT ",
         conn_columns!(),
-        " FROM checklist.integration_connections
-          WHERE id = ANY($1)
-          ORDER BY state, updated_at DESC, id"
+        " FROM checklist.integration_connections WHERE id = ANY($1) ORDER BY state, updated_at DESC, id"
     ))
     .bind(ids)
     .fetch_all(db)
     .await?)
 }
-
 pub async fn list_all_connections(
     db: &mut PgConnection,
     provider_id: Option<&str>,
@@ -84,7 +134,6 @@ pub async fn list_all_connections(
 ) -> Result<Vec<ConnectionRecord>, IntegrationStoreError> {
     list_connections_inner(db, provider_id, state, None).await
 }
-
 pub async fn has_eligible_active_link(
     db: &mut PgConnection,
 ) -> Result<bool, IntegrationStoreError> {
@@ -96,7 +145,6 @@ pub async fn has_eligible_active_link(
     .fetch_one(db)
     .await?)
 }
-
 pub async fn list_connections(
     db: &mut PgConnection,
     provider_id: Option<&str>,
@@ -105,7 +153,6 @@ pub async fn list_connections(
 ) -> Result<Vec<ConnectionRecord>, IntegrationStoreError> {
     list_connections_inner(db, provider_id, state, Some(limit.clamp(1, 200))).await
 }
-
 const LIST_BY_PROVIDER_STATE_SQL: &str = concat!(
     "SELECT ",
     conn_columns!(),
@@ -126,7 +173,6 @@ const LIST_ALL_SQL: &str = concat!(
     conn_columns!(),
     " FROM checklist.integration_connections ORDER BY state, updated_at DESC, id LIMIT $1"
 );
-
 async fn list_connections_inner(
     db: &mut PgConnection,
     provider_id: Option<&str>,

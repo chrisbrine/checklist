@@ -12,15 +12,20 @@ pub mod rate_limit;
 pub mod server;
 pub mod vault;
 pub use auth::{BridgeSecret, EDGE_SIGNATURE_HEADER, EDGE_TIMESTAMP_HEADER, SignedRequestParts};
-pub use client::{EdgeClientConfig, IntegrationEdgeClient};
+pub use checklist_integration_bridge::integration_store_rotation;
+pub use client::{
+    CredentialRotationStore, EdgeClientConfig, IntegrationEdgeClient, RotatedCiphertextUpdate,
+    RotationFuture, StoredCiphertext,
+};
 pub use config::{
     CliArgs, EdgeConfig, MAX_PEM_FILE_BYTES, MAX_SECRET_FILE_BYTES, PinnedGiteaTarget, TlsPaths,
     VaultClientConfig, read_private_file, read_public_pem_file,
 };
 pub use credentials::{
     ConsumeHandleInput, ConsumedCredential, CredentialAad, CredentialHandleStore,
-    EncryptedCredential, HANDLE_TTL_SECONDS, HandleBinding, IntegrationKeyRing, SecretString,
-    StagedHandleReceipt, StagedSecretInput,
+    EncryptedCredential, HANDLE_TTL_SECONDS, HandleBinding, IntegrationKeyRing,
+    OAUTH_RENEWAL_MARGIN_SECONDS, OAuthTokenBundle, SecretString, StagedHandleReceipt,
+    StagedSecretInput,
 };
 pub use egress::{
     CONNECT_TIMEOUT, DnsLookup, DnsLookupFuture, EgressConfig, EgressHttpClient, EgressRequest,
@@ -38,8 +43,9 @@ pub use protocol::{
     EdgeExecuteRequest, EdgeExecuteResponse, EdgeHealthResponse, EdgeOperation,
     EdgeOperationResult, ManagedAttachmentTarget, ProvisionWebhookSecretRequest,
     ProvisionWebhookSecretResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
-    ROUTE_HEALTH_LIVE, ROUTE_HEALTH_READY, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,
-    ROUTE_WEBHOOK_VERIFY, StageCredentialRequest, StageCredentialResponse, StageMethodKind,
+    ROUTE_HEALTH_LIVE, ROUTE_HEALTH_READY, ROUTE_REFRESH_OAUTH, ROUTE_STAGE_CREDENTIAL,
+    ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY, RefreshOAuthRequest,
+    RefreshOAuthResponse, StageCredentialRequest, StageCredentialResponse, StageMethodKind,
     VerifyWebhookNudgeRequest, VerifyWebhookNudgeResponse, decode_ciphertext_b64,
     encode_ciphertext_b64,
 };

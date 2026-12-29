@@ -5,6 +5,7 @@ mod handles;
 use std::fmt;
 
 use crate::auth::zeroize_bytes;
+pub use crate::protocol::{OAUTH_RENEWAL_MARGIN_SECONDS, OAuthTokenBundle};
 pub use aead::{CredentialAad, EncryptedCredential, IntegrationKeyRing};
 pub use handles::{
     ConsumeHandleInput, ConsumedCredential, CredentialHandleStore, HANDLE_TTL_SECONDS,

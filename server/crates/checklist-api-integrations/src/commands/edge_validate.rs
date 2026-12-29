@@ -149,6 +149,15 @@ pub(crate) async fn validate_via_edge(
     prov: &str,
     credential: Eci,
 ) -> Result<ValidatedAccount, EdgeValidationOutcome> {
+    validate_with_rotation(svc, prov, credential, false).await
+}
+
+async fn validate_with_rotation(
+    svc: &Svc,
+    prov: &str,
+    credential: Eci,
+    allow_rotation: bool,
+) -> Result<ValidatedAccount, EdgeValidationOutcome> {
     let req = EdgeExecuteRequest {
         correlation_id: Uuid::new_v4().to_string(),
         provider_id: prov.to_owned(),
@@ -156,7 +165,12 @@ pub(crate) async fn validate_via_edge(
         credential,
         operation: EdgeOperation::ValidateCredential,
     };
-    match svc.edge.execute(&req).await {
+    let reply = if allow_rotation {
+        svc.edge.execute(&req).await
+    } else {
+        svc.edge.without_rotation_store().execute(&req).await
+    };
+    match reply {
         Ok(r) => match r.result {
             EdgeOperationResult::ValidateCredential(a) => Ok(a),
             _ => Err(EdgeValidationOutcome::Fatal(bad_edge_reply())),
@@ -185,8 +199,9 @@ pub(crate) async fn require_valid_account(
     svc: &Svc,
     prov: &str,
     cred: Eci,
+    allow_rotation: bool,
 ) -> ApiRes<ValidatedAccount> {
-    match validate_via_edge(svc, prov, cred).await {
+    match validate_with_rotation(svc, prov, cred, allow_rotation).await {
         Ok(a) if a.missing_permissions.is_empty() => Ok(a),
         Ok(a) => Err(ApiError::validation_failed(
             Some(Rc::PermissionMissing),

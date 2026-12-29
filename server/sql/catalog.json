@@ -20166,6 +20166,18 @@
       ]
     },
     {
+      "id": "be1447e3f2c0",
+      "sql": "UPDATE checklist.integration_connections SET credential_ciphertext = $2, credential_key_version = $3, expires_at = $4, updated_at = clock_timestamp() WHERE id = $1 AND state <> 'revoked' AND credential_ciphertext = $5",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections/queries.rs",
+          "function": "rotate_connection_credential",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "be179487030d",
       "sql": "INSERT INTO checklist.integration_check_runs ( id, scope_kind, project_id, trigger, triggered_by, state, created_at ) VALUES ($1, $2, $3, $4, $5, 'queued', clock_timestamp()) RETURNING id::text, scope_kind, project_id::text, trigger, triggered_by, state, wait_reason, links_total, links_done, current_scope, counts, per_link_results, started_at, finished_at, created_at",
       "sites": [
@@ -21711,6 +21723,18 @@
           "file": "server/crates/checklist-store-tickets/src/lib.rs",
           "function": "retirement_safe",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "cb4c4697dec1",
+      "sql": "SELECT credential_ciphertext, credential_key_version, expires_at FROM checklist.integration_connections WHERE id = $1 AND state <> 'revoked'",
+      "sites": [
+        {
+          "crate": "checklist-store-integrations",
+          "file": "server/crates/checklist-store-integrations/src/connections/queries.rs",
+          "function": "load_connection_ciphertext_meta",
+          "kind": "query_as"
         }
       ]
     },

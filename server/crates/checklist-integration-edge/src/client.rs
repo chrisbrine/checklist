@@ -1,11 +1,11 @@
 //! Typed private internal bridge client for `checklist-server` -> `checklist-integration-edge` (§7.2).
-use std::{net::IpAddr, time::Duration};
+mod refresh;
+
+use std::{sync::Arc, time::Duration};
 
 use checklist_domain::identity::Digest;
 use checklist_integration_core::{ATTACHMENT_MAX_BYTES, DownloadedAttachment};
-use reqwest::{
-    Certificate, Client, ClientBuilder, Method, Url, header::CONTENT_TYPE, redirect::Policy,
-};
+use reqwest::{Client, Method, Url, header::CONTENT_TYPE};
 use ring::digest;
 use serde::{Serialize, de::DeserializeOwned};
 use time::OffsetDateTime;
@@ -15,16 +15,24 @@ use crate::egress::read_bounded_bytes;
 use crate::error::{EdgeClientError, EgressError};
 use crate::protocol::{
     ATTACHMENT_MEDIA_TYPE_HEADER, ATTACHMENT_SHA256_HEADER, ConsumeHandleRequest,
-    ConsumeHandleResponse, EdgeErrorBody, EdgeErrorEnvelope, EdgeExecuteRequest,
-    EdgeExecuteResponse, EdgeHealthResponse, EdgeOperation, ManagedAttachmentTarget,
-    ProvisionWebhookSecretRequest, ProvisionWebhookSecretResponse, ROUTE_CONSUME_HANDLE,
-    ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,
-    ROUTE_WEBHOOK_VERIFY, StageCredentialRequest, StageCredentialResponse,
-    VerifyWebhookNudgeRequest, VerifyWebhookNudgeResponse,
+    ConsumeHandleResponse, EdgeExecuteRequest, EdgeExecuteResponse, EdgeHealthResponse,
+    EdgeOperation, ManagedAttachmentTarget, ProvisionWebhookSecretRequest,
+    ProvisionWebhookSecretResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
+    ROUTE_REFRESH_OAUTH, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,
+    ROUTE_WEBHOOK_VERIFY, RefreshOAuthRequest, RefreshOAuthResponse, StageCredentialRequest,
+    StageCredentialResponse, VerifyWebhookNudgeRequest, VerifyWebhookNudgeResponse,
+    parse_edge_refusal,
+};
+pub use crate::protocol::{
+    CredentialRotationStore, RotatedCiphertextUpdate, RotationFuture, StoredCiphertext,
+};
+pub(crate) use crate::protocol::{
+    base_http_client_builder, parse_ca_pem_bundle, parse_internal_url, simple_edge_error,
 };
 
 const MAX_BRIDGE_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_BRIDGE_ERROR_BYTES: u64 = 256 * 1024;
+
 #[derive(Clone, Debug)]
 pub struct EdgeClientConfig {
     pub base_url: String,
@@ -56,18 +64,20 @@ pub struct IntegrationEdgeClient {
     base_url: Url,
     bridge_secret: BridgeSecret,
     client: Client,
+    pub(super) rotation_store: Option<Arc<dyn CredentialRotationStore>>,
 }
 impl IntegrationEdgeClient {
     pub fn new(config: EdgeClientConfig) -> Result<Self, EdgeClientError> {
-        let base_url = parse_internal_url(&config.base_url, false).map_err(|()| {
-            EdgeClientError::InvalidConfig("edge URL must use https or loopback http")
-        })?;
+        let base_url = parse_internal_url(&config.base_url, false).ok_or(
+            EdgeClientError::InvalidConfig("edge URL must use https or loopback http"),
+        )?;
         let mut builder = base_http_client_builder(config.connect_timeout)
             .timeout(config.request_timeout)
             .https_only(base_url.scheme() == "https");
         if let Some(pem) = &config.fleet_ca_pem {
-            let certs = parse_ca_pem_bundle(pem)
-                .map_err(|()| EdgeClientError::InvalidConfig("invalid Fleet CA PEM bundle"))?;
+            let certs = parse_ca_pem_bundle(pem).ok_or(EdgeClientError::InvalidConfig(
+                "invalid Fleet CA PEM bundle",
+            ))?;
             builder = builder.tls_certs_only(certs);
         }
         let client = builder
@@ -77,7 +87,17 @@ impl IntegrationEdgeClient {
             base_url,
             bridge_secret: config.bridge_secret,
             client,
+            rotation_store: None,
         })
+    }
+    pub fn with_rotation_store(mut self, store: Arc<dyn CredentialRotationStore>) -> Self {
+        self.rotation_store = Some(store);
+        self
+    }
+    pub fn without_rotation_store(&self) -> Self {
+        let mut cloned = self.clone();
+        cloned.rotation_store = None;
+        cloned
     }
     pub async fn health(&self) -> Result<EdgeHealthResponse, EdgeClientError> {
         self.send_signed::<(), _>(Method::GET, ROUTE_HEALTH, None)
@@ -86,11 +106,31 @@ impl IntegrationEdgeClient {
     bridge_post_methods! {
         pub async fn stage_credential(&self, req: &StageCredentialRequest) -> StageCredentialResponse => ROUTE_STAGE_CREDENTIAL;
         pub async fn consume_handle(&self, req: &ConsumeHandleRequest) -> ConsumeHandleResponse => ROUTE_CONSUME_HANDLE;
-        pub async fn execute(&self, req: &EdgeExecuteRequest) -> EdgeExecuteResponse => ROUTE_EXECUTE;
+        pub async fn refresh_oauth(&self, req: &RefreshOAuthRequest) -> RefreshOAuthResponse => ROUTE_REFRESH_OAUTH;
         pub async fn provision_webhook_secret(&self, req: &ProvisionWebhookSecretRequest) -> ProvisionWebhookSecretResponse => ROUTE_WEBHOOK_SECRET_PROVISION;
         pub async fn verify_webhook_nudge(&self, req: &VerifyWebhookNudgeRequest) -> VerifyWebhookNudgeResponse => ROUTE_WEBHOOK_VERIFY;
     }
+    pub async fn execute(
+        &self,
+        req: &EdgeExecuteRequest,
+    ) -> Result<EdgeExecuteResponse, EdgeClientError> {
+        self.execute_with_refresh(req).await
+    }
     pub async fn download_attachment_bytes(
+        &self,
+        req: &EdgeExecuteRequest,
+        max_bytes: u64,
+    ) -> Result<(DownloadedAttachment, Vec<u8>), EdgeClientError> {
+        self.download_with_refresh(req, max_bytes).await
+    }
+    pub(super) async fn execute_once(
+        &self,
+        req: &EdgeExecuteRequest,
+    ) -> Result<EdgeExecuteResponse, EdgeClientError> {
+        self.send_signed(Method::POST, ROUTE_EXECUTE, Some(req))
+            .await
+    }
+    pub(super) async fn download_attachment_once(
         &self,
         req: &EdgeExecuteRequest,
         max_bytes: u64,
@@ -183,62 +223,4 @@ async fn read_bridge_bytes(resp: reqwest::Response, max: u64) -> Result<Vec<u8>,
         EgressError::ResponseTooLarge { .. } => EdgeClientError::ResponseTooLarge,
         _ => EdgeClientError::TransportUnavailable,
     })
-}
-pub(crate) fn parse_internal_url(raw: &str, allow_query: bool) -> Result<Url, ()> {
-    let url = Url::parse(raw).map_err(|_| ())?;
-    let loopback = url.host_str().is_some_and(|h| {
-        h.trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    });
-    let scheme_ok = url.scheme() == "https" || (url.scheme() == "http" && loopback);
-    if !scheme_ok
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || (!allow_query && url.query().is_some())
-        || url.fragment().is_some()
-    {
-        return Err(());
-    }
-    Ok(url)
-}
-pub(crate) fn parse_ca_pem_bundle(pem: &[u8]) -> Result<Vec<Certificate>, ()> {
-    let certs = Certificate::from_pem_bundle(pem).map_err(|_| ())?;
-    (!certs.is_empty()).then_some(certs).ok_or(())
-}
-pub(crate) fn base_http_client_builder(connect_timeout: Duration) -> ClientBuilder {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    Client::builder()
-        .no_proxy()
-        .redirect(Policy::none())
-        .retry(reqwest::retry::never())
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .no_zstd()
-        .connect_timeout(connect_timeout)
-}
-pub(crate) fn simple_edge_error(code: &str, msg: &str, cid: &str) -> EdgeErrorBody {
-    EdgeErrorBody {
-        code: code.to_owned(),
-        reason_code: None,
-        missing_permissions: Vec::new(),
-        retry_after_at: None,
-        message: msg.to_owned(),
-        correlation_id: cid.to_owned(),
-    }
-}
-fn parse_edge_refusal(status: u16, bytes: &[u8]) -> EdgeClientError {
-    let err = serde_json::from_slice::<EdgeErrorEnvelope>(bytes)
-        .map(|env| env.error)
-        .unwrap_or_else(|_| simple_edge_error("EDGE_REFUSED", "edge refused request", ""));
-    EdgeClientError::EdgeRefused {
-        status,
-        code: err.code,
-        reason_code: err.reason_code,
-        missing_permissions: err.missing_permissions,
-        retry_after_at: err.retry_after_at,
-        message: err.message,
-    }
 }

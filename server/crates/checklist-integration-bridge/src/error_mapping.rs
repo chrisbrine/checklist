@@ -67,6 +67,12 @@ fn auth_cred_raw(err: &E) -> Option<Raw> {
         E::CredentialEncryptFailed => {
             (500, INTERNAL, "credential_encrypt_failed", "encrypt failed")
         }
+        E::OAuthRefreshRequired => (
+            409,
+            crate::protocol::OAUTH_REFRESH_REQUIRED_CODE,
+            "oauth_refresh_required",
+            "oauth token refresh required",
+        ),
         _ => return None,
     })
 }

@@ -114,7 +114,7 @@ pub(super) fn build_client<R: reqwest::dns::Resolve + 'static>(
         .read_timeout(READ_TIMEOUT)
         .timeout(REQUEST_TIMEOUT);
     if let Some(pem) = ca_pem {
-        let certs = parse_ca_pem_bundle(pem).map_err(|()| EgressError::TlsConfigInvalid)?;
+        let certs = parse_ca_pem_bundle(pem).ok_or(EgressError::TlsConfigInvalid)?;
         b = b.tls_certs_only(certs);
     }
     b.build().map_err(|_| EgressError::TlsConfigInvalid)

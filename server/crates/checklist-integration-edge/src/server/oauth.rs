@@ -1,6 +1,11 @@
 //! Owner-only RFC 8628 grants. Device secrets never cross the private edge boundary.
+#[cfg(test)]
+mod bundle_tests;
 mod device;
-use device::{DeviceReply, Grant, Provider, TokenReply, provider};
+mod refresh;
+#[cfg(test)]
+mod refresh_tests;
+use device::{DeviceReply, Grant};
 #[cfg(test)]
 mod tests;
 
@@ -16,10 +21,11 @@ use zeroize::Zeroizing;
 
 use super::EdgeService;
 use crate::credentials::HandleBinding;
-use crate::egress::EgressRequest;
-use crate::error::EdgeError;
+use crate::egress::{EgressRequest, EgressResponse};
+use crate::error::{EdgeError, EgressError};
 use crate::protocol::{
-    OAuthProgress, StageCredentialRequest, StageCredentialResponse, StageMethodKind,
+    OAuthProgress, OAuthProviderSpec, OAuthTokenReply, StageCredentialRequest,
+    StageCredentialResponse, StageMethodKind, is_valid_oauth_client_id, oauth_provider_spec,
 };
 
 const INVALID: EdgeError = EdgeError::AppFlowFailed("invalid device authorization response");
@@ -52,21 +58,23 @@ impl DeviceFlows {
             _ => Err(EdgeError::BadRequest("invalid authorization start")),
         }
     }
+    pub(super) fn configured_client(&self, provider: &str) -> Option<&str> {
+        self.clients.get(provider).map(String::as_str)
+    }
     pub(super) fn from_env() -> Self {
         let mut flows = Self::default();
-        let ok = |id: &String| {
-            (1..=128).contains(&id.len())
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        };
         let env = [
             ("github", "CHECKLIST_GITHUB_OAUTH_CLIENT_ID"),
             ("sentry", "CHECKLIST_SENTRY_OAUTH_CLIENT_ID"),
         ];
-        let pairs = env
-            .into_iter()
-            .filter_map(|(p, k)| Some((p, std::env::var(k).ok().filter(ok)?)));
+        let pairs = env.into_iter().filter_map(|(p, k)| {
+            Some((
+                p,
+                std::env::var(k)
+                    .ok()
+                    .filter(|id| is_valid_oauth_client_id(id))?,
+            ))
+        });
         flows.clients.extend(pairs);
         flows
     }
@@ -154,7 +162,7 @@ impl EdgeService {
         binding: HandleBinding,
     ) -> Result<StageCredentialResponse> {
         let (spec, host, now) = (
-            provider(&manifest.id)?,
+            oauth_provider_spec(&manifest.id)?,
             device::authorization_host(manifest, &req)?,
             OffsetDateTime::now_utc(),
         );
@@ -184,7 +192,7 @@ impl EdgeService {
                 return Err(err);
             }
         };
-        let reply = TokenReply::from_response(status, &raw)?;
+        let reply = OAuthTokenReply::from_device_response(status, &raw)?;
         self.finish_grant(binding, grant, host, reply, OffsetDateTime::now_utc())
     }
     async fn start_grant(
@@ -192,7 +200,7 @@ impl EdgeService {
         req: &StageCredentialRequest,
         m: &IntegrationProviderManifest,
         host: String,
-        spec: &Provider,
+        spec: &OAuthProviderSpec,
     ) -> Result<StageCredentialResponse> {
         let Some(id) = self.oauth.client_for_start(&m.id, &req.secret_payload)? else {
             return Ok(progress(
@@ -217,7 +225,7 @@ impl EdgeService {
         binding: HandleBinding,
         grant: Grant,
         host: String,
-        mut reply: TokenReply,
+        mut reply: OAuthTokenReply,
         now: OffsetDateTime,
     ) -> Result<StageCredentialResponse> {
         if grant.expires <= now {
@@ -226,7 +234,8 @@ impl EdgeService {
         if let Some(error) = reply.error.as_deref() {
             return self.oauth.provider_status(grant, host, error, now);
         }
-        let staged = reply.credential(&grant.provider, host, now)?;
+        let staged =
+            device::staged_oauth_secret(&mut reply, &grant.provider, &grant.client, host, now)?;
         self.save_staged(binding, staged, None, None)
     }
     async fn oauth_post(
@@ -236,7 +245,20 @@ impl EdgeService {
         url: &str,
         form: &[(&str, &str)],
     ) -> Result<(u16, Zeroizing<Vec<u8>>)> {
-        let mut post = EgressRequest::get(url, &req.correlation_id);
+        let resp = self
+            .oauth_post_raw(m, &req.correlation_id, url, form)
+            .await
+            .map_err(|_| EdgeError::AppFlowFailed("device authorization request failed"))?;
+        Ok((resp.status, Zeroizing::new(resp.body)))
+    }
+    pub(super) async fn oauth_post_raw(
+        &self,
+        m: &IntegrationProviderManifest,
+        correlation_id: &str,
+        url: &str,
+        form: &[(&str, &str)],
+    ) -> std::result::Result<EgressResponse, EgressError> {
+        let mut post = EgressRequest::get(url, correlation_id);
         (post.method, post.reject_redirects, post.max_response_bytes) =
             (Method::POST, true, 32 * 1024);
         post.headers
@@ -249,16 +271,9 @@ impl EdgeService {
             CONTENT_TYPE,
             HeaderValue::from_static("application/x-www-form-urlencoded"),
         );
-        post.body = Some(
-            serde_urlencoded::to_string(form)
-                .map_err(|_| INVALID)?
-                .into_bytes(),
-        );
-        let resp = self
-            .egress
-            .execute(m, post, &self.rate_limiter)
-            .await
-            .map_err(|_| EdgeError::AppFlowFailed("device authorization request failed"))?;
-        Ok((resp.status, Zeroizing::new(resp.body)))
+        let encoded =
+            Zeroizing::new(serde_urlencoded::to_string(form).map_err(|_| EgressError::InvalidUrl)?);
+        post.body = Some(encoded.as_bytes().to_vec());
+        self.egress.execute(m, post, &self.rate_limiter).await
     }
 }
