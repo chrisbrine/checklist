@@ -121,7 +121,7 @@ const INLINE_SQL: &[(&str, &str)] = &[
     ),
     (
         "review/workspace_grants_many",
-        "SELECT w.id::text,w.root_fingerprint::bytea FROM checklist.workspace_grants w WHERE w.project_id=$1 AND w.id=ANY($2::text[])",
+        "SELECT w.id::text,w.root_fingerprint::bytea FROM checklist.workspace_grants w WHERE w.project_id=$1 AND w.id=ANY($2::text[]) AND w.revoked_at IS NULL",
     ),
     (
         "review-mutations/active_attempt_tasks",

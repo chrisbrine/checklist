@@ -188,7 +188,8 @@ fn references<'a>(
     loaded: &PrefetchedAttachments,
 ) -> Result<&'a [Value]> {
     let refs = input(validation::array(assessment, "evidence_refs", 100))?;
-    if required && !evidence::selected_refs_loaded(work, manifest, refs, loaded)? {
+    let authored = evidence::selected_refs_loaded(work, manifest, refs, loaded)?;
+    if required && !authored {
         return Err(Fault::code("REVIEW_ASSESSMENT_INCOMPLETE"));
     }
     for check in checks {

@@ -158,7 +158,8 @@ impl PrefetchedAttachments {
         who: (&str, &str),
     ) -> Result<bool, Fault> {
         rows.iter().try_fold(false, |acc, r| {
-            Ok(acc || self.check_one_selected(man, ev, r, who)?)
+            let authored = self.check_one_selected(man, ev, r, who)?;
+            Ok(acc || authored)
         })
     }
 
@@ -228,5 +229,51 @@ impl PrefetchedAttachments {
             self.check_one_finding_ref(c, target, arts, r)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_refs_validates_trailing_entries_after_reviewer_authored_ref() {
+        let sha = "a".repeat(64);
+        let other = "b".repeat(64);
+        let mut loaded = PrefetchedAttachments::default();
+        let meta = json!({"author": "rev-p", "author_session_id": "rev-s"});
+        loaded
+            .managed
+            .insert("att-ok".into(), vec![(sha.clone(), meta, Uuid::nil())]);
+        let good = json!({"artifact_id": "att-ok", "sha256": sha});
+        let ev = json!({"kind": "decision"});
+        let who = ("rev-p", "rev-s");
+
+        assert!(
+            loaded
+                .selected_refs("m1", &ev, std::slice::from_ref(&good), who)
+                .unwrap()
+        );
+        let cases = [
+            (json!("not-an-object"), "INVALID_INPUT"),
+            (json!({"artifact_id": "", "sha256": other}), "INVALID_INPUT"),
+            (
+                json!({"artifact_id": "att-ok", "sha256": other}),
+                "EVIDENCE_STALE",
+            ),
+            (
+                json!({"artifact_id": "att-missing", "sha256": other}),
+                "EVIDENCE_STALE",
+            ),
+        ];
+        for (bad, want) in cases {
+            let err = loaded
+                .selected_refs("m1", &ev, &[good.clone(), bad], who)
+                .unwrap_err();
+            assert!(
+                matches!(err, Fault::Rule(code, _) if code == want),
+                "expected {want}, got {err:?}"
+            );
+        }
     }
 }

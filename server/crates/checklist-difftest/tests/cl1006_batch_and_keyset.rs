@@ -17,6 +17,8 @@ pub mod identity_fixture;
 mod plan_retry;
 #[path = "projects/query_counter.rs"]
 mod query_counter;
+#[path = "cl1006_batch_and_keyset/rework_regressions.rs"]
+mod rework_regressions;
 #[path = "sql_plans/seed.rs"]
 mod seed;
 #[path = "sql_plans/seed_sql.rs"]
@@ -323,6 +325,15 @@ async fn fetch_session_page(conn: &mut PgConnection, key: &CursorKey, args: &Val
     session_projection(rows, &page).unwrap()
 }
 
+fn session_ids(proj: &Value) -> Vec<String> {
+    proj["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 async fn collect_session_pages(conn: &mut PgConnection, key: &CursorKey) -> (usize, Vec<String>) {
     let (mut seen, mut cursor, mut pages) = (Vec::new(), None::<String>, 0usize);
     while pages < 20 {
@@ -331,12 +342,7 @@ async fn collect_session_pages(conn: &mut PgConnection, key: &CursorKey) -> (usi
             |c| json!({"project_id":PROJECT,"limit":3,"cursor":c}),
         );
         let proj = fetch_session_page(conn, key, &args).await;
-        let ids = proj["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s["id"].as_str().unwrap().to_owned());
-        seen.extend(ids);
+        seen.extend(session_ids(&proj));
         pages += 1;
         cursor = proj
             .get("next_cursor")
@@ -370,17 +376,10 @@ async fn cl1006_ac3_session_list_keyset_pagination_and_tamper_check() {
             .await
             .unwrap();
     }
-    let (key, mut conn) = (
-        CursorKey::new(1, [29u8; 32]),
-        f.pool.acquire().await.unwrap(),
-    );
+    let key = CursorKey::new(1, [29u8; 32]);
+    let mut conn = f.pool.acquire().await.unwrap();
     let full = fetch_session_page(&mut conn, &key, &json!({"project_id":PROJECT,"limit":50})).await;
-    let expected: Vec<String> = full["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s["id"].as_str().unwrap().into())
-        .collect();
+    let expected = session_ids(&full);
     assert_eq!(expected.len(), 7);
     let (pages, seen) = collect_session_pages(&mut conn, &key).await;
     assert_eq!((pages, seen), (3, expected));

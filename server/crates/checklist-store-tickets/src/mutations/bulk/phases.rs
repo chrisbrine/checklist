@@ -129,7 +129,6 @@ async fn preview_resolved_row(
     (p, raw): (&str, &str),
     (inp, res, tks, checks): (&Value, &ResolvedMap, &HashMap<String, Value>, &BatchChecks),
     (m, effects): (&Mutation<'_>, &Effects<'_>),
-    seen: &mut HashSet<String>,
     row: &mut Value,
 ) -> Result<(), Fault> {
     let task = match res.get(raw) {
@@ -137,9 +136,6 @@ async fn preview_resolved_row(
         Some(Err(code)) => return Err(Fault::Rule(code, json!({"field": "task_id"}))),
         None => return Err(Fault::Rule("NOT_FOUND", json!({"field": "task_id"}))),
     };
-    if !seen.insert(task.clone()) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
     let before = tks.get(task).ok_or(Error::NotFound)?;
     (row["task_id"], row["key"], row["current_revision"]) = (
         json!(task),
@@ -158,22 +154,23 @@ async fn preview_rows(
     db: &mut PgConnection,
     p: &str,
     tasks: &[Value],
-    (res, tks, checks): (&ResolvedMap, &HashMap<String, Value>, &BatchChecks),
+    maps: (&ResolvedMap, &HashMap<String, Value>, &BatchChecks),
     (m, kind, effects): (&Mutation<'_>, &str, &Effects<'_>),
 ) -> Result<Vec<Value>, Fault> {
     let (mut rows, mut seen) = (Vec::with_capacity(tasks.len()), HashSet::new());
     for (idx, inp) in tasks.iter().enumerate() {
         let raw = raw_str("task_id", &inp["task_id"])?;
+        if maps
+            .0
+            .get(raw)
+            .and_then(|r| r.as_deref().ok())
+            .is_some_and(|t| !seen.insert(t))
+        {
+            return Err(Fault::code("INVALID_INPUT"));
+        }
         let mut row = json!({"task_id": raw, "eligible": false});
-        let r = preview_resolved_row(
-            db,
-            (p, raw),
-            (inp, res, tks, checks),
-            (m, effects),
-            &mut seen,
-            &mut row,
-        )
-        .await;
+        let args = (inp, maps.0, maps.1, maps.2);
+        let r = preview_resolved_row(db, (p, raw), args, (m, effects), &mut row).await;
         match r {
             Ok(()) => row["eligible"] = json!(true),
             Err(Fault::Rule(code, details)) => {
