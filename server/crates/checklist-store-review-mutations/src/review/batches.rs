@@ -16,9 +16,10 @@ use checklist_store_projects::{Actor, Fault, ReadError, id, new_id, revision, st
 use checklist_store_tickets as tickets;
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, future::Future, pin::Pin};
 
 type Result<T> = std::result::Result<T, Fault>;
+type BoxWork<'a> = Pin<Box<dyn Future<Output = Result<TransactionWork<Value>>> + Send + 'a>>;
 
 /// Bound to the transaction which discovered and acquired its complete fences.
 pub struct Prepared {
@@ -74,20 +75,17 @@ async fn prepare_inner(
     args: &Value,
     files: &[Option<&VerifiedFiles>],
 ) -> Result<Prepared> {
-    let mut tasks = if method == "batch_prepare" {
-        members(&args["tasks"])?
-            .iter()
-            .map(|member| Ok(id(&member["task_id"])?.to_owned()))
-            .collect::<Result<Vec<_>>>()?
+    let loaded;
+    let raw = if method == "batch_prepare" {
+        members(&args["tasks"])?.as_slice()
     } else {
-        let batch = load(db, project, id(&args["batch_id"])?).await?;
-        batch["members"]
-            .as_array()
-            .ok_or(Error::Conflict)?
-            .iter()
-            .map(|member| Ok(id(&member["task_id"])?.to_owned()))
-            .collect::<Result<Vec<_>>>()?
+        loaded = load(db, project, id(&args["batch_id"])?).await?;
+        loaded["members"].as_array().ok_or(Error::Conflict)?
     };
+    let mut tasks: Vec<String> = raw
+        .iter()
+        .map(|m| Ok(id(&m["task_id"])?.to_owned()))
+        .collect::<Result<_>>()?;
     let frozen_count = tasks.len();
     if !files.is_empty() && files.len() != frozen_count {
         return Err(Fault::code("FILE_ACCESS_REQUIRED"));
@@ -135,23 +133,24 @@ async fn prepare_inner(
 /// Assembled callers supply their DirectionProof<'_> to validate sealed direction cursors.
 pub async fn apply_with_context(
     db: &mut PgConnection,
-    prepared: &Prepared,
+    prep: &Prepared,
     method: &str,
     args: &Value,
     subject: Subject<'_>,
-    context: Context<'_>,
+    ctx: Context<'_>,
 ) -> std::result::Result<TransactionWork<Value>, ReadError> {
-    if prepared.method != method || prepared.input != *args {
+    if prep.method != method || prep.input != *args {
         return Err(Fault::code("INVALID_INPUT").into());
     }
-    let mut savepoint = db.begin().await?;
-    match apply_inner(&mut savepoint, prepared, method, args, &subject, context).await {
+    let mut sp = db.begin().await?;
+    let f: BoxWork<'_> = Box::pin(apply_inner(&mut sp, prep, method, args, &subject, ctx));
+    match f.await {
         Ok(work) => {
-            savepoint.commit().await?;
+            sp.commit().await?;
             Ok(work)
         }
         Err(error) => {
-            savepoint.rollback().await?;
+            sp.rollback().await?;
             Err(publication_error(method, error))
         }
     }
@@ -379,16 +378,11 @@ fn fault(error: ReadError) -> Fault {
 
 fn publication_error(method: &str, error: Fault) -> ReadError {
     if method == "batch_review_record"
-        && let Fault::Store(store) = &error
-        && matches!(
-            store.sqlstate(),
-            Some("55P03" | "57014" | "40001" | "40P01")
-        )
+        && let Fault::Store(s) = &error
+        && matches!(s.sqlstate(), Some("55P03" | "57014" | "40001" | "40P01"))
     {
-        return ReadError::Rule(
-            "BATCH_REVIEW_RETRY",
-            json!({"retryable":true,"command_outcome":"not_committed"}),
-        );
+        let body = json!({"retryable":true,"command_outcome":"not_committed"});
+        return ReadError::Rule("BATCH_REVIEW_RETRY", body);
     }
     error.into()
 }

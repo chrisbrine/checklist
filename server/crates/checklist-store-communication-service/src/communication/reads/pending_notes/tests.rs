@@ -75,7 +75,8 @@ fn rows_sql_is_built_once_with_every_fragment_expanded() {
         assert!(!sql.contains(placeholder), "{placeholder}");
     }
     assert!(sql.contains(MESSAGE_SUBJECT) && sql.contains(SUBJECT_JOINS));
-    assert!(sql.contains("(($4 AND NOT"));
+    assert!(sql.contains("((scope.project=ANY($4::text[]) AND NOT"));
+    assert!(sql.contains("unnest($1::text[])") && sql.contains("CROSS JOIN LATERAL"));
 }
 
 #[test]

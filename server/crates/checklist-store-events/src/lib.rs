@@ -17,6 +17,21 @@ const WRITE_PAGE_ROWS: usize = 200;
 
 pub const EPIC_DELETED: &str = "epic_deleted";
 
+pub fn auto_archived_triages(events: &[EventDraft]) -> std::collections::BTreeMap<&str, i64> {
+    let mut archived = std::collections::BTreeMap::new();
+    for ev in events
+        .iter()
+        .filter(|e| e.entity_kind.as_deref() == Some("group"))
+    {
+        if let (Some(id), Some(rev)) = (ev.entity_id.as_deref(), ev.entity_revision)
+            && (ev.kind == "triage_archived_automatically" || archived.contains_key(id))
+        {
+            archived.insert(id, rev);
+        }
+    }
+    archived
+}
+
 pub struct EventDraft {
     pub id: Uuid,
     pub project_id: Option<String>,
@@ -186,19 +201,20 @@ async fn refresh_health_targets(
     Ok(())
 }
 
+const HEALTH_REFRESH_EVENTS: &[&str] = &[
+    "work_claimed",
+    "work_checkpoint",
+    "work_takeover",
+    "work_submitted",
+    "task_transitioned",
+    "status_remapped",
+    "review_recorded",
+    "task_completed",
+];
+
 fn is_health_refresh_event(event: &EventDraft) -> bool {
     event.entity_kind.as_deref() == Some("task")
-        && matches!(
-            event.kind.as_str(),
-            "work_claimed"
-                | "work_checkpoint"
-                | "work_takeover"
-                | "work_submitted"
-                | "task_transitioned"
-                | "status_remapped"
-                | "review_recorded"
-                | "task_completed"
-        )
+        && HEALTH_REFRESH_EVENTS.contains(&event.kind.as_str())
 }
 
 async fn write_events(
@@ -257,35 +273,22 @@ async fn write_events(
 }
 
 fn draft_value(event: EventDraft) -> Value {
-    json!({
-        "id": event.id,
-        "project_id": event.project_id,
-        "entity_id": event.entity_id,
-        "actor": event.actor,
-        "kind": event.kind,
-        "entity_kind": event.entity_kind,
-        "entity_revision": event.entity_revision,
-        "visibility": event.visibility,
-        "visibility_key": event.visibility_key,
-        "owner_proof_id": event.owner_proof_id,
-        "payload": event.payload,
-    })
+    json!({"id":event.id,"project_id":event.project_id,"entity_id":event.entity_id,
+        "actor":event.actor,"kind":event.kind,"entity_kind":event.entity_kind,
+        "entity_revision":event.entity_revision,"visibility":event.visibility,
+        "visibility_key":event.visibility_key,"owner_proof_id":event.owner_proof_id,
+        "payload":event.payload})
 }
 
-// Lock the foreign-key targets before the event clock. Inserts through the
-// partitioned parent can then check them without acquiring new domain locks.
 async fn prelock_event_references(
     db: &mut PgConnection,
     events: &[EventDraft],
 ) -> Result<(), PublishError> {
     let mut projects: Vec<_> = events
         .iter()
-        .filter_map(|event| event.project_id.as_deref())
+        .filter_map(|e| e.project_id.as_deref())
         .collect();
-    let mut proofs: Vec<_> = events
-        .iter()
-        .filter_map(|event| event.owner_proof_id)
-        .collect();
+    let mut proofs: Vec<_> = events.iter().filter_map(|e| e.owner_proof_id).collect();
     projects.sort_unstable();
     projects.dedup();
     proofs.sort_unstable();

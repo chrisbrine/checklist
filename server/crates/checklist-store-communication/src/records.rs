@@ -129,11 +129,22 @@ pub fn route_receipt(receipt: &Value) -> Option<Value> {
 }
 
 static DELIVERY_SQL: OnceLock<String> = OnceLock::new();
+static DELIVERIES_MANY_SQL: OnceLock<String> = OnceLock::new();
 
 fn delivery_sql() -> &'static str {
     DELIVERY_SQL.get_or_init(|| {
         format!(
             "SELECT {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS} FROM checklist.deliveries d WHERE d.project_id=$1 AND d.id=$2"
+        )
+    })
+}
+
+fn deliveries_many_sql() -> &'static str {
+    DELIVERIES_MANY_SQL.get_or_init(|| {
+        format!(
+            "SELECT d.id::text, {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS}
+             FROM checklist.deliveries d
+             WHERE d.project_id=$1 AND d.id=ANY($2::text[])"
         )
     })
 }
@@ -151,13 +162,84 @@ pub async fn delivery(
         .ok_or_else(|| Fault::code("NOT_FOUND"))
 }
 
+pub async fn deliveries_many(
+    db: &mut PgConnection,
+    project: &str,
+    ids: &[&str],
+) -> Result<std::collections::HashMap<String, Value>, Fault> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<(String, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(deliveries_many_sql()))
+        .bind(project)
+        .bind(ids)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+pub(crate) async fn insert_deliveries_batch(
+    db: &mut PgConnection,
+    project: &str,
+    message: &str,
+    ids: &[String],
+    targets: &[checklist_store_routing::routing::Target],
+) -> Result<std::collections::HashSet<String>, Fault> {
+    let sessions: Vec<&str> = targets.iter().map(|t| t.session.as_str()).collect();
+    let generations: Vec<i64> = targets.iter().map(|t| t.generation).collect();
+    let attempts: Vec<Option<&str>> = targets.iter().map(|t| t.attempt.as_deref()).collect();
+    let roles: Vec<&str> = targets.iter().map(|t| t.role).collect();
+    let desigs: Vec<Option<uuid::Uuid>> = targets
+        .iter()
+        .map(|t| t.grant.designation.map(|f| f.id))
+        .collect();
+    let labels: Vec<Option<&str>> = targets.iter().map(|t| t.label.as_deref()).collect();
+    let triages: Vec<Option<&str>> = targets.iter().map(|t| t.triage.as_deref()).collect();
+    let grants: Vec<Value> = targets
+        .iter()
+        .map(|t| serde_json::to_value(t.grant))
+        .collect::<Result<_, _>>()
+        .map_err(|_| Error::Conflict)?;
+    checklist_store_core::lock_record_order(db).await?;
+    let rows: Vec<String> = sqlx::query_scalar(
+        "INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,
+              recipient_generation,recipient_attempt_id,recipient_role,state,push_state,
+              created_at,external_outcome,details)
+         SELECT $1,u.id,1,$2,u.session,u.generation,u.attempt,u.role,'queued','unavailable',
+                clock_timestamp(),'never_dispatched',
+                jsonb_strip_nulls(jsonb_build_object('live_copy',true,
+                    'recipient_designation_id',u.desig,'label',u.label,
+                    'triage_id',u.triage,'recipient_grant',u.grant_json))
+         FROM unnest($3::text[],$4::text[],$5::bigint[],$6::text[],$7::text[],$8::uuid[],
+                     $9::text[],$10::text[],$11::jsonb[])
+              AS u(id,session,generation,attempt,role,desig,label,triage,grant_json)
+         ON CONFLICT (project_id,message_id,recipient_session_id,recipient_generation)
+           WHERE details @> '{\"live_copy\":true}' DO NOTHING
+         RETURNING id::text",
+    )
+    .bind(project)
+    .bind(message)
+    .bind(ids)
+    .bind(&sessions)
+    .bind(&generations)
+    .bind(&attempts)
+    .bind(&roles)
+    .bind(&desigs)
+    .bind(&labels)
+    .bind(&triages)
+    .bind(&grants)
+    .fetch_all(&mut *db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 #[cfg(test)]
 mod sql_tests {
     use super::*;
 
     #[test]
     fn record_sql_is_built_once_with_every_fragment_expanded() {
-        for build in [message_sql, delivery_sql] {
+        for build in [message_sql, delivery_sql, deliveries_many_sql] {
             let sql = build();
             assert!(std::ptr::eq(sql, build()));
             assert!(!sql.contains("{SUBJECT_JOINS}") && !sql.contains("_FIELDS}"));
@@ -165,5 +247,7 @@ mod sql_tests {
         assert!(message_sql().contains(MESSAGE_SUBJECT) && message_sql().contains(SUBJECT_JOINS));
         assert!(delivery_sql().contains(DELIVERY_FIELDS));
         assert!(delivery_sql().contains(ACTIVE_DELIVERY_FIELDS));
+        assert!(deliveries_many_sql().contains(DELIVERY_FIELDS));
+        assert!(deliveries_many_sql().contains(ACTIVE_DELIVERY_FIELDS));
     }
 }

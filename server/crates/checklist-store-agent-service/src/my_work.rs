@@ -109,18 +109,22 @@ async fn load_input<'a>(
     let grants: BTreeMap<String, i64> = scoped.iter().cloned().collect();
     let projects = load_projects(db, &pids).await?;
     let active: Vec<String> = projects.keys().cloned().collect();
-    let (sid, g, off) = (c.session_id, c.generation, |k| cur.section_offset(k));
+    let scope = (c.session_id, c.generation, active.as_slice());
     let q = QueueScope {
-        session_id: sid,
+        session_id: c.session_id,
         project_ids: &active,
         limit: i64::from(limit),
     };
-    let att_off = off("active_claims").max(off("active_reviews"));
-    let (claims, reviews) = load_active_attempts(db, sid, g, &active, att_off).await?;
-    let coord = load_orchestrated_triages(db, sid, g, &active, off("coordination")).await?;
+    let att_after = (
+        cur.section_after("active_claims"),
+        cur.section_after("active_reviews"),
+    );
+    let (claims, reviews) = load_active_attempts(db, scope, att_after).await?;
+    let coord = load_orchestrated_triages(db, scope, cur.section_after("coordination")).await?;
     let ws = (&claims.items[..], &reviews.items[..], &coord.items[..]);
-    let (waits, coord_waits) = load_wait_rows(db, sid, &active, ws, off("waits")).await?;
-    let (deliveries, out_rep) = load_msgs(db, c, &active, &grants, (&cur, q.limit)).await?;
+    let (waits, coord_waits) =
+        load_wait_rows(db, (c.session_id, &active), ws, cur.section_after("waits")).await?;
+    let (deliveries, out_rep) = load_msgs(db, scope, &grants, (&cur, q.limit)).await?;
     let mut paged = BTreeMap::from([
         ("active_claims", claims),
         ("active_reviews", reviews),
@@ -145,10 +149,9 @@ async fn load_input<'a>(
 
 async fn load_wait_rows(
     db: &mut PgConnection,
-    sid: &str,
-    ids: &[String],
+    (sid, ids): (&str, &[String]),
     (claims, reviews, coord): (&[Value], &[Value], &[Value]),
-    off: i64,
+    after: Option<&cursor::SectionKey>,
 ) -> Result<(PagedValues, Value), ReadError> {
     let tasks: Vec<String> = claims
         .iter()
@@ -161,31 +164,34 @@ async fn load_wait_rows(
         .collect();
     let (co, ci) =
         checklist_store_projects::waits::load_session_waits(db, ids, sid, &tasks, &triages).await?;
-    let waits = load_waits(db, sid, ids, (claims, &co), off).await?;
+    let waits = load_waits(db, (sid, ids), (claims, &co), after).await?;
     Ok((waits, json!({"outgoing": co, "incoming": ci})))
 }
 
 async fn load_msgs(
     db: &mut PgConnection,
-    c: MyWorkCaller<'_>,
-    ids: &[String],
+    scope: (&str, i64, &[String]),
     grants: &BTreeMap<String, i64>,
     (cur, cap): (&MyWorkCursor, i64),
 ) -> Result<(PreparedDeliveries, PagedValues), ReadError> {
-    let (sid, g) = (c.session_id, c.generation);
     let q = if cur.queued_exhausted {
         ScannedDeliveries::default()
     } else {
-        load_deliveries_scan(db, sid, g, ids, "queued", cur.queued_before.as_ref()).await?
+        load_deliveries_scan(db, scope, "queued", cur.queued_before.as_ref()).await?
     };
     let a = if cur.acked_exhausted {
         ScannedDeliveries::default()
     } else {
-        load_deliveries_scan(db, sid, g, ids, "acknowledged", cur.acked_before.as_ref()).await?
+        load_deliveries_scan(db, scope, "acknowledged", cur.acked_before.as_ref()).await?
     };
-    let off = cur.section_offset("outstanding_replies");
-    let out = load_outstanding_replies(db, sid, ids, cap, off).await?;
-    Ok((prepare_deliveries(q, a, sid, grants), out))
+    let out = load_outstanding_replies(
+        db,
+        (scope.0, scope.2),
+        cap,
+        cur.section_after("outstanding_replies"),
+    )
+    .await?;
+    Ok((prepare_deliveries(q, a, scope.0, grants), out))
 }
 
 fn scope_binding(

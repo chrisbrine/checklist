@@ -2,6 +2,7 @@ pub mod claim;
 pub mod completion;
 pub mod council;
 pub mod evidence_attachment;
+pub mod evidence_attachment_batch;
 mod evidence_measures;
 pub mod evidence_target;
 pub mod helpers;

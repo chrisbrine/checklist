@@ -1,3 +1,5 @@
+macro_rules! binds { ($q:expr, $($v:expr),+ $(,)?) => { $q$(.bind($v))+ }; }
+
 mod creation;
 pub(super) use creation::create;
 mod dispatch;
@@ -9,83 +11,99 @@ fn check_file_proof(
     proof: Option<&VerifiedFiles>,
     empty: bool,
     stage: &str,
-    matches: impl FnOnce(&VerifiedFiles) -> bool,
+    ok: impl FnOnce(&VerifiedFiles) -> bool,
 ) -> Result<()> {
     match proof {
         None if !empty => Err(Fault::code("FILE_ACCESS_REQUIRED")),
-        Some(files) if !matches(files) => Err(Fault::Rule(
-            "FILE_ACCESS_REQUIRED",
-            json!({"reason":"file_scope_proof_invalid",
-                "next_step":format!("Request a fresh proof matching the {stage} batch file scopes.")}),
-        )),
+        Some(f) if !ok(f) => {
+            let next = format!("Request a fresh proof matching the {stage} batch file scopes.");
+            Err(Fault::Rule(
+                "FILE_ACCESS_REQUIRED",
+                json!({"reason":"file_scope_proof_invalid","next_step":next}),
+            ))
+        }
         _ => Ok(()),
     }
 }
 
 fn digest_value(batch: &Value) -> Result<String> {
-    let mut value = batch.as_object().ok_or(Error::Conflict)?.clone();
-    value.remove("digest");
-    let bytes = serde_jcs::to_vec(&value).map_err(|_| Fault::Store(Error::Conflict))?;
+    let mut v = batch.as_object().ok_or(Error::Conflict)?.clone();
+    v.remove("digest");
+    let bytes = serde_jcs::to_vec(&v).map_err(|_| Fault::Store(Error::Conflict))?;
     Ok(digest(&SHA256, &bytes)
         .as_ref()
         .iter()
-        .map(|byte| format!("{byte:02x}"))
+        .map(|b| format!("{b:02x}"))
         .collect())
 }
 
 fn verify_digest(batch: &Value) -> Result<()> {
-    let calculated = digest_value(batch)?;
-    if batch["digest"].as_str() != Some(calculated.as_str()) {
+    let calc = digest_value(batch)?;
+    if batch["digest"].as_str() != Some(calc.as_str()) {
+        let exp = json!({"batch_id":batch["id"],"sha256":batch["digest"]});
         return Err(Fault::stale_evidence(
             "digest_mismatch",
-            json!({"batch_id":batch["id"],"sha256":batch["digest"]}),
-            json!({"sha256":calculated}),
+            exp,
+            json!({"sha256":calc}),
             "Prepare a new batch from current tickets.",
         ));
     }
     Ok(())
 }
 
+async fn persist_members(db: &mut PgConnection, pid: &str, bid: &str, ms: &[Value]) -> Result<()> {
+    if ms.is_empty() {
+        return Ok(());
+    }
+    let ords: Vec<i32> = (0..ms.len() as i32).collect();
+    let tids: Vec<&str> = ms
+        .iter()
+        .map(|m| id(&m["task_id"]))
+        .collect::<Result<_>>()?;
+    let revs: Vec<i64> = ms
+        .iter()
+        .map(|m| integer(&m["task_revision"]))
+        .collect::<Result<_>>()?;
+    let q = sqlx::query(include_str!("insert_members.sql"));
+    binds!(q, pid, bid, &ords, &tids, &revs, ms)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 async fn persist(db: &mut PgConnection, batch: &Value) -> Result<()> {
-    let mut details = batch.clone();
-    let details_object = details.as_object_mut().ok_or(Error::Conflict)?;
-    details_object.remove("members");
-    details_object.remove("digest");
-    sqlx::query(
+    let mut det = batch.clone();
+    let obj = det.as_object_mut().ok_or(Error::Conflict)?;
+    obj.remove("members");
+    obj.remove("digest");
+    let (pid, bid, tid) = (
+        id(&batch["project_id"])?,
+        id(&batch["id"])?,
+        id(&batch["triage_id"])?,
+    );
+    let (ph, dig) = (
+        string(&batch["phase"], 20, false)?,
+        string(&batch["digest"], 64, false)?,
+    );
+    let (pr, tr) = (
+        integer(&batch["policy_revision"])?,
+        integer(&batch["triage_revision"])?,
+    );
+    let q = sqlx::query(
         "INSERT INTO checklist.batches(project_id,id,revision,triage_id,phase,policy_revision,
          triage_revision,digest,created_at,details)
          VALUES ($1,$2,1,$3,$4,$5,$6,decode($7,'hex'),($8->>'created_at')::timestamptz,$8)",
-    )
-    .bind(id(&batch["project_id"])?)
-    .bind(id(&batch["id"])?)
-    .bind(id(&batch["triage_id"])?)
-    .bind(string(&batch["phase"], 20, false)?)
-    .bind(integer(&batch["policy_revision"])?)
-    .bind(integer(&batch["triage_revision"])?)
-    .bind(string(&batch["digest"], 64, false)?)
-    .bind(details)
-    .execute(&mut *db)
-    .await?;
-    for (ordinal, member) in batch["members"]
-        .as_array()
-        .ok_or(Error::Conflict)?
-        .iter()
-        .enumerate()
-    {
-        sqlx::query(
-            "INSERT INTO checklist.batch_members(project_id,batch_id,ordinal,task_id,expected_revision,snapshot)
-             VALUES ($1,$2,$3,$4,$5,$6)",
-        )
-        .bind(id(&batch["project_id"])?)
-        .bind(id(&batch["id"])?)
-        .bind(ordinal as i32)
-        .bind(id(&member["task_id"])?)
-        .bind(integer(&member["task_revision"])?)
-        .bind(member)
+    );
+    binds!(q, pid, bid, tid, ph, pr, tr, dig, det)
         .execute(&mut *db)
         .await?;
-    }
-    Ok(())
+    persist_members(
+        db,
+        pid,
+        bid,
+        batch["members"].as_array().ok_or(Error::Conflict)?,
+    )
+    .await
 }
 
 pub(super) async fn claim(
@@ -98,62 +116,91 @@ pub(super) async fn claim(
 ) -> Result<TransactionWork<Value>> {
     not_discarded(db, batch).await?;
     verify_digest(batch)?;
-    if related(db, batch, "batch_claim").await?.is_some() {
-        return Err(Fault::code("CLAIM_CONFLICT"));
-    }
-    let historical: bool = sqlx::query_scalar(
+    let q = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM checklist.attempts WHERE project_id=$1 AND details->>'batch_id'=$2)",
-    ).bind(&prepared.project).bind(id(&batch["id"])?).fetch_one(&mut *db).await?;
-    if historical {
+    );
+    if binds!(q, &prepared.project, id(&batch["id"])?)
+        .fetch_one(&mut *db)
+        .await?
+        || related(db, batch, "batch_claim").await?.is_some()
+    {
         return Err(Fault::code("CLAIM_CONFLICT"));
     }
-    let requested_policy = integer(&args["policy_revision"])
-        .map_err(|_| Fault::Rule("INVALID_INPUT", json!({"field":"policy_revision"})))?;
+    let bad_pol = |_| Fault::Rule("INVALID_INPUT", json!({"field":"policy_revision"}));
+    let req_pol = integer(&args["policy_revision"]).map_err(bad_pol)?;
     let settings = checklist_store_projects::project(db, &prepared.project).await?;
-    if requested_policy != integer(&batch["policy_revision"])?
+    if req_pol != integer(&batch["policy_revision"])?
         || settings["policy_revision"] != batch["policy_revision"]
     {
         return Err(Fault::code("POLICY_CHANGED"));
     }
-    for member in batch["members"].as_array().ok_or(Error::Conflict)? {
-        let task = tickets::raw(db, &prepared.project, id(&member["task_id"])?).await?;
-        revision(
-            &json!({"expected_revision":member["task_revision"]}),
-            integer(&task["revision"])?,
-        )?;
-        let acceptance = task.get("acceptance_revision").cloned().unwrap_or(json!(1));
-        if acceptance != member["acceptance_revision"] {
-            return Err(Fault::stale_evidence(
-                "acceptance_revision_changed",
-                json!({"task_id":member["task_id"],"acceptance_revision":acceptance}),
-                json!({"acceptance_revision":member["acceptance_revision"]}),
-                "Prepare a new batch with the current acceptance revision.",
-            ));
-        }
-        if batch["phase"] == "review" {
-            let target: Option<(i64, String, i64)> = sqlx::query_as(
-                "SELECT q.revision::bigint,encode(m.digest,'hex'),m.revision::bigint
-                 FROM checklist.review_requests q JOIN checklist.manifests m
-                 ON m.project_id=q.project_id AND m.task_id=q.task_id AND m.id=q.manifest_id
-                 WHERE q.project_id=$1 AND q.id=$2 AND q.task_id=$3 AND m.id=$4 AND q.gate=$5",
-            )
-            .bind(&prepared.project)
-            .bind(id(&member["review_request_id"])?)
-            .bind(id(&member["task_id"])?)
-            .bind(id(&member["target_manifest_id"])?)
-            .bind(string(&member["gate"], 200, false)?)
-            .fetch_optional(&mut *db)
-            .await?;
-            if target.as_ref().is_none_or(|(request, digest, manifest)| {
-                member["review_request_revision"].as_i64() != Some(*request)
-                    || member["manifest_revision"].as_i64() != Some(*manifest)
-                    || member["manifest_digest"].as_str() != Some(digest)
-            }) {
-                return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
-            }
-        }
+    let members = batch["members"].as_array().ok_or(Error::Conflict)?;
+    let tids: Vec<&str> = members
+        .iter()
+        .filter_map(|m| m["task_id"].as_str())
+        .collect();
+    let tasks = tickets::raw_many(db, &prepared.project, &tids).await?;
+    let rev = batch["phase"] == "review";
+    let rtargets = load_review_targets(db, &prepared.project, rev, members).await?;
+    for m in members {
+        let task = tasks.get(id(&m["task_id"])?).ok_or(Error::NotFound)?;
+        checklist_store_review::helpers::verify_batch_claim_member(m, task, rev, &rtargets)?;
     }
     dispatch(db, prepared, batch, subject, files).await
+}
+
+type TargetMap = checklist_store_review::helpers::BatchTargetMap;
+
+async fn load_review_targets(
+    db: &mut PgConnection,
+    p: &str,
+    rev: bool,
+    members: &[Value],
+) -> Result<TargetMap> {
+    let rids: Vec<&str> = if rev {
+        members
+            .iter()
+            .filter_map(|m| m["review_request_id"].as_str())
+            .collect()
+    } else {
+        return Ok(TargetMap::new());
+    };
+    if rids.is_empty() {
+        return Ok(TargetMap::new());
+    }
+    type R = (String, String, String, String, i64, String, i64);
+    let q = sqlx::query_as::<_, R>(include_str!("claim_review_targets.sql"));
+    Ok(binds!(q, p, &rids)
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .map(|(q, t, m, g, qr, d, mr)| ((q, t, m, g), (qr, d, mr)))
+        .collect())
+}
+
+async fn init_claim_receipt(
+    db: &mut PgConnection,
+    project: &str,
+    batch: &Value,
+    subject: &Subject<'_>,
+    alloc: &Value,
+) -> Result<(String, Value)> {
+    let receipt = new_id();
+    let who = actor(subject).principal;
+    let disp = json!({"batch_id":batch["id"],"batch_digest":batch["digest"],"attempt_ids":alloc,"principal":who});
+    let sql = "INSERT INTO checklist.workflow_records(id,project_id,family,revision,parent_id,actor,created_at,details) \
+               VALUES ($1,$2,'batch_claim',1,$3,$4,statement_timestamp(),$5)";
+    binds!(
+        sqlx::query(sql),
+        &receipt,
+        project,
+        id(&batch["id"])?,
+        who,
+        &disp
+    )
+    .execute(&mut *db)
+    .await?;
+    Ok((receipt, disp))
 }
 
 async fn dispatch(
@@ -163,54 +210,50 @@ async fn dispatch(
     subject: &Subject<'_>,
     files: &[Option<&VerifiedFiles>],
 ) -> Result<TransactionWork<Value>> {
-    let selected = batch["members"].as_array().ok_or(Error::Conflict)?;
-    if !files.is_empty() && files.len() != selected.len() {
+    let sel = batch["members"].as_array().ok_or(Error::Conflict)?;
+    if !files.is_empty() && files.len() != sel.len() {
         return Err(Fault::code("FILE_ACCESS_REQUIRED"));
     }
-    let mut allocated = json!({});
-    for member in selected {
-        allocated[id(&member["task_id"])?] = json!(new_id());
+    let mut alloc = json!({});
+    for m in sel {
+        alloc[id(&m["task_id"])?] = json!(new_id());
     }
-    let receipt = new_id();
-    let mut dispatch = json!({"batch_id":batch["id"],"batch_digest":batch["digest"],
-        "attempt_ids":allocated,"principal":actor(subject).principal});
-    sqlx::query(
-        "INSERT INTO checklist.workflow_records(id,project_id,family,revision,parent_id,actor,created_at,details)
-         VALUES ($1,$2,'batch_claim',1,$3,$4,statement_timestamp(),$5)",
-    ).bind(&receipt).bind(&prepared.project).bind(id(&batch["id"])?)
-     .bind(actor(subject).principal).bind(&dispatch).execute(&mut *db).await?;
+    let (receipt, mut disp) =
+        init_claim_receipt(db, &prepared.project, batch, subject, &alloc).await?;
     let dispatcher = dispatch::Dispatch {
         prepared,
         batch,
         subject,
-        allocated: &allocated,
+        allocated: &alloc,
     };
-    let mut work = TransactionWork::new(context(batch));
-    let mut claims = Vec::with_capacity(selected.len());
-    for (n, member) in selected.iter().enumerate() {
-        let proof = files.get(n).copied().flatten();
-        let claimed = dispatcher.claim(db, n, member, proof).await?;
-        let (claim, attempt) = dispatcher.finish(db, member, claimed, &mut work).await?;
-        dispatch["attempt_ids"][id(&member["task_id"])?] = json!(attempt);
+    let (mut work, mut claims) = (
+        TransactionWork::new(context(batch)),
+        Vec::with_capacity(sel.len()),
+    );
+    for (n, m) in sel.iter().enumerate() {
+        let claimed = dispatcher
+            .claim(db, n, m, files.get(n).copied().flatten())
+            .await?;
+        let (claim, attempt) = dispatcher.finish(db, m, claimed, &mut work).await?;
+        disp["attempt_ids"][id(&m["task_id"])?] = json!(attempt);
         claims.push(claim);
     }
-    sqlx::query("UPDATE checklist.workflow_records SET details=$3 WHERE project_id=$1 AND id=$2")
-        .bind(&prepared.project)
-        .bind(&receipt)
-        .bind(dispatch)
+    let q = sqlx::query(
+        "UPDATE checklist.workflow_records SET details=$3 WHERE project_id=$1 AND id=$2",
+    );
+    binds!(q, &prepared.project, &receipt, disp)
         .execute(&mut *db)
         .await?;
-    work.outcome["claim_id"] = json!(receipt);
-    work.outcome["digest"] = batch["digest"].clone();
-    work.outcome["claims"] = json!(claims);
-    work.outcome["triage_effect"] = json!("retained_by_batch_workflow");
+    let aids: Vec<_> = claims.iter().map(|c| c["id"].clone()).collect();
+    (work.outcome["claim_id"], work.outcome["digest"]) = (json!(receipt), batch["digest"].clone());
+    (work.outcome["claims"], work.outcome["triage_effect"]) =
+        (json!(claims), json!("retained_by_batch_workflow"));
     event(
         &mut work,
         batch,
         subject,
         "batch_claimed",
-        json!({"batch_id":batch["id"],
-        "claim_id":receipt,"attempt_ids":claims.iter().map(|claim| claim["id"].clone()).collect::<Vec<_>>()}),
+        json!({"batch_id":batch["id"],"claim_id":receipt,"attempt_ids":aids}),
     )?;
     Ok(work)
 }
@@ -223,31 +266,39 @@ pub(super) async fn discard(
     subject: &Subject<'_>,
 ) -> Result<TransactionWork<Value>> {
     let reason = string(&args["reason"], 16000, false)?.trim();
-    let claimed: bool = sqlx::query_scalar(
+    let q = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM checklist.workflow_records WHERE project_id=$1 AND family='batch_claim' AND parent_id=$2)
          OR EXISTS(SELECT 1 FROM checklist.attempts WHERE project_id=$1 AND details->>'batch_id'=$2)",
-    ).bind(id(&batch["project_id"])?).bind(id(&batch["id"])?).fetch_one(&mut *db).await?;
-    if claimed {
+    );
+    if binds!(q, id(&batch["project_id"])?, id(&batch["id"])?)
+        .fetch_one(&mut *db)
+        .await?
+    {
         return Err(Fault::code("BATCH_ALREADY_CLAIMED"));
     }
     let mut work = TransactionWork::new(Value::Null);
     if related(db, batch, "batch_disposition").await?.is_none() {
         let author = actor(subject);
-        let disposition_id = new_id();
+        let did = new_id();
         let now: Value = sqlx::query_scalar("SELECT to_jsonb(statement_timestamp())")
             .fetch_one(&mut *db)
             .await?;
-        let disposition = json!({"id":disposition_id,"project_id":batch["project_id"],
-            "batch_id":batch["id"],"batch_digest":batch["digest"],
-            "triage_id":batch["triage_id"],"disposition":"discarded","actor":author.principal,
-            "session_id":if author.proof.is_some() { "human" } else { &author.issuer },
-            "reason":reason,"created_at":now,"revision":1});
-        sqlx::query(
+        let sid = if author.proof.is_some() {
+            "human"
+        } else {
+            &author.issuer
+        };
+        let disp = json!({"id":did,"project_id":batch["project_id"],"batch_id":batch["id"],"batch_digest":batch["digest"],
+            "triage_id":batch["triage_id"],"disposition":"discarded","actor":author.principal,"session_id":sid,"reason":reason,"created_at":now,"revision":1});
+        let q = sqlx::query(
             "INSERT INTO checklist.workflow_records(id,project_id,family,revision,parent_id,state,actor,created_at,details)
              VALUES ($1,$2,'batch_disposition',1,$3,'discarded',$4,statement_timestamp(),$5)",
-        ).bind(disposition_id).bind(id(&batch["project_id"])?).bind(id(&batch["id"])?)
-         .bind(&author.principal).bind(&disposition).execute(&mut *db).await?;
-        event(&mut work, batch, subject, "batch_discarded", disposition)?;
+        );
+        let (pid, bid) = (id(&batch["project_id"])?, id(&batch["id"])?);
+        binds!(q, did, pid, bid, &author.principal, &disp)
+            .execute(&mut *db)
+            .await?;
+        event(&mut work, batch, subject, "batch_discarded", disp)?;
     }
     work.outcome = projection::project(db, batch).await?;
     Ok(work)

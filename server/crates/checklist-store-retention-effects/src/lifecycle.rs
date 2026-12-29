@@ -119,3 +119,43 @@ pub async fn due_ticket(
         .fetch_optional(db)
         .await
 }
+
+/// Batch active claim and source-execution retirement conflicts for a set of tasks (CL-1006).
+pub async fn retirement_conflicts(
+    db: &mut PgConnection,
+    project: &str,
+    ids: &[&str],
+) -> Result<std::collections::HashMap<String, &'static str>, Error> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(include_str!("retirement_safe_many.sql"))
+        .bind(project)
+        .bind(ids)
+        .fetch_all(db)
+        .await?;
+    let mut out = std::collections::HashMap::new();
+    for (kind, task_id) in rows {
+        if kind == "claim" {
+            out.insert(task_id, "CLAIM_CONFLICT");
+        } else {
+            out.entry(task_id).or_insert("SOURCE_EXECUTION_ACTIVE");
+        }
+    }
+    Ok(out)
+}
+
+/// Evaluate whether a bulk archive/unarchive/trash/restore action would mutate `task`.
+pub fn archive_target_change(
+    archived: bool,
+    trashed: bool,
+    action: &str,
+) -> Option<(bool, &'static str, bool)> {
+    Some(match action {
+        "archive" => (!archived, "target_archived", true),
+        "unarchive" => (archived, "target_archived", false),
+        "trash" => (!trashed, "target_trashed", true),
+        "restore" => (trashed, "target_trashed", false),
+        _ => return None,
+    })
+}

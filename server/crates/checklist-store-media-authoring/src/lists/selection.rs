@@ -1,6 +1,6 @@
 use super::{
-    Admission, Definition, Fault, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_ROWS, Record, config, filter,
-    input, manifest, ordered_rows, parts, query::ids, required, scoped_target, suggestions,
+    Admission, Definition, Fault, LoadedPage, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_ROWS, Record,
+    config, filter, input, manifest, ordered_rows, parts, query::ids, required,
 };
 use crate::{array, rounds::token};
 use serde_json::{Value, json};
@@ -17,14 +17,14 @@ pub(crate) async fn bulk_selection(
         return Err(Fault::rule("INVALID_INPUT"));
     }
     let item_ids = ids(explicit, MAX_SNAPSHOT_ROWS as usize)?;
-    let manifest = manifest(db, round).await?;
-    let (definition, _) = parts(db, round).await?;
+    let (manifest, (definition, _)) = (manifest(db, round).await?, parts(db, round).await?);
     let schema = &definition.body["schema"];
-    let definition = Definition::parse(schema, required(&round.body, "type_id")?)?;
+    let parsed = Definition::parse(schema, required(&round.body, "type_id")?)?;
+    let f = filter(args, &parsed)?;
     let query = input(
         round,
         manifest.as_ref(),
-        &filter(args, &definition)?,
+        &f,
         explicit.map(|_| item_ids.as_slice()),
     );
     let list = config(args.get("list"), schema)?;
@@ -40,9 +40,9 @@ pub(crate) async fn bulk_selection(
         "observed_context_token":token(db, round, auth).await?,"state":round.body["state"],
         "context_attention":!array(&round.body["attention_ids"]).is_empty(),
         "selected_count":entries.len(),"entries":entries,"unpublished":unpublished});
-    if let Some(manifest) = manifest {
-        result["manifest_id"] = json!(manifest.id());
-        result["manifest_digest"] = json!(required(&manifest.body, "digest")?);
+    if let Some(m) = manifest {
+        result["manifest_id"] = json!(m.id());
+        result["manifest_digest"] = json!(required(&m.body, "digest")?);
     }
     if result.to_string().len() > MAX_SNAPSHOT_BYTES {
         return Err(Fault::rule("RESULT_TOO_LARGE"));
@@ -50,37 +50,54 @@ pub(crate) async fn bulk_selection(
     Ok(result)
 }
 
+fn build_selection_entry(
+    round: &Record,
+    loaded: &LoadedPage,
+    reference: &Value,
+) -> Result<Value, Fault> {
+    let (item, target) = loaded.resolve(round, reference)?;
+    let mut entry = json!({"item_id":item.id(),"expected_revision":reference["revision"],
+        "target_id":target.id(),"review_basis_signature":reference["_manifest_basis"],
+        "candidate_ids":array(&target.body["candidate_ids"]),"disposition":reference["disposition"],
+        "title":target.body["title"]});
+    let current = loaded.dispositions(round, &item, &target);
+    if !current.is_empty() {
+        entry["agent_suggestions"] = json!(current);
+    }
+    Ok(entry)
+}
+
+fn push_chunk(
+    round: &Record,
+    loaded: &LoadedPage,
+    chunk: &[Value],
+    entries: &mut Vec<Value>,
+    bytes: &mut usize,
+) -> Result<(), Fault> {
+    for reference in chunk {
+        let entry = build_selection_entry(round, loaded, reference)?;
+        *bytes += entry.to_string().len();
+        if *bytes > MAX_SNAPSHOT_BYTES {
+            return Err(Fault::rule("RESULT_TOO_LARGE"));
+        }
+        entries.push(entry);
+    }
+    Ok(())
+}
+
 async fn selection_entries(
     db: &mut PgConnection,
     round: &Record,
     rows: Vec<Value>,
 ) -> Result<(Vec<Value>, usize), Fault> {
-    let mut entries = Vec::new();
-    let mut bytes = 0;
-    let total = rows.len();
-    for reference in rows
+    let (mut entries, mut bytes, total) = (Vec::new(), 0usize, rows.len());
+    let pub_rows: Vec<_> = rows
         .into_iter()
-        .filter(|row| row["_manifest_revision"].is_number())
-    {
-        let (item, target) = scoped_target(db, round, &reference).await?;
-        let mut entry = json!({"item_id":item.id(),"expected_revision":reference["revision"],
-            "target_id":target.id(),"review_basis_signature":reference["_manifest_basis"],
-            "candidate_ids":array(&target.body["candidate_ids"]),"disposition":reference["disposition"],
-            "title":target.body["title"]});
-        let current = suggestions(db, round, &item, &target).await?.1;
-        if !current.is_empty() {
-            entry["agent_suggestions"] = json!(
-                current
-                    .iter()
-                    .map(|s| &s["disposition"])
-                    .collect::<Vec<_>>()
-            );
-        }
-        bytes += entry.to_string().len();
-        if bytes > MAX_SNAPSHOT_BYTES {
-            return Err(Fault::rule("RESULT_TOO_LARGE"));
-        }
-        entries.push(entry);
+        .filter(|r| r["_manifest_revision"].is_number())
+        .collect();
+    for chunk in pub_rows.chunks(256) {
+        let loaded = LoadedPage::load(db, round, chunk, true).await?;
+        push_chunk(round, &loaded, chunk, &mut entries, &mut bytes)?;
     }
     let unpublished = total - entries.len();
     Ok((entries, unpublished))

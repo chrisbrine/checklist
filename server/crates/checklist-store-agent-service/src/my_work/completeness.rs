@@ -4,48 +4,9 @@ use super::MAX_PROJECTS;
 use super::cursor::{ContinuationSigner, DeliveryWatermark, MyWorkCursor};
 use super::delivery::PreparedDeliveries;
 use super::queries::{DELIVERY_SCAN_LIMIT, PagedValues};
+pub(super) use checklist_domain::my_work_cursor::{ScanStats, SectionMeta};
 use checklist_store_projects::ReadError;
-use serde_json::{Map, Value, json};
-
-#[derive(Clone, Debug, Default)]
-pub(super) struct SectionMeta {
-    pub(super) returned: usize,
-    pub(super) count: usize,
-    pub(super) is_lower_bound: bool,
-    pub(super) has_more: bool,
-    pub(super) local_more: bool,
-    pub(super) next: Option<(String, Value)>,
-}
-
-impl SectionMeta {
-    pub(super) fn new(
-        (returned, count): (usize, usize),
-        (is_lower_bound, has_more, local_more): (bool, bool, bool),
-        next: Option<(String, Value)>,
-    ) -> Self {
-        Self {
-            returned,
-            count,
-            is_lower_bound,
-            has_more,
-            local_more,
-            next,
-        }
-    }
-    pub(super) fn cursor(&self) -> Option<&str> {
-        self.next.as_ref().map(|(t, _)| t.as_str())
-    }
-    pub(super) fn action(&self) -> Option<&Value> {
-        self.next.as_ref().map(|(_, a)| a)
-    }
-    pub(super) fn to_json(&self) -> Value {
-        json!({
-            "returned": self.returned, "count": self.count, "exact": !self.is_lower_bound,
-            "is_lower_bound": self.is_lower_bound, "has_more": self.has_more,
-            "next_cursor": self.cursor(), "continuation": self.action(),
-        })
-    }
-}
+use serde_json::Value;
 
 pub(super) type DeliverySliceMeta = (
     [SectionMeta; 4],
@@ -77,7 +38,7 @@ pub(super) fn build_delivery_meta(
         let off = base.section_offset(name) as usize;
         let more = total > off + r;
         let next = if more {
-            Some(sg.seal_section(base, name, (off + r) as i64)?)
+            Some(sg.seal_section(base, name, Some((off + r) as i64), None)?)
         } else {
             bound.then(|| fb.clone()).flatten()
         };
@@ -152,23 +113,20 @@ pub(super) fn paged_section(
         return Ok(SectionMeta::default());
     }
     let lb = pv.has_more || pcont.is_some();
-    let next = if pv.has_more && name == "eligible_suggestions" {
-        Some(sg.seal_suggestions(base, pv.next_offset)?)
-    } else if pv.has_more {
-        Some(sg.seal_section(base, name, pv.next_offset)?)
+    let next = if pv.has_more
+        && let Some(key) = pv.next_key.clone()
+    {
+        if name == "eligible_suggestions" {
+            Some(sg.seal_suggestions(base, key)?)
+        } else {
+            Some(sg.seal_section(base, name, None, Some(key))?)
+        }
     } else {
         pcont.cloned()
     };
     let n = pv.items.len();
     Ok(SectionMeta::new((n, n), (lb, lb, pv.has_more), next))
 }
-
-const NON_WORK: &[&str] = &[
-    "ordinary_messages",
-    "needs_attention",
-    "outstanding_replies",
-    "waits",
-];
 
 pub(super) fn build_completeness(
     p: &PreparedDeliveries,
@@ -177,26 +135,13 @@ pub(super) fn build_completeness(
     lower_bounds: Vec<&'static str>,
     cont: Option<Value>,
 ) -> (Value, Value, (bool, bool), Option<Value>) {
-    let unchecked = p.queued_scan_truncated || p.acked_scan_truncated || proj_trunc;
-    let (mut map, mut inc) = (Map::new(), Vec::new());
-    for &(name, meta) in sections {
-        map.insert(name.to_owned(), meta.to_json());
-        if meta.has_more || meta.is_lower_bound {
-            inc.push(name);
-        }
-    }
-    let first = sections
-        .iter()
-        .find(|&&(n, m)| m.has_more && !NON_WORK.contains(&n));
-    let work_cont = first.and_then(|&(_, m)| m.action().cloned());
-    let qok = !unchecked && first.is_none();
-    let comp = json!({
-        "complete": inc.is_empty() && !unchecked, "queue_complete": qok,
-        "urgent_candidates_unchecked": unchecked, "delivery_scan_limit": DELIVERY_SCAN_LIMIT,
-        "queued_deliveries_scanned": p.queued_scanned, "queued_scan_truncated": p.queued_scan_truncated,
-        "acknowledged_deliveries_scanned": p.acked_scanned, "acknowledged_scan_truncated": p.acked_scan_truncated,
-        "projects_truncated": proj_trunc, "incomplete_sections": inc,
-        "lower_bound_counts": lower_bounds, "continuation": cont.or_else(|| work_cont.clone()),
-    });
-    (comp, Value::Object(map), (unchecked, qok), work_cont)
+    let stats = ScanStats {
+        limit: DELIVERY_SCAN_LIMIT,
+        queued_scanned: p.queued_scanned,
+        queued_truncated: p.queued_scan_truncated,
+        acked_scanned: p.acked_scanned,
+        acked_truncated: p.acked_scan_truncated,
+        projects_truncated: proj_trunc,
+    };
+    checklist_domain::my_work_cursor::build_completeness(&stats, sections, lower_bounds, cont)
 }

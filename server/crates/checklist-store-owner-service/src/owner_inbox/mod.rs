@@ -13,7 +13,7 @@ pub use activity::{WorkspaceActivityQuery, workspace_activity};
 pub use admission::{WorkspaceAdmissionQuery, workspace_admission};
 pub use overview::{WorkspaceOverviewQuery, overview_surface, workspace_overview};
 pub use readiness::DRAFT_READINESS;
-use readiness::retained_draft_ready;
+use readiness::ready_by_project;
 pub use request_search::{WorkspaceRequestSearch, workspace_request_search};
 pub use review_projection::{OwnerReviewRead, review_projection};
 pub use ticket_history::{TicketHistory, WorkerRead, extend_ticket_records};
@@ -163,21 +163,27 @@ async fn append_retained_drafts(
         if rows.is_empty() {
             break;
         }
-        for entry in rows {
-            let round = entry.row.0["round_id"].as_str().ok_or(Error::Conflict)?;
-            let ready = retained_draft_ready(db, &entry.project, round, &entry.id).await?;
-            position = (entry.kind, entry.project, entry.id);
-            if !ready {
-                continue;
+        let mut pairs = Vec::with_capacity(rows.len());
+        for e in &rows {
+            let r = e.row.0["round_id"].as_str().ok_or(Error::Conflict)?;
+            pairs.push((e.project.as_str(), r, e.id.as_str()));
+        }
+        let ready_map = ready_by_project(db, &pairs).await?;
+        for e in rows {
+            let r = e.row.0["round_id"].as_str().ok_or(Error::Conflict)?;
+            let key = (e.project.clone(), r.to_owned(), e.id.clone());
+            let ok = ready_map.get(&key).copied().ok_or(Error::NotFound)?;
+            position = (e.kind, e.project, e.id);
+            if ok {
+                append_ready(
+                    (e.row.0, e.revisions.0),
+                    &position,
+                    request,
+                    page,
+                    digest,
+                    &mut selected,
+                )?;
             }
-            append_ready(
-                (entry.row.0, entry.revisions.0),
-                &position,
-                request,
-                page,
-                digest,
-                &mut selected,
-            )?;
         }
     }
     page.rows

@@ -40,6 +40,9 @@ pub async fn page(
     if scope.query.get("view") == Some("work") {
         return work_view_page(db, scope, window, cursor).await;
     }
+    if scope.kind == ReadKind::Received {
+        return received(db, scope, window, cursor).await;
+    }
     let rows = match scope.kind {
         ReadKind::Roster => legacy_roster(
             db,
@@ -63,7 +66,6 @@ pub async fn page(
         .into_iter()
         .map(typed_row::<AgentWork>)
         .collect(),
-        ReadKind::Received => received(db, scope, window).await,
         _ => Err(Error::InvalidInput),
     }?;
     Ok(PeoplePage { rows, keys: None })
@@ -198,18 +200,42 @@ async fn received(
     db: &mut PgConnection,
     scope: &PeopleScope<'_>,
     window: &PeopleWindow,
-) -> Result<Vec<Value>, Error> {
+    cursor: Option<&[u8]>,
+) -> Result<PeoplePage, Error> {
     let project = scope.project()?;
     let can_read_tickets = scope.can_read_tickets(project);
-    let rows: Vec<Value> = sqlx::query_scalar(include_str!("agents_received.sql"))
-        .bind(project)
-        .bind(scope.session()?)
-        .bind(window.fetch())
-        .bind(window.offset)
-        .bind(can_read_tickets)
-        .fetch_all(db)
-        .await?;
-    rows.into_iter().map(typed_row::<ReceivedWork>).collect()
+    let (after_task, after_time, after_id) = match cursor {
+        None => (String::new(), i64::MIN, String::new()),
+        Some(bytes) => {
+            let (task, time, id): (String, i64, String) =
+                serde_json::from_slice(bytes).map_err(|_| Error::CursorReset)?;
+            if id.is_empty() {
+                return Err(Error::CursorReset);
+            }
+            (task, time, id)
+        }
+    };
+    let raw: Vec<(String, i64, String, Value)> =
+        sqlx::query_as(include_str!("agents_received.sql"))
+            .bind(project)
+            .bind(scope.session()?)
+            .bind(window.fetch())
+            .bind(&after_task)
+            .bind(after_time)
+            .bind(&after_id)
+            .bind(can_read_tickets)
+            .fetch_all(db)
+            .await?;
+    let mut rows = Vec::with_capacity(raw.len());
+    let mut keys = Vec::with_capacity(raw.len());
+    for (task, time, id, value) in raw {
+        rows.push(typed_row::<ReceivedWork>(value)?);
+        keys.push(serde_json::to_vec(&(task, time, id)).map_err(|_| Error::Conflict)?);
+    }
+    Ok(PeoplePage {
+        rows,
+        keys: Some(keys),
+    })
 }
 
 pub async fn message(

@@ -1,4 +1,5 @@
-SELECT jsonb_strip_nulls(jsonb_build_object(
+SELECT q.held_by_earlier_session, q.name, q.triage_id,
+  jsonb_strip_nulls(jsonb_build_object(
     'project_id', q.project_id,
     'triage_id', q.triage_id,
     'key', q.key,
@@ -48,15 +49,15 @@ SELECT jsonb_strip_nulls(jsonb_build_object(
             jsonb_build_object('tool', 'triage_list', 'kind', 'read', 'arguments', jsonb_build_object(
                 'project_id', q.project_id, 'triage_id', q.triage_id, 'detail_level', 'full'))
     END
-))
+  )) AS item
 FROM (
     SELECT * FROM (
         SELECT o.project_id::text AS project_id, g.id::text AS triage_id, g.key, g.name,
                g.revision::bigint AS revision, COALESCE(o.details->>'progress', '') AS progress,
                o.id::text AS orchestration_id, o.session_id::text AS earlier_session_id,
                false AS held_by_earlier_session, sup.superseded AS superseded_by_newer_session,
-               (o.authorization_generation::bigint <> $5
-                OR COALESCE((o.details->>'binding_generation')::bigint, o.authorization_generation::bigint) <> $5
+               (o.authorization_generation::bigint <> $4
+                OR COALESCE((o.details->>'binding_generation')::bigint, o.authorization_generation::bigint) <> $4
                 OR o.state <> 'active' OR sup.superseded) AS recovery_required,
                (SELECT count(*) FROM checklist.triage_memberships m
                 WHERE m.project_id = g.project_id AND m.triage_id = g.id AND m.exited_at IS NULL) AS members
@@ -109,6 +110,9 @@ FROM (
           AND ((sn.native_conversation_id IS NOT NULL AND so.native_conversation_id = sn.native_conversation_id)
             OR (sn.reported_conversation_uuid IS NOT NULL AND so.reported_conversation_uuid = sn.reported_conversation_uuid AND sn.native_subagent_id IS NULL AND so.native_subagent_id IS NULL AND sn.parent_session_id IS NULL AND so.parent_session_id IS NULL))
     ) combined
+    WHERE ($5::boolean IS NULL
+           OR combined.held_by_earlier_session < $5
+           OR (combined.held_by_earlier_session = $5 AND (combined.name, combined.triage_id) > ($6, $7)))
     ORDER BY combined.held_by_earlier_session DESC, combined.name, combined.triage_id
-    OFFSET $3 LIMIT $4
+    LIMIT $3
 ) q

@@ -1,9 +1,12 @@
 //! Checklist domain rules and types.
 
-pub use checklist_wire::{acceptance, browser_media, browser_selector, browser_write, error_recovery, evidence_wire, json_input, protocol, source_capture};
-pub mod mcp_result_format;
+pub use checklist_wire::{
+    acceptance, browser_media, browser_selector, browser_write, error_recovery, evidence_wire,
+    json_input, my_work_cursor, protocol, review_findings, source_capture,
+};
 #[cfg(feature = "native")]
 pub mod catalog_rules;
+pub mod mcp_result_format;
 pub use checklist_wire::council;
 #[cfg(feature = "native")]
 pub mod identity;
@@ -25,16 +28,6 @@ mod tests {
 }
 
 #[cfg(feature = "native")]
-pub mod projects;
-#[cfg(feature = "native")]
-pub mod tickets;
-#[cfg(feature = "native")]
-pub mod media_authoring;
-#[cfg(feature = "native")]
-pub mod media_decisions;
-#[cfg(feature = "native")]
-pub mod media_intake;
-#[cfg(feature = "native")]
 pub mod activity;
 #[cfg(feature = "native")]
 pub mod authority;
@@ -43,13 +36,23 @@ pub mod backup_records;
 #[cfg(feature = "native")]
 pub mod communication;
 #[cfg(feature = "native")]
+pub mod media_authoring;
+#[cfg(feature = "native")]
+pub mod media_decisions;
+#[cfg(feature = "native")]
+pub mod media_intake;
+#[cfg(feature = "native")]
 pub mod project_transfer;
+#[cfg(feature = "native")]
+pub mod projects;
 #[cfg(feature = "native")]
 pub mod retention_records;
 #[cfg(feature = "native")]
 pub mod review;
 #[cfg(feature = "native")]
 pub mod source_instructions;
+#[cfg(feature = "native")]
+pub mod tickets;
 #[cfg(feature = "native")]
 pub mod triages;
 

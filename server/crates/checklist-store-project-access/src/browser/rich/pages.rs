@@ -88,7 +88,10 @@ fn open_page_cursor(
     scope: &Scope<'_>,
     cursor: &Cursor<'_>,
 ) -> Result<(i64, Option<Vec<u8>>), Error> {
-    if scope.kind == ReadKind::Tickets || scope.query.get("view") == Some("work") {
+    if scope.kind == ReadKind::Tickets
+        || scope.kind == ReadKind::Received
+        || scope.query.get("view") == Some("work")
+    {
         let bytes = scope
             .query
             .get("cursor")

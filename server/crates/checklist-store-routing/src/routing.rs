@@ -4,13 +4,13 @@ use checklist_store_projects::Fault;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 use uuid::Uuid;
 
 pub const PICKUP_ROLES: [&str; 3] = ["worker", "reviewer", "orchestrator"];
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 pub struct LiveSession {
     pub session_id: String,
     pub principal: String,
@@ -67,6 +67,39 @@ pub(crate) async fn live_session_holding(
 
 static LOCKED_LIVE_SESSION_SQL: OnceLock<String> = OnceLock::new();
 static READ_LIVE_SESSION_SQL: OnceLock<String> = OnceLock::new();
+static LOCKED_LIVE_SESSIONS_MANY_SQL: OnceLock<String> = OnceLock::new();
+
+pub async fn live_sessions(
+    db: &mut PgConnection,
+    project: &str,
+    sessions: &[&str],
+    capability: Option<&str>,
+) -> Result<HashMap<String, LiveSession>, Fault> {
+    if sessions.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<LiveSession> = sqlx::query_as(sqlx::AssertSqlSafe(live_sessions_many_sql()))
+        .bind(project)
+        .bind(sessions)
+        .bind(capability)
+        .bind(&PICKUP_ROLES[..])
+        .fetch_all(db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|s| (s.session_id.clone(), s))
+        .collect())
+}
+
+fn live_sessions_many_sql() -> &'static str {
+    LOCKED_LIVE_SESSIONS_MANY_SQL.get_or_init(|| {
+        format!(
+            include_str!("routing/live_sessions_many.sql"),
+            binding = BROKER_PROJECT_BINDING,
+            lock = LIVE_SESSION_LOCK
+        )
+    })
+}
 
 /// Both lock modes are expanded once (CL-684); `lock` is only ever one of the two.
 fn live_session_sql(lock: &str) -> &'static str {
@@ -168,7 +201,7 @@ mod reply_roles;
 pub use reply_roles::ReplyRoles;
 mod preview_format;
 pub use capabilities::{RecipientCapability, session_capabilities};
-pub use handlers::{handlers, transfer_orchestrator};
+pub use handlers::{handlers, task_holders_many, transfer_orchestrator};
 pub use preview_format::{PreviewTrace, project_preview_recipients, role_reason};
 
 pub async fn recipient(
@@ -180,6 +213,41 @@ pub async fn recipient(
         return Ok(Some(direct));
     }
     designated_recipient(db, session).await
+}
+
+pub async fn recipients_many(
+    db: &mut PgConnection,
+    project: &str,
+    sessions: &[&str],
+) -> Result<HashMap<String, LiveSession>, Fault> {
+    if sessions.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut resolved = live_sessions(db, project, sessions, Some("session_inbox")).await?;
+    let missing: Vec<&str> = sessions
+        .iter()
+        .copied()
+        .filter(|s| !resolved.contains_key(*s))
+        .collect();
+    if missing.is_empty() {
+        return Ok(resolved);
+    }
+    let designated: Option<String> = sqlx::query_scalar(
+        "SELECT d.session_id::text
+         FROM checklist.orchestrator_head h
+         JOIN checklist.orchestrator_designations d
+           ON d.id = h.current_designation_id AND d.current
+         WHERE d.session_id = ANY($1::text[])",
+    )
+    .bind(&missing)
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some(session_id) = designated
+        && let Some(live) = designated_recipient(db, &session_id).await?
+    {
+        resolved.insert(session_id, live);
+    }
+    Ok(resolved)
 }
 
 pub async fn designated_recipient(
@@ -227,5 +295,9 @@ mod live_session_sql_tests {
         }
         assert!(live_session_sql(LIVE_SESSION_LOCK).contains(LIVE_SESSION_LOCK));
         assert!(!live_session_sql("").contains("FOR SHARE OF s,i,b"));
+        let many = live_sessions_many_sql();
+        assert!(std::ptr::eq(many, live_sessions_many_sql()));
+        assert!(!many.contains("{binding}") && !many.contains("{lock}"));
+        assert!(many.contains(BROKER_PROJECT_BINDING) && many.contains(LIVE_SESSION_LOCK));
     }
 }

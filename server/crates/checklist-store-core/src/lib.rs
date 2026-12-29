@@ -27,6 +27,7 @@ pub mod media_round_refusal;
 pub mod next_actions;
 pub mod related_text;
 pub mod request_scope;
+pub mod ticket_batch;
 
 mod cutover_marks;
 

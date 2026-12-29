@@ -38,6 +38,20 @@ impl<'a> PreparedRead<'a> {
         Ok((offset, scope.query.limit(25)))
     }
 
+    pub(crate) fn items_window(&self, scope: &MediaScope<'_>) -> Result<(i64, usize), Error> {
+        let limit = scope.query.limit(25);
+        let Some(token) = scope.query.get("cursor") else {
+            return Ok((0, limit));
+        };
+        let bytes = self.fence.cursor.open_payload(token)?;
+        let (pos, id): (i64, String) =
+            serde_json::from_slice(&bytes).map_err(|_| Error::CursorReset)?;
+        if pos <= 0 || id.is_empty() {
+            return Err(Error::CursorReset);
+        }
+        Ok((pos, limit))
+    }
+
     pub(crate) fn finish_page(
         &self,
         scope: &MediaScope<'_>,
@@ -47,6 +61,24 @@ impl<'a> PreparedRead<'a> {
     ) -> Result<MediaReply, Error> {
         let (data, has_more) =
             crate::fit_offset_page(scope, &self.fence.cursor, offset, limit, rows, meta)?;
+        let etag = if has_more {
+            &self.bucketed
+        } else {
+            &self.plain
+        };
+        MediaReply::json(scope, data, Some(etag.clone()))
+    }
+
+    pub(crate) fn finish_keyset_page(
+        &self,
+        scope: &MediaScope<'_>,
+        limit: usize,
+        rows: &[Value],
+        keys: &[Vec<u8>],
+        meta: &Value,
+    ) -> Result<MediaReply, Error> {
+        let (data, has_more) =
+            crate::fit_keyset_page(scope, &self.fence.cursor, limit, rows, keys, meta)?;
         let etag = if has_more {
             &self.bucketed
         } else {

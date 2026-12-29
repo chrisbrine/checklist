@@ -78,30 +78,41 @@ pub async fn body_for_storage(db: &mut PgConnection, value: &Value) -> Result<Re
     Ok(ReceiptBody::Payload(save_payload(db, &bytes).await?))
 }
 
-pub async fn save_payload(db: &mut PgConnection, bytes: &[u8]) -> Result<Uuid, Error> {
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err(Error::InvalidInput);
-    }
-    let payload = Uuid::new_v4();
-    let hash = ring::digest::digest(&ring::digest::SHA256, bytes);
-    sqlx::query("INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,$3,$4)")
+pub fn save_payload<'a>(
+    db: &'a mut PgConnection,
+    bytes: &'a [u8],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Uuid, Error>> + Send + 'a>> {
+    Box::pin(async move {
+        if bytes.len() > 16 * 1024 * 1024 {
+            return Err(Error::InvalidInput);
+        }
+        let payload = Uuid::new_v4();
+        let hash = ring::digest::digest(&ring::digest::SHA256, bytes);
+        sqlx::query(
+            "INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,$3,$4)",
+        )
         .bind(payload)
         .bind(bytes.len() as i64)
         .bind(hash.as_ref())
         .bind(bytes.len().div_ceil(PART_BYTES) as i32)
         .execute(&mut *db)
         .await?;
-    for (index, chunk) in bytes.chunks(PART_BYTES).enumerate() {
+        let (ordinals, parts): (Vec<i32>, Vec<&[u8]>) = bytes
+            .chunks(PART_BYTES)
+            .enumerate()
+            .map(|(index, chunk)| (index as i32, chunk))
+            .unzip();
         sqlx::query(
-            "INSERT INTO checklist.payload_parts(payload_id,ordinal,data) VALUES($1,$2,$3)",
+            "INSERT INTO checklist.payload_parts(payload_id,ordinal,data)
+             SELECT $1,u.ordinal,u.data FROM unnest($2::int4[],$3::bytea[]) AS u(ordinal,data)",
         )
         .bind(payload)
-        .bind(index as i32)
-        .bind(chunk)
+        .bind(&ordinals)
+        .bind(&parts)
         .execute(&mut *db)
         .await?;
-    }
-    Ok(payload)
+        Ok(payload)
+    })
 }
 
 pub struct PayloadBinding<'a> {

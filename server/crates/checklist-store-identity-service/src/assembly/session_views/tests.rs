@@ -17,7 +17,8 @@ fn field(result: Result<SessionPage<'static>, ReadError>) -> Value {
 fn session_page_defaults_to_open_sessions_and_fifty_rows() {
     let page = parse(json!({"project_id":"p"})).expect("default page");
     assert!(!page.include_ended);
-    assert_eq!((page.offset, page.limit), (0, 50));
+    assert!(page.after_id.is_none());
+    assert_eq!(page.limit, 50);
     let page = parse(json!({"project_id":"p","include_ended":true,"limit":200})).expect("max page");
     assert!(page.include_ended);
     assert_eq!(page.limit, 200);
@@ -43,7 +44,7 @@ fn session_page_cursor_is_sealed_to_its_scope_and_size() {
     assert_eq!(data["sessions"].as_array().map(Vec::len), Some(2));
     let token = data["next_cursor"].clone();
     let second = parse(json!({"project_id":"p","limit":2,"cursor":token})).expect("second page");
-    assert_eq!(second.offset, 2);
+    assert_eq!(second.after_id.as_deref(), Some("b"));
     let last = session_projection(vec![json!({"id":"c"})], &second).expect("last page");
     assert!(last.get("next_cursor").is_none());
     for other in [

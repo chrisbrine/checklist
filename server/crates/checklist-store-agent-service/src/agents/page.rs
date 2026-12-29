@@ -43,11 +43,11 @@ pub(crate) struct Page {
 }
 
 pub(super) fn limit(requested: Option<u8>) -> Result<u8, Error> {
-    let limit = requested.unwrap_or(25);
-    if !(1..=50).contains(&limit) {
+    let lim = requested.unwrap_or(25);
+    if !(1..=50).contains(&lim) {
         return Err(Error::InvalidInput);
     }
-    Ok(limit)
+    Ok(lim)
 }
 
 impl Page {
@@ -58,39 +58,29 @@ impl Page {
         cursor: Option<&str>,
     ) -> Result<Self, Error> {
         let scope = Digest::canonical(&("checklist:agents:page:v2", scope))?;
-        let cipher = aead::LessSafeKey::new(
-            aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| Error::Conflict)?,
-        );
+        let uk = aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| Error::Conflict)?;
         let mut page = Self {
-            cipher,
+            cipher: aead::LessSafeKey::new(uk),
             scope,
             limit: usize::from(limit),
             cursor: None,
         };
-        page.cursor = cursor.map(|cursor| page.open(cursor)).transpose()?;
+        page.cursor = cursor.map(|c| page.open(c)).transpose()?;
         Ok(page)
     }
 
     pub(crate) fn offset(&self) -> Result<i64, Error> {
-        let Some(cursor) = &self.cursor else {
+        let Some(c) = &self.cursor else {
             return Ok(0);
         };
-        if cursor.after.time < 0 {
+        if c.after.time < 0 {
             return Err(Error::CursorReset);
         }
-        Ok(cursor.after.time)
-    }
-
-    pub(crate) fn seal_offset(&self, offset: i64) -> Result<String, Error> {
-        let boundary = Boundary {
-            time: offset,
-            ..Boundary::default()
-        };
-        self.seal(&boundary, "offset")
+        Ok(c.after.time)
     }
 
     pub(super) fn after(&self) -> Option<&Boundary> {
-        self.cursor.as_ref().map(|cursor| &cursor.after)
+        self.cursor.as_ref().map(|c| &c.after)
     }
 
     pub(super) fn finish(
@@ -99,42 +89,35 @@ impl Page {
         rows: impl IntoIterator<Item = PageRow>,
         mut send_target: Option<Value>,
     ) -> Result<ResourceView, Error> {
-        let digest = URL_SAFE_NO_PAD.encode(digest);
-        if self
-            .cursor
-            .as_ref()
-            .is_some_and(|page| page.digest != digest)
-        {
+        let dig = URL_SAFE_NO_PAD.encode(digest);
+        if self.cursor.as_ref().is_some_and(|p| p.digest != dig) {
             return Err(Error::CursorReset);
         }
-
         let mut rows = rows.into_iter().peekable();
-        let mut selected = Vec::with_capacity(self.limit);
-        // This leaves room for the entire envelope and maximum-size cursor.
+        let mut sel = Vec::with_capacity(self.limit);
         let mut budget = PAGE_BYTES - MAX_CURSOR_BYTES - 512;
-        while selected.len() < self.limit {
-            let Some(row) = rows.peek() else { break };
-            let bytes = serde_json::to_vec(&row.item)
+        while sel.len() < self.limit {
+            let Some(r) = rows.peek() else { break };
+            let n = serde_json::to_vec(&r.item)
                 .map_err(|_| Error::Conflict)?
                 .len()
                 + 1;
-            if bytes > budget {
+            if n > budget {
                 break;
             }
-            budget -= bytes;
-            selected.push(rows.next().ok_or(Error::Conflict)?);
+            budget -= n;
+            sel.push(rows.next().ok_or(Error::Conflict)?);
         }
-        let has_more = rows.peek().is_some();
-        let next_cursor = if has_more {
-            let after = &selected.last().ok_or(Error::Conflict)?.boundary;
-            Some(self.seal(after, &digest)?)
+        let more = rows.peek().is_some();
+        let next = if more {
+            Some(self.seal(&sel.last().ok_or(Error::Conflict)?.boundary, &dig)?)
         } else {
             None
         };
-        let items: Vec<_> = selected.into_iter().map(|row| row.item).collect();
-        let mut data = json!({"items":items,"has_more":has_more,"next_cursor":next_cursor});
-        if let Some(target) = send_target.take() {
-            data["send_target"] = target;
+        let items: Vec<_> = sel.into_iter().map(|r| r.item).collect();
+        let mut data = json!({"items":items,"has_more":more,"next_cursor":next});
+        if let Some(t) = send_target.take() {
+            data["send_target"] = t;
         }
         let etag = checklist_store_projects::resource_etag(
             &json!(self.scope),
@@ -142,36 +125,32 @@ impl Page {
             None,
             &json!(self.after()),
             &data,
-            Some(&digest),
+            Some(&dig),
         )?;
         Ok(ResourceView { data, etag })
     }
 
-    fn open(&self, token: &str) -> Result<Continuation, Error> {
-        let encoded = token
+    fn open(&self, tok: &str) -> Result<Continuation, Error> {
+        let enc = tok
             .strip_prefix(PREFIX)
-            .filter(|_| token.len() <= MAX_CURSOR_BYTES)
+            .filter(|_| tok.len() <= MAX_CURSOR_BYTES)
             .ok_or(Error::CursorReset)?;
         let mut wire = URL_SAFE_NO_PAD
-            .decode(encoded)
+            .decode(enc)
             .map_err(|_| Error::CursorReset)?;
         let (nonce, data) = wire
             .split_at_mut_checked(NONCE_BYTES)
             .ok_or(Error::CursorReset)?;
-        let plaintext = self
+        let n = aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| Error::CursorReset)?;
+        let pt = self
             .cipher
-            .open_in_place(
-                aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| Error::CursorReset)?,
-                aead::Aad::from(self.scope.as_bytes()),
-                data,
-            )
+            .open_in_place(n, aead::Aad::from(self.scope.as_bytes()), data)
             .map_err(|_| Error::CursorReset)?;
-        let cursor: Continuation =
-            serde_json::from_slice(plaintext).map_err(|_| Error::CursorReset)?;
-        if !(0..=86_400).contains(&now().saturating_sub(cursor.issued_at)) {
+        let c: Continuation = serde_json::from_slice(pt).map_err(|_| Error::CursorReset)?;
+        if !(0..=86_400).contains(&now().saturating_sub(c.issued_at)) {
             return Err(Error::CursorReset);
         }
-        Ok(cursor)
+        Ok(c)
     }
 
     fn seal(&self, after: &Boundary, digest: &str) -> Result<String, Error> {
@@ -182,36 +161,33 @@ impl Page {
         let mut data =
             serde_json::to_vec(&json!({"after":after,"digest":digest,"issued_at":now()}))
                 .map_err(|_| Error::Conflict)?;
+        let n = aead::Nonce::assume_unique_for_key(nonce);
         self.cipher
-            .seal_in_place_append_tag(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::from(self.scope.as_bytes()),
-                &mut data,
-            )
+            .seal_in_place_append_tag(n, aead::Aad::from(self.scope.as_bytes()), &mut data)
             .map_err(|_| Error::Conflict)?;
-        let token = format!(
+        let tok = format!(
             "{PREFIX}{}",
             URL_SAFE_NO_PAD.encode([nonce.as_slice(), &data].concat())
         );
-        if token.len() > MAX_CURSOR_BYTES {
+        if tok.len() > MAX_CURSOR_BYTES {
             return Err(Error::Conflict);
         }
-        Ok(token)
+        Ok(tok)
     }
 
     pub(crate) fn open_my_work(&self) -> Option<&str> {
-        let cursor = self.cursor.as_ref()?;
-        (cursor.digest == "my_work_v2").then_some(cursor.after.task.as_str())
+        let c = self.cursor.as_ref()?;
+        (c.digest == "my_work_v2").then_some(c.after.task.as_str())
     }
 
     pub(crate) fn seal_my_work(&self, payload: &str) -> Result<String, Error> {
-        let boundary = Boundary {
+        let b = Boundary {
             project: "my_work_v2".into(),
             task: payload.into(),
             time: 0,
             id: String::new(),
         };
-        self.seal(&boundary, "my_work_v2")
+        self.seal(&b, "my_work_v2")
     }
 }
 

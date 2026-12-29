@@ -11,21 +11,25 @@ use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 use checklist_store_review::evidence_attachment::{self, Attachment, AttachmentScope};
-use checklist_store_review::{council, evidence_target::check_decision_ref, manifest};
+use checklist_store_review::evidence_attachment_batch::PrefetchedAttachments;
 use checklist_store_review::report_body::{Report, parse_report};
+use checklist_store_review::{council, manifest};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-fn attachment_scope<'a>(work: &Review<'a>) -> AttachmentScope<'a> {
-    AttachmentScope { project: work.project, task: work.task, write: work.write }
+pub(super) fn attachment_scope<'a>(work: &Review<'a>) -> AttachmentScope<'a> {
+    AttachmentScope {
+        project: work.project,
+        task: work.task,
+        write: work.write,
+    }
 }
 
-fn invalid(error: Invalid) -> Fault {
-    Fault::Rule("INVALID_INPUT", error.details())
+fn invalid(e: Invalid) -> Fault {
+    Fault::Rule("INVALID_INPUT", e.details())
 }
-
 fn bad(field: &str, expected: &str) -> Fault {
     invalid(Invalid::new(field, expected))
 }
@@ -36,39 +40,26 @@ pub(super) async fn attachment(
     id: &str,
     sha: &Value,
 ) -> Result<Attachment> {
-    let scope = attachment_scope(work);
-    evidence_attachment::attachment(db, scope, id, sha).await
+    evidence_attachment::attachment(db, attachment_scope(work), id, sha).await
 }
 
 pub(super) async fn refs(db: &mut PgConnection, work: &Review<'_>, rows: &[Value]) -> Result<bool> {
-    let mut owned = false;
-    for row in rows {
-        checklist_store_review::helpers::check_ref_object(row)?;
-        let entry = attachment(db, work, text(row, "artifact_id", 512)?, &row["sha256"]).await?;
-        owned |= entry.details["author"] == work.actor.principal
-            && entry.details["author_session_id"] == work.actor.issuer;
-    }
-    Ok(owned)
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| r["artifact_id"].as_str())
+        .collect();
+    let loaded = PrefetchedAttachments::load(db, attachment_scope(work), &ids).await?;
+    loaded.check_refs(rows, &work.actor.principal, &work.actor.issuer)
 }
 
-pub(super) async fn selected_refs(
-    db: &mut PgConnection,
+pub(super) fn selected_refs_loaded(
     work: &Review<'_>,
     manifest: &targets::Manifest,
     rows: &[Value],
+    loaded: &PrefetchedAttachments,
 ) -> Result<bool> {
-    let mut owned = false;
-    for row in rows {
-        checklist_store_review::helpers::check_ref_object(row)?;
-        if row.get("decision_sha256").is_some() {
-            check_decision_ref(&manifest.details["evidence"], &manifest.id, row)?;
-        } else if row.get("source_capture_id").is_some() {
-            checklist_store_review::rubric::check_source_ref(&manifest.details["evidence"], row)?;
-        } else {
-            owned |= refs(db, work, std::slice::from_ref(row)).await?;
-        }
-    }
-    Ok(owned)
+    let owner = (work.actor.principal.as_str(), work.actor.issuer.as_str());
+    loaded.selected_refs(&manifest.id, &manifest.details["evidence"], rows, owner)
 }
 
 pub(super) async fn submission(
@@ -89,26 +80,35 @@ pub(super) async fn submission(
     let map =
         array_at(args, "acceptance_evidence", "acceptance_evidence", 1_000).map_err(invalid)?;
     if work.actor.proof.is_none() || args.get("acceptance_evidence").is_some() {
-        let (normalized, uncovered) = coverage(items, map, checks).map_err(invalid)?;
+        let (norm, uncovered) = coverage(items, map, checks).map_err(invalid)?;
         if !uncovered.is_empty() {
             return Err(Fault::Rule(
                 "ACCEPTANCE_EVIDENCE_MISSING",
-                json!({"uncovered_items":uncovered}),
+                json!({"uncovered_items": uncovered}),
             ));
         }
-        verify_coverage(db, work, &evidence, &normalized, contributors).await?;
-        evidence["acceptance_evidence"] = json!(normalized);
+        verify_coverage(db, work, &evidence, &norm, contributors).await?;
+        evidence["acceptance_evidence"] = json!(norm);
     }
     manifest::measures(&evidence, "evidence_manifest.measures").map_err(invalid)?;
     kind::normalize(db, work, &mut evidence, attempt, policy).await?;
     if evidence.get("playtest_bundle").is_some() {
-        let scope = attachment_scope(work);
-        checklist_store_review::playtest::normalize(db, scope, &work.ticket["kind"], &mut evidence)
-            .await?;
+        checklist_store_review::playtest::normalize(
+            db,
+            attachment_scope(work),
+            &work.ticket["kind"],
+            &mut evidence,
+        )
+        .await?;
     }
     verify_artifacts(db, work, &evidence).await?;
-    let check = council::Submission { scope: attachment_scope(work), ticket: &work.ticket,
-        attempt: &attempt.details, policy, contributors };
+    let check = council::Submission {
+        scope: attachment_scope(work),
+        ticket: &work.ticket,
+        attempt: &attempt.details,
+        policy,
+        contributors,
+    };
     council::verify(db, check, &mut evidence).await?;
     if evidence.to_string().len() > 180_000 {
         return Err(bad("evidence_manifest", "at most 180000 bytes as JSON"));
@@ -116,10 +116,14 @@ pub(super) async fn submission(
     Ok(evidence)
 }
 
-async fn verify_artifacts(db: &mut PgConnection, work: &Review<'_>, evidence: &Value) -> Result<()> {
+async fn verify_artifacts(
+    db: &mut PgConnection,
+    work: &Review<'_>,
+    evidence: &Value,
+) -> Result<()> {
     let field = "evidence_manifest.artifact_refs";
-    let artifacts = array_at(evidence, "artifact_refs", field, 1_000).map_err(invalid)?;
-    if evidence["kind"] == "artifact" && artifacts.is_empty() {
+    let arts = array_at(evidence, "artifact_refs", field, 1_000).map_err(invalid)?;
+    if evidence["kind"] == "artifact" && arts.is_empty() {
         return Err(Fault::stale_evidence(
             "artifact_refs_missing",
             json!({"minimum_artifact_refs":1}),
@@ -127,11 +131,11 @@ async fn verify_artifacts(db: &mut PgConnection, work: &Review<'_>, evidence: &V
             "Attach an artifact and include its ID and digest.",
         ));
     }
-    if evidence["kind"] == "decision" && !artifacts.is_empty() {
+    if evidence["kind"] == "decision" && !arts.is_empty() {
         return Err(bad(field, "empty array for kind decision"));
     }
-    manifest::artifact_refs(field, artifacts).map_err(invalid)?;
-    refs(db, work, artifacts).await.map(|_| ())
+    manifest::artifact_refs(field, arts).map_err(invalid)?;
+    refs(db, work, arts).await.map(|_| ())
 }
 
 async fn verify_coverage(
@@ -141,18 +145,35 @@ async fn verify_coverage(
     map: &[Value],
     contributors: &[Value],
 ) -> Result<()> {
+    let ids = coverage_attachment_ids(map);
+    let loaded = PrefetchedAttachments::load(db, attachment_scope(work), &ids).await?;
     for row in map {
-        let index = usize::try_from(row["item"].as_u64().unwrap_or(0)).unwrap_or(0);
-        for reference in input(array(row, "evidence_refs", 100))? {
-            verify_reference(db, work, evidence, reference, contributors)
+        let idx = usize::try_from(row["item"].as_u64().unwrap_or(0)).unwrap_or(0);
+        for r in input(array(row, "evidence_refs", 100))? {
+            verify_reference(db, work, evidence, r, contributors, &loaded)
                 .await
-                .map_err(|err| checklist_store_review::rubric::annotate_item_fault(err, index))?;
+                .map_err(|e| checklist_store_review::rubric::annotate_item_fault(e, idx))?;
         }
     }
-    checklist_store_review::rubric::verify_owner_proofs(
-        db, work.project, work.task, work.actor.proof.is_some(), map,
-    )
-    .await
+    let proof = work.actor.proof.is_some();
+    checklist_store_review::rubric::verify_owner_proofs(db, work.project, work.task, proof, map)
+        .await
+}
+
+fn coverage_attachment_ids(map: &[Value]) -> Vec<&str> {
+    let mut ids = Vec::new();
+    for row in map {
+        for r in row["evidence_refs"].as_array().into_iter().flatten() {
+            if matches!(
+                r["kind"].as_str(),
+                Some("attachment" | "check_runner_report")
+            ) && let Some(id) = r["attachment_id"].as_str()
+            {
+                ids.push(id);
+            }
+        }
+    }
+    ids
 }
 
 async fn capture_record(
@@ -161,24 +182,21 @@ async fn capture_record(
     attempt: &str,
     capture: &str,
 ) -> Result<Value> {
-    checklist_store_native::source_capture::load_record(
-        db,
-        checklist_store_native::source_capture::CaptureTarget {
-            project: work.project,
-            task: work.task,
-            attempt,
-            capture,
-        },
-        &work.archives,
-        work.write,
-    )
-    .await
-    .map_err(source_capture_fault)
+    let target = checklist_store_native::source_capture::CaptureTarget {
+        project: work.project,
+        task: work.task,
+        attempt,
+        capture,
+    };
+    checklist_store_native::source_capture::load_record(db, target, &work.archives, work.write)
+        .await
+        .map_err(source_capture_fault)
 }
+
 fn source_capture_fault(error: checklist_store_projects::ReadError) -> Fault {
     match error {
-        checklist_store_projects::ReadError::Rule(code, details) => Fault::Rule(code, details),
-        checklist_store_projects::ReadError::Auth(error) => Fault::from(Error::from(error)),
+        checklist_store_projects::ReadError::Rule(c, d) => Fault::Rule(c, d),
+        checklist_store_projects::ReadError::Auth(a) => Fault::from(Error::from(a)),
     }
 }
 
@@ -198,32 +216,35 @@ pub(super) async fn add_report(
     let binding = attempts::authorized(db, work.project, &work.actor)
         .await?
         .ok_or_else(|| Fault::code("HUMAN_CHANNEL_REQUIRED"))?;
-    let scope = AttachmentScope { project: work.project, task: work.task, write: true };
-    let (attachment, object, before) =
-        evidence_attachment::published_upload(db, scope, &work.actor, upload, hash, bytes.len()).await?;
-    evidence_attachment::ensure_report_binding(&before, &attempt.id, &manifest.id, object, title, measures)?;
-    let mut output = json!({"id":attachment,"artifact_id":attachment,"sha256":hash,"title":title,
-        "mode":"managed","availability":"available","target_manifest_id":manifest.id});
-    if let Some(measures) = measures {
-        output["measures"] = measures.clone();
+    let scope = AttachmentScope {
+        project: work.project,
+        task: work.task,
+        write: true,
+    };
+    let (att, obj, before) =
+        evidence_attachment::published_upload(db, scope, &work.actor, upload, hash, bytes.len())
+            .await?;
+    evidence_attachment::ensure_report_binding(
+        &before,
+        &attempt.id,
+        &manifest.id,
+        obj,
+        title,
+        measures,
+    )?;
+    let mut output = json!({"id":att,"artifact_id":att,"sha256":hash,"title":title,"mode":"managed","availability":"available","target_manifest_id":manifest.id});
+    if let Some(m) = measures {
+        output["measures"] = m.clone();
     }
     if before["review_attempt_id"].is_null() {
         let mut details = json!({"author_session_id":work.actor.issuer,"author_installation":binding.installation,
             "review_attempt_id":attempt.id,"review_request_id":request.id,"target_manifest_id":manifest.id,
-            "evidence_class":"reviewer_report","review_object_id":object,"review_report_title":title,"description":title});
-        if let Some(measures) = measures {
-            details["measures"] = measures.clone();
+            "evidence_class":"reviewer_report","review_object_id":obj,"review_report_title":title,"description":title});
+        if let Some(m) = measures {
+            details["measures"] = m.clone();
         }
-        sqlx::query(
-            "UPDATE checklist.attachments SET revision=revision+1,details=details || $4::jsonb
-             WHERE project_id=$1 AND task_id=$2 AND id=$3",
-        )
-        .bind(work.project)
-        .bind(work.task)
-        .bind(&attachment)
-        .bind(details)
-        .execute(db)
-        .await?;
+        sqlx::query("UPDATE checklist.attachments SET revision=revision+1,details=details || $4::jsonb WHERE project_id=$1 AND task_id=$2 AND id=$3")
+            .bind(work.project).bind(work.task).bind(&att).bind(details).execute(db).await?;
         work.event("review_evidence_added", output.clone())?;
     }
     Ok(output)
@@ -233,19 +254,20 @@ async fn verify_reference(
     db: &mut PgConnection,
     work: &Review<'_>,
     evidence: &Value,
-    reference: &Value,
+    r: &Value,
     contributors: &[Value],
+    loaded: &PrefetchedAttachments,
 ) -> Result<()> {
     if !matches!(
-        reference["kind"].as_str(),
+        r["kind"].as_str(),
         Some("attachment" | "check_runner_report")
     ) {
         return Ok(());
     }
-    let id = text(reference, "attachment_id", 512)?;
-    attachment(db, work, id, &reference["sha256"]).await?;
-    if reference["kind"] == "check_runner_report" {
-        runner::verify(db, work, evidence, id, reference, contributors).await?;
+    let id = text(r, "attachment_id", 512)?;
+    loaded.resolve(id, &r["sha256"])?;
+    if r["kind"] == "check_runner_report" {
+        runner::verify(db, work, evidence, id, r, contributors).await?;
     }
     Ok(())
 }
@@ -255,23 +277,24 @@ async fn acceptance_attachments(
     work: &Review<'_>,
     map: &[Value],
 ) -> Result<()> {
-    let mut verified = BTreeSet::new();
+    let (mut pairs, mut seen) = (Vec::new(), BTreeSet::new());
     for row in map {
-        for entry in input(array(row, "evidence_refs", 100))?
-            .iter()
-            .filter(|entry| {
-                matches!(
-                    entry["kind"].as_str(),
-                    Some("attachment" | "check_runner_report")
-                )
-            })
-        {
-            let id = text(entry, "attachment_id", 512)?;
-            if verified.insert((id, input(exact_sha(&entry["sha256"]))?)) {
-                attachment(db, work, id, &entry["sha256"]).await?;
+        for e in input(array(row, "evidence_refs", 100))? {
+            if matches!(
+                e["kind"].as_str(),
+                Some("attachment" | "check_runner_report")
+            ) {
+                let id = text(e, "attachment_id", 512)?;
+                if seen.insert((id, input(exact_sha(&e["sha256"]))?)) {
+                    pairs.push((id, &e["sha256"]));
+                }
             }
         }
     }
-
+    let ids: Vec<&str> = pairs.iter().map(|(id, _)| *id).collect();
+    let loaded = PrefetchedAttachments::load(db, attachment_scope(work), &ids).await?;
+    for (id, sha) in pairs {
+        loaded.resolve(id, sha)?;
+    }
     Ok(())
 }

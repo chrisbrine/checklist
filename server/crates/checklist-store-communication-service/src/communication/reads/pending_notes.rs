@@ -29,7 +29,7 @@ static ROWS_SQL: OnceLock<String> = OnceLock::new();
 fn rows_sql() -> &'static str {
     ROWS_SQL.get_or_init(|| {
         ROWS.replace("{INBOX_RECIPIENT}", INBOX_RECIPIENT)
-            .replace("{DIRECT}", "$4")
+            .replace("{DIRECT}", "scope.project=ANY($4::text[])")
             .replace("{MESSAGE_SUBJECT}", MESSAGE_SUBJECT)
             .replace("{SUBJECT_JOINS}", SUBJECT_JOINS)
     })
@@ -79,10 +79,15 @@ pub async fn pending_notes(
     projects.dedup();
     let mut seen = Observation::for_projects(projects.len());
     let inspected: Vec<String> = projects.iter().take(MAX_PROJECTS).cloned().collect();
-    for project in &inspected {
-        let direct = selection.eligible_projects.contains(project);
-        let rows = scan(db, caller, project, (direct, designation)).await?;
-        seen.add(rows);
+    if !inspected.is_empty() {
+        let rows = scan(
+            db,
+            caller,
+            &inspected,
+            (selection.eligible_projects, designation),
+        )
+        .await?;
+        seen.add_grouped(rows);
     }
     let guidance = load_pending_guidance(
         db,
@@ -142,15 +147,15 @@ async fn load_seal<'a>(
 async fn scan(
     db: &mut PgConnection,
     caller: &Subject,
-    project: &str,
-    (direct, designation): (bool, Option<(Uuid, i64)>),
-) -> Result<Vec<(OffsetDateTime, String, Value)>, ReadError> {
+    projects: &[String],
+    (eligible, designation): (&[String], Option<(Uuid, i64)>),
+) -> Result<Vec<(String, OffsetDateTime, String, Value)>, ReadError> {
     let limit = i64::try_from(SCAN_ROWS + 1).unwrap_or(i64::MAX);
     Ok(sqlx::query_as(rows_sql())
-        .bind(project)
+        .bind(projects)
         .bind(caller.id.as_str())
         .bind(caller.generation)
-        .bind(direct)
+        .bind(eligible)
         .bind(designation.map(|d| d.0))
         .bind(designation.map(|d| d.1))
         .bind(limit)
@@ -181,6 +186,18 @@ impl Observation {
         Self {
             past_bound: count > MAX_PROJECTS,
             ..Self::default()
+        }
+    }
+
+    fn add_grouped(&mut self, rows: Vec<(String, OffsetDateTime, String, Value)>) {
+        let mut iter = rows.into_iter().peekable();
+        while let Some((project, created, class, item)) = iter.next() {
+            let rest = std::iter::from_fn(|| iter.next_if(|r| r.0 == project))
+                .map(|(_, c, k, v)| (c, k, v));
+            let batch: Vec<_> = std::iter::once((created, class, item))
+                .chain(rest)
+                .collect();
+            self.add(batch);
         }
     }
 

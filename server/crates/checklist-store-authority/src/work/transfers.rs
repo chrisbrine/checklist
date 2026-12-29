@@ -225,33 +225,12 @@ async fn encode_delegation(
     db: &mut PgConnection,
     scopes: &Scopes,
 ) -> Result<(Option<Value>, Option<Uuid>)> {
-    const PART_BYTES: usize = 256 * 1024;
+    const INLINE_LIMIT: usize = 128 * 1024;
     let inline = serde_json::to_value(scopes).map_err(|_| Error::InvalidInput)?;
     let bytes = serde_json::to_vec(&inline).map_err(|_| Error::InvalidInput)?;
-    if bytes.len() < PART_BYTES / 2 {
+    if bytes.len() < INLINE_LIMIT {
         return Ok((Some(inline), None));
     }
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err(Error::InvalidInput.into());
-    }
-    let payload = Uuid::new_v4();
-    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
-    sqlx::query("INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,$3,$4)")
-        .bind(payload)
-        .bind(bytes.len() as i64)
-        .bind(digest.as_ref())
-        .bind(bytes.len().div_ceil(PART_BYTES) as i32)
-        .execute(&mut *db)
-        .await?;
-    for (ordinal, part) in bytes.chunks(PART_BYTES).enumerate() {
-        sqlx::query(
-            "INSERT INTO checklist.payload_parts(payload_id,ordinal,data) VALUES($1,$2,$3)",
-        )
-        .bind(payload)
-        .bind(ordinal as i32)
-        .bind(part)
-        .execute(&mut *db)
-        .await?;
-    }
+    let payload = checklist_store_admission::save_payload(db, &bytes).await?;
     Ok((None, Some(payload)))
 }

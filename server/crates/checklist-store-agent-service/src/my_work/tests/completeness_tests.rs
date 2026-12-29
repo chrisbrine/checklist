@@ -1,12 +1,12 @@
 //! Completeness, lower-bound, continuation, and acknowledged-direction unit tests for `my_work` (CL-721).
 
-use super::super::cursor::{DeliveryWatermark, MyWorkCursor};
+use super::super::cursor::{DeliveryWatermark, MyWorkCursor, SectionKey};
 use super::super::delivery::{DeliveryRow, ScannedDeliveries};
 use super::super::queries::PagedValues;
 use super::super::rank::assemble_reply;
 use super::{KEY, base_input, make_page, row, ts};
 use crate::agents::page::Page;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn truncated_scan_never_reports_idle_as_complete_and_marks_lower_bounds() {
@@ -143,7 +143,7 @@ fn truncated_attention_sections_report_lower_bounds_and_continuations() {
                 json!({"kind": "answered_request", "priority_rank": 2, "project_id": "p1", "task_id": "t1", "key": "CL-1", "title": "Req", "responsible_role": "implementer", "reason": "answered", "next_action": {"tool": "task_context"}}),
             ],
             has_more: true,
-            next_offset: 1,
+            next_key: Some(SectionKey(None, None, Some(100), None, None, "req-1".into())),
         },
     );
     sec_input.paged.insert(
@@ -153,7 +153,7 @@ fn truncated_attention_sections_report_lower_bounds_and_continuations() {
                 json!({"kind": "outstanding_reply", "project_id": "p1", "message_id": "m1"}),
             ],
             has_more: true,
-            next_offset: 1,
+            next_key: Some(SectionKey(None, None, Some(200), None, None, "m1".into())),
         },
     );
     let reply = assemble_reply(sec_input).unwrap();
@@ -172,7 +172,17 @@ fn truncated_attention_sections_report_lower_bounds_and_continuations() {
         .as_str()
         .unwrap();
     let ans_cur = MyWorkCursor::open(&make_page(2, Some(ans_tok))).unwrap();
-    assert_eq!(ans_cur.section_offset("answered_requests"), 1);
+    assert_eq!(
+        ans_cur.section_after("answered_requests"),
+        Some(&SectionKey(
+            None,
+            None,
+            Some(100),
+            None,
+            None,
+            "req-1".into()
+        ))
+    );
     assert!(Page::new(&KEY, &json!({"kind": "other"}), 2, Some(ans_tok)).is_err());
 }
 
@@ -276,7 +286,7 @@ fn eligible_suggestions_continuation_preserves_nonzero_projects_offset() {
         PagedValues {
             items: vec![json!({"claim_state": "unclaimed_suggestion", "project_id": "p1", "task_id": "t1", "key": "CL-1", "title": "Sugg", "responsible_role": "implementer", "reason": "ready", "next_action": {"tool": "work_claim"}})],
             has_more: true,
-            next_offset: 2,
+            next_key: Some(SectionKey(Some(2), Some(42), None, None, None, "t1".into())),
         },
     );
     let reply = assemble_reply(input).unwrap();
@@ -289,33 +299,59 @@ fn eligible_suggestions_continuation_preserves_nonzero_projects_offset() {
     );
     let reopened = MyWorkCursor::open(&make_page(2, Some(next))).unwrap();
     assert_eq!(reopened.projects_offset(), 64);
-    assert_eq!(reopened.suggestions_offset(), 2);
+    assert_eq!(
+        reopened.suggestions_after,
+        Some(SectionKey(Some(2), Some(42), None, None, None, "t1".into()))
+    );
+}
+
+fn assert_incomplete_section(
+    page: &Page,
+    section: &'static str,
+    item: Value,
+    next_key: SectionKey,
+) -> Value {
+    let mut input = base_input(
+        page,
+        2,
+        ScannedDeliveries::default(),
+        ScannedDeliveries::default(),
+    );
+    input.paged.insert(
+        section,
+        PagedValues {
+            items: vec![item],
+            has_more: true,
+            next_key: Some(next_key),
+        },
+    );
+    let reply = assemble_reply(input).unwrap();
+    assert_eq!(reply["recommended_next_step"]["kind"], "incomplete_scan");
+    assert_eq!(reply["recommended_next_step"]["complete"], false);
+    assert_eq!(reply["completeness"]["queue_complete"], false);
+    assert_eq!(
+        reply["recommended_next_step"]["next_action"],
+        reply["sections"][section]["continuation"]
+    );
+    reply
 }
 
 #[test]
 fn incomplete_coordination_or_planned_assignments_never_reports_idle() {
     let page = make_page(2, None);
-    let mut coord_input = base_input(
+    let ck = SectionKey(
+        None,
+        None,
+        None,
+        Some(false),
+        Some("T1".into()),
+        "tr1".into(),
+    );
+    let cr = assert_incomplete_section(
         &page,
-        2,
-        ScannedDeliveries::default(),
-        ScannedDeliveries::default(),
-    );
-    coord_input.paged.insert(
         "coordination",
-        PagedValues {
-            items: vec![json!({"project_id": "p1", "triage_id": "tr1", "key": "CL-T1", "name": "T1", "recovery_required": false})],
-            has_more: true,
-            next_offset: 1,
-        },
-    );
-    let cr = assemble_reply(coord_input).unwrap();
-    assert_eq!(cr["recommended_next_step"]["kind"], "incomplete_scan");
-    assert_eq!(cr["recommended_next_step"]["complete"], false);
-    assert_eq!(cr["completeness"]["queue_complete"], false);
-    assert_eq!(
-        cr["recommended_next_step"]["next_action"],
-        cr["sections"]["coordination"]["continuation"]
+        json!({"project_id": "p1", "triage_id": "tr1", "key": "CL-T1", "name": "T1", "recovery_required": false}),
+        ck.clone(),
     );
     let ctok = cr["recommended_next_step"]["next_action"]["arguments"]["cursor"]
         .as_str()
@@ -323,30 +359,13 @@ fn incomplete_coordination_or_planned_assignments_never_reports_idle() {
     assert_eq!(
         MyWorkCursor::open(&make_page(2, Some(ctok)))
             .unwrap()
-            .section_offset("coordination"),
-        1
+            .section_after("coordination"),
+        Some(&ck)
     );
-
-    let mut plan_input = base_input(
+    assert_incomplete_section(
         &page,
-        2,
-        ScannedDeliveries::default(),
-        ScannedDeliveries::default(),
-    );
-    plan_input.paged.insert(
         "planned_assignments",
-        PagedValues {
-            items: vec![json!({"claim_state": "planned_unclaimed", "project_id": "p1", "task_id": "t2", "key": "CL-2", "title": "Blocked plan", "pickup_eligible": false})],
-            has_more: true,
-            next_offset: 1,
-        },
-    );
-    let pr = assemble_reply(plan_input).unwrap();
-    assert_eq!(pr["recommended_next_step"]["kind"], "incomplete_scan");
-    assert_eq!(pr["recommended_next_step"]["complete"], false);
-    assert_eq!(pr["completeness"]["queue_complete"], false);
-    assert_eq!(
-        pr["recommended_next_step"]["next_action"],
-        pr["sections"]["planned_assignments"]["continuation"]
+        json!({"claim_state": "planned_unclaimed", "project_id": "p1", "task_id": "t2", "key": "CL-2", "title": "Blocked plan", "pickup_eligible": false}),
+        SectionKey(Some(2), Some(7), None, None, None, "t2".into()),
     );
 }

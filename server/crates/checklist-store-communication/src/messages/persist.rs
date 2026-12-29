@@ -14,6 +14,24 @@ pub(super) struct Note<'a> {
     pub(super) content_source: Option<String>,
 }
 
+impl<'a> Note<'a> {
+    fn task_note(task: &'a str, body: &'a str, details: Value) -> Self {
+        Self {
+            body,
+            task: Some(task),
+            triage: None,
+            epic: None,
+            kind: "note",
+            audience: None,
+            direction: false,
+            reply_to: None,
+            conversation: None,
+            details,
+            content_source: None,
+        }
+    }
+}
+
 pub struct ProtectedMessage<'a> {
     pub project: &'a str,
     pub task: &'a str,
@@ -96,19 +114,7 @@ pub async fn append_verdict(
     let value = append(
         db,
         &mut write,
-        Note {
-            body: input.body,
-            task: Some(input.task),
-            triage: None,
-            epic: None,
-            kind: "note",
-            audience: None,
-            direction: false,
-            reply_to: None,
-            conversation: None,
-            details,
-            content_source: None,
-        },
+        Note::task_note(input.task, input.body, details),
         route,
     )
     .await?;
@@ -153,25 +159,7 @@ pub async fn protected_note(
     }
     let mut details = details;
     details["protected_notice"] = json!(kind.wire());
-    append(
-        db,
-        work,
-        Note {
-            body,
-            task: Some(task),
-            triage: None,
-            epic: None,
-            kind: "note",
-            audience: None,
-            direction: false,
-            reply_to: None,
-            conversation: None,
-            details,
-            content_source: None,
-        },
-        route,
-    )
-    .await
+    append(db, work, Note::task_note(task, body, details), route).await
 }
 
 pub(super) async fn append(
@@ -207,12 +195,8 @@ pub(super) async fn append(
         1,
         json!({"task_id":note.task,"triage_id":note.triage}),
     );
-    let mut deliveries = Vec::with_capacity(route.targets.len());
-    for target in route.targets.into_values() {
-        if let Some(delivery) = queue(db, work, &message, target).await? {
-            deliveries.push(delivery);
-        }
-    }
+    let targets: Vec<routing::Target> = route.targets.into_values().collect();
+    let deliveries = Box::pin(queue_many(db, work, &message, targets)).await?;
     let mut result = reads::message(db, work.project, &message).await?;
     result["delivery_status"] = json!(match (deliveries.is_empty(), route.pickup) {
         (false, _) => "queued",
@@ -242,30 +226,46 @@ pub(super) async fn queue(
     message: &str,
     target: routing::Target,
 ) -> Result<Option<Value>, Fault> {
-    let delivery = Uuid::new_v4().to_string();
-    checklist_store_core::lock_record_order(db).await?;
-    let inserted = sqlx::query(
-        "INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,recipient_generation,
-              recipient_attempt_id,recipient_role,state,push_state,created_at,external_outcome,details)
-         VALUES ($1,$2,1,$3,$4,$5,$6,$7,'queued','unavailable',clock_timestamp(),'never_dispatched',
-                 jsonb_strip_nulls(jsonb_build_object('live_copy',true,'recipient_designation_id',$8::uuid,
-                                               'label',$9::text,'triage_id',$10::text,
-                                               'recipient_grant',$11::jsonb)))
-         ON CONFLICT (project_id,message_id,recipient_session_id,recipient_generation)
-           WHERE details @> '{\"live_copy\":true}' DO NOTHING",
-    ).bind(work.project).bind(&delivery).bind(message).bind(&target.session).bind(target.generation)
-        .bind(target.attempt).bind(target.role).bind(target.grant.designation.map(|fence| fence.id))
-        .bind(target.label).bind(target.triage).bind(sqlx::types::Json(target.grant))
-        .execute(&mut *db).await?.rows_affected();
-    if inserted == 0 {
-        return Ok(None);
+    Ok(queue_many(db, work, message, vec![target])
+        .await?
+        .into_iter()
+        .next())
+}
+
+async fn queue_many(
+    db: &mut PgConnection,
+    work: &mut Write<'_>,
+    message: &str,
+    targets: Vec<routing::Target>,
+) -> Result<Vec<Value>, Fault> {
+    if targets.is_empty() {
+        return Ok(Vec::new());
     }
-    work.emit(
-        &delivery,
-        "message_delivery_queued",
-        "delivery",
-        1,
-        json!({"message_id":message}),
-    );
-    Ok(Some(reads::delivery(db, work.project, &delivery).await?))
+    let ids: Vec<String> = (0..targets.len())
+        .map(|_| Uuid::new_v4().to_string())
+        .collect();
+    let inserted =
+        reads::insert_deliveries_batch(db, work.project, message, &ids, &targets).await?;
+    let ordered: Vec<&str> = ids
+        .iter()
+        .filter(|id| inserted.contains(*id))
+        .map(String::as_str)
+        .collect();
+    if ordered.is_empty() {
+        return Ok(Vec::new());
+    }
+    for &delivery in &ordered {
+        work.emit(
+            delivery,
+            "message_delivery_queued",
+            "delivery",
+            1,
+            json!({"message_id":message}),
+        );
+    }
+    let mut map = reads::deliveries_many(db, work.project, &ordered).await?;
+    ordered
+        .into_iter()
+        .map(|d| map.remove(d).ok_or_else(|| Fault::code("NOT_FOUND")))
+        .collect()
 }

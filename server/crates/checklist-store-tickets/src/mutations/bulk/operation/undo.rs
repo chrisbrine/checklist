@@ -13,10 +13,11 @@ pub(in crate::mutations::bulk) async fn prepare(
         change,
         original,
         args,
+        ..
     } = *mutation;
     let kind = change["kind"].as_str().ok_or(Error::InvalidInput)?;
     if let Some(orig) = original {
-        let row = undo_row(db, p, task_id, task, orig).await?;
+        let row = undo_row(db, p, task_id, task, mutation).await?;
         let before = &row["before"];
         let after = &row["after"];
         let field = undo_field(kind, change)?;

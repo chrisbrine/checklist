@@ -175,21 +175,40 @@ async fn validate_note_content(
 ) -> Result<(), Fault> {
     let source = serde_json::from_str(content).map_err(|_| Fault::code("INVALID_INPUT"))?;
     let envelope = rich_content::validate(&source, content, note.body)?;
-    for media in envelope.media {
-        let valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM checklist.attachments WHERE project_id=$1
-              AND task_id=$2 AND id=$3 AND sha256=$4)",
+    if !envelope.media.is_empty() {
+        let (blocks, attachments, digests): (Vec<&str>, Vec<&str>, Vec<&[u8]>) = envelope
+            .media
+            .iter()
+            .map(|m| (m.block, m.attachment, m.digest.as_bytes()))
+            .fold(
+                (Vec::new(), Vec::new(), Vec::new()),
+                |(mut b, mut a, mut d), (block, att, dig)| {
+                    b.push(block);
+                    a.push(att);
+                    d.push(dig);
+                    (b, a, d)
+                },
+            );
+        let invalid: Option<String> = sqlx::query_scalar(
+            "SELECT u.block
+             FROM unnest($3::text[], $4::text[], $5::bytea[]) WITH ORDINALITY AS u(block, att, digest, ord)
+             LEFT JOIN checklist.attachments a
+               ON a.project_id=$1 AND a.task_id=$2 AND a.id=u.att AND a.sha256=u.digest
+             WHERE a.id IS NULL
+             ORDER BY u.ord
+             LIMIT 1",
         )
         .bind(project)
         .bind(note.task)
-        .bind(media.attachment)
-        .bind(media.digest.as_bytes())
-        .fetch_one(&mut *db)
+        .bind(&blocks)
+        .bind(&attachments)
+        .bind(&digests)
+        .fetch_optional(&mut *db)
         .await?;
-        if !valid {
+        if let Some(block) = invalid {
             return Err(Fault::Rule(
                 "CONTENT_REFERENCE_UNAVAILABLE",
-                json!({"path":"content.blocks","block_id":media.block}),
+                json!({"path":"content.blocks","block_id":block}),
             ));
         }
     }

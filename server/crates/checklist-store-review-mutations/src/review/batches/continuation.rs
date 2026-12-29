@@ -17,6 +17,34 @@ async fn active_tasks(db: &mut PgConnection, batch: &Value) -> Result<BTreeSet<S
      .fetch_all(db).await?.into_iter().collect())
 }
 
+fn batch_action(method: &str, release: bool) -> (&'static str, &'static str) {
+    if release {
+        ("work_release", "batch_released")
+    } else if method == "batch_submit" {
+        ("work_submit", "batch_submitted")
+    } else {
+        ("review_record", "batch_reviewed")
+    }
+}
+
+async fn attach_task_headers(
+    db: &mut PgConnection,
+    project: &str,
+    results: &mut [Value],
+    task_ids: &[&str],
+) -> Result<()> {
+    let loaded = tickets::raw_many(db, project, task_ids).await?;
+    for (result, tid) in results.iter_mut().zip(task_ids) {
+        let task = loaded.get(*tid).ok_or(Error::NotFound)?;
+        (result["task_id"], result["key"], result["title"]) = (
+            task["id"].clone(),
+            task["key"].clone(),
+            task["title"].clone(),
+        );
+    }
+    Ok(())
+}
+
 pub(super) async fn work(
     db: &mut PgConnection,
     prepared: &Prepared,
@@ -25,56 +53,36 @@ pub(super) async fn work(
     args: &Value,
     context: WorkContext<'_>,
 ) -> Result<TransactionWork<Value>> {
-    let WorkContext { subject, .. } = context;
     let selected = members(&args["members"])?;
     let (release, phase) = work_phase(batch, method)?;
-    let (tasks, inputs) = selection::Selection {
+    let sel = selection::Selection {
         prepared,
         batch,
         args,
         phase,
         release,
-    }
-    .inputs(db, selected)
-    .await?;
-    let action = if release {
-        "work_release"
-    } else if method == "batch_submit" {
-        "work_submit"
-    } else {
-        "review_record"
     };
+    let (tasks, inputs) = sel.inputs(db, selected).await?;
+    let (action, ev_kind) = batch_action(method, release);
     let mut work = TransactionWork::new(super::context(batch));
-    let mut results = Vec::with_capacity(inputs.len());
+    let (mut results, mut task_ids) = (
+        Vec::with_capacity(inputs.len()),
+        Vec::with_capacity(inputs.len()),
+    );
     for input in &inputs {
         let result = selection::apply_member(db, prepared, action, input, context, release).await?;
-        let mut result = merge(&mut work, result);
-        let task = tickets::raw(db, &prepared.project, id(&input["task_id"])?).await?;
-        result["task_id"] = task["id"].clone();
-        result["key"] = task["key"].clone();
-        result["title"] = task["title"].clone();
-        results.push(result);
+        results.push(merge(&mut work, result));
+        task_ids.push(id(&input["task_id"])?);
     }
+    attach_task_headers(db, &prepared.project, &mut results, &task_ids).await?;
     work.outcome["results"] = json!(results);
     if release {
         work.outcome["released_task_ids"] = json!(tasks);
     } else {
         work.outcome["phase_completed"] = json!(phase);
     }
-    event(
-        &mut work,
-        batch,
-        subject,
-        if release {
-            "batch_released"
-        } else if method == "batch_submit" {
-            "batch_submitted"
-        } else {
-            "batch_reviewed"
-        },
-        json!({"batch_id":batch["id"],"task_ids":tasks,"phase_completed":phase,
-        "reason":args.get("reason")}),
-    )?;
+    let pl = json!({"batch_id":batch["id"],"task_ids":tasks,"phase_completed":phase,"reason":args.get("reason")});
+    event(&mut work, batch, context.subject, ev_kind, pl)?;
     Ok(work)
 }
 

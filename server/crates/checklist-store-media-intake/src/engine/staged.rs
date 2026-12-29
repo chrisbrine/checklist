@@ -154,7 +154,6 @@ impl<'a> Window<'a> {
                         id,
                         query: &query,
                         bytes: &bytes,
-                        hash: &hash,
                     },
                 )
                 .await?;
@@ -173,7 +172,6 @@ impl<'a> Window<'a> {
             id,
             query,
             bytes,
-            hash,
         } = write;
         sqlx::query(
                     "WITH expired AS (
@@ -183,27 +181,7 @@ impl<'a> Window<'a> {
                         RETURNING payload_id)
                      DELETE FROM checklist.payloads WHERE id IN (SELECT payload_id FROM expired)",
                 ).execute(&mut *db).await?;
-        const PART_BYTES: usize = 256 * 1024;
-        let payload = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,$3,$4)",
-        )
-        .bind(payload)
-        .bind(bytes.len() as i64)
-        .bind(hash.as_ref())
-        .bind(bytes.len().div_ceil(PART_BYTES) as i32)
-        .execute(&mut *db)
-        .await?;
-        for (ordinal, part) in bytes.chunks(PART_BYTES).enumerate() {
-            sqlx::query(
-                "INSERT INTO checklist.payload_parts(payload_id,ordinal,data) VALUES($1,$2,$3)",
-            )
-            .bind(payload)
-            .bind(ordinal as i32)
-            .bind(part)
-            .execute(&mut *db)
-            .await?;
-        }
+        let payload = checklist_store_admission::save_payload(db, bytes).await?;
         sqlx::query(
                     "INSERT INTO checklist.query_snapshots(id,scope_sha256,query_sha256,expires_at,payload_id)
                      VALUES($1,$2,$3,to_timestamp($4),$5)",
@@ -231,5 +209,4 @@ struct PageWrite<'a> {
     id: Uuid,
     query: &'a digest::Digest,
     bytes: &'a [u8],
-    hash: &'a digest::Digest,
 }

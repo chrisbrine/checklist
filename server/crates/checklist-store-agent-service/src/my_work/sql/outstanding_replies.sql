@@ -1,4 +1,5 @@
-SELECT jsonb_build_object(
+SELECT m.created_at, m.id::text,
+  jsonb_build_object(
     'kind', 'outstanding_reply',
     'project_id', m.project_id::text,
     'message_id', m.id::text,
@@ -27,12 +28,13 @@ SELECT jsonb_build_object(
             ELSE jsonb_build_object('project_id', m.project_id::text, 'message_id', m.id::text)
         END
     )
-)
+  ) AS item
 FROM checklist.messages m
 LEFT JOIN checklist.tickets t ON t.project_id = m.project_id AND t.id = m.task_id
 WHERE m.author_session_id = $1 AND m.project_id = ANY($2::text[])
   AND (m.details->'expected_response'->>'state') IN ('pending', 'partially_answered')
   AND COALESCE(m.details->'canonical_record_invalid', 'false'::jsonb) IS DISTINCT FROM 'true'::jsonb
   AND (t.id IS NULL OR (NOT t.purged AND NOT t.trashed))
+  AND ($4::timestamptz IS NULL OR (m.created_at, m.id) < ($4, $5))
 ORDER BY m.created_at DESC, m.id DESC
-OFFSET $4 LIMIT $3
+LIMIT $3

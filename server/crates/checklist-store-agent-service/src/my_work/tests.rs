@@ -99,11 +99,7 @@ fn base_input<'a>(
 }
 
 fn pv(items: Vec<serde_json::Value>) -> PagedValues {
-    PagedValues {
-        items,
-        has_more: false,
-        next_offset: 0,
-    }
+    PagedValues::plain(items)
 }
 
 #[test]

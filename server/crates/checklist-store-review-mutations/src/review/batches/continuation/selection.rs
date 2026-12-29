@@ -15,119 +15,105 @@ impl Selection<'_> {
     pub(super) async fn inputs(
         &self,
         db: &mut PgConnection,
-        selected: &[Value],
+        sel: &[Value],
     ) -> Result<(BTreeSet<String>, Vec<Value>)> {
-        let mut keys = Keys::default();
-        let mut inputs = Vec::with_capacity(selected.len());
-        for member in selected {
-            inputs.push(self.member(db, member, &mut keys).await?);
+        let ids: Vec<&str> = sel
+            .iter()
+            .filter_map(|m| m["attempt_id"].as_str())
+            .collect();
+        let rows: Vec<(String, Value)> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            let q = sqlx::query_as(include_str!("../load_attempts.sql"));
+            q.bind(&self.prepared.project)
+                .bind(&ids)
+                .fetch_all(&mut *db)
+                .await?
+        };
+        let attempts: std::collections::HashMap<String, Value> = rows.into_iter().collect();
+        let (mut keys, mut inputs) = (Keys::default(), Vec::with_capacity(sel.len()));
+        for m in sel {
+            inputs.push(self.member(m, &attempts, &mut keys)?);
         }
         if !self.release && keys.tasks != active_tasks(db, self.batch).await? {
             return Err(Fault::code("REVISION_CONFLICT"));
         }
         Ok((keys.tasks, inputs))
     }
-    async fn member(
+    fn member(
         &self,
-        db: &mut PgConnection,
-        member: &Value,
+        m: &Value,
+        attempts: &std::collections::HashMap<String, Value>,
         keys: &mut Keys,
     ) -> Result<Value> {
-        let (prepared, batch, args, phase, release) = (
+        let (p, b, args, phase, rel) = (
             self.prepared,
             self.batch,
             self.args,
             self.phase,
             self.release,
         );
-        let attempt_id = id(&member["attempt_id"])?;
-        let attempt: Value = sqlx::query_scalar(
-            "SELECT details || jsonb_build_object('task_id',task_id,'phase',phase,'state',state)
-             FROM checklist.attempts WHERE project_id=$1 AND id=$2",
-        )
-        .bind(&prepared.project)
-        .bind(attempt_id)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or_else(|| Fault::code("STALE_CLAIM"))?;
-        if attempt["batch_id"] != batch["id"]
-            || attempt["batch_digest"] != batch["digest"]
-            || attempt["phase"] != phase
-            || attempt["state"] != "active"
+        let aid = id(&m["attempt_id"])?;
+        let att = attempts
+            .get(aid)
+            .ok_or_else(|| Fault::code("STALE_CLAIM"))?;
+        if att["batch_id"] != b["id"]
+            || att["batch_digest"] != b["digest"]
+            || att["phase"] != phase
+            || att["state"] != "active"
         {
             return Err(Fault::code("STALE_CLAIM"));
         }
-        let task = id(&attempt["task_id"])?;
-        if member
-            .get("task_id")
-            .is_some_and(|supplied| supplied != task)
-        {
+        let task = id(&att["task_id"])?;
+        if m.get("task_id").is_some_and(|s| s != task) {
             return Err(Fault::code("STALE_CLAIM"));
         }
-        if !keys.tasks.insert(task.to_owned()) || !keys.attempts.insert(attempt_id.to_owned()) {
-            return Err(Fault::code(if release {
+        if !keys.tasks.insert(task.to_owned()) || !keys.attempts.insert(aid.to_owned()) {
+            return Err(Fault::code(if rel {
                 "INVALID_INPUT"
             } else {
                 "REVISION_CONFLICT"
             }));
         }
-        if !prepared.tasks.iter().any(|prepared| prepared == task) {
+        if !p.tasks.iter().any(|t| t == task) {
             return Err(Fault::code("REVISION_CONFLICT"));
         }
-        let mut input = member.clone();
-        input
-            .as_object_mut()
+        let mut inp = m.clone();
+        inp.as_object_mut()
             .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-        input["task_id"] = json!(task);
-        if release {
-            input["reason"] = json!(string(&args["reason"], 16000, false)?.trim());
-            if let Some(report) = args.get("final_report") {
-                input["final_report"] = report.clone();
+        inp["task_id"] = json!(task);
+        if rel {
+            inp["reason"] = json!(string(&args["reason"], 16000, false)?.trim());
+            if let Some(r) = args.get("final_report") {
+                inp["final_report"] = r.clone();
             }
         }
-
-        Ok(input)
+        Ok(inp)
     }
 }
 pub(super) async fn apply_member(
     db: &mut PgConnection,
-    prepared: &Prepared,
+    p: &Prepared,
     action: &str,
-    input: &Value,
-    context: WorkContext<'_>,
+    inp: &Value,
+    ctx: WorkContext<'_>,
     release: bool,
 ) -> Result<TransactionWork<Value>> {
-    let WorkContext { subject, store } = context;
-    let result = if release {
-        let index = prepared
+    let WorkContext { subject, store } = ctx;
+    if release {
+        let idx = p
             .tasks
             .iter()
-            .position(|task| Some(task.as_str()) == input["task_id"].as_str())
+            .position(|t| Some(t.as_str()) == inp["task_id"].as_str())
             .ok_or(Error::Conflict)?;
-        authority::apply(
-            db,
-            &prepared.authority[index],
-            action,
-            input,
-            borrowed(subject),
-            None,
-        )
-        .await
-        .map_err(fault)?
-    } else {
-        crate::review::apply_member_with_store(
-            db,
-            &prepared.project,
-            action,
-            input,
-            crate::review::MemberContext {
-                subject,
-                store,
-                archives: &prepared.archives,
-            },
-        )
-        .await?
+        return authority::apply(db, &p.authority[idx], action, inp, borrowed(subject), None)
+            .await
+            .map_err(fault);
+    }
+    let mctx = crate::review::MemberContext {
+        subject,
+        store,
+        archives: &p.archives,
     };
-
-    Ok(result)
+    crate::review::apply_member_with_store(db, &p.project, action, inp, mctx).await
 }

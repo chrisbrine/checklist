@@ -94,8 +94,9 @@
       ON $24 AND (t.project_id, t.id) = ($1, sg.item_task_id)
      AND NOT t.trashed AND NOT t.purged
     LEFT JOIN checklist.statuses s ON (s.project_id, s.id) = (t.project_id, t.status_id)
+    WHERE sg.list_pos > $23
     ORDER BY sg.list_pos ASC
-    LIMIT $22 OFFSET $23
+    LIMIT $22
 ), totals AS (
     SELECT count(*)::bigint AS total,
            count(*) FILTER (WHERE disposition = 'pending')::bigint AS pending,
@@ -127,6 +128,7 @@ SELECT (SELECT valid FROM schema_check) AS schema_valid,
        ), '[]'::jsonb) ELSE '[]'::jsonb END AS marks_json,
        COALESCE((
            SELECT jsonb_agg(jsonb_build_object(
+               'list_pos', ps.list_pos,
                'id', ps.id, 'revision', ps.revision, 'target_id', ps.target_id,
                'published', ps.published, 'ready', ps.ready, 'metadata', ps.metadata,
                'title', ps.title, 'item_order', ps.item_order, 'disposition', ps.disposition,

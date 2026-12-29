@@ -1,6 +1,6 @@
 //! Scoped recipient preview, deduplication reasoning, exclusions, and host delivery capability (CL-648).
 
-use super::{Prepare, RouteScope, route};
+use super::{Prepare, RouteScope, route::route_with_holders};
 use crate::write::Write;
 use checklist_domain::communication::{Audience, mentions::Target};
 use checklist_store_projects::Fault;
@@ -9,6 +9,7 @@ use checklist_store_routing::routing::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::HashMap;
 
 pub(super) struct PreviewSummary {
     pub route: routing::Route,
@@ -26,7 +27,7 @@ pub(super) async fn build(
     explicit: Option<&str>,
     targets: &[Target],
 ) -> Result<PreviewSummary, Fault> {
-    let resolved = route(
+    let (resolved, holders) = route_with_holders(
         db,
         work,
         RouteScope {
@@ -40,7 +41,13 @@ pub(super) async fn build(
     )
     .await?;
     let mut trace = PreviewTrace::default();
-    collect_traces(db, work, (input, explicit, targets, &resolved), &mut trace).await?;
+    collect_traces(
+        db,
+        work,
+        (input, explicit, targets, &resolved, &holders),
+        &mut trace,
+    )
+    .await?;
     let ids: Vec<String> = resolved.targets.keys().cloned().collect();
     let caps = routing::session_capabilities(db, &ids).await?;
     let (recipients, overall) = project_preview_recipients(&resolved, &trace.traces, &caps);
@@ -60,10 +67,18 @@ pub(super) async fn build(
     })
 }
 
+type TraceContext<'a> = (
+    &'a Prepare,
+    Option<&'a str>,
+    &'a [Target],
+    &'a routing::Route,
+    &'a HashMap<String, Vec<routing::Target>>,
+);
+
 async fn collect_traces(
     db: &mut PgConnection,
     work: &Write<'_>,
-    (input, explicit, targets, resolved): (&Prepare, Option<&str>, &[Target], &routing::Route),
+    (input, explicit, targets, resolved, holders): TraceContext<'_>,
     trace: &mut PreviewTrace,
 ) -> Result<(), Fault> {
     if let Some(session) = explicit {
@@ -74,7 +89,7 @@ async fn collect_traces(
     if input.task_id.is_some() || input.triage_id.is_some() {
         trace_subject(db, work, input, sender, resolved, trace).await?;
     }
-    trace_mentions(db, work, targets, sender, trace).await?;
+    trace_mentions(targets, holders, trace);
     if let Some(stale) = resolved.stale.as_ref() {
         trace.record_stale(stale);
     }
@@ -142,55 +157,32 @@ fn record_orchestrator_traces(
     }
 }
 
-async fn trace_mentions(
-    db: &mut PgConnection,
-    work: &Write<'_>,
+fn trace_mentions(
     targets: &[Target],
-    sender: Option<&str>,
+    holders: &HashMap<String, Vec<routing::Target>>,
     trace: &mut PreviewTrace,
-) -> Result<(), Fault> {
+) {
     for target in targets {
-        trace_mention_target(db, work, target, sender, trace).await?;
-    }
-    Ok(())
-}
-
-async fn trace_mention_target(
-    db: &mut PgConnection,
-    work: &Write<'_>,
-    target: &Target,
-    sender: Option<&str>,
-    trace: &mut PreviewTrace,
-) -> Result<(), Fault> {
-    match target {
-        Target::Session { session_id, .. } => {
+        if let Target::Session { session_id, .. } = target {
             trace
                 .traces
                 .entry(session_id.clone())
                 .or_default()
                 .push("mention", role_reason("mention"));
+            continue;
         }
-        Target::Ticket { task_id } => {
-            let tagged = routing::handlers(
-                db,
-                work.project,
-                Some(task_id),
-                None,
-                Audience::Holder,
-                sender,
-            )
-            .await?;
-            for holder in tagged.targets.values() {
-                trace
-                    .traces
-                    .entry(holder.session.clone())
-                    .or_default()
-                    .push(
-                        holder.role,
-                        format!("Current {} of @mentioned ticket.", holder.role),
-                    );
-            }
+        let Target::Ticket { task_id } = target else {
+            continue;
+        };
+        for holder in holders.get(task_id).into_iter().flatten() {
+            trace
+                .traces
+                .entry(holder.session.clone())
+                .or_default()
+                .push(
+                    holder.role,
+                    format!("Current {} of @mentioned ticket.", holder.role),
+                );
         }
     }
-    Ok(())
 }

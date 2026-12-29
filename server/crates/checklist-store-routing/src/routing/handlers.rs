@@ -50,6 +50,18 @@ pub async fn transfer_orchestrator(
     Ok(route)
 }
 
+async fn load_live_for<'a>(
+    db: &mut PgConnection,
+    project: &str,
+    ids: impl Iterator<Item = &'a str>,
+) -> Result<HashMap<String, LiveSession>, Fault> {
+    let sids: Vec<&str> = ids
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    recipients_many(db, project, &sids).await
+}
+
 async fn task_handlers(
     db: &mut PgConnection,
     project: &str,
@@ -76,10 +88,12 @@ async fn task_handlers(
                FROM current WHERE session_id IS NOT NULL AND authorization_generation IS NOT NULL
                ORDER BY child,session_id,id",
         ).bind(project).bind(task).fetch_all(&mut *db).await?;
+    let live = load_live_for(db, project, handlers.iter().map(|h| h.session_id.as_str())).await?;
     for h in handlers {
-        let Some(session) = recipient(db, project, &h.session_id)
-            .await?
+        let Some(session) = live
+            .get(&h.session_id)
             .filter(|session| session.generation == h.generation)
+            .cloned()
         else {
             continue;
         };
@@ -97,6 +111,59 @@ async fn task_handlers(
         route.add(session.target(role, Some(h.id)));
     }
     Ok(holder_label)
+}
+
+#[derive(sqlx::FromRow)]
+struct TaskHandler {
+    task_id: String,
+    id: String,
+    session_id: String,
+    generation: i64,
+    child: bool,
+}
+
+pub async fn task_holders_many(
+    db: &mut PgConnection,
+    project: &str,
+    tasks: &[&str],
+    sender: Option<&str>,
+) -> Result<HashMap<String, Vec<Target>>, Fault> {
+    if tasks.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<TaskHandler> = sqlx::query_as(include_str!("task_holders_many.sql"))
+        .bind(project)
+        .bind(tasks)
+        .fetch_all(&mut *db)
+        .await?;
+    let live = load_live_for(db, project, rows.iter().map(|h| h.session_id.as_str())).await?;
+    let mut by_task: HashMap<String, BTreeMap<String, Target>> = HashMap::new();
+    for h in rows {
+        if sender == Some(h.session_id.as_str()) {
+            continue;
+        }
+        let Some(session) = live
+            .get(&h.session_id)
+            .filter(|s| s.generation == h.generation)
+            .cloned()
+        else {
+            continue;
+        };
+        let role = if h.child {
+            "registered_child"
+        } else {
+            "handler"
+        };
+        by_task
+            .entry(h.task_id)
+            .or_default()
+            .entry(h.session_id)
+            .or_insert_with(|| session.target(role, Some(h.id)));
+    }
+    Ok(by_task
+        .into_iter()
+        .map(|(k, v)| (k, v.into_values().collect()))
+        .collect())
 }
 async fn orchestrator(
     db: &mut PgConnection,

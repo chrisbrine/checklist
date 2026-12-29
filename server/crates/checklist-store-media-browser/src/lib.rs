@@ -160,6 +160,54 @@ impl std::io::Write for ByteCount {
     }
 }
 
+fn page_envelope(
+    scope: &MediaScope<'_>,
+    metadata: &Value,
+    rows: &[Value],
+    next: Option<String>,
+) -> Value {
+    let mut env = metadata.clone();
+    env["schema_version"] = json!(1);
+    env["project_id"] = json!(scope.project);
+    env["parent_id"] = json!(scope.round);
+    env["rows"] = json!(rows);
+    env["has_more"] = json!(next.is_some());
+    env["next_cursor"] = json!(next);
+    env
+}
+
+fn fit_page(
+    scope: &MediaScope<'_>,
+    limit: usize,
+    rows: &[Value],
+    metadata: &Value,
+    sample_cursor: impl FnOnce() -> Result<String, Error>,
+    next_cursor: impl FnOnce(usize) -> Result<String, Error>,
+) -> Result<(Value, bool), Error> {
+    let cap = scope.kind.byte_limit(scope.query);
+    let full = json_bytes(&json!({"data": page_envelope(scope, metadata, &[], None)}))?;
+    if rows.is_empty() {
+        return (full <= cap)
+            .then(|| (page_envelope(scope, metadata, &[], None), false))
+            .ok_or(Error::ResultTooLarge);
+    }
+    let sample = sample_cursor()?;
+    let continued =
+        json_bytes(&json!({"data": page_envelope(scope, metadata, &[], Some(sample))}))?;
+    let fitting = count_fitting_rows(rows, limit, cap, full, continued)?;
+    if fitting == 0 {
+        return Err(Error::ResultTooLarge);
+    }
+    let next = (fitting < rows.len())
+        .then(|| next_cursor(fitting))
+        .transpose()?;
+    let has_more = next.is_some();
+    Ok((
+        page_envelope(scope, metadata, &rows[..fitting], next),
+        has_more,
+    ))
+}
+
 pub(crate) fn fit_offset_page(
     scope: &MediaScope<'_>,
     cursor: &Cursor<'_>,
@@ -168,34 +216,42 @@ pub(crate) fn fit_offset_page(
     rows: &[Value],
     metadata: &Value,
 ) -> Result<(Value, bool), Error> {
-    let cap = scope.kind.byte_limit(scope.query);
-    let make = |count: usize, next: Option<String>| {
-        let mut env = metadata.clone();
-        env["schema_version"] = json!(1);
-        env["project_id"] = json!(scope.project);
-        env["parent_id"] = json!(scope.round);
-        env["rows"] = json!(&rows[..count]);
-        env["has_more"] = json!(next.is_some());
-        env["next_cursor"] = json!(next);
-        env
-    };
-    let full = json_bytes(&json!({"data": make(0, None)}))?;
-    if rows.is_empty() {
-        return (full <= cap)
-            .then(|| (make(0, None), false))
-            .ok_or(Error::ResultTooLarge);
-    }
-    let sample = cursor.seal_stable(offset as i64)?;
-    let continued = json_bytes(&json!({"data": make(0, Some(sample))}))?;
-    let fitting = count_fitting_rows(rows, limit, cap, full, continued)?;
-    if fitting == 0 {
-        return Err(Error::ResultTooLarge);
-    }
-    let next = (fitting < rows.len())
-        .then(|| cursor.seal_stable((offset + fitting) as i64))
-        .transpose()?;
-    let has_more = next.is_some();
-    Ok((make(fitting, next), has_more))
+    fit_page(
+        scope,
+        limit,
+        rows,
+        metadata,
+        || cursor.seal_stable(offset as i64),
+        |fitting| cursor.seal_stable((offset + fitting) as i64),
+    )
+}
+
+pub(crate) fn fit_keyset_page(
+    scope: &MediaScope<'_>,
+    cursor: &Cursor<'_>,
+    limit: usize,
+    rows: &[Value],
+    keys: &[Vec<u8>],
+    metadata: &Value,
+) -> Result<(Value, bool), Error> {
+    fit_page(
+        scope,
+        limit,
+        rows,
+        metadata,
+        || {
+            let widest = keys
+                .iter()
+                .take(limit)
+                .max_by_key(|k| k.len())
+                .ok_or(Error::Conflict)?;
+            cursor.seal_stable_payload(widest)
+        },
+        |fitting| {
+            let last = keys.get(fitting - 1).ok_or(Error::Conflict)?;
+            cursor.seal_stable_payload(last)
+        },
+    )
 }
 
 fn count_fitting_rows(

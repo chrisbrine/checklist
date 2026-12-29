@@ -24,7 +24,7 @@ mod items;
 mod worker;
 
 pub use items::{ManagedOriginal, managed_original, managed_slots, selected_target};
-pub(super) use items::{exact_target, owner_item, suggestions};
+pub(super) use items::{owner_item, suggestion_state};
 pub(super) use worker::worker_round;
 
 pub async fn read(
@@ -48,7 +48,7 @@ pub async fn read(
         _ => {
             let round = visible_round(db, project, &args["round_id"]).await?;
             match method {
-                RoundGet => worker_round(db, &round, args, access).await,
+                RoundGet => Box::pin(worker_round(db, &round, args, access)).await,
                 RoundHeader => owner_header(db, &round, auth).await,
                 ItemGet => {
                     let item = child(
@@ -63,9 +63,11 @@ pub async fn read(
                     owner_item(db, &round, &item).await
                 }
                 ItemPage | ItemCounts => {
-                    super::lists::owner_items(db, &round, args, access, method).await
+                    Box::pin(super::lists::owner_items(db, &round, args, access, method)).await
                 }
-                BulkSelection => super::lists::bulk_selection(db, &round, args, auth).await,
+                BulkSelection => {
+                    Box::pin(super::lists::bulk_selection(db, &round, args, auth)).await
+                }
                 _ => Err(Fault::rule("INVALID_INPUT")),
             }
         }
@@ -247,28 +249,23 @@ pub(super) async fn owner_header(
     result["task"] = task(db, round).await?;
     result["type_revision"] = definition.body;
     result["observed_context_token"] = json!(token(db, round, auth).await?);
-    result["context_sources"] = json!(
-        context_sources(db, &context)
-            .await?
-            .into_iter()
-            .map(|v| v.body)
-            .collect::<Vec<_>>()
-    );
-    result["context"] = context.body;
+    let srcs: Vec<_> = context_sources(db, &context)
+        .await?
+        .into_iter()
+        .map(|v| v.body)
+        .collect();
+    (result["context_sources"], result["context"]) = (json!(srcs), context.body);
     let (attention, sources) = attention_sources(db, round).await?;
-    result["attention"] = json!(attention);
-    result["attention_sources"] = json!(sources);
-    result["context_attention"] = json!(!array(&result["attention"]).is_empty());
-    let approval_required = if round.body["state"] == "draft" {
+    result["context_attention"] = json!(!attention.is_empty());
+    (result["attention"], result["attention_sources"]) = (json!(attention), json!(sources));
+    let mut approval_required = false;
+    if round.body["state"] == "draft" {
         let project = super::project_context::ProjectContext::read(db, round.project()).await?;
-        let required = project.approval_required();
-        if required {
+        approval_required = project.approval_required();
+        if approval_required {
             result["project_context_approval"] = project.approval_target(round.project());
         }
-        required
-    } else {
-        false
-    };
+    }
     result["project_context_approval_required"] = json!(approval_required);
     let selected = manifest(db, round).await?;
     if round.body["state"] == "open"
@@ -279,8 +276,12 @@ pub(super) async fn owner_header(
     result["manifest"] = selected.map_or_else(|| json!({}), |record| record.body);
     let intakes: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'state',state) FROM checklist.media_records
-         WHERE project_id=$1 AND round_id=$2 AND family='media_intake' ORDER BY storage_order LIMIT 100")
-        .bind(round.project()).bind(round.id()).fetch_all(db).await?;
+         WHERE project_id=$1 AND round_id=$2 AND family='media_intake' ORDER BY storage_order LIMIT 100",
+    )
+    .bind(round.project())
+    .bind(round.id())
+    .fetch_all(db)
+    .await?;
     result["intakes"] = json!(intakes);
     Ok(result)
 }
@@ -292,32 +293,20 @@ async fn attention_sources(
     let mut attention = Vec::new();
     let mut sources = Vec::new();
     for value in array(&round.body["attention_ids"]) {
-        let record = child(
-            db,
-            round.project(),
-            ATTENTION,
-            id(value)?,
-            "round_id",
-            round.id(),
-        )
-        .await?;
+        let (p, rid) = (round.project(), round.id());
+        let record = child(db, p, ATTENTION, id(value)?, "round_id", rid).await?;
         let family = if record.body["proposed_type_revision_id"].is_string() {
             DEFINITION
         } else {
             CONTEXT
         };
-        let source = get_record(
-            db,
-            round.project(),
-            family,
-            required(&record.body, "source_id")?,
-        )
-        .await?;
-        attention.push(record.body);
-        let mut source = source.body;
+        let mut source = get_record(db, p, family, required(&record.body, "source_id")?)
+            .await?
+            .body;
         if source["kind"] == "project_approval" {
             source["body"] = json!(super::project_context::display(&source["approved_context"]));
         }
+        attention.push(record.body);
         sources.push(source);
     }
     Ok((attention, sources))

@@ -24,14 +24,9 @@ pub(crate) async fn owner_item(
     result["task"] = task(db, item).await?;
     result["candidates"] = json!(candidates.iter().map(|r| &r.body).collect::<Vec<_>>());
     let (history, current) = suggestions(db, round, item, &target).await?;
-    result["suggestions"] = json!(history);
-    result["agent_suggestions"] = json!(current);
-    result["disposition"] = json!(owner_disposition(
-        decision.as_ref(),
-        &target,
-        item,
-        published
-    )?);
+    (result["suggestions"], result["agent_suggestions"]) = (json!(history), json!(current));
+    let disp = owner_disposition(decision.as_ref(), &target, item, published)?;
+    result["disposition"] = json!(disp);
     result["originals"] = json!(originals(db, &target, &candidates).await?);
     result["inline_evidence"] = json!(inline_evidence(&target, &candidates));
     result["owner_dispositions"] = if published || round.body["state"] == "draft" {
@@ -120,15 +115,8 @@ pub(crate) async fn exact_target(
     item: &Record,
     member: &Value,
 ) -> Result<Record, Fault> {
-    let target = child(
-        db,
-        item.project(),
-        TARGET,
-        required(member, "target_id")?,
-        "item_id",
-        item.id(),
-    )
-    .await?;
+    let tid = required(member, "target_id")?;
+    let target = child(db, item.project(), TARGET, tid, "item_id", item.id()).await?;
     if target.body["review_basis_signature"] != member["review_basis_signature"]
         || target.body["revision"] != member["target_revision"]
     {
@@ -259,6 +247,26 @@ pub async fn managed_original(
         .await?)
 }
 
+pub(crate) fn suggestion_state(round: &Record, target: &Record, s: &Value) -> (bool, bool) {
+    let lin = target.body["published_from_target_id"].as_str();
+    let sel = s["target_id"] == target.id()
+        || (s["target_phase"] == "draft" && lin.is_some_and(|id| s["target_id"] == id));
+    let stale = !sel || s["review_basis_signature"] != target.body["review_basis_signature"];
+    let bad = matches!(
+        s["disposition"].as_str(),
+        Some("changes_requested" | "needs_look")
+    );
+    let dismissed = bad
+        && round.body["dismissed_suggestions"]
+            .as_object()
+            .is_some_and(|m| {
+                m.values().any(|e| {
+                    e["target_id"] == target.id() || lin.is_some_and(|id| e["target_id"] == id)
+                })
+            });
+    (stale, dismissed)
+}
+
 pub(crate) async fn suggestions(
     db: &mut PgConnection,
     round: &Record,
@@ -278,43 +286,25 @@ pub(crate) async fn suggestions(
     let mut history = Vec::new();
     let mut current = Vec::new();
     for row in rows {
-        let mut suggestion = decode(db, SUGGESTION, row).await?.body;
-        let lineage = target.body["published_from_target_id"].as_str();
-        let selected = suggestion["target_id"] == target.id()
-            || (suggestion["target_phase"] == "draft"
-                && lineage.is_some_and(|id| suggestion["target_id"] == id));
-        let stale = !selected
-            || suggestion["review_basis_signature"] != target.body["review_basis_signature"];
-        let dismissed = matches!(
-            suggestion["disposition"].as_str(),
-            Some("changes_requested" | "needs_look")
-        ) && round.body["dismissed_suggestions"].as_object().is_some_and(
-            |values| {
-                values.values().any(|entry| {
-                    entry["target_id"] == target.id()
-                        || lineage.is_some_and(|id| entry["target_id"] == id)
-                })
-            },
-        );
-        suggestion["display_only"] = json!(true);
-        suggestion["stale"] = json!(stale || dismissed);
-        suggestion["dismissed"] = json!(dismissed);
-        if !suggestion["source"].is_string() {
-            suggestion["source"] = json!("agent");
+        let mut s = decode(db, SUGGESTION, row).await?.body;
+        let (stale, dismissed) = suggestion_state(round, target, &s);
+        (s["display_only"], s["stale"], s["dismissed"]) =
+            (json!(true), json!(stale || dismissed), json!(dismissed));
+        if !s["source"].is_string() {
+            s["source"] = json!("agent");
         }
-        suggestion["source_label"] = json!("Recorded worker");
-        suggestion["author_display"] = suggestion["source_label"].clone();
+        (s["source_label"], s["author_display"]) =
+            (json!("Recorded worker"), json!("Recorded worker"));
         if !stale && !dismissed {
             let mut safe = pick(
-                &suggestion,
+                &s,
                 &["id", "disposition", "note", "author_display", "source"],
             );
-            if safe.get("note").is_none() {
-                safe["note"] = json!("");
-            }
+            safe.as_object_mut()
+                .map(|m| m.entry("note").or_insert_with(|| json!("")));
             current.push(safe);
         }
-        history.push(suggestion);
+        history.push(s);
     }
     Ok((history, current))
 }

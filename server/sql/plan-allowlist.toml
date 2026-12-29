@@ -136,13 +136,6 @@ ticket = "CL-691"
 max_worst_cost = 36.0
 
 [[allow]]
-id = "3155a22380e9"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop objects (uuid_text_cast) at evidence_attachment.rs"
-ticket = "CL-691"
-max_worst_cost = 41.0
-
-[[allow]]
 id = "32a0962fe432"
 rule = "unpruned_partitions"
 reason = "Pre-CL-695 ticket/browser event read (unpruned_partitions) at queries.rs"
@@ -157,13 +150,6 @@ ticket = "CL-691"
 max_worst_cost = 5.0
 
 [[allow]]
-id = "33e0cf8bc15d"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at evidence_attachment.rs"
-ticket = "CL-691"
-max_worst_cost = 46.0
-
-[[allow]]
 id = "468a8302fc7c"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
@@ -176,13 +162,6 @@ rule = "limit_hope"
 reason = "Cleanup schedule per-key epic_refs_to probe under real production L3 stats (shape-key fan-out estimate while real object probes are never JSON keys; real execution <=0.1 ms/object) at cleanup/schedule.rs"
 ticket = "CL-803"
 max_worst_cost = 365000.0
-
-[[allow]]
-id = "48f889a93801"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at evidence_attachment.rs"
-ticket = "CL-691"
-max_worst_cost = 46.0
 
 [[allow]]
 id = "3dab2a49c6e3"
@@ -395,13 +374,6 @@ ticket = "CL-691"
 max_worst_cost = 22.0
 
 [[allow]]
-id = "91ad7cc849e7"
-rule = "limit_hope"
-reason = "Pre-B7/B8 baseline plan (limit_hope) at session_views.rs"
-ticket = "CL-691"
-max_worst_cost = 9114.0
-
-[[allow]]
 id = "948379505e85"
 rule = "uuid_text_cast"
 reason = "Pre-B7/CL-695 owner inbox read (uuid_text_cast) at eligibility.rs"
@@ -484,13 +456,6 @@ rule = "unpruned_partitions"
 reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
 ticket = "CL-691"
 max_worst_cost = 100.0
-
-[[allow]]
-id = "b29654d1c6a4"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop objects (uuid_text_cast) at evidence_attachment.rs"
-ticket = "CL-691"
-max_worst_cost = 41.0
 
 [[allow]]
 id = "b5d96874103e"

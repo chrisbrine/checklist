@@ -13,8 +13,8 @@ pub use archive::{
 };
 pub use fences::{advance_removal, lock_corpus, lock_project_removal, lock_removal};
 pub use lifecycle::{
-    DueTicket, closed_policy, due_ticket, due_ticket_page, purge_lookahead_ids, save_closed_policy,
-    ticket_status_changed,
+    DueTicket, archive_target_change, closed_policy, due_ticket, due_ticket_page,
+    purge_lookahead_ids, retirement_conflicts, save_closed_policy, ticket_status_changed,
 };
 pub use preview_payloads::{discard_unowned, remove_previews, retire_exclusive_previews};
 pub use receipt_scan::ReceiptScan;

@@ -2,12 +2,12 @@
 
 use super::{RouteScope, Target};
 use crate::write::Write;
-use checklist_domain::{communication::Audience, identity::Digest};
+use checklist_domain::identity::Digest;
 use checklist_store_projects::Fault;
 use checklist_store_routing::routing;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) struct Candidate {
     pub(super) target: Target,
@@ -47,10 +47,10 @@ pub(super) async fn candidates(
             .bind(queries)
             .fetch_all(&mut *db)
             .await?;
+    let sids: Vec<&str> = sessions.iter().map(|(id, _, _)| id.as_str()).collect();
+    let live = routing::live_sessions(db, project, &sids, Some("session_inbox")).await?;
     for (session_id, provider, label) in sessions {
-        let Some(current) =
-            routing::live_session(db, project, &session_id, Some("session_inbox")).await?
-        else {
+        let Some(current) = live.get(&session_id) else {
             continue;
         };
         let target = Target::Session {
@@ -75,13 +75,22 @@ pub(super) async fn route(
     scope: RouteScope<'_>,
     targets: &[Target],
 ) -> Result<routing::Route, Fault> {
+    Ok(route_with_holders(db, work, scope, targets).await?.0)
+}
+
+pub(super) async fn route_with_holders(
+    db: &mut PgConnection,
+    work: &Write<'_>,
+    scope: RouteScope<'_>,
+    targets: &[Target],
+) -> Result<(routing::Route, HashMap<String, Vec<routing::Target>>), Fault> {
     let sender = work.actor.session.as_deref();
     if let Some(session) = scope.explicit {
         let mut route = routing::Route::default();
         if let Some(live) = routing::recipient(db, work.project, session).await? {
             route.add(live.target("recipient", None));
         }
-        return Ok(route);
+        return Ok((route, HashMap::new()));
     }
     let mut route = routing::handlers(
         db,
@@ -96,51 +105,91 @@ pub(super) async fn route(
         route.targets.clear();
         route.stale = None;
     }
-    for target in targets {
-        add_target_recipient(db, work.project, sender, target, &mut route).await?;
-    }
+    let holders = apply_targets(db, work.project, sender, targets, &mut route).await?;
     route.pickup &= route.targets.is_empty();
-    Ok(route)
+    Ok((route, holders))
 }
 
-async fn add_target_recipient(
+fn partition_targets(targets: &[Target]) -> (Vec<&str>, Vec<&str>) {
+    let (mut tids, mut sids) = (BTreeSet::new(), BTreeSet::new());
+    for target in targets {
+        match target {
+            Target::Ticket { task_id } => {
+                tids.insert(task_id.as_str());
+            }
+            Target::Session { session_id, .. } => {
+                sids.insert(session_id.as_str());
+            }
+        }
+    }
+    (tids.into_iter().collect(), sids.into_iter().collect())
+}
+
+async fn apply_targets(
     db: &mut PgConnection,
     project: &str,
     sender: Option<&str>,
+    targets: &[Target],
+    route: &mut routing::Route,
+) -> Result<HashMap<String, Vec<routing::Target>>, Fault> {
+    if targets.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let (task_vec, sess_vec) = partition_targets(targets);
+    let visible: HashSet<String> = if task_vec.is_empty() {
+        HashSet::new()
+    } else {
+        sqlx::query_scalar(
+            "SELECT id::text FROM checklist.tickets
+             WHERE project_id=$1 AND id=ANY($2::text[]) AND NOT purged AND NOT trashed",
+        )
+        .bind(project)
+        .bind(&task_vec)
+        .fetch_all(&mut *db)
+        .await?
+        .into_iter()
+        .collect()
+    };
+    let holders = routing::task_holders_many(db, project, &task_vec, sender).await?;
+    let live = routing::live_sessions(db, project, &sess_vec, Some("session_inbox")).await?;
+    for target in targets {
+        apply_one_target(target, &visible, &holders, &live, route)?;
+    }
+    Ok(holders)
+}
+
+fn apply_one_target(
     target: &Target,
+    visible: &HashSet<String>,
+    holders: &HashMap<String, Vec<routing::Target>>,
+    live: &HashMap<String, routing::LiveSession>,
     route: &mut routing::Route,
 ) -> Result<(), Fault> {
     match target {
         Target::Ticket { task_id } => {
-            let visible: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM checklist.tickets WHERE project_id=$1 AND id=$2 AND NOT purged AND NOT trashed)",
-            )
-            .bind(project)
-            .bind(task_id)
-            .fetch_one(&mut *db)
-            .await?;
-            if !visible {
+            if !visible.contains(task_id) {
                 return Err(Fault::code("RECIPIENT_CHANGED"));
             }
-            let tagged =
-                routing::handlers(db, project, Some(task_id), None, Audience::Holder, sender)
-                    .await?;
-            for recipient in tagged.targets.into_values() {
-                route.add(recipient);
-            }
+            holders
+                .get(task_id)
+                .into_iter()
+                .flatten()
+                .for_each(|r| route.add(r.clone()));
+            Ok(())
         }
         Target::Session {
             session_id,
             authorization_generation,
         } => {
-            let live = routing::live_session(db, project, session_id, Some("session_inbox"))
-                .await?
-                .filter(|session| session.generation.to_string() == *authorization_generation)
+            let s = live
+                .get(session_id)
+                .filter(|s| s.generation.to_string() == *authorization_generation)
+                .cloned()
                 .ok_or_else(|| Fault::code("RECIPIENT_CHANGED"))?;
-            route.add(live.target("mention", None));
+            route.add(s.target("mention", None));
+            Ok(())
         }
     }
-    Ok(())
 }
 
 pub(super) fn recipients(route: &routing::Route) -> Result<Digest, Fault> {

@@ -40,6 +40,7 @@ struct ReviewBatchRow {
 
 #[derive(Deserialize)]
 struct PageStub {
+    list_pos: i64,
     id: String,
     revision: String,
     target_id: String,
@@ -64,16 +65,20 @@ pub(crate) async fn read_page(
     round_id: &str,
     prep: &PreparedRead<'_>,
 ) -> Result<MediaReply, Error> {
-    let (offset, limit) = prep.page_window(scope)?;
+    let (after_pos, limit) = prep.items_window(scope)?;
     let view = scope.query.media_filter().unwrap_or_default();
     let args = FilterArgs::from_view(&view);
-    let mut list = fetch_items_list(db, scope, round_id, &args, (limit + 1, offset)).await?;
+    let mut list = fetch_items_list(db, scope, round_id, &args, (limit + 1, after_pos)).await?;
     validate_list(&list)?;
     let stubs: Vec<PageStub> =
         serde_json::from_value(list.rows_json.take()).map_err(|_| Error::Conflict)?;
+    let keys: Vec<Vec<u8>> = stubs
+        .iter()
+        .map(|s| serde_json::to_vec(&(s.list_pos, &s.id)).map_err(|_| Error::Conflict))
+        .collect::<Result<_, _>>()?;
     let hydrated = hydrate_page(db, scope, round_id, &view, &list, stubs).await?;
     let meta = build_page_meta(&list)?;
-    prep.finish_page(scope, (offset, limit), &hydrated, &meta)
+    prep.finish_keyset_page(scope, limit, &hydrated, &keys, &meta)
 }
 
 fn validate_list(list: &ItemsListRow) -> Result<(), Error> {
@@ -99,7 +104,7 @@ async fn fetch_items_list(
     scope: &MediaScope<'_>,
     round_id: &str,
     args: &FilterArgs,
-    (fetch_limit, offset): (usize, usize),
+    (fetch_limit, after_pos): (usize, i64),
 ) -> Result<ItemsListRow, Error> {
     let base = args.bind_base(
         sqlx::query_as(concat!(
@@ -121,7 +126,7 @@ async fn fetch_items_list(
         .bind(&args.sorts[2].1)
         .bind(&args.sorts[2].2)
         .bind(fetch_limit as i64)
-        .bind(offset as i64)
+        .bind(after_pos)
         .bind(scope.can_read_tickets)
         .fetch_optional(&mut *db)
         .await?

@@ -1,10 +1,10 @@
 use super::{
-    Admission, Fault, ITEM, Method, Record, TARGET,
+    Admission, Fault, ITEM, Method, Record, SUGGESTION, TARGET,
     canonical::canonical,
     manifest::is_paged,
-    reads::{MAX_CURSOR_AGE, bound, exact_target, open, seal, suggestions},
-    records::{child, required},
-    rounds::{manifest, parts, task},
+    reads::{MAX_CURSOR_AGE, bound, open, seal},
+    records::{decode, required},
+    rounds::{manifest, parts},
     schema::Definition,
 };
 use checklist_store_admission::{read_receipt_payload, save_payload};
@@ -14,9 +14,11 @@ use sqlx::{PgConnection, Postgres, QueryBuilder};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+mod hydrate;
 mod query;
 mod selection;
 
+use hydrate::LoadedPage;
 use query::{List, config, filter, group_counts, input, ordered_rows};
 pub(super) use selection::bulk_selection;
 
@@ -75,14 +77,8 @@ impl WindowScope {
         query.remove("cursor");
         query.remove("limit");
         let issuer = ring::digest::digest(&ring::digest::SHA256, &canonical(&auth.binding));
-        let query = ring::digest::digest(
-            &ring::digest::SHA256,
-            &canonical(&json!([
-                method.name(),
-                round.body["type_revision_id"],
-                query
-            ])),
-        );
+        let q = json!([method.name(), round.body["type_revision_id"], query]);
+        let query = ring::digest::digest(&ring::digest::SHA256, &canonical(&q));
         let binding = [issuer.as_ref(), query.as_ref()].concat();
         Self {
             issuer,
@@ -107,14 +103,13 @@ impl WindowScope {
             .fetch_optional(&mut *db)
             .await?
             .ok_or_else(reset)?;
-        let mut rows: Vec<Value> =
-            serde_json::from_value(read_receipt_payload(db, payload).await.map_err(|error| {
-                match error {
-                    Error::ResultExpired | Error::Conflict => reset(),
-                    other => other.into(),
-                }
-            })?)
-            .map_err(|_| reset())?;
+        let raw = read_receipt_payload(db, payload)
+            .await
+            .map_err(|e| match e {
+                Error::ResultExpired | Error::Conflict => reset(),
+                other => other.into(),
+            })?;
+        let mut rows: Vec<Value> = serde_json::from_value(raw).map_err(|_| reset())?;
         expand_snapshot_fields(&mut rows)?;
         if !(1..rows.len()).contains(&offset) {
             return Err(reset());
@@ -141,7 +136,7 @@ impl WindowScope {
             // Large manifests use the same frozen rows without repeating JSON keys.
             let compact: Vec<_> = rows
                 .iter()
-                .map(|row| SNAPSHOT_FIELDS.map(|field| &row[field]))
+                .map(|r| SNAPSHOT_FIELDS.map(|f| &r[f]))
                 .collect();
             serde_json::to_vec(&compact)
         } else {
@@ -166,13 +161,8 @@ fn expand_snapshot_fields(rows: &mut [Value]) -> Result<(), Fault> {
         if fields.len() != SNAPSHOT_FIELDS.len() {
             return Err(Fault::rule("CURSOR_RESET"));
         }
-        *row = Value::Object(
-            SNAPSHOT_FIELDS
-                .iter()
-                .map(|key| (*key).to_owned())
-                .zip(std::mem::take(fields))
-                .collect(),
-        );
+        let keys = SNAPSHOT_FIELDS.iter().map(|k| (*k).to_owned());
+        *row = Value::Object(keys.zip(std::mem::take(fields)).collect());
     }
     Ok(())
 }
@@ -224,42 +214,27 @@ pub(super) async fn page(
     let scope = WindowScope::new(auth, method, round, args);
     let (snapshot, offset, refs, total, counts) = if let Some(cursor) = args.get("cursor") {
         let (snapshot, offset, refs) = scope.load(db, auth, cursor).await?;
-        let counts = reference_counts(&refs)?;
-        let total = refs.len();
+        let (counts, total) = (reference_counts(&refs)?, refs.len());
         (Some(snapshot), offset, refs, total, counts)
     } else {
         let (total, counts) = select_counts(db, selected()).await?;
         if method == Method::ItemCounts {
             return Ok(ItemPage {
                 summary: summary(round, total as usize, counts),
-                rows: Vec::new(),
+                rows: vec![],
             });
         }
         if total > MAX_SNAPSHOT_ROWS {
             return Err(Fault::rule("RESULT_TOO_LARGE"));
         }
         let refs = ordered_rows(db, selected(), &list, schema, total).await?;
-        let snapshot = store_snapshot(
-            db,
-            &scope,
-            &mut access.snapshots,
-            &refs,
-            limit,
-            manifest.is_some_and(is_paged),
-        )
-        .await?;
-        (snapshot, 0, refs, total as usize, counts)
+        let paged = manifest.is_some_and(is_paged);
+        let snap = store_snapshot(db, &scope, &mut access.snapshots, &refs, limit, paged).await?;
+        (snap, 0, refs, total as usize, counts)
     };
     let groups = group_counts(db, round.project(), &refs, &list.groups, offset, limit).await?;
-    let mut rows = Vec::new();
-    for (index, reference) in refs.into_iter().skip(offset).take(limit).enumerate() {
-        let mut row = page_row(db, round, reference).await?;
-        if auth.owner {
-            let counts = groups.get(index).map_or(&[][..], Vec::as_slice);
-            owner_row(db, round, &mut row, &list, counts).await?;
-        }
-        rows.push(row);
-    }
+    let page_refs: Vec<Value> = refs.into_iter().skip(offset).take(limit).collect();
+    let rows = load_page_rows(db, round, page_refs, auth.owner, &list, &groups).await?;
     let next = offset + rows.len();
     let mut summary = summary(round, total, counts);
     summary["has_more"] = json!(next < total);
@@ -284,13 +259,12 @@ async fn select_counts(
     mut q: QueryBuilder<Postgres>,
 ) -> Result<(i64, Counts), Fault> {
     q.push("SELECT disposition,count(*) FROM selected GROUP BY disposition");
-    let summaries: Vec<(String, i64)> = q.build_query_as().fetch_all(&mut *db).await?;
-    let total = summaries.iter().map(|(_, count)| *count).sum::<i64>();
-    let counts = summaries
-        .into_iter()
-        .map(|(name, count)| (name, json!(count)))
-        .collect();
-    Ok((total, counts))
+    let rows: Vec<(String, i64)> = q.build_query_as().fetch_all(&mut *db).await?;
+    let total = rows.iter().map(|(_, count)| *count).sum();
+    Ok((
+        total,
+        rows.into_iter().map(|(k, v)| (k, json!(v))).collect(),
+    ))
 }
 
 async fn store_snapshot(
@@ -301,119 +275,80 @@ async fn store_snapshot(
     limit: usize,
     paged: bool,
 ) -> Result<Option<Uuid>, Fault> {
-    Ok(match storage {
-        _ if refs.len() <= limit => None,
-        SnapshotStorage::ReadOnly => None,
-        storage => {
-            let pending = scope.prepare(refs, paged)?;
-            let id = pending.id;
-            if let SnapshotStorage::Deferred(slot) = storage {
-                **slot = Some(pending);
-            } else {
-                pending.save(db).await?;
-            }
-            Some(id)
-        }
-    })
+    if refs.len() <= limit || matches!(storage, SnapshotStorage::ReadOnly) {
+        return Ok(None);
+    }
+    let pending = scope.prepare(refs, paged)?;
+    let id = pending.id;
+    match storage {
+        SnapshotStorage::Deferred(slot) => **slot = Some(pending),
+        SnapshotStorage::Inline => pending.save(db).await?,
+        SnapshotStorage::ReadOnly => unreachable!(),
+    }
+    Ok(Some(id))
 }
 
-async fn page_row(
+async fn load_page_rows(
     db: &mut PgConnection,
     round: &Record,
-    mut reference: Value,
-) -> Result<ItemRow, Fault> {
-    let (item, target) = scoped_target(db, round, &reference).await?;
-    let fields = reference.as_object_mut().expect("row object");
-    fields.remove("_manifest_revision");
-    fields.remove("_manifest_basis");
-    let task = task(db, &item).await?;
-    Ok(ItemRow {
-        reference,
-        item,
-        target,
-        task,
-    })
-}
-async fn scoped_target(
-    db: &mut PgConnection,
-    round: &Record,
-    reference: &Value,
-) -> Result<(Record, Record), Fault> {
-    let item = child(
-        db,
-        round.project(),
-        ITEM,
-        required(reference, "id")?,
-        "round_id",
-        round.id(),
-    )
-    .await?;
-    let target = if reference["_manifest_revision"].is_number() {
-        exact_target(
-            db,
-            &item,
-            &json!({"target_id":reference["target_id"],
-            "target_revision":reference["_manifest_revision"],
-            "review_basis_signature":reference["_manifest_basis"]}),
-        )
-        .await?
-    } else {
-        child(
-            db,
-            round.project(),
-            TARGET,
-            required(reference, "target_id")?,
-            "item_id",
-            item.id(),
-        )
-        .await?
-    };
-    Ok((item, target))
-}
-
-async fn owner_row(
-    db: &mut PgConnection,
-    round: &Record,
-    row: &mut ItemRow,
+    page_refs: Vec<Value>,
+    owner: bool,
     list: &List<'_>,
-    groups: &[i64],
-) -> Result<(), Fault> {
-    let ItemRow {
-        reference,
-        item,
-        target,
-        task,
-    } = row;
-    reference["title"] = target.body["title"].clone();
-    reference["metadata"] = Value::Object(
+    groups: &[Vec<i64>],
+) -> Result<Vec<ItemRow>, Fault> {
+    if page_refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let loaded = Box::pin(LoadedPage::load(db, round, &page_refs, owner)).await?;
+    page_refs
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut reference)| {
+            let (item, target) = loaded.resolve(round, &reference)?;
+            let obj = reference.as_object_mut().expect("row object");
+            obj.remove("_manifest_revision");
+            obj.remove("_manifest_basis");
+            let task = loaded.task(&item);
+            let mut row = ItemRow {
+                reference,
+                item,
+                target,
+                task,
+            };
+            if owner {
+                let g = groups.get(i).map_or(&[][..], Vec::as_slice);
+                let sugs = loaded.dispositions(round, &row.item, &row.target);
+                owner_row(&mut row, list, g, sugs);
+            }
+            Ok(row)
+        })
+        .collect()
+}
+
+fn owner_row(row: &mut ItemRow, list: &List<'_>, groups: &[i64], sugs: Vec<&str>) {
+    let meta = &row.target.body["metadata"];
+    row.reference["title"] = row.target.body["title"].clone();
+    row.reference["metadata"] = Value::Object(
         list.columns
             .iter()
-            .map(|key| (key.to_string(), target.body["metadata"][key].clone()))
+            .map(|k| ((*k).to_owned(), meta[k].clone()))
             .collect(),
     );
-    reference["group_path"] = json!(
-        list.groups
-            .iter()
-            .enumerate()
-            .map(|(level, field)| {
-                json!({"field_id":field,"value":target.body["metadata"][field],
-            "item_count":groups[level]})
-            })
-            .collect::<Vec<_>>()
-    );
-    if let Some(id) = item.body.get("task_id") {
-        reference["task_id"] = id.clone();
-    }
-    reference["task"] = task.clone();
-    let current = suggestions(db, round, item, target).await?.1;
-    let choices: BTreeSet<_> = current
+    let path: Vec<_> = list
+        .groups
         .iter()
-        .filter_map(|s| s["disposition"].as_str())
+        .enumerate()
+        .map(|(l, f)| json!({"field_id": f, "value": meta[f], "item_count": groups[l]}))
         .collect();
-    if !choices.is_empty() {
-        reference["agent_suggestion_dispositions"] = json!(choices);
+    row.reference["group_path"] = json!(path);
+    if let Some(id) = row.item.body.get("task_id") {
+        row.reference["task_id"] = id.clone();
     }
-    Ok(())
+    row.reference["task"] = row.task.clone();
+    let choices: BTreeSet<_> = sugs.into_iter().collect();
+    if !choices.is_empty() {
+        row.reference["agent_suggestion_dispositions"] = json!(choices);
+    }
 }
 
 fn summary(round: &Record, total: usize, counts: serde_json::Map<String, Value>) -> Value {
@@ -428,26 +363,18 @@ pub(super) async fn owner_items(
     access: &mut PageAccess<'_>,
     method: Method,
 ) -> Result<Value, Fault> {
-    let manifest = manifest(db, round).await?;
-    let (definition, _) = parts(db, round).await?;
-    let ItemPage { mut summary, rows } = page(
-        db,
-        PageRequest {
-            round,
-            manifest: manifest.as_ref(),
-            definition: &definition,
-            args,
-            method,
-        },
-        access,
-    )
-    .await?;
+    let (manifest, (definition, _)) = (manifest(db, round).await?, parts(db, round).await?);
+    let req = PageRequest {
+        round,
+        manifest: manifest.as_ref(),
+        definition: &definition,
+        args,
+        method,
+    };
+    let ItemPage { mut summary, rows } = page(db, req, access).await?;
     if method == Method::ItemPage {
-        summary["rows"] = json!(
-            rows.into_iter()
-                .map(|row| row.reference)
-                .collect::<Vec<_>>()
-        );
+        let out: Vec<_> = rows.into_iter().map(|r| r.reference).collect();
+        summary["rows"] = json!(out);
     }
     Ok(summary)
 }

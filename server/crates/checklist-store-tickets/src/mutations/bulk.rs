@@ -7,106 +7,185 @@ mod recovery;
 mod triage;
 mod validation;
 use super::{
-    Effects, TriageMembershipChange, TriageRestore, archive, assignment_kind, bump_revision,
-    command_task, edit, retirement_safe, transition, validate_transition,
+    Effects, TriageMembershipChange, TriageRestore, archive, assignment_kind, bump_revision, edit,
+    retirement_safe, transition, validate_transition,
 };
 use checklist_domain::identity::Digest;
 use checklist_store_admission::{proof::CommandId, read_receipt_payload};
-use checklist_store_core::Error;
+use checklist_store_core::{Error, ticket_batch};
 use checklist_store_projects::{Actor, CommandResult, Fault, epics, id, revision, string};
 use operation::perform;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) async fn apply(
-    db: &mut PgConnection, p: &str, method: &str, args: &Value, effects: &mut Effects<'_>,
+    db: &mut PgConnection,
+    p: &str,
+    method: &str,
+    args: &Value,
+    effects: &mut Effects<'_>,
 ) -> CommandResult {
-    let actor = effects.actor;
     let undo = method == "task_bulk_undo";
     let (tasks, preview) = selection(args, undo)?;
-    let original = if undo { Some(original(db, p, args, actor).await?) } else { None };
-    let change = original.as_ref().map_or(&args["changes"], |r| &r["changes"]);
-    let mutation = Mutation { change, original: original.as_ref(), args };
+    let orig = if undo {
+        Some(original(db, p, args, effects.actor).await?)
+    } else {
+        None
+    };
+    let change = orig.as_ref().map_or(&args["changes"], |r| &r["changes"]);
     let kind = change["kind"].as_str().ok_or(Error::InvalidInput)?;
-    if !undo { validation::validate(db, p, kind, change).await?; }
-    let event_start = effects.events.len();
-    let (rows, count) = phases::run(db, p, tasks, &mutation, (kind, preview), effects).await?;
-    let mut receipt = json!({"kind":method,"project_id":p,"command_id":actor.command_id,"preview":preview,"rows":rows,
-        "affected_count":count,"changes":args.get("changes").cloned().unwrap_or(json!({})),
-        "files_notice":"Unarchiving does not restore cleaned files."});
-    triage::record_auto_archives(&mut receipt, &effects.events[event_start..]);
+    if !undo {
+        validation::validate(db, p, kind, change).await?;
+    }
+    let (mut cache, ev_start) = (BatchCache::default(), effects.events.len());
+    let (rows, count) = Box::pin(phases::run(
+        db,
+        p,
+        tasks,
+        (change, orig.as_ref(), args, kind, preview),
+        &mut cache,
+        effects,
+    ))
+    .await?;
+    let mut receipt = json!({
+        "kind": method, "project_id": p, "command_id": effects.actor.command_id, "preview": preview,
+        "rows": rows, "affected_count": count,
+        "changes": args.get("changes").cloned().unwrap_or(json!({})),
+        "files_notice": "Unarchiving does not restore cleaned files."
+    });
+    triage::record_auto_archives(&mut receipt, &effects.events[ev_start..]);
     Ok(receipt)
 }
 
 fn selection(args: &Value, undo: bool) -> Result<(&[Value], bool), Fault> {
-    let tasks = args["tasks"].as_array().filter(|rows| (1..=200).contains(&rows.len())).ok_or(Error::InvalidInput)?;
-    let preview = args.get("preview").map(|v| v.as_bool().ok_or(Error::InvalidInput)).transpose()?.unwrap_or(true);
-    let membership = !undo && args["changes"]["kind"] == "triage";
-    phases::validate_selection(tasks, membership)?;
-    if membership && !preview { triage::require_snapshots(tasks)?; }
-    Ok((tasks, preview))
+    let tasks = args["tasks"]
+        .as_array()
+        .filter(|r| (1..=200).contains(&r.len()));
+    let tasks = tasks.ok_or(Error::InvalidInput)?;
+    let pv = match args.get("preview") {
+        Some(v) => v.as_bool().ok_or(Error::InvalidInput)?,
+        None => true,
+    };
+    let mem = !undo && args["changes"]["kind"] == "triage";
+    phases::validate_selection(tasks, mem)?;
+    if mem && !pv {
+        triage::require_snapshots(tasks)?;
+    }
+    Ok((tasks, pv))
 }
 
-async fn original(db: &mut PgConnection, p: &str, args: &Value, actor: &Actor) -> Result<Value, Fault> {
-    let id = string(&args["original_command_id"], 100, false)?.parse::<CommandId>()?.to_string();
-    let record: Option<(Option<Value>,Option<uuid::Uuid>)> = sqlx::query_as("SELECT result::jsonb,payload_id FROM checklist.commands
-        WHERE principal=$1 AND project_id=$2 AND command_id=$3 AND method='task_bulk_edit' AND state='succeeded'
-            AND replay_until>statement_timestamp()").bind(&actor.principal).bind(p).bind(id).fetch_optional(&mut *db).await?;
-    let data = match record {
-        Some((Some(data), None)) => data,
-        Some((None, Some(payload))) => read_receipt_payload(db, payload).await?,
+async fn original(
+    db: &mut PgConnection,
+    p: &str,
+    args: &Value,
+    actor: &Actor,
+) -> Result<Value, Fault> {
+    let cid = string(&args["original_command_id"], 100, false)?
+        .parse::<CommandId>()?
+        .to_string();
+    let q = sqlx::query_as::<_, (Option<Value>, Option<uuid::Uuid>)>(
+        "SELECT result::jsonb,payload_id FROM checklist.commands
+         WHERE principal=$1 AND project_id=$2 AND command_id=$3 AND method='task_bulk_edit'
+           AND state='succeeded' AND replay_until>statement_timestamp()",
+    );
+    let q = q.bind(&actor.principal).bind(p).bind(cid);
+    let data = match q.fetch_optional(&mut *db).await? {
+        Some((Some(d), None)) => d,
+        Some((None, Some(pid))) => read_receipt_payload(db, pid).await?,
         _ => return Err(Fault::code("UNDO_UNAVAILABLE")),
     };
-    if data["kind"] != "task_bulk_edit" || data["preview"] != false || data["project_id"] != p || !data["rows"].is_array() {
+    if data["kind"] != "task_bulk_edit"
+        || data["preview"] != false
+        || data["project_id"] != p
+        || !data["rows"].is_array()
+    {
         return Err(Fault::code("UNDO_UNAVAILABLE"));
     }
     Ok(data)
 }
 
-struct Mutation<'a> { change: &'a Value, original: Option<&'a Value>, args: &'a Value }
+#[derive(Default)]
+struct BatchCache {
+    progress: HashMap<String, String>,
+    memberships: HashMap<String, Vec<Value>>,
+    target_triage: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct Mutation<'a> {
+    change: &'a Value,
+    original: Option<&'a Value>,
+    args: &'a Value,
+    cache: &'a BatchCache,
+}
 
 async fn undo_row<'a>(
-    db: &mut PgConnection, p: &str, task_id: &str, task: &Value, original: &'a Value,
+    _db: &mut PgConnection,
+    _p: &str,
+    tid: &str,
+    _task: &Value,
+    m: &Mutation<'a>,
 ) -> Result<&'a Value, Fault> {
-    let row = original["rows"]
+    let orig = m.original.ok_or_else(|| Fault::code("UNDO_UNAVAILABLE"))?;
+    let rows = orig["rows"]
         .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["task_id"] == task_id))
         .ok_or_else(|| Fault::code("UNDO_UNAVAILABLE"))?;
-    if row["progress"] != progress(db, p, task_id, task).await? {
+    let row = rows
+        .iter()
+        .find(|r| r["task_id"] == tid)
+        .ok_or_else(|| Fault::code("UNDO_UNAVAILABLE"))?;
+    let cur = m.cache.progress.get(tid).ok_or(Error::Conflict)?;
+    if row["progress"] != *cur {
         return Err(Fault::code("UNDO_UNAVAILABLE"));
     }
     Ok(row)
 }
 
 fn undo_field(kind: &str, change: &Value) -> Result<&'static str, Fault> {
-    Ok(match kind {
-        "status" => "status_id",
-        "readiness" => "readiness",
-        "archive" if matches!(change["action"].as_str(), Some("restore" | "trash")) => "trashed",
-        "archive" => "archived",
-        "assignee" => "planned_assignee",
-        "epic" => "epic_id",
-        "tags" => "tag_ids",
-        _ => return Err(Fault::code("UNDO_UNAVAILABLE")),
-    })
+    checklist_domain::tickets::bulk_undo_field(kind, change["action"].as_str())
+        .ok_or_else(|| Fault::code("UNDO_UNAVAILABLE"))
 }
 
 fn ids(value: &Value) -> Vec<&str> {
-    value.as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
 }
 
-async fn memberships(db: &mut PgConnection, p: &str, task: &str) -> Result<Vec<Value>, Error> {
-    Ok(sqlx::query_scalar("SELECT jsonb_build_object('id',id,'triage_id',triage_id,'task_id',task_id,'revision',revision)
-        FROM checklist.triage_memberships WHERE project_id=$1 AND task_id=$2 AND exited_at IS NULL")
-        .bind(p).bind(task).fetch_all(db).await?)
+type MembershipMap = HashMap<String, Vec<Value>>;
+
+pub(super) async fn memberships_many(
+    db: &mut PgConnection,
+    p: &str,
+    tasks: &[&str],
+) -> Result<MembershipMap, Error> {
+    let mut map = MembershipMap::new();
+    if !tasks.is_empty() {
+        let rows: Vec<(String, Value)> = sqlx::query_as(include_str!("bulk/memberships_many.sql"))
+            .bind(p)
+            .bind(tasks)
+            .fetch_all(db)
+            .await?;
+        for (tid, row) in rows {
+            map.entry(tid).or_default().push(row);
+        }
+    }
+    Ok(map)
 }
 
-async fn progress(db: &mut PgConnection, p: &str, task: &str, ticket: &Value) -> Result<String, Error> {
-    let summary: Vec<(String, i64, i64, i64, String)> = sqlx::query_as(include_str!("bulk/progress.sql"))
-        .bind(p).bind(task).fetch_all(db).await?;
-    Ok(Digest::canonical(&(
-        summary, &ticket["current_manifest_id"], &ticket["acceptance_revision"],
-        &ticket["active_attempt_id"], &ticket["active_verification_request_id"],
-    ))?.to_string())
+pub(super) async fn progress_many(
+    db: &mut PgConnection,
+    p: &str,
+    tickets: &HashMap<String, Value>,
+) -> Result<HashMap<String, String>, Error> {
+    if tickets.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let tids: Vec<&str> = tickets.keys().map(String::as_str).collect();
+    let q = sqlx::query_as::<_, ticket_batch::ProgressRow>(include_str!("bulk/progress_many.sql"));
+    ticket_batch::progress_digests(tickets, q.bind(p).bind(&tids).fetch_all(db).await?)
 }

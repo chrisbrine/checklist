@@ -58,10 +58,11 @@ async fn deliver_recovery(
     n: &TransferNotice,
     mut obs: routing::Route,
 ) -> Result<Vec<Value>, Fault> {
+    let existing = unread_recoveries(db, n, &obs.targets).await?;
     let (mut deduped, mut kept) = (Vec::new(), BTreeMap::new());
     for (s, t) in obs.targets {
-        if let Some(id) = unread_recovery(db, n, &s, t.generation).await? {
-            deduped.push(id);
+        if let Some(id) = existing.get(&(s.clone(), t.generation)) {
+            deduped.push(id.clone());
         } else {
             kept.insert(s, t);
         }
@@ -116,24 +117,36 @@ async fn write_notice(
     Ok(json!({"message_id":id,"delivery_status":st,"deliveries":del}))
 }
 
-async fn unread_recovery(
+async fn unread_recoveries(
     db: &mut PgConnection,
     n: &TransferNotice,
-    to: &str,
-    g: i64,
-) -> Result<Option<String>, Fault> {
-    let q = sqlx::query_scalar(
-        "SELECT max(m.id::text) FROM checklist.messages m
+    targets: &BTreeMap<String, routing::Target>,
+) -> Result<std::collections::HashMap<(String, i64), String>, Fault> {
+    if targets.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let (sids, gens): (Vec<&str>, Vec<i64>) = targets
+        .iter()
+        .map(|(s, t)| (s.as_str(), t.generation))
+        .unzip();
+    let rows: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT d.recipient_session_id::text, d.recipient_generation::bigint, max(m.id::text)
+         FROM checklist.messages m
          JOIN checklist.deliveries d ON d.project_id=m.project_id AND d.message_id=m.id
+         JOIN unnest($4::text[], $5::bigint[]) AS u(session_id, generation)
+           ON d.recipient_session_id=u.session_id AND d.recipient_generation=u.generation
          WHERE m.project_id=$1 AND m.task_id=$2 AND m.author_session_id=$3
-           AND m.details->>'takeover_kind'='same_holder_recovery'
-           AND d.recipient_session_id=$4 AND d.recipient_generation=$5 AND d.state='queued'",
-    );
-    let q = q
-        .bind(&n.project_id)
-        .bind(&n.task_id)
-        .bind(&n.author_session_id);
-    Ok(q.bind(to).bind(g).fetch_one(db).await?)
+           AND m.details->>'takeover_kind'='same_holder_recovery' AND d.state='queued'
+         GROUP BY d.recipient_session_id, d.recipient_generation",
+    )
+    .bind(&n.project_id)
+    .bind(&n.task_id)
+    .bind(&n.author_session_id)
+    .bind(&sids)
+    .bind(&gens)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|(s, g, id)| ((s, g), id)).collect())
 }
 
 async fn split_routes(
@@ -143,12 +156,22 @@ async fn split_routes(
     let (p, author) = (n.project_id.as_str(), n.author_session_id.as_str());
     let mut obs = routing::transfer_orchestrator(db, p, &n.task_id, author).await?;
     let mut holders = routing::Route::default();
+    let sids: Vec<&str> = n
+        .recipients
+        .iter()
+        .filter(|r| r.session_id != author)
+        .map(|r| r.session_id.as_str())
+        .collect();
+    let live_map = routing::recipients_many(db, p, &sids).await?;
     for r in &n.recipients {
         if r.session_id == author {
             continue;
         }
-        let live = routing::recipient(db, p, &r.session_id).await?;
-        let Some(live) = live.filter(|l| l.generation == r.generation) else {
+        let Some(live) = live_map
+            .get(&r.session_id)
+            .filter(|l| l.generation == r.generation)
+            .cloned()
+        else {
             continue;
         };
         obs.targets.remove(&r.session_id);
