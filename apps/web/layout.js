@@ -67,34 +67,47 @@ export function showList(triggerKey) {
 
 export function focusMain() { if (isNarrow()) setNav(false); ui.mainHeading.focus(); }
 
-function setNavState(li, {label, current, onClick, icon, iconKey}) {
+function iconAlive(node) {
+  if (!node || node.dataset?.released === "true" || node.isConnected === false) return false;
+  const img = node.tagName === "IMG" ? node : node.querySelector?.("img");
+  return !img || (img.dataset?.released !== "true" && img.isConnected !== false);
+}
+
+function syncNavIcon(btn, label, iconKey, makeIcon) {
+  if (iconKey !== null && btn._iconNode && btn._iconKey === iconKey && iconAlive(btn._iconNode)) return;
+  const next = makeIcon();
+  if (!next) {
+    const initial = [...label.trim()][0]?.toUpperCase() ?? "?";
+    if (btn.dataset.initial !== initial) btn.dataset.initial = initial;
+    if (btn._iconNode) { btn._iconNode.remove(); btn._iconNode = btn._iconKey = null; }
+    return;
+  }
+  if (next === btn._iconNode && iconAlive(next)) { btn._iconKey = iconKey; return; }
+  delete btn.dataset.initial;
+  btn._iconNode?.remove();
+  btn.insertBefore(next, btn._nameEl);
+  btn._iconNode = next; btn._iconKey = iconKey;
+}
+
+function setNavState(li, {label, current, onClick, iconKey, makeIcon}) {
   const btn = li.firstChild;
   li._go = onClick;
   if (current) btn.setAttribute("aria-current", "page");
   else btn.removeAttribute("aria-current");
   if (btn.getAttribute("title") !== label) btn.setAttribute("title", label);
   if (btn._nameEl && btn._nameEl.textContent !== label) btn._nameEl.textContent = label;
-  if (!icon) {
-    const initial = [...label.trim()][0]?.toUpperCase() ?? "?";
-    if (btn.dataset.initial !== initial) btn.dataset.initial = initial;
-    if (btn._iconNode) { btn._iconNode.remove(); btn._iconNode = btn._iconKey = null; }
-  } else if (btn._iconKey !== iconKey || !btn._iconNode) {
-    delete btn.dataset.initial;
-    btn._iconNode?.remove();
-    btn.insertBefore(icon, btn._nameEl);
-    btn._iconNode = icon; btn._iconKey = iconKey;
-  }
+  syncNavIcon(btn, label, iconKey, makeIcon);
 }
 
 function makeNavItem(spec) {
-  const nameEl = el("span", {className: "nav-name", text: spec.label});
+  const icon = spec.makeIcon(), nameEl = el("span", {className: "nav-name", text: spec.label});
   const btn = el("button", {
     className: "nav-item",
     attrs: {type: "button", "aria-current": spec.current ? "page" : null, title: spec.label},
-    data: spec.icon ? {key: spec.key} : {key: spec.key, initial: [...spec.label.trim()][0]?.toUpperCase() ?? "?"},
+    data: icon ? {key: spec.key} : {key: spec.key, initial: [...spec.label.trim()][0]?.toUpperCase() ?? "?"},
     on: {click: () => li._go?.()},
-  }, spec.icon, nameEl);
-  Object.assign(btn, {_nameEl: nameEl, _iconNode: spec.icon ?? null, _iconKey: spec.iconKey ?? null});
+  }, icon, nameEl);
+  Object.assign(btn, {_nameEl: nameEl, _iconNode: icon ?? null, _iconKey: spec.iconKey ?? null});
   const li = el("li", {}, btn);
   li._navKey = spec.key; li._go = spec.onClick;
   return li;
@@ -148,7 +161,7 @@ export function setHeadingIcon(node) {
 
 const iconSig = (state, id) => {
   const m = state.icons?.get?.(id);
-  return m ? `${m.kind ?? ""}:${m.symbol ?? ""}:${m.sha256 ?? ""}:${m.color ?? ""}` : null;
+  return m ? `${m.object_id ?? ""}:${m.version ?? ""}:${m.sha256 ?? ""}` : null;
 };
 
 /** Workspace destinations and the granted project list; `icon(id)` gives a known project icon or null. */
@@ -161,9 +174,8 @@ export function renderRail(state, go, icon = () => null) {
     ...(state.hasIntegrations && state.integrationsSupported !== false ? [["integrations", "Integrations", "link"]] : []),
   ];
   patchNavList(ui.workspaceNav, surfaces.map(([surface, label, sign]) => ({
-    key: `nav:${surface}`, label, current: state.surface === surface,
-    onClick: () => go({surface}), iconKey: sign,
-    icon: sign === "link" ? integrationGlyph("link") : glyph(sign),
+    key: `nav:${surface}`, label, current: state.surface === surface, onClick: () => go({surface}),
+    iconKey: sign, makeIcon: () => (sign === "link" ? integrationGlyph("link") : glyph(sign)),
   })));
   if (!state.projects.length) {
     ui.projects.replaceChildren(el("li", {className: "hint", text: "No projects are available."}));
@@ -173,7 +185,7 @@ export function renderRail(state, go, icon = () => null) {
     key: `project:${project.id}`, label: project.name,
     current: state.surface === "project" && state.project === project.id,
     onClick: () => go({surface: "project", project: project.id, tab: "tickets"}),
-    iconKey: iconSig(state, project.id), icon: icon(project.id),
+    iconKey: iconSig(state, project.id), makeIcon: () => icon(project.id),
   })));
 }
 
@@ -280,18 +292,18 @@ export function pagerNearBottom(marginPx) {
 
 /** Attach IntersectionObserver and rAF-coalesced scroll listener on the active list container for live pagination. */
 export function observePager(marginPx, onIntersect, onScroll) {
-  if (typeof window === "undefined") return;
-  onListScroll(onScroll);
-  if (typeof IntersectionObserver !== "function" || !ui.pager) return;
-  let observer = null;
+  if (typeof window === "undefined") return () => {};
+  const unsub = onListScroll(onScroll);
+  if (typeof IntersectionObserver !== "function" || !ui.pager) return unsub;
+  let observer = null, wasWide = isWide();
   const attach = () => {
     observer?.disconnect();
-    observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) onIntersect();
-    }, {root: scrollRoot(), rootMargin: `0px 0px ${marginPx}px 0px`});
+    observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) onIntersect(); },
+      {root: scrollRoot(), rootMargin: `0px 0px ${marginPx}px 0px`});
     observer.observe(ui.pager);
   };
+  const onResize = () => { invalidateLayoutCache(); if (wasWide !== isWide()) { wasWide = !wasWide; attach(); } };
   attach();
-  let wasWide = isWide();
-  window.addEventListener?.("resize", () => { invalidateLayoutCache(); if (wasWide !== isWide()) { wasWide = !wasWide; attach(); } });
+  window.addEventListener?.("resize", onResize);
+  return () => { unsub(); observer?.disconnect(); window.removeEventListener?.("resize", onResize); };
 }

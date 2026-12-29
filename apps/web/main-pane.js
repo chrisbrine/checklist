@@ -78,7 +78,9 @@ export class MainPane {
 
   observeScroll() {
     this.rail.mount(this.app);
-    if (!this.#wired) { this.#wired = true; wireTicketPane(this); }
+    if (this.#wired) return;
+    this.#wired = true;
+    wireTicketPane(this);
     observePager(preloadMarginPx, () => { void this.loadMore(); }, () => {
       this.autoFills = 0; this.held.noteScroll(); this.#scheduleAutoFill(); this.#scheduleVirtualRender(); this.#scheduleAnchorCapture(); schedulePlaceSave(this);
     });

@@ -26,31 +26,34 @@ function scanMp4TopBoxes(bytes) {
   let pos = 0, metaLen = 0, count = 0;
   while (pos < bytes.byteLength && count < maxTopBoxes) {
     const box = readTopBox(view, pos, bytes.byteLength);
-    if (!box) return null;
-    if (box.kind === mdatKind) {
-      mdatRanges.push(pos + box.header, box.end);
-    } else {
+    if (!box) return {reason: "invalid_box"};
+    if (box.kind === mdatKind) mdatRanges.push(pos + box.header, box.end);
+    else {
       metaLen += box.size;
-      if (metaLen > maxHeaderBytes) return null;
+      if (metaLen > maxHeaderBytes) return {reason: "header_limit"};
       metaSlices.push([pos, box.end]);
     }
     pos = box.end;
     count += 1;
   }
-  return pos === bytes.byteLength ? {metaSlices, metaLen, mdatRanges} : null;
+  if (pos !== bytes.byteLength) return {reason: count >= maxTopBoxes ? "box_limit" : "truncated"};
+  return {reason: "ok", metaSlices, metaLen, mdatRanges};
 }
 
 /** Parse MP4 H.264 metadata once without copying mdat payloads into Wasm linear memory. */
-export function parseMp4Meta(bytes) {
-  const scanned = bytes instanceof Uint8Array && bytes.byteLength <= maxMp4Bytes ? scanMp4TopBoxes(bytes) : null;
-  if (!scanned) return JSON.parse(parse_mp4_h264(bytes));
+export function parseMp4Meta(bytes, {parseFull = parse_mp4_h264, parseHeaders = parse_mp4_h264_headers} = {}) {
+  if (!(bytes instanceof Uint8Array) || !bytes.byteLength) throw new RangeError("Invalid MP4 container (invalid)");
+  if (bytes.byteLength > maxMp4Bytes) throw new RangeError("Invalid MP4 container (file_limit)");
+  const scanned = scanMp4TopBoxes(bytes);
+  if (scanned.reason === "header_limit") return JSON.parse(parseFull(bytes));
+  if (scanned.reason !== "ok") throw new RangeError(`Invalid MP4 container (${scanned.reason})`);
   const metaBoxes = new Uint8Array(scanned.metaLen);
   let writeAt = 0;
   for (const [start, end] of scanned.metaSlices) {
     metaBoxes.set(bytes.subarray(start, end), writeAt);
     writeAt += end - start;
   }
-  return JSON.parse(parse_mp4_h264_headers(bytes.byteLength, metaBoxes, new Uint32Array(scanned.mdatRanges)));
+  return JSON.parse(parseHeaders(bytes.byteLength, metaBoxes, new Uint32Array(scanned.mdatRanges)));
 }
 
 // At 512 square this caches 128 RGBA pictures per clip. The host path

@@ -169,3 +169,34 @@ test("reordering fields, updating values in place, and unkeyed wrapper insertion
   assert.deepEqual(pairs(result.afterUnkeyed), [["lead", "intro"], ["row", "alpha"], ["row", "beta"]]);
   assert.deepEqual(tab.problems, []);
 });
+
+test("reused interactive controls sync listeners in place without losing focus or invoking stale closures", {skip}, async () => {
+  const result = await tab.run(async () => {
+    const [{el}, {redraw}] = await Promise.all([import("/dom.js"), import("/workspace-agents-place.js")]);
+    const root = document.getElementById("root"), log = [];
+    const how = {isPassive: true, announce: () => {}};
+    root.replaceChildren();
+    const draw = (ver, attach = true) => redraw(root, [el("div", {data: {item: "ctl"}},
+      el("button", {text: "Act", data: {key: "btn:act"}, on: attach ? {click: () => log.push(`click:${ver}`)} : {}}),
+      el("input", {attrs: {type: "checkbox"}, data: {key: "opt:1"}, on: attach ? {change: () => log.push(`change:${ver}`)} : {}}),
+    )], how);
+    draw("v1");
+    const btn = root.querySelector('[data-key="btn:act"]'), chk = root.querySelector('[data-key="opt:1"]');
+    btn.focus();
+    btn.click();
+    draw("v2");
+    const sameBtn = root.querySelector('[data-key="btn:act"]') === btn;
+    const sameChk = root.querySelector('[data-key="opt:1"]') === chk;
+    const keptFocus = document.activeElement === btn;
+    btn.click();
+    chk.click();
+    draw("v3", false);
+    btn.click();
+    return {log, sameBtn, sameChk, keptFocus};
+  });
+  assert.deepEqual(result.log, ["click:v1", "click:v2", "change:v2"]);
+  assert.equal(result.sameBtn, true);
+  assert.equal(result.sameChk, true);
+  assert.equal(result.keptFocus, true);
+  assert.deepEqual(tab.problems, []);
+});

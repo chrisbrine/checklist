@@ -1,6 +1,41 @@
 /* Text-only DOM construction. User content is assigned with textContent and never parsed. */
 
 let uniqueId = 0;
+const listenerSlots = new WeakMap();
+
+function bindSlot(node, slot, name, fn) {
+  const entry = {fn, wrap: event => entry.fn(event)};
+  slot.set(name, entry);
+  node.addEventListener(name, entry.wrap);
+}
+
+function attachListeners(node, on) {
+  const entries = Object.entries(on ?? {}).filter(([, fn]) => typeof fn === "function");
+  if (!entries.length) return;
+  const slot = new Map();
+  listenerSlots.set(node, slot);
+  for (const [name, fn] of entries) bindSlot(node, slot, name, fn);
+}
+
+/** Update `el()`-registered listeners on a reused DOM node in place so stale closures are released. */
+export function syncListeners(old, fresh) {
+  const oldSlot = listenerSlots.get(old), freshSlot = listenerSlots.get(fresh);
+  if (!oldSlot && !freshSlot) return;
+  const target = oldSlot ?? new Map();
+  if (!oldSlot) listenerSlots.set(old, target);
+  for (const [name, entry] of [...target]) {
+    if (freshSlot?.has(name)) continue;
+    entry.fn = () => {};
+    old.removeEventListener(name, entry.wrap);
+    target.delete(name);
+  }
+  for (const [name, {fn}] of freshSlot ?? []) {
+    const current = target.get(name);
+    if (current) current.fn = fn;
+    else bindSlot(old, target, name, fn);
+  }
+  if (!target.size) listenerSlots.delete(old);
+}
 
 function setAttributes(node, attrs) {
   for (const [name, value] of Object.entries(attrs)) {
@@ -15,7 +50,7 @@ export function el(tag, options = {}, ...children) {
   if (options.text !== undefined && options.text !== null) node.textContent = String(options.text);
   setAttributes(node, options.attrs ?? {});
   Object.assign(node.dataset, options.data ?? {});
-  for (const [name, listener] of Object.entries(options.on ?? {})) node.addEventListener(name, listener);
+  attachListeners(node, options.on);
   node.append(...children.filter(child => child !== null && child !== undefined && child !== false));
   return node;
 }

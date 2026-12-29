@@ -31,13 +31,15 @@ export class PlaceKeeper {
   #seen = [];
   #told = null;
   #rest = null;
+  #observed = false;
   #sizes = typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (this.#held) this.#pin(this.#held); }) : null;
 
   constructor(rounds) { this.rounds = rounds; }
 
   /** Only a desktop app builds the page again behind the owner's back. A browser needs no note. */
   observe() {
-    if (!desktop().can("place")) return;
+    if (this.#observed || !desktop().can("place")) return;
+    this.#observed = true;
     for (const type of ownMoves) window.addEventListener(type, () => this.release(), {capture: true, passive: true});
     onListScroll(() => this.#scrolled());
   }

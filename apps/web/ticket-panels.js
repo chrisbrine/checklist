@@ -25,14 +25,33 @@ export function panelPaths(view, segment) {
   return ids.map(id => readPath(view, id));
 }
 
+const handleRefreshes = new WeakMap();
+
+async function drainHandles(pane, target, state) {
+  while (state.applied < state.requested && pane.extras === target) {
+    const gen = state.requested, {project, id} = pane.view ?? {};
+    if (!project || !id) break;
+    const reply = await pane.host.ask("handles", {project_id: project, task_id: id}).catch(() => null);
+    if (pane.extras !== target) break;
+    if (gen === state.requested && (reply || !target.handles)) {
+      const {files, earlier, links} = indexFileHandles(reply);
+      Object.assign(target, {handles: links, fileHandles: files, earlierHandles: earlier});
+    }
+    state.applied = gen;
+  }
+  state.running = null;
+}
+
 // A handle only exists after the native reader has seen the corresponding file or link.
+// Serialized and monotonically fenced per target so out-of-order replies cannot clobber populated handles.
 export async function refreshHandles(pane, signal) {
-  if (!pane.host.can("handles")) return;
-  const {project, id} = pane.view, target = pane.extras;
-  const reply = await pane.host.ask("handles", {project_id: project, task_id: id}).catch(() => null);
-  if (signal.aborted || pane.extras !== target) return;
-  const {files, earlier, links} = indexFileHandles(reply);
-  Object.assign(target, {handles: links, fileHandles: files, earlierHandles: earlier});
+  if (!pane.host.can("handles") || signal?.aborted) return;
+  const target = pane.extras;
+  let state = handleRefreshes.get(target);
+  if (!state) handleRefreshes.set(target, state = {requested: 0, applied: 0, running: null});
+  state.requested += 1;
+  state.running ??= drainHandles(pane, target, state);
+  await state.running;
 }
 
 function panelError(error, extras, id, prev) {
@@ -64,10 +83,10 @@ async function readPanel(pane, id, signal, more = false) {
   }
 }
 
-async function loadPanelData(pane, kind, signal) {
+async function loadPanelData(pane, kind, signal, syncHandles = true) {
   const ids = kind === "work" ? work : [kind === "files" ? "earlierFiles" : "requests"];
   const results = await Promise.all(ids.map(id => readPanel(pane, id, signal)));
-  if (kind !== "work") await refreshHandles(pane, signal);
+  if (syncHandles && kind !== "work") await refreshHandles(pane, signal);
   return results.find(Boolean) ?? null;
 }
 
@@ -112,38 +131,41 @@ export function panelContext(pane, repaint) {
   };
 }
 
-async function syncActiveSubmission(pane, rows, more, scope, signal) {
-  const state = pane.extras;
+function pickActiveSubmission(state, rows) {
   const chosen = rows.find(r => r.id === state.chosenSubmission);
   if (!chosen) state.chosenSubmission = null;
   const active = chosen ?? rows.find(r => r.is_current) ?? rows[0] ?? null;
   state.selectedSubmissionId = active?.id ?? null;
-  if (!active) { state.submission = null; return; }
-  if (state.submission?.summary?.id !== active.id) state.submission = null;
-  if (more && state.submission) return;
+  if (!active || state.submission?.summary?.id !== active.id) state.submission = null;
+  return active;
+}
+
+async function syncActiveSubmission(pane, rows, more, scope, signal, syncHandles = true) {
+  const state = pane.extras, active = pickActiveSubmission(state, rows);
+  if (!active || (more && state.submission)) return;
   const path = ticketReads.submissionDetail(scope.project_id, scope.parent_id, active.id);
   const detail = await pane.app.reader.json(path, "decodeSubmissionDetail", {...scope, object_id: active.id}, signal);
   signal.throwIfAborted();
   if (state.selectedSubmissionId !== active.id) return;
   state.submission = detail.data.item ?? null;
-  await refreshHandles(pane, signal);
+  if (syncHandles) await refreshHandles(pane, signal);
 }
 
-async function readSubmissions(pane, more, signal) {
+async function readSubmissions(pane, more, signal, syncHandles = true) {
   const {project, id} = pane.view, scope = {project_id: project, parent_id: id};
   const state = pane.extras;
   const prev = state.submissions ?? {rows: [], next: null};
   try {
     if (more === "select") {
       state.submissions = {...prev, status: "ready", error: null};
-      await syncActiveSubmission(pane, prev.rows, true, scope, signal);
+      await syncActiveSubmission(pane, prev.rows, true, scope, signal, syncHandles);
       return null;
     }
     const page = await pane.app.reader.page(cursor => ticketReads.submissions(project, id, cursor), more ? prev.next : null, "decodeSubmissions", scope, signal);
     signal.throwIfAborted();
     const rows = more && !page.reset ? [...prev.rows, ...page.data.rows] : page.data.rows;
     state.submissions = {rows, next: page.data.has_more ? page.data.next_cursor : null, status: "ready", error: null};
-    await syncActiveSubmission(pane, rows, more, scope, signal);
+    await syncActiveSubmission(pane, rows, more, scope, signal, syncHandles);
     return null;
   } catch (error) {
     if (interrupted(error)) throw error;
@@ -152,10 +174,10 @@ async function readSubmissions(pane, more, signal) {
   }
 }
 
-export async function loadWorkSubmissions(pane, more, signal) {
+export async function loadWorkSubmissions(pane, more, signal, syncHandles = true) {
   const [failure, secondary] = await Promise.all([
-    readSubmissions(pane, more, signal),
-    more ? null : loadPanelData(pane, "work", signal),
+    readSubmissions(pane, more, signal, syncHandles),
+    more ? null : loadPanelData(pane, "work", signal, syncHandles),
   ]);
   return failure ?? secondary;
 }

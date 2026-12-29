@@ -1,6 +1,6 @@
 /* Draws a part of a page again without moving what the reader looks at. What did not change stays the same node: a text selection, the focus, an open menu and
- * a half written note survive a live update. So a kept button keeps its listener too: what a press is about must stand in its key, or be looked up when it is pressed. */
-import {el} from "./dom.js";
+ * a half written note survive a live update, while `el()`-registered listeners are synced in place so reused controls invoke the latest render's handlers. */
+import {el, syncListeners} from "./dom.js";
 
 const gone = "The focused item is no longer listed. Focus moved to the nearest remaining item.";
 const keyOf = node => node.dataset?.key ?? node.dataset?.item ?? null;
@@ -36,6 +36,7 @@ function settle(old, fresh) {
   if (old.nodeType === 3 && fresh.nodeType === 3) return syncTextNode(old, fresh);
   if (old.nodeType !== Node.ELEMENT_NODE || fresh.nodeType !== Node.ELEMENT_NODE) return false;
   if (old.tagName !== fresh.tagName || old.tagName === "SELECT" || !sameAttrs(old, fresh)) return false;
+  syncListeners(old, fresh);
   patch(old, fresh);
   if (isEditable(old) && old.value !== fresh.value) old.value = fresh.value;
   return true;

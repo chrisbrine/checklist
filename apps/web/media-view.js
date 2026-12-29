@@ -147,7 +147,7 @@ export function projectIcon(shelf, place, project, icon) {
   if (!icon?.object_id) return null;
   const src = attempt(() => mediaPaths.icon({selector: project.selector, object: icon.object_id, version: icon.version, sha256: icon.sha256}));
   if (!src) return null;
-  const key = `icon:${place}:${project.id}:${icon.version}:${icon.sha256}`;
+  const key = `icon:${place}:${project.id}:${icon.object_id}:${icon.version}:${icon.sha256}`;
   return shelf.image(key, src, {className: "project-icon", alt: "", width: 20, height: 20}, () => initial(project.name));
 }
 

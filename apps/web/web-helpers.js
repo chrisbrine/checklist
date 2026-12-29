@@ -180,25 +180,39 @@ export function mainOverflowY(box) {
 }
 
 const scrollListeners = new Set();
-let scrollBusWired = false, scrollBusRaf = null;
+let scrollBusWired = false, scrollBusRaf = null, scrollBusWin = null, scrollBusMain = null, scrollBusDispatch = null;
 
 function wireScrollBus() {
   if (scrollBusWired || typeof globalThis.window === "undefined") return;
   scrollBusWired = true;
-  const dispatch = () => {
+  scrollBusWin = globalThis.window;
+  scrollBusMain = globalThis.document?.getElementById?.("main") ?? null;
+  scrollBusDispatch = () => {
     if (scrollBusRaf !== null) return;
     const run = () => { scrollBusRaf = null; for (const cb of scrollListeners) cb(); };
-    if (typeof globalThis.window.requestAnimationFrame === "function") scrollBusRaf = globalThis.window.requestAnimationFrame(run);
+    if (typeof scrollBusWin?.requestAnimationFrame === "function") scrollBusRaf = scrollBusWin.requestAnimationFrame(run);
     else run();
   };
-  globalThis.window.addEventListener?.("scroll", dispatch, {passive: true});
-  globalThis.document?.getElementById?.("main")?.addEventListener?.("scroll", dispatch, {passive: true});
-  globalThis.window.addEventListener?.("resize", invalidateLayoutCache, {passive: true});
+  scrollBusWin.addEventListener?.("scroll", scrollBusDispatch, {passive: true});
+  scrollBusMain?.addEventListener?.("scroll", scrollBusDispatch, {passive: true});
+  scrollBusWin.addEventListener?.("resize", invalidateLayoutCache, {passive: true});
+}
+
+function unwireScrollBus() {
+  if (!scrollBusWired) return;
+  if (scrollBusRaf !== null) { scrollBusWin?.cancelAnimationFrame?.(scrollBusRaf); scrollBusRaf = null; }
+  scrollBusWin?.removeEventListener?.("scroll", scrollBusDispatch);
+  scrollBusMain?.removeEventListener?.("scroll", scrollBusDispatch);
+  scrollBusWin?.removeEventListener?.("resize", invalidateLayoutCache);
+  scrollBusWired = false; scrollBusWin = scrollBusMain = scrollBusDispatch = null;
 }
 
 /** Subscribe to the single rAF-coalesced scroll bus shared across pagination, virtual scroll and place keeping. */
 export function onListScroll(cb) {
   wireScrollBus();
   scrollListeners.add(cb);
-  return () => { scrollListeners.delete(cb); };
+  return () => {
+    scrollListeners.delete(cb);
+    if (!scrollListeners.size) unwireScrollBus();
+  };
 }

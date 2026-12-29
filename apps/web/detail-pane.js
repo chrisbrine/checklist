@@ -231,9 +231,10 @@ export class DetailPane {
     this.#scheduleQuietCheck();
     const [relFailure, , segFailure] = await Promise.all([
       this.#readRelations(signal, view),
-      loadOptionalTicketReads(this, "ticket", signal),
-      this.#loadActiveSegment(signal, mode, view),
+      loadOptionalTicketReads(this, "ticket", signal, false),
+      this.#loadActiveSegment(signal, mode, view, false),
     ]);
+    if (this.view === view && !signal.aborted) await refreshHandles(this, signal);
     const failure = segFailure ?? relFailure;
     signal.throwIfAborted();
     if (failure && mode === "passive") { this.#isRead = true; this.#old = null; this.#renderTicket(mode); throw Object.assign(failure, {isTold: true}); }
@@ -250,16 +251,16 @@ export class DetailPane {
     this.notesState.reset(); this.textInspector.teardown();
   }
 
-  async #loadActiveSegment(signal, mode, view = this.view) {
+  async #loadActiveSegment(signal, mode, view = this.view, syncHandles = true) {
     const sectionIds = [...this.#activeSectionIds(mode === "passive")];
     const seg = this.segmentState.activeFor("ticket");
     const tasks = sectionIds.map(async section => {
       this.lanes.get(section)?.abort();
-      try { await this.#readSection(section, false, signal, view); return null; }
+      try { await this.#readSection(section, false, signal, view, syncHandles); return null; }
       catch (error) { if (interrupted(error)) throw error; return this.#sectionError(section, error); }
     });
-    if (seg === "files") tasks.push(loadOptionalTicketReads(this, "files", signal).then(() => null));
-    else if (seg === "work") tasks.push(loadWorkSubmissions(this, false, signal));
+    if (seg === "files") tasks.push(loadOptionalTicketReads(this, "files", signal, syncHandles).then(() => null));
+    else if (seg === "work") tasks.push(loadWorkSubmissions(this, false, signal, syncHandles));
     const failures = await Promise.all(tasks);
     return failures.find(Boolean) ?? null;
   }
@@ -269,7 +270,14 @@ export class DetailPane {
     return ticketDetail(this.data, {...buildTicketPaneContext(this, repaint, announce), ...bindNotesContext(this, repaint, announce)});
   }
 
-  async #readSection(id, more, signal, view = this.view) {
+  async #finishSection(id, rows, view, signal, more, syncHandles) {
+    if (syncHandles && id === "attachments") await refreshHandles(this, signal);
+    if (id === "history" && this.view === view) {
+      await this.notesState.reconcileHistory(rows, {reader: this.app.reader, project: view.project, parentKind: "ticket", parentId: view.id, signal, more});
+    }
+  }
+
+  async #readSection(id, more, signal, view = this.view, syncHandles = true) {
     const section = sections.find(item => item.id === id), current = this.sections.get(id) ?? emptyPage();
     const result = await this.app.reader.page(cursor => sectionPath(id, cursor, view), more ? current.next : null,
       section.decoder, {project_id: view.project, parent_id: view.id}, signal);
@@ -277,8 +285,7 @@ export class DetailPane {
     if (this.view !== view) return;
     const rows = more && !result.reset ? [...current.rows, ...result.data.rows] : result.data.rows;
     this.sections.set(id, {rows, next: result.data.has_more ? result.data.next_cursor : null, status: "ready", error: null});
-    if (id === "attachments") await refreshHandles(this, signal);
-    if (id === "history" && this.view === view) await this.notesState.reconcileHistory(rows, {reader: this.app.reader, project: view.project, parentKind: "ticket", parentId: view.id, signal, more});
+    await this.#finishSection(id, rows, view, signal, more, syncHandles);
   }
 
   toggleSection(id) {
