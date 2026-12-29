@@ -97,20 +97,25 @@ final class PageAnswerTests: XCTestCase {
             XCTAssertEqual(failure, .revoked)
             XCTAssertNil(reply)
         }
-        for refusal in [ClientError.offline, .refused(status: 500, code: nil), .refused(status: 404, code: "NOT_FOUND")] {
-            let (_, failure) = await read(waiting) { _ in throw refusal }
-            XCTAssertNil(failure)
+        // The page hears whether the service is busy or away, or refuses this read. It says so beside that list, also when it has just opened.
+        for (refusal, status) in [(ClientError.offline, 503), (.refused(status: 500, code: nil), 503), (.refused(status: 429, code: nil), 503),
+                                  (.refused(status: 404, code: "NOT_FOUND"), 404)] {
+            for starting in [false, true] {
+                let (reply, failure) = await read(waiting, starting: starting) { _ in throw refusal }
+                XCTAssertNil(failure)
+                XCTAssertEqual(reply?["status"] as? Int, status, "\(refusal)")
+            }
         }
     }
 
-    /// Every other list of an open page stays, and this one says that it could not be loaded. A page that still starts needs them all.
+    /// Every other list of the page stays, and this one says that it could not be loaded. A page that still starts opens without it.
     func testAnAnswerThatTheAppCannotUseCostsThePageOnlyThatRead() async {
         let foreign = linkedTake().replacingOccurrences(of: #""project_id":"p""#, with: #""project_id":"q""#)
         let other = #"{"data":{"item":{"summary":{"id":"s","project_id":"p"}}}}"#
         for (path, answer) in [(waiting, foreign), (round, other), (waiting, #"{"data":[]}"#), (waiting, "no JSON")] {
             for starting in [false, true] {
                 let (reply, failure) = await read(path, starting: starting) { _ in answer }
-                XCTAssertEqual(failure, starting ? .mismatch : nil, answer)
+                XCTAssertNil(failure, answer)
                 XCTAssertNil(reply)
             }
         }

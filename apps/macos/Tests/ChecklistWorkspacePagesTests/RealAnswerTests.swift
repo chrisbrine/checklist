@@ -4,6 +4,7 @@ import ChecklistTestViews
 import ChecklistTicketIntents
 import ChecklistTransport
 import ChecklistWorkspaceSummary
+import os
 import WebKit
 import XCTest
 @testable import ChecklistSharedWeb
@@ -111,10 +112,18 @@ final class RealAnswerTests: XCTestCase {
         }
     }
 
-    private func source(_ answers: RealAnswers) -> PageSource {
+    /// What happens to one read: the app cannot use its answer, the service is busy, or it never answers.
+    private enum Fault { case unusable, busy, silent }
+
+    /// `asked` hears each read. `bad` is the address of the one that fails.
+    private func source(_ answers: RealAnswers, bad: String? = nil, _ fault: Fault = .unusable, asked: @escaping @Sendable (String) -> Void = { _ in }) -> PageSource {
         PageSource(fetch: { query in
             guard let row = answers.row(for: query) else { throw ClientError.refused(status: 404, code: "NOT_FOUND") }
-            return (try JSONEncoder().encode(["data": row.data]), nil)
+            asked(row.address)
+            guard row.address == bad else { return (try JSONEncoder().encode(["data": row.data]), nil) }
+            if fault == .silent { try await Task.sleep(for: .seconds(60)) }
+            if fault == .busy { throw ClientError.refused(status: 503, code: nil) }
+            return (Data(#"{"data":[]}"#.utf8), nil)
         }, load: { _, _ in throw WatchIssue.missing })
     }
 
@@ -162,22 +171,54 @@ final class RealAnswerTests: XCTestCase {
         }
     }
 
-    /// The page starts on the answers alone, so its decoder has read each of its first ones.
-    func testEveryPageOpensOnRealAnswers() async throws {
+    /// Opens a page in a window and gives its words as soon as `isRight` accepts them.
+    private func words(of page: String, _ answers: RealAnswers, from source: PageSource, within seconds: Int = 5, _ isRight: (String) -> Bool) async throws -> String {
         let folder = try packagedPage(), pin = try Data(contentsOf: folder.appending(path: "asset-manifest.json")).sha256
+        let host = DesktopHost(bundle: WebBundle(root: folder), source: source) { [self] in try! surface(page, answers, $0) }
+        host.onFailure = { XCTFail("\(page) closed: \($0.rawValue)") }
+        let web = try XCTUnwrap(host.start(pin: pin))
+        web.frame = CGRect(x: 0, y: 0, width: 1100, height: 740)
+        let window = MovieWindow(contentRect: web.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        try window.host(web)
+        defer { host.close(); window.close() }
+        var text = ""
+        for _ in 0..<(seconds * 20) where !host.closed {
+            if host.stream.subscribed { text = try await web.evaluateJavaScript("document.body.innerText") as? String ?? "" }
+            if host.stream.subscribed, isRight(text) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(host.stream.subscribed && web.alphaValue == 1, "\(page) does not open")
+        return text
+    }
+
+    private static func saysThatAListFailed(_ text: String) -> Bool {
+        ["could not load", "couldn’t load", "Couldn’t load", "could not be read", "temporarily unavailable"].contains { text.contains($0) }
+    }
+
+    /// The page starts on the answers alone, so its decoder has read each of its first ones. Then each of them fails once: the page still opens and says it.
+    func testEveryPageOpensOnRealAnswersAndWithoutAnyOneOfThem() async throws {
         for page in pages {
-            let answers = try RealAnswers(page)
-            let host = DesktopHost(bundle: WebBundle(root: folder), source: source(answers)) { [self] in try! surface(page, answers, $0) }
-            host.onFailure = { XCTFail("\(page) closed: \($0.rawValue)") }
-            let web = try XCTUnwrap(host.start(pin: pin))
-            web.frame = CGRect(x: 0, y: 0, width: 1100, height: 740)
-            let window = MovieWindow(contentRect: web.frame, styleMask: .borderless, backing: .buffered, defer: false)
-            try window.host(web)
-            defer { host.close(); window.close() }
-            for _ in 0..<100 where !host.stream.subscribed { try await Task.sleep(for: .milliseconds(50)) }
-            XCTAssertTrue(host.stream.subscribed, "\(page) could not read one of its first answers")
-            let text = try await web.evaluateJavaScript("document.body.innerText") as? String ?? ""
-            XCTAssertFalse(text.contains("could not load") || text.contains("couldn’t load"), "\(page) shows \(text.prefix(600))")
+            let answers = try RealAnswers(page), asked = OSAllocatedUnfairLock(initialState: [String]())
+            let whole = try await words(of: page, answers, from: source(answers) { read in asked.withLock { $0.append(read) } }) { !$0.isEmpty }
+            XCTAssertFalse(Self.saysThatAListFailed(whole), "\(page) shows \(whole.prefix(600))")
+            for address in Set(asked.withLock { $0 }).sorted() {
+                // The icon of a project and the number of its reviews only stay away.
+                let isIcon = page != "project_info" && address.split(separator: "?")[0].split(separator: "/").count == 3
+                let isQuiet = isIcon || page != "needs_you" && address.contains("owner_inbox_kind=media")
+                for fault in [Fault.unusable, .busy] {
+                    let text = try await words(of: page, answers, from: source(answers, bad: address, fault)) { isQuiet ? !$0.isEmpty : Self.saysThatAListFailed($0) }
+                    XCTAssertTrue(isQuiet || Self.saysThatAListFailed(text), "\(page) without \(address.prefix(90)) (\(fault)): \(text.prefix(400))")
+                }
+            }
+        }
+    }
+
+    /// A list that never answers comes later. The page opens before its own time to open is over, also when it has no other list.
+    func testAPageOpensWithoutAListThatNeverAnswers() async throws {
+        for (page, list, title) in [("needs_you", "/v1/tickets", "Requests"), ("activity", "/v1/workspace/activity", "Activity")] {
+            let answers = try RealAnswers(page), silent = try XCTUnwrap(answers.rows.first { $0.address.hasPrefix(list) })
+            let text = try await words(of: page, answers, from: source(answers, bad: silent.address, .silent), within: 12) { $0.contains(title) }
+            XCTAssertTrue(text.contains(title), text)
         }
     }
 }

@@ -441,11 +441,10 @@ unused. It also notes a read that the page may not ask, without its IDs. The
 host scopes cursors and validators to the view and supports conditional reads.
 
 An answer that the app cannot use, such as one with a row of another project,
-fails that read alone in an open page, as when the decoder refuses one. Only
-a refusal by the service ends access. A page that still starts follows live
-changes only after all its first lists, so one unreadable list keeps it from
-opening. The app then names the reason, except when the decoder refused the
-answer: that ends in “took too long to open”.
+fails that read alone, as when the decoder refuses one, also in a page that
+still starts ([one list that cannot be read](#one-list-that-cannot-be-read)).
+Only a refusal by the service ends access. When the service is busy or away,
+the page hears 503 for that read and says so.
 
 [`page-names.json`](../../apps/macos/Tests/Shared/page-names.json) holds what
 each shared page reads, shows and leaves out on purpose. `PageNamesTests`

@@ -168,7 +168,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
                 let result = try await result(of: request, action)
                 guard !closed, !Task.isCancelled else { throw WatchIssue.denied }
                 finish(request, result, reply: reply)
-            } catch { refuse(reply) }
+            } catch where request.operation == .read { reply(nil, "Request refused") } catch { refuse(reply) }
         }
         pending[request.number] = Work(task: task, scoped: request.operation?.isScoped == true)
     }
@@ -212,9 +212,8 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         } catch {
             if let (status, code) = refusal(error) { return ["status": status, "body": #"{"error":{"code":"\#(code)"}}"#] }
             if let ended = error as? ProjectEnded { end(ended.project) }
-            // Only the service can end access. An open page loses this one read. One that still starts waits for all its first answers.
-            else if error is ClientError { if WatchIssue(error) == .denied { fail(.revoked) } }
-            else if !ready, DesktopReads.isUnusable(error) { fail(.mismatch) }
+            // Only the service can end access. Any other failure costs the page this one read, also while it starts.
+            else if error is ClientError, WatchIssue(error) == .denied { fail(.revoked) }
             throw error
         }
     }
@@ -226,6 +225,8 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         case ClientError.refused(409, "CURSOR_RESET"): (409, "CURSOR_RESET")
         // An older server refuses a new name in a query. The page then asks without it.
         case ClientError.refused(400, _) where home == nil: (400, "INVALID_INPUT")
+        // The service is busy or away, and this read can work later.
+        case let error as ClientError where WatchIssue(error) == .stale: (503, "UNAVAILABLE")
         default: nil
         }
     }
