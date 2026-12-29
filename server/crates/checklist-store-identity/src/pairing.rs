@@ -177,7 +177,7 @@ impl CredentialsStore {
         request: PairFinish,
     ) -> Result<Credentials, Error> {
         let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
-        lock_owner_pair(&mut tx, audience).await?;
+        lock_pair_grants(&mut tx, audience).await?;
         let (binding, expires) = self
             .approval(
                 &mut tx,
@@ -223,8 +223,8 @@ impl CredentialsStore {
     }
 }
 
-async fn lock_owner_pair(db: &mut PgConnection, audience: Audience) -> Result<(), Error> {
-    if audience == Audience::Owner {
+async fn lock_pair_grants(db: &mut PgConnection, audience: Audience) -> Result<(), Error> {
+    if matches!(audience, Audience::Owner | Audience::Machine) {
         crate::broker::lock_container_project_grants(db).await?;
     }
     Ok(())
