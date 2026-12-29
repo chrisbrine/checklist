@@ -95,10 +95,10 @@ async fn an_issuer_without_the_project_works_at_home_while_its_sibling_goes_on()
         let answer = ask(&case, &claude.machine, &earlier, &seen, &peers).await;
         refused(&answer, "project_closed", true);
         bound(&ask_new(&case, &seen).await);
-        for project in [&project, &other] {
-            let status = claude.bind(&case, &seen, project).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "no access to it");
-        }
+        let status = claude.bind(&case, &seen, &project).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "it lost this project");
+        let status = claude.bind(&case, &seen, &other).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "it never had this one");
     }
 }
 
@@ -111,15 +111,22 @@ async fn binds_its_project_again(end: &[&'static str]) {
         let stranger = Sibling::new(&case, "gemini", false).await;
         let answer = stranger.ask(&case, &seen, &[]).await;
         refused(&answer, "project_closed", false);
-        let again = Sibling::new(&case, "claude", true).await;
-        refused(&again.ask(&case, &seen, &[]).await, "binding_ended", false);
-        let conflict = StatusCode::CONFLICT;
-        assert_eq!(again.bind(&case, &seen, &other).await, conflict);
-        assert_eq!(again.bind(&case, &seen, &project).await, StatusCode::OK);
-        let new = bound(&again.ask(&case, &seen, &[]).await);
-        assert_primary(&case, &again.enroll(&case, &new).await, &project).await;
-        assert_eq!(again.bind(&case, &seen, &other).await, conflict);
+        takes_only(&case, &seen, (&project, &other)).await;
     }
+}
+
+/// A new issuer hears that the binding ended and can bind `project`, never `other`.
+async fn takes_only(case: &Case, seen: &Seen, (project, other): (&str, &str)) {
+    let again = Sibling::new(case, "claude", true).await;
+    refused(&again.ask(case, seen, &[]).await, "binding_ended", false);
+    let mut replies = Vec::new();
+    for target in [other, project, other] {
+        replies.push(again.bind(case, seen, target).await);
+    }
+    let conflict = StatusCode::CONFLICT;
+    assert_eq!(replies, [conflict, StatusCode::OK, conflict]);
+    let new = bound(&again.ask(case, seen, &[]).await);
+    assert_primary(case, &again.enroll(case, &new).await, project).await;
 }
 
 const RESTORE: &str = include_str!("../../../checklist-store-backup-records/src/restore.sql");
@@ -147,24 +154,23 @@ async fn a_folder_of_a_replaced_issuer_takes_a_bind_to_its_own_project() {
 /// The owner ends the binding before the restore, or after the issuer was revoked.
 #[tokio::test]
 async fn the_owners_revocation_outlives_a_restore_and_a_replaced_issuer() {
-    for issuer_first in [false, true] {
+    for before in [&[][..], REPLACED] {
         let (case, project) = bound_case("codex", &Seen::first()).await;
-        let name = rows(&case).await[0]["root_ref"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        if issuer_first {
-            run(&case, REPLACED).await;
-        }
-        assert_eq!(revoke(&case, &project, &name).await, 1);
+        let stored = rows(&case).await;
+        run(&case, before).await;
+        let name = stored[0]["root_ref"].as_str().unwrap();
+        assert_eq!(revoke(&case, &project, name).await, 1);
         run(&case, &[RESTORE, OWNER_AGAIN]).await;
         let again = Sibling::new(&case, "claude", true).await;
-        for seen in [Seen::first(), third()] {
-            refused(&again.ask(&case, &seen, &[]).await, "revoked", false);
-            let status = again.bind(&case, &seen, &project).await;
-            assert_eq!(status, StatusCode::CONFLICT);
-        }
+        stays_revoked(&case, &again, &Seen::first(), &project).await;
+        stays_revoked(&case, &again, &third(), &project).await;
     }
+}
+
+async fn stays_revoked(case: &Case, again: &Sibling, seen: &Seen, project: &str) {
+    refused(&again.ask(case, seen, &[]).await, "revoked", false);
+    let status = again.bind(case, seen, project).await;
+    assert_eq!(status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
@@ -221,25 +227,26 @@ async fn missing_marks_cost_one_bind_in_the_live_container_too() {
     assert_eq!(rows(&case).await, before);
 }
 
+async fn ask_times(case: &Case, seen: &Seen, times: usize) {
+    for _ in 0..times {
+        bound(&ask_new(case, seen).await);
+    }
+}
+
 /// N3: a proven binding holds its folder, whether somebody asked before or not.
 #[tokio::test]
 async fn a_bind_never_takes_a_proven_folder_from_its_project() {
-    let old = Seen::first().old_host();
-    for asked in [false, true] {
+    for questions in [0, 1] {
+        let old = Seen::first().old_host();
         let (case, project) = bound_case("codex", &old).await;
         let other = create(&case, "Another project").await;
         let answer = ask_new(&case, &old).await;
         let first: BrokerBinding = serde_json::from_value(answer["binding"].clone()).unwrap();
         enroll(&case.fixture, &case.machine, &case.key, &first).await;
         let later = Seen::first().recreated();
-        if asked {
-            bound(&ask_new(&case, &later).await);
-        }
-        assert_eq!(
-            bind_at(&case, &later, &other).await.0,
-            StatusCode::CONFLICT,
-            "asked before: {asked}"
-        );
+        ask_times(&case, &later, questions).await;
+        let status = bind_at(&case, &later, &other).await.0;
+        assert_eq!(status, StatusCode::CONFLICT, "questions: {questions}");
         assert!(bound(&ask_again(&case, &first, &later).await) == first);
         assert_eq!(bind_at(&case, &later, &project).await.0, StatusCode::OK);
         assert_eq!(rows(&case).await.len(), 1);
