@@ -27,6 +27,7 @@ package final class DesktopEvents {
 final class DesktopStream {
     static let interval = 12
     private let scope: PageScope
+    private let observesAllProjects: Bool
     private(set) var sequence = 0
     private(set) var subscribed = false
     private var history: [Wire] = []
@@ -38,7 +39,9 @@ final class DesktopStream {
     var revoke: (String?) -> Void = { _ in }
     private let classes: (PageChange) -> [String]
 
-    init(scope: PageScope, classes: @escaping (PageChange) -> [String]) { (self.scope, self.classes) = (scope, classes) }
+    init(scope: PageScope, observesAllProjects: Bool = false, classes: @escaping (PageChange) -> [String]) {
+        (self.scope, self.observesAllProjects, self.classes) = (scope, observesAllProjects, classes)
+    }
 
     /// False when the page has to read everything again first.
     @discardableResult
@@ -86,10 +89,18 @@ final class DesktopStream {
             return ended.forEach { revoke($0.projectID) }
         }
         if reset || local.contains(where: { $0.projectID == nil }) { return restart() }
+        if observesAllProjects && hasForeignObservedChange(changes) { return restart() }
         for change in local {
             guard let project = change.projectID else { continue }
             let classes = classes(PageChange(kind: change.kind, family: change.entityKind, project: PageID(project)))
             if !classes.isEmpty { publish(change.entityKind ?? change.kind, id: change.entityID ?? "*", in: project, classes) }
+        }
+    }
+
+    private func hasForeignObservedChange(_ changes: [ResourceInvalidation]) -> Bool {
+        changes.contains { change in
+            guard let project = change.projectID, scope.project(project) == nil else { return false }
+            return !classes(PageChange(kind: change.kind, family: change.entityKind, project: PageID(project))).isEmpty
         }
     }
 

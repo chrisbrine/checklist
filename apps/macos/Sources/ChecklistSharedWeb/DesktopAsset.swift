@@ -64,21 +64,60 @@ struct AssetKey: Hashable, Sendable {
 /// Retain the private file only while its verified view handle exists. Its URL is
 /// available to AVFoundation, never to the script, a response header, or a log.
 final class VerifiedAsset: Sendable {
+    private enum Storage: Sendable {
+        case memory(Data)
+        case file(VerifiedFileDescriptor)
+    }
+
     static let rangeLimit = 8 * 1024 * 1024
     static let byteLimit = 256 * 1024 * 1024
-    let bytes: Data
+    private let storage: Storage
+    let count: Int
     let mime: String
     let file: EvidenceFile?
+    let frames: DesktopFrame.Session?
+
+    var bytes: Data {
+        switch storage {
+        case .memory(let data): data
+        case .file(let reader): (try? reader.mappedData()) ?? Data()
+        }
+    }
 
     init(key: AssetKey, version: Int64, expectedSize: Int64, bytes: Data, file: EvidenceFile? = nil) throws {
         guard version == key.version, expectedSize == bytes.count, bytes.count <= Self.byteLimit,
               bytes.sha256 == key.digest else { throw ClientError.integrity }
-        self.bytes = bytes
+        storage = .memory(bytes)
+        count = bytes.count
         self.file = file
         mime = Self.mediaType(bytes)
+        frames = file.map { DesktopFrame.Session(url: $0.url) }
     }
 
-    deinit { file?.discard() }
+    init(key: AssetKey, file: EvidenceFile, expectedSize: Int64?) throws {
+        guard file.version == key.version, file.sha256 == key.digest else { throw ClientError.integrity }
+        let reader = try VerifiedFileDescriptor(url: file.url, limit: Self.byteLimit)
+        guard expectedSize == nil || expectedSize == Int64(reader.count) else { throw ClientError.integrity }
+        let head = try reader.read(offset: 0, length: min(reader.count, 16))
+        storage = .file(reader)
+        count = reader.count
+        self.file = file
+        mime = Self.mediaType(head)
+        frames = DesktopFrame.Session(url: file.url)
+    }
+
+    deinit {
+        frames?.cancel()
+        file?.discard()
+    }
+
+    func slice(_ range: Range<Int>) throws -> Data {
+        guard range.lowerBound >= 0, range.upperBound <= count, range.lowerBound <= range.upperBound else { throw WatchIssue.denied }
+        switch storage {
+        case .memory(let data): return data[range]
+        case .file(let reader): return try reader.read(offset: range.lowerBound, length: range.count)
+        }
+    }
 
     static func mediaType(_ data: Data) -> String {
         if data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) { return "image/png" }
@@ -94,25 +133,19 @@ final class VerifiedAsset: Sendable {
     }
 
     func response(_ range: String?) -> WebBundle.Reply {
-        var headers = ["Accept-Ranges": "bytes", "Content-Type": mime, "Content-Length": String(bytes.count),
+        var headers = ["Accept-Ranges": "bytes", "Content-Type": mime, "Content-Length": String(count),
                        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                        "Content-Security-Policy": "default-src 'none'; sandbox"]
         guard let range else { return .init(status: 200, headers: headers, body: bytes) }
-        guard let interval = interval(range) else {
+        guard let interval = ByteRangeSpec.parse(range, total: count),
+              let body = try? slice(interval.lowerBound..<(interval.upperBound + 1)) else {
             headers["Content-Length"] = "0"
-            headers["Content-Range"] = "bytes */\(bytes.count)"
+            headers["Content-Range"] = "bytes */\(count)"
             return .init(status: 416, headers: headers, body: Data())
         }
-        headers["Content-Range"] = "bytes \(interval.lowerBound)-\(interval.upperBound)/\(bytes.count)"
-        headers["Content-Length"] = String(interval.count)
-        return .init(status: 206, headers: headers, body: bytes[interval])
-    }
-
-    private func interval(_ value: String) -> ClosedRange<Int>? {
-        guard let match = value.wholeMatch(of: /bytes=([0-9]+)-([0-9]*)/),
-              let start = Int(match.1), let end = match.2.isEmpty ? bytes.count - 1 : Int(match.2),
-              start <= end, end < bytes.count else { return nil }
-        return start...end
+        headers["Content-Range"] = "bytes \(interval.lowerBound)-\(interval.upperBound)/\(count)"
+        headers["Content-Length"] = String(body.count)
+        return .init(status: 206, headers: headers, body: body)
     }
 }
 
@@ -125,10 +158,8 @@ struct NativeAssets: Sendable {
         let scope = try await client.currentProjectScope(project)
         let asset: VerifiedAsset
         if case .icon = key.source {
-            // The reader of icons has its own tries.
             asset = try await fetch(key, scope: scope, size: size)
         } else {
-            // The second try has fresh metadata and a new place in the FIFO.
             asset = try await readTwice { try await fetch(key, scope: scope, size: size) } before: {
                 guard try await client.currentProjectScope(project) == scope else { throw WatchIssue.changed }
             }
@@ -145,22 +176,27 @@ struct NativeAssets: Sendable {
     }
 
     private func acquire(_ key: AssetKey, scope: InstallationScope, size: Int64?) async throws -> VerifiedAsset {
-        let file: EvidenceFile
-        switch key.source {
-        case .icon(let object):
+        if case .icon(let object) = key.source {
             let reader = ProjectIconReader(client: client, scope: scope, project: project, generation: view)
             let data = try await reader.verifiedIcon(object: object.rawValue, version: key.version, digest: key.digest)
             return try VerifiedAsset(key: key, version: key.version, expectedSize: Int64(data.count), bytes: data)
+        }
+        let file: EvidenceFile
+        switch key.source {
+        case .icon: throw WatchIssue.denied
         case .attachment(let task, let attachment, let representation):
             file = try await readAttachment(task, attachment, representation)
         case .media:
             guard let size else { throw WatchIssue.denied }
-            file = try await inspection(key, size: size)
+            let cacheKey = SharedEvidenceCache.Key(client: client, scope: scope, project: project,
+                                                   object: (key.version, key.digest, size))
+            file = try await SharedEvidenceCache.shared.acquire(key: cacheKey, requiresReleased: key.example != nil) {
+                try await inspection(key, size: size)
+            }
         }
         do {
             guard file.sha256 == key.digest else { throw WatchIssue.changed }
-            let data = try Data(contentsOf: file.url)
-            return try VerifiedAsset(key: key, version: file.version, expectedSize: size ?? Int64(data.count), bytes: data, file: file)
+            return try VerifiedAsset(key: key, file: file, expectedSize: size)
         } catch {
             file.discard()
             throw error

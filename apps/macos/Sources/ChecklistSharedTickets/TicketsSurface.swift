@@ -17,7 +17,7 @@ package struct TicketsSurfaceStart: Equatable, Sendable {
 /// Imports only Foundation, `ChecklistSharedWeb`, and `ChecklistTicketIntents` — never a client or command type.
 @MainActor
 package final class TicketsSurface: PageSurface {
-    package let title: String
+    package var title: String { activeTab == "epics" ? "Epics" : "Tickets" }
     package private(set) var projects: [PageProject]
     package let start: [String: String]
     package let routes = TicketsReads.routes
@@ -27,6 +27,7 @@ package final class TicketsSurface: PageSurface {
     private weak var sink: (any TicketIntentSink)?
     private let window: any TicketWindow
     private var pageWindow: (any TicketPageWindow)? { window as? any TicketPageWindow }
+    private var activeTab: String { pageWindow?.activeTab ?? start["tab"] ?? "tickets" }
     package private(set) var displayed = DisplayedTickets()
     private var selectionTurn = 0
     private var selectionProject: PageID?
@@ -42,7 +43,6 @@ package final class TicketsSurface: PageSurface {
         self.projects = projects
         self.sink = sink
         self.window = window
-        self.title = start.tab == "epics" ? "Epics" : "Tickets"
         var initial: [String: String] = ["tab": start.tab]
         if let projectID = start.projectID {
             initial["project"] = projectID
@@ -104,8 +104,8 @@ package final class TicketsSurface: PageSurface {
         guard let note = displayed.keptNote(of: place, in: projectIDs) else { return nil }
         if let pageWindow {
             guard PageID(place["project"].text ?? "") == PageID(pageWindow.query.project?.rawValue ?? ""),
-                  place["tab"].text == start["tab"] else { return nil }
-            if start["tab"] == "tickets" {
+                  place["tab"].text == activeTab else { return nil }
+            if activeTab == "tickets" {
                 pageWindow.rememberExpanded(displayed.openTriages(place, in: projectIDs))
             }
         }
@@ -121,7 +121,7 @@ package final class TicketsSurface: PageSurface {
     }
 
     private func currentView() throws -> [String: String] {
-        return try TicketsViewState(tab: start["tab"] ?? "tickets", window: window).fields(in: projectIDs)
+        return try TicketsViewState(tab: activeTab, window: window).fields(in: projectIDs)
     }
 
     private func view(_ request: PageRequest) throws -> [String: String] {

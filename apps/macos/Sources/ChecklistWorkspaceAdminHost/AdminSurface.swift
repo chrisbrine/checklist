@@ -10,6 +10,7 @@ final class AdminSurface: PageSurface {
     private let binding: PageID?
     private let anchor: PageID?
     let installationOnly: Bool
+    var observesAllProjects: Bool { area == .storage && binding == nil }
     private(set) var projects: [PageProject]
     private var current: (version: String, snapshot: AdminSnapshot)?
     private var epoch = 0
@@ -57,7 +58,7 @@ final class AdminSurface: PageSurface {
     func lists(_ file: PageFile) -> Bool { false }
 
     func classes(of change: PageChange) -> [String] {
-        guard change.project == anchor else { return [] }
+        guard observesAllProjects || change.project == anchor else { return [] }
         let family = change.family ?? ""
         let relevant: Bool
         switch area {

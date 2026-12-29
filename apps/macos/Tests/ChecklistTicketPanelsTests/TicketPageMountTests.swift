@@ -11,7 +11,7 @@ import XCTest
 
 @MainActor
 final class TicketPageMountTests: XCTestCase {
-    private func freshDefaults() throws -> UserDefaults {
+    func freshDefaults() throws -> UserDefaults {
         let name = "org.checklist.tickets.mount.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
@@ -90,7 +90,7 @@ final class TicketPageMountTests: XCTestCase {
         XCTAssertEqual(window.opened, [OpenedRecord(project: TicketID("p"), id: TicketID("t1"), kind: .ticket)])
     }
 
-    private func makeMinimalWebPackage() throws -> WebPackage {
+    func makeMinimalWebPackage() throws -> WebPackage {
         let dir = FileManager.default.temporaryDirectory.appending(path: "cl913-web-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
@@ -154,9 +154,9 @@ final class TicketPageMountTests: XCTestCase {
         let tickets = try XCTUnwrap(hosted.views(WKWebView.self).first)
         XCTAssertEqual(WatchTicketWindow(watcher: watcher).opened.last?.id, TicketID("linked"))
         watcher.selectTab(.epics)
-        try await hosted.wait("Epics page") {
+        try await hosted.wait("Epics page reuses WKWebView") {
             let views = hosted.views(WKWebView.self)
-            return views.count == 1 && views.first !== tickets
+            return views.count == 1 && views.first === tickets && tickets.accessibilityLabel() == "Epics"
         }
         XCTAssertEqual(watcher.tab, .epics)
         XCTAssertNil(watcher.navigation.current)
@@ -362,7 +362,7 @@ private extension ChecklistClient {
 }
 
 /// Drive AppKit's actual occlusion notification without putting a window on the owner's screen.
-private final class IdleTicketWindow: NSWindow {
+final class IdleTicketWindow: NSWindow {
     private var shown = false
     override var occlusionState: OcclusionState { shown ? [.visible] : [] }
 

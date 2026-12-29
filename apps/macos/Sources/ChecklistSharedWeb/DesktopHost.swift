@@ -1,3 +1,4 @@
+import ChecklistEvidence
 import ChecklistTransport
 import Foundation
 import WebKit
@@ -5,10 +6,7 @@ import WebKit
 /// One view of one signed page. It checks who asks, what and for which project. Only then it asks the surface.
 @MainActor
 final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
-    private struct Work {
-        let task: Task<Void, Never>
-        let scoped: Bool
-    }
+    struct Work { let task: Task<Void, Never>; let scoped: Bool }
     typealias Maker = @MainActor (any PageReader) -> any PageSurface
 
     let view = UUID()
@@ -18,7 +16,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     let scope: PageScope
     private let rules: PageRules
     private var home: (any HomeSurface)? { surface as? any HomeSurface }
-    private var placed = 0
+    var placed = 0
     /// What the page before this one told about its place, or nothing.
     var place = ""
     var keep: (String) -> Void = { _ in }
@@ -28,7 +26,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     var trace: (Wire) -> Void = { _ in }
     weak var page: MediaBrowser?
     private var lastNumber = 0
-    private var pending: [Int: Work] = [:]
+    var pending: [Int: Work] = [:]
     var offer: (number: Int, reply: Reply)?
     private var watchdog: Task<Void, Never>?
     private var deadline: Duration?
@@ -50,7 +48,9 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         let files = DesktopFiles(reads: reads, load: source.load)
         reader.files = files
         scheme = WebBundleSchemeHandler(bundle: bundle, files: files)
-        stream = DesktopStream(scope: scope) { [weak surface] in surface?.classes(of: $0) ?? [] }
+        stream = DesktopStream(scope: scope, observesAllProjects: surface.observesAllProjects) { [weak surface] in
+            surface?.classes(of: $0) ?? []
+        }
         super.init()
         stream.send = { [weak self] in self?.push($0) }
         stream.revoke = { [weak self] in self?.end($0) }
@@ -62,12 +62,24 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         teardown = { events.remove(key) }
     }
 
-    func start(pin: String, timeout: Duration = .seconds(15), content: WKUserContentController = .init()) -> WKWebView? {
-        guard !scope.projects.isEmpty || (surface.installationOnly && surface.projects.isEmpty && surface.routes.isEmpty)
-        else { fail(.scope); return nil }
-        guard scheme.bundle.verified(against: pin) else { fail(.assets); return nil }
+    func start(pin: String, timeout: Duration = .seconds(15), content: WKUserContentController = .init(),
+               dataStore: WKWebsiteDataStore = .nonPersistent()) -> WKWebView? {
+        guard canStart else { fail(.scope); return nil }
+        guard let verified = WebBundleStore.verifySync(root: scheme.bundle.root, pin: pin) else { fail(.assets); return nil }
+        return start(verified: verified, timeout: timeout, content: content, dataStore: dataStore)
+    }
+
+    func start(verified snapshot: WebBundle.Snapshot, timeout: Duration = .seconds(15),
+               content: WKUserContentController = .init(), dataStore: WKWebsiteDataStore = .nonPersistent()) -> MediaBrowser? {
+        guard !closed else { return nil }
+        guard canStart else { fail(.scope); return nil }
+        scheme.verified = snapshot
+        scheme.desktopBinary = { [weak self] url, request in
+            guard let self, !self.closed else { throw WatchIssue.denied }
+            return try await self.binaryResponse(url, request: request)
+        }
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = dataStore
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.preferences.isElementFullscreenEnabled = false
         config.mediaTypesRequiringUserActionForPlayback = [.audio]
@@ -89,6 +101,10 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         return page
     }
 
+    private var canStart: Bool {
+        !scope.projects.isEmpty || (surface.installationOnly && surface.projects.isEmpty && surface.routes.isEmpty)
+    }
+
     /// Hidden WebKit pages may defer subscribing. Give the page a full opening interval when it returns.
     func expect(within timeout: Duration?) {
         watchdog?.cancel()
@@ -108,29 +124,22 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard !closed, webView === page, !navigating, action.targetFrame?.isMainFrame == true,
               action.request.url == WebBundle.start, action.navigationType == .other, !action.shouldPerformDownload else {
-            decisionHandler(.cancel)
-            return
+            decisionHandler(.cancel); return
         }
         navigating = true
         decisionHandler(.allow)
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === page { fail(.terminated) }
-    }
-
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { if webView === page { fail(.terminated) } }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(.handshake) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail(.handshake) }
-
-    private func authorized(_ message: WKScriptMessage) -> Bool {
-        guard !closed, let page, message.webView === page, let current = page.url else { return false }
-        return Self.document(current) && message.frameInfo.isShared
-    }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         do {
-            guard controller === page?.configuration.userContentController, authorized(message) else { throw WatchIssue.denied }
+            guard !closed, let page, controller === page.configuration.userContentController,
+                  message.webView === page, let current = page.url, Self.document(current),
+                  message.frameInfo.isShared else { throw WatchIssue.denied }
             try receive(message.body, reply: replyHandler)
         } catch { refuse(replyHandler) }
     }
@@ -150,9 +159,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
             guard scheme.adapterReady else { throw WatchIssue.denied }
             let asked = PageRequest(kind: request.kind, fields: request.fields, view: view, number: request.number)
             guard scope.allows(asked) else { throw WatchIssue.denied }
-            if rule.press, page?.press.take() != true {
-                return try confirm(request, asking: asked, reply: reply)
-            }
+            if rule.press, page?.press.take() != true { return try confirm(request, asking: asked, reply: reply) }
             if let result = try surface.received(asked) { return finish(request, result, reply: reply) }
             guard !rule.immediate else { throw WatchIssue.denied }
             action = asked
@@ -219,14 +226,11 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         }
     }
 
-    /// The answers that the rules of the page know. The words of the service stay here.
     private func refusal(_ error: any Error) -> (Int, String)? {
         switch error {
         case ClientError.refused(404, let code) where code != "SCOPE_DENIED": (404, "NOT_FOUND")
         case ClientError.refused(409, "CURSOR_RESET"): (409, "CURSOR_RESET")
-        // An older server refuses a new name in a query. The page then asks without it.
         case ClientError.refused(400, _) where home == nil: (400, "INVALID_INPUT")
-        // The service is busy or away, and this read can work later.
         case let error as ClientError where WatchIssue(error) == .stale: (503, "UNAVAILABLE")
         default: nil
         }
@@ -257,11 +261,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         }
     }
 
-    func fail(_ reason: DesktopFailure) {
-        guard !closed else { return }
-        close()
-        onFailure(reason)
-    }
+    func fail(_ reason: DesktopFailure) { guard !closed else { return }; close(); onFailure(reason) }
 
     func close() {
         guard !closed else { return }
@@ -280,63 +280,5 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         page?.navigationDelegate = nil
         page?.stopLoading()
         page = nil
-    }
-}
-
-extension DesktopHost {
-    /// The window shows other projects now. One that ended here cannot come back with an older list.
-    func follow(_ projects: [PageProject]) {
-        if surface.installationOnly {
-            if !projects.isEmpty { fail(.projects) }
-            return
-        }
-        let before = scope.ids
-        guard !closed, scope.replace(with: projects) else { return }
-        cancelOffer()
-        guard !scope.overflows(projects) else { return fail(.scope) }
-        guard scope.ids == before, let first = scope.projects.first else { return adopt(lost: !before.isSubset(of: scope.ids)) }
-        // Only names changed. The page reads them again and keeps everything else.
-        surface.scope(to: scope.projects)
-        stream.publish("project", id: "*", in: first.id, ["projects"])
-    }
-
-    /// Access to one project ended, or to all of them.
-    func end(_ project: String?) {
-        guard !closed else { return }
-        guard let project else { return fail(.revoked) }
-        if scope.end(project) { adopt(lost: true) }
-    }
-
-    /// What this view holds of a lost project goes now: files, cursors, running reads and the picture of the page.
-    /// The page is shown when it follows the changes of the others and has said that it forgot this one. Its reads can
-    /// still fail or take long then, so following alone says nothing about its rows.
-    private func adopt(lost: Bool) {
-        cancelOffer()
-        guard !scope.projects.isEmpty else { return fail(.revoked) }
-        surface.scope(to: scope.projects)
-        if lost {
-            page?.alphaValue = 0
-            scheme.files.invalidate()
-            pending.values.forEach { if $0.scoped { $0.task.cancel() } }
-            place = ""
-            keep("")
-            if ready { expect(within: .seconds(15)) }
-        }
-        stream.restart(lost: lost)
-    }
-
-    /// A project can leave the window while the surface still works for it. Then the page hears nothing more about it.
-    private func perform(_ action: PageRequest) async throws -> Wire {
-        let reply = try await surface.perform(action)
-        guard scope.allows(action) else { throw WatchIssue.stale }
-        return reply
-    }
-
-    private func keepPlace(_ request: DesktopRequest) {
-        let note = request.text("place")
-        guard request.number > placed, let value = try? JSONDecoder().decode(WatchValue.self, from: Data(note.utf8)),
-              let kept = surface.kept(of: PageValue(value)) else { return }
-        placed = request.number
-        keep(kept)
     }
 }

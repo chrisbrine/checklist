@@ -1,4 +1,5 @@
 import Foundation
+import ChecklistTransport
 import XCTest
 @testable import ChecklistSharedWeb
 @testable import ChecklistWorkspaceAdminHost
@@ -199,6 +200,39 @@ final class AdminSurfaceTests: XCTestCase {
         XCTAssertNil(response)
         XCTAssertTrue(consent.cancelled)
         XCTAssertEqual(desk.proposals, 1)
+    }
+
+    func testInstallationStorageReceivesSSEEventsForNonAnchorProjects() throws {
+        let cases = try AdminCase.load()
+        let storageDesk = try FixtureDesk(cases[1])
+        storageDesk.projectID = nil
+        let anchored = AdminSurface(desk: storageDesk, project: project)
+        let unanchored = AdminSurface(desk: storageDesk, project: nil)
+        let foreignChange = PageChange(kind: "backup_completed", family: "backup", project: PageID("other"))
+        XCTAssertEqual(anchored.classes(of: foreignChange), ["administration"])
+        XCTAssertEqual(unanchored.classes(of: foreignChange), ["administration"])
+        XCTAssertTrue(anchored.observesAllProjects)
+        XCTAssertTrue(unanchored.observesAllProjects)
+        // Stream relays non-anchor storage event as reset without leaking foreign project ID.
+        let stream = DesktopStream(scope: PageScope([project]), observesAllProjects: anchored.observesAllProjects) {
+            anchored.classes(of: $0)
+        }
+        var frames: [Wire] = []
+        stream.send = { frames.append($0) }
+        try stream.subscribe(after: "view_0")
+        let raw = Data(#"{"event_id":"e1","project_id":"other","entity_kind":"backup","entity_id":"b1","kind":"backup_completed"}"#.utf8)
+        stream.receive([try JSONDecoder().decode(ResourceInvalidation.self, from: raw)], reset: false)
+        XCTAssertEqual(frames.last?["type"] as? String, "reset")
+        XCTAssertFalse(String(describing: frames).contains("other"))
+        // Project-bound storage and settings still ignore foreign projects.
+        let projectStorageDesk = try FixtureDesk(cases[1])
+        projectStorageDesk.projectID = "p"
+        let projectStorage = AdminSurface(desk: projectStorageDesk, project: project)
+        XCTAssertFalse(projectStorage.observesAllProjects)
+        XCTAssertEqual(projectStorage.classes(of: foreignChange), [])
+        let settingsDesk = try FixtureDesk(cases[0])
+        let settings = AdminSurface(desk: settingsDesk, project: project)
+        XCTAssertEqual(settings.classes(of: foreignChange), [])
     }
 
     private func offered(_ request: PageRequest, on page: AdminSurface) async -> [String: String]? {

@@ -1,3 +1,4 @@
+import ChecklistPageBrowser
 import ChecklistTransport
 import Foundation
 
@@ -59,23 +60,17 @@ struct DisplayedFiles {
 @MainActor
 final class DesktopFiles {
     typealias Loader = @Sendable (AssetKey, Int64?) async throws -> VerifiedAsset
-    private struct Lease {
-        let key: AssetKey
-        let asset: VerifiedAsset
-        let deadline: ContinuousClock.Instant
-    }
+    private struct Lease { let key: AssetKey; let asset: VerifiedAsset; let deadline: ContinuousClock.Instant }
 
     let reads: DesktopReads
     private let load: Loader
     private var scope: PageScope { reads.scope }
     private var open = true
     private var leases: [String: Lease] = [:]
+    private let coalescer = CoalescedLoader<AssetKey, VerifiedAsset>()
     private var epoch = UUID()
 
-    init(reads: DesktopReads, load: @escaping Loader) {
-        self.reads = reads
-        self.load = load
-    }
+    init(reads: DesktopReads, load: @escaping Loader) { (self.reads, self.load) = (reads, load) }
 
     func open(_ url: URL) async throws -> String {
         let parts = url.path(percentEncoded: true).split(separator: "/", maxSplits: 4)
@@ -96,11 +91,12 @@ final class DesktopFiles {
         let (key, size) = try authorize(requested)
         expire()
         if let found = leases.first(where: { $0.value.key == key }) { return found.key }
-        let asset = try await load(key, size)
+        let asset = try await coalescer.run(key: key, epoch: generation) { [load] in try await load(key, size) }
         try Task.checkCancellation()
         guard generation == epoch, try authorize(requested) == (key, size) else { throw WatchIssue.denied }
+        if let found = leases.first(where: { $0.value.key == key }) { return found.key }
         let handle = UUID().uuidString
-        while leases.count >= 8 || leases.values.reduce(asset.bytes.count, { $0 + $1.asset.bytes.count }) > VerifiedAsset.byteLimit {
+        while leases.count >= 8 || leases.values.reduce(asset.count, { $0 + $1.asset.count }) > VerifiedAsset.byteLimit {
             guard let oldest = leases.min(by: { $0.value.deadline < $1.value.deadline }) else { throw WatchIssue.denied }
             release(oldest.key)
         }
@@ -117,12 +113,12 @@ final class DesktopFiles {
     func checkedAsset(_ handle: String) async throws -> VerifiedAsset {
         guard let lease = leases[handle] else { throw WatchIssue.denied }
         let (key, size) = try authorize(lease.key)
-        guard key == lease.key, size == nil || size == Int64(lease.asset.bytes.count) else { throw WatchIssue.denied }
+        guard key == lease.key, size == nil || size == Int64(lease.asset.count) else { throw WatchIssue.denied }
         return try asset(handle)
     }
 
     func expire(at now: ContinuousClock.Instant = .now) { leases = leases.filter { $0.value.deadline > now } }
     func release(_ handle: String) { leases[handle] = nil }
-    func invalidate() { epoch = UUID(); leases.removeAll() }
+    func invalidate() { epoch = UUID(); coalescer.cancelAll(throwing: WatchIssue.denied); leases.removeAll() }
     func close() { open = false; invalidate() }
 }

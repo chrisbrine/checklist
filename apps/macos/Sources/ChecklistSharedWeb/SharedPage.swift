@@ -1,3 +1,5 @@
+import ChecklistEvidence
+import ChecklistPageBrowser
 import ChecklistTransport
 import SwiftUI
 import WebKit
@@ -32,17 +34,8 @@ package final class PagePreference {
         priorProjects = current
     }
 
-    package func leave() {
-        place.forget()
-        priorProjects = []
-        failure = nil
-    }
-
-    func fallback(_ failure: DesktopFailure) {
-        leave()
-        self.failure = failure
-    }
-
+    package func leave() { place.forget(); priorProjects = []; failure = nil }
+    func fallback(_ failure: DesktopFailure) { leave(); self.failure = failure }
     package func retry() { failure = nil }
 
     // Keep the budget across remounts, including a page that opens and immediately dies again.
@@ -84,75 +77,8 @@ struct PageRecovery<Content: View>: View {
     }
 }
 
-@MainActor @Observable
-package final class PageCommands {
-    /// What the app may ask of a page, and the draft that it tells. None of them decides anything.
-    package enum Call: String {
-        case refresh, move, select, find, back, draft, showField = "show_field"
-        /// The owner goes into the page with it, also out of a note, so the page gets the keyboard.
-        var leads: Bool { [.move, .find, .back, .showField].contains(self) }
-    }
-
-    weak var page: WKWebView? { didSet { isOpen = false } }
-    @ObservationIgnored private var isOpen = false
-    @ObservationIgnored private(set) var waiting: [(call: Call, json: String, isQuiet: Bool)] = []
-    package var window: NSWindow? { page?.window }
-    var finding = false
-    var query = ""
-    private let hasSearch: Bool
-
-    /// `hasSearch`: ⌘F goes to the search field of the page. Else a bar searches the text on the screen.
-    package init(hasSearch: Bool = false) { self.hasSearch = hasSearch }
-
-    package func find() { if hasSearch { ask(.find) } else { finding = true } }
-
-    /// `json`: the one argument. A page that is still opening gets the call when it stands on the screen: a script that comes
-    /// earlier runs in the empty document before the page and is lost with it. `isQuiet`: the keyboard stays where it is.
-    package func ask(_ call: Call, _ json: String = "null", isQuiet: Bool = false) {
-        guard isOpen, let page else { return waiting.append((call, json, isQuiet)) }
-        if call.leads, !isQuiet { page.window?.makeFirstResponder(page) }
-        page.callAsyncJavaScript("globalThis.__checklistPage?.[name]?.(JSON.parse(json))", arguments: ["name": call.rawValue, "json": json],
-                                 in: nil, in: .page, completionHandler: nil)
-    }
-
-    /// The page shows its first content and follows the live changes.
-    func opened() {
-        isOpen = true
-        let calls = waiting
-        waiting = []
-        calls.forEach { ask($0.call, $0.json, isQuiet: $0.isQuiet) }
-    }
-
-    func disconnected() {
-        page = nil
-        waiting.removeAll()
-        finding = false
-    }
-
-    package func back() {
-        window?.makeFirstResponder(page)
-        page?.evaluateJavaScript("document.getElementById('back').click()")
-    }
-    package func refresh() { page?.evaluateJavaScript("document.getElementById('refresh').click()") }
-    func next() { page?.find(query, configuration: WKFindConfiguration()) { _ in } }
-}
-
 extension FocusedValues {
     @Entry package var sharedPage: PageCommands?
-}
-
-private struct PageFindBar: View {
-    @Bindable var commands: PageCommands
-    @FocusState private var findFocus: Bool
-
-    var body: some View {
-        HStack {
-            TextField("Find on page", text: $commands.query)
-                .focused($findFocus).onSubmit(commands.next).onAppear { findFocus = true }
-            Button("Next", action: commands.next)
-            Button("Done") { commands.finding = false }.keyboardShortcut(.cancelAction)
-        }.padding(6)
-    }
 }
 
 /// The shared page that this app carries, with the digest that the app was built with.
@@ -169,6 +95,8 @@ struct WebPackage {
 extension EnvironmentValues {
     @Entry var webPackage = WebPackage.installed
     @Entry package var pageWindowVisible = true
+    @Entry package var pageActive = true
+    @Entry package var pageWebStore: SharedPage.WebStore?
 }
 
 /// The web view of one registered page. Only the app opens one, because it holds the client.
@@ -180,6 +108,7 @@ package struct SharedPage: View {
     let events: DesktopEvents
     let preference: PagePreference
     let commands: PageCommands
+    @State private var observedVisible = false
 
     /// `projects`: what the window shows now. A change of it reaches the open page.
     package init(_ name: String, in registry: PageRegistry, projects: [PageProject],
@@ -193,22 +122,28 @@ package struct SharedPage: View {
             VStack(spacing: 0) {
                 if commands.finding { PageFindBar(commands: commands) }
                 MountedPage(name: name, registry: registry, projects: projects, client: client,
-                            events: events, preference: preference, commands: commands)
+                            events: events, preference: preference, commands: commands, observedVisible: observedVisible)
             }
         }
+        .background { WindowVisibility { observedVisible = $0 } }
     }
 }
 
 private struct MountedPage: NSViewRepresentable {
     @MainActor final class Coordinator {
         var host: DesktopHost?
+        var loadTask: Task<Void, Never>?
+        weak var commands: PageCommands?
+        weak var page: MediaBrowser?
         var active = true
+        var pageActive = true
+        var scheme: ColorScheme = .light
+        var scale = 1.0
 
         func report(_ failure: DesktopFailure, to preference: PagePreference, commands: PageCommands) {
-            // Starting a view may fail synchronously. Publish after SwiftUI finishes mounting it.
             Task { @MainActor [weak self] in
                 guard self?.active == true else { return }
-                commands.disconnected()
+                commands.disconnected(from: self?.page)
                 preference.fallback(failure)
             }
         }
@@ -221,20 +156,26 @@ private struct MountedPage: NSViewRepresentable {
     let events: DesktopEvents
     let preference: PagePreference
     let commands: PageCommands
+    let observedVisible: Bool
     @AppStorage("checklist.textScale") private var scale = 1.0
 
     func makeCoordinator() -> Coordinator { .init() }
 
-    func makeNSView(context: Context) -> NSView {
-        let web = context.environment.webPackage
+    func makeNSView(context: Context) -> PageContainerView {
+        let container = PageContainerView(), web = context.environment.webPackage
+        context.coordinator.commands = commands
         guard let make = registry.page(name) else {
             context.coordinator.report(.handshake, to: preference, commands: commands)
-            return NSView()
+            return container
         }
-        let host = DesktopHost(bundle: WebBundle(root: web.root), source: source, make: make)
+        let cached = WebBundleStore.cached(root: web.root, pin: web.digest)
+        let host = DesktopHost(bundle: cached.map(WebBundle.init(snapshot:)) ?? WebBundle(lazyRoot: web.root), source: source, make: make)
         context.coordinator.host = host
-        host.windowVisible = context.environment.pageWindowVisible
-        // Media review keeps its place for one project. A page of several has one place for the window.
+        let pageActive = context.environment.pageActive
+        context.coordinator.pageActive = pageActive
+        context.coordinator.scheme = context.environment.colorScheme
+        context.coordinator.scale = scale
+        host.windowVisible = observedVisible && context.environment.pageWindowVisible && pageActive
         let owner = projects.count == 1 ? projects[0].id : ""
         preference.checkPlaceScope(projects)
         host.onFailure = { [weak coordinator = context.coordinator, preference, commands] reason in
@@ -244,9 +185,28 @@ private struct MountedPage: NSViewRepresentable {
         host.keep = { [client, preference] in preference.place.keep($0, project: owner, client: client) }
         host.onOpen = { [commands] in commands.opened() }
         host.connect(events, client: client)
-        guard let page = host.start(pin: web.digest) else { return NSView() }
+        let store = context.environment.pageWebStore?.store(for: client) ?? .nonPersistent()
+        if let cached {
+            mount(cached, on: host, in: container, coordinator: context.coordinator, store: store)
+        } else {
+            context.coordinator.loadTask = Task { @MainActor [weak coordinator = context.coordinator, weak container] in
+                let snapshot = await WebBundleStore.verify(root: web.root, pin: web.digest)
+                guard !Task.isCancelled, let coordinator, coordinator.active, let container, !host.closed else { return }
+                guard let snapshot else { host.fail(.assets); return }
+                mount(snapshot, on: host, in: container, coordinator: coordinator, store: store)
+            }
+        }
+        return container
+    }
+
+    private func mount(_ snapshot: WebBundle.Snapshot, on host: DesktopHost, in container: PageContainerView,
+                       coordinator: Coordinator, store: WKWebsiteDataStore) {
+        guard let page = host.start(verified: snapshot, dataStore: store) else { return }
+        page.pageZoom = coordinator.scale
+        page.appearance = NSAppearance(named: coordinator.scheme == .dark ? .darkAqua : .aqua)
+        coordinator.page = page
         commands.page = page
-        return page
+        container.attach(page, active: coordinator.pageActive)
     }
 
     private var source: PageSource {
@@ -259,17 +219,30 @@ private struct MountedPage: NSViewRepresentable {
         })
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
+    func updateNSView(_ view: PageContainerView, context: Context) {
         preference.checkPlaceScope(projects)
-        context.coordinator.host?.windowVisible = context.environment.pageWindowVisible
-        context.coordinator.host?.follow(projects)
-        guard let page = view as? WKWebView else { return }
-        page.pageZoom = scale
-        page.appearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
+        let pageActive = context.environment.pageActive
+        context.coordinator.pageActive = pageActive
+        context.coordinator.scheme = context.environment.colorScheme
+        context.coordinator.scale = scale
+        if let host = context.coordinator.host {
+            host.windowVisible = observedVisible && context.environment.pageWindowVisible && pageActive
+            host.follow(projects)
+            view.setActive(pageActive, ready: host.ready)
+            if let page = view.page {
+                page.setAccessibilityLabel(host.surface.title)
+                page.pageZoom = scale
+                page.appearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
+            }
+        }
     }
 
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+    static func dismantleNSView(_ view: PageContainerView, coordinator: Coordinator) {
         coordinator.active = false
+        coordinator.loadTask?.cancel()
+        coordinator.loadTask = nil
+        view.detach()
         coordinator.host?.close()
+        coordinator.commands?.disconnected(from: coordinator.page)
     }
 }

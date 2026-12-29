@@ -11,6 +11,8 @@ package protocol PageSurface: AnyObject, Sendable {
     var projects: [PageProject] { get }
     /// A trusted installation desk with no project routes or grants.
     var installationOnly: Bool { get }
+    /// Installation-wide desks (such as Installation Storage) react to relevant SSE events from any project.
+    var observesAllProjects: Bool { get }
     /// The host writes these into the address. A link inside the page never chooses the scope.
     var start: [String: String] { get }
     var capabilities: [String] { get }
@@ -52,6 +54,7 @@ package protocol PageSurface: AnyObject, Sendable {
 
 package extension PageSurface {
     var installationOnly: Bool { false }
+    var observesAllProjects: Bool { false }
     var unusedFields: Set<String> { [] }
     func prepare() async {}
     func accepts(_ address: PageAddress) -> Bool { true }

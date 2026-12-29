@@ -44,6 +44,7 @@ package struct MediaPage: View {
     let preference: PagePreference?
     let events: DesktopEvents?
     @Environment(\.mediaReviewLink) private var link
+    @Environment(\.pageActive) private var pageActive
     @State private var destination: MediaReviewLink?
     @State private var resolved: MediaReviewLink?
     @State private var notice: String?
@@ -99,7 +100,8 @@ package struct MediaPage: View {
     private func dismissSheet() { sheet = nil }
 
     private func registry(_ row: WatchRow) -> PageRegistry {
-        let pages = PageRegistry(), project = PageProject(id: row.id.project, name: row.title)
+        let pages = PageRegistry()
+        let project = PageProject(id: row.id.project, name: row.title, grantGeneration: row.value["grant_generation"].display)
         pages.register("media") { _ in
             let media = MediaSurface(project: project, selection: destination?.take ?? link?.take ?? "", round: destination?.round)
             connect(media)
@@ -123,13 +125,19 @@ package struct MediaPage: View {
     }
 
     private func sharedView(_ row: WatchRow, preference: PagePreference, events: DesktopEvents) -> some View {
-        VStack(spacing: 0) {
-            SharedPage("media", in: registry(row), projects: [.init(id: row.id.project, name: row.title)],
+        let project = PageProject(id: row.id.project, name: row.title, grantGeneration: row.value["grant_generation"].display)
+        return VStack(spacing: 0) {
+            SharedPage("media", in: registry(row), projects: [project],
                        host: (client, events), window: (preference, commands))
             DecisionStrip(session: strip).fixedSize(horizontal: false, vertical: true)
         }
-        .focusedSceneValue(\.sharedPage, commands)
-        .focusedSceneValue(\.mediaTake, strip.card.map { MediaTakeCommands(card: $0) })
+        .overlay {
+            if pageActive {
+                Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+                    .focusedSceneValue(\.sharedPage, commands)
+                    .focusedSceneValue(\.mediaTake, strip.card.map { MediaTakeCommands(card: $0) })
+            }
+        }
         .alert("Open this ticket?", isPresented: Binding(get: { ticketOffer != nil }, set: { if !$0 { ticketOffer = nil } })) {
             Button("Open") { ticketOffer?() }
             Button("Cancel", role: .cancel) {}

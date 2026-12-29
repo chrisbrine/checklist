@@ -1,3 +1,4 @@
+import ChecklistEvidence
 import ChecklistTransport
 import Foundation
 import WebKit
@@ -8,9 +9,11 @@ public struct WebBundle: Sendable {
     public static let scheme = "checklist-app"
     public static let host = "localhost"
     public static let start = URL(string: "checklist-app://localhost/")!
-    static let byteLimit = 32 * 1024 * 1024
+    static let byteLimit = WebBundleAsset.byteLimit
+    typealias Snapshot = WebBundleStore.Snapshot
 
     private let assets: [String: WebAsset]
+    private let snapshot: Snapshot?
 
     public static let contentSecurityPolicy = [
         "default-src 'self' checklist-app:", "script-src 'self' 'wasm-unsafe-eval' checklist-app:",
@@ -27,16 +30,12 @@ public struct WebBundle: Sendable {
 
     public let root: URL
 
-    public init(root: URL) {
-        self.root = root.standardizedFileURL
-        assets = WebAsset.inventory(at: self.root) ?? [:]
-    }
+    public init(root: URL) { (self.root, assets, snapshot) = (root.standardizedFileURL, WebAsset.inventory(at: root.standardizedFileURL) ?? [:], nil) }
+    init(lazyRoot: URL) { (root, assets, snapshot) = (lazyRoot.standardizedFileURL, [:], nil) }
+    init(snapshot: Snapshot) { (root, assets, self.snapshot) = (snapshot.root, [:], snapshot) }
 
     func verified(against pin: String) -> Bool {
-        guard !assets.isEmpty, let raw = WebAsset.read("asset-manifest.json", at: root, limit: 256 * 1024),
-              raw.sha256 == pin, let names = try? FileManager.default.contentsOfDirectory(atPath: root.path),
-              Set(names) == Set(assets.keys).union(["asset-manifest.json"]) else { return false }
-        return assets.allSatisfy { $0.value.verifiedData($0.key, at: root) != nil }
+        (snapshot?.pin == pin) || WebBundleStore.verifySync(root: root, pin: pin) != nil
     }
 
     private static func assetName(for url: URL) -> String? {
@@ -52,26 +51,22 @@ public struct WebBundle: Sendable {
         url.scheme == scheme && url.host == host && url.port == nil && url.user == nil && url.password == nil
     }
 
-    /// The full response for one request, read from a regular, non-symlink file inside `root`.
+    /// The full response for one request, served from cached verified bytes or verified on disk.
     public func reply(for url: URL) -> Reply {
-        guard let name = Self.assetName(for: url), let asset = assets[name],
-              let body = asset.verifiedData(name, at: root) else { return refusal(404) }
-        return Reply(status: 200, headers: headers(asset.mediaType), body: body)
+        guard let name = Self.assetName(for: url) else { return refusal(404) }
+        if let snapshot {
+            guard let file = snapshot.files[name] else { return refusal(404) }
+            return Reply(status: 200, headers: Self.headers(file.mediaType), body: file.body)
+        }
+        guard let asset = assets[name], let body = asset.verifiedData(name, at: root) else { return refusal(404) }
+        return Reply(status: 200, headers: Self.headers(asset.mediaType), body: body)
     }
 
-    private func refusal(_ status: Int) -> Reply {
-        Reply(status: status, headers: headers("text/plain; charset=utf-8"), body: Data())
-    }
+    private func refusal(_ status: Int) -> Reply { Reply(status: status, headers: Self.headers("text/plain; charset=utf-8"), body: Data()) }
 
-    private func headers(_ mime: String) -> [String: String] {
-        [
-            "Content-Type": mime,
-            "Content-Security-Policy": Self.contentSecurityPolicy,
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-            "Cross-Origin-Resource-Policy": "same-origin",
-        ]
+    static func headers(_ mime: String) -> [String: String] {
+        ["Content-Type": mime, "Content-Security-Policy": Self.contentSecurityPolicy, "Cache-Control": "no-store",
+         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin"]
     }
 }
 
@@ -81,54 +76,76 @@ public struct WebBundle: Sendable {
 final class WebBundleSchemeHandler: NSObject, WKURLSchemeHandler {
     let bundle: WebBundle
     let files: DesktopFiles
+    var verified: WebBundle.Snapshot?
     weak var page: WKWebView?
     var failed: () -> Void = {}
     var trace: (HTTPURLResponse, Data) -> Void = { _, _ in }
-    var adapterReady = false
+    var adapterReady = false {
+        didSet {
+            guard adapterReady else { return }
+            let waiters = readyWaiters; readyWaiters.removeAll()
+            waiters.values.forEach { $0.resume() }
+        }
+    }
+    var desktopBinary: ((URL, URLRequest) async throws -> WebBundle.Reply)?
+    private var readyWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var active: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var started = false
 
-    init(bundle: WebBundle, files: DesktopFiles) {
-        self.bundle = bundle
-        self.files = files
-    }
+    init(bundle: WebBundle, files: DesktopFiles) { (self.bundle, self.files) = (bundle, files) }
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         let key = ObjectIdentifier(task)
         guard let url = task.request.url, webView === page, task.request.httpMethod == "GET",
-              allowed(url, request: task.request) else {
-            task.didFailWithError(URLError(.unsupportedURL))
-            return
-        }
+              allowed(url, request: task.request) else { task.didFailWithError(URLError(.unsupportedURL)); return }
         active[key] = Task { [weak self] in
             guard let self else { return }
             defer { active[key] = nil }
-            do {
-                let reply = try await response(url, request: task.request)
-                try await deliver(reply, url: url, to: task)
-            } catch {
-                if !Task.isCancelled { task.didFailWithError(URLError(.resourceUnavailable)) }
-            }
+            do { try await deliver(try await response(url, request: task.request), url: url, to: task) }
+            catch { if !Task.isCancelled { task.didFailWithError(URLError(.resourceUnavailable)) } }
         }
     }
 
     private func allowed(_ url: URL, request: URLRequest) -> Bool {
         if url == WebBundle.start && !started { started = true; return true }
         guard started, url != WebBundle.start, url.path != "/index.html" else { return false }
-        if let main = request.mainDocumentURL, !DesktopHost.document(main) { return false }
-        return true
+        return request.mainDocumentURL.map(DesktopHost.document) ?? true
+    }
+
+    private func waitForAdapter() async throws {
+        if adapterReady { return }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if adapterReady { continuation.resume() }
+                else if Task.isCancelled { continuation.resume(throwing: CancellationError()) }
+                else { readyWaiters[id] = continuation }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.readyWaiters.removeValue(forKey: id)?.resume(throwing: CancellationError()) }
+        }
+    }
+
+    private var hasOpenDocument: Bool {
+        adapterReady && page?.url.map(DesktopHost.document) == true
     }
 
     private func response(_ url: URL, request: URLRequest) async throws -> WebBundle.Reply {
-        if url.path(percentEncoded: true).hasPrefix("/v1/web/") {
-            guard adapterReady, let current = page?.url, DesktopHost.document(current) else { throw WatchIssue.denied }
-            let handle = try await files.open(url)
-            return try files.asset(handle).response(request.value(forHTTPHeaderField: "Range"))
+        let path = url.path(percentEncoded: true)
+        if path.hasPrefix("/v1/web/") {
+            guard hasOpenDocument else { throw WatchIssue.denied }
+            return try files.asset(try await files.open(url)).response(request.value(forHTTPHeaderField: "Range"))
         }
-        if url.absoluteString == "checklist-app://localhost/main.js" {
-            while !adapterReady { try await Task.sleep(for: .milliseconds(5)) }
+        if path.hasPrefix("/_desktop/") {
+            guard hasOpenDocument, let handler = desktopBinary else { throw WatchIssue.denied }
+            return try await handler(url, request)
         }
-        let reply = bundle.reply(for: url)
+        return try await bundleReply(url)
+    }
+
+    private func bundleReply(_ url: URL) async throws -> WebBundle.Reply {
+        if url.absoluteString == "checklist-app://localhost/main.js" { try await waitForAdapter() }
+        let reply = (verified.map(WebBundle.init(snapshot:)) ?? bundle).reply(for: url)
         if reply.status != 200, url.path.hasSuffix(".js") || url.path.hasSuffix(".wasm") { failed() }
         return reply
     }
@@ -155,6 +172,9 @@ final class WebBundleSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func close() {
         page = nil
+        desktopBinary = nil
+        let waiters = readyWaiters; readyWaiters.removeAll()
+        waiters.values.forEach { $0.resume(throwing: CancellationError()) }
         active.values.forEach { $0.cancel() }
         active.removeAll()
         files.close()

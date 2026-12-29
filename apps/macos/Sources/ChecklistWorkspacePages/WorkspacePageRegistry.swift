@@ -15,7 +15,8 @@ package enum WorkspacePageRegistry {
     package static let projectInfoName = "project_info"
 
     package static func project(_ row: WatchRow) -> PageProject {
-        PageProject(id: row.id.project, name: row.title, archived: row.value["archived"].bool == true)
+        PageProject(id: row.id.project, name: row.title, archived: row.value["archived"].bool == true,
+                    grantGeneration: row.value["grant_generation"].display)
     }
 
     /// Only Activity and Agents offer explicit historical reads. Overview is an active aggregate.

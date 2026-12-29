@@ -5,38 +5,7 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-/// The source of frame numbers is TakeReel. Only an actual native draw of that
-/// frame can start its dwell. A WebKit canvas, timestamp or callback never can.
-struct VisibleLoop {
-    private var first: Double?
-    private var until = 0.0
-    private var next = 0
-    private var finalFrame = false
-    private var loop = false
-    private var lastObservation = 0.0
-
-    mutating func present(_ number: Int, last: Bool, seconds: Double, at time: Double, witnessed: Bool) {
-        guard witnessed, seconds > 0, seconds.isFinite else { self = Self(); return }
-        if next != number || time < until || time > until + 0.12 { self = Self() }
-        guard next == number else { return }
-        if first == nil { first = time }
-        lastObservation = time
-        loop = loop || finalFrame
-        finalFrame = last
-        next = last ? 0 : number + 1
-        until = time + seconds
-    }
-
-    mutating func seen(at time: Double, visible: Bool) -> Bool {
-        guard visible, time >= lastObservation, time <= lastObservation + 0.12, time <= until + 0.12 else {
-            self = Self()
-            return false
-        }
-        lastObservation = time
-        guard let first else { return false }
-        return time >= first + 1 && (loop || (finalFrame && time >= until))
-    }
-}
+typealias VisibleLoop = ChecklistStyle.VisibleLoop
 
 final class WitnessView: NSView {
     private enum Dwell { case next, done, hidden }
@@ -73,8 +42,8 @@ final class WitnessView: NSView {
     private func show(_ image: CGImage) { pending = image; drawn = nil; display() }
 
     func showPoster(_ url: URL) async throws {
-        let reel = try await TakeReel.open(url)
-        guard let first = try await reel.next(1).first else { return }
+        let reel = try await TakeReel.open(url, limit: MediaPlaybackBudget.comparison)
+        guard let first = try await reel.next(1).first else { throw WatchIssue.unsupported }
         try Task.checkCancellation()
         show(first.image); retainThumb(first.image)
     }
@@ -83,7 +52,7 @@ final class WitnessView: NSView {
               isVisible: @MainActor (NSView) -> Bool = StripVisibility.clear) async throws -> Bool {
         loop = VisibleLoop()
         while !Task.isCancelled {
-            guard let frame = try await reel.next(1).first else { return false }
+            guard let frame = try await reel.next(1).first else { throw WatchIssue.unsupported }
             try Task.checkCancellation()
             show(frame.image)
             let duration = reel.isStill ? 1 : rate.map { 1 / $0 } ?? frame.seconds
@@ -117,7 +86,43 @@ struct VerifiedThumbnail: NSViewRepresentable {
     /// The page rests, and its newest word is that it shows the take. Only then a loop that is over counts.
     let isSettled: @MainActor () -> Bool
     let finished: (Bool) -> Void
-    final class Loader { var task: Task<Void, Never>? }
+
+    @MainActor final class Loader {
+        var task: Task<Void, Never>?
+        private(set) var play = false
+        private var waiter: CheckedContinuation<Void, any Error>?
+
+        func setPlay(_ next: Bool) {
+            play = next
+            if next { resume(with: .success(())) }
+        }
+
+        func waitForPlay() async throws {
+            if play { return }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    if play { continuation.resume() }
+                    else if Task.isCancelled { continuation.resume(throwing: CancellationError()) }
+                    else { waiter = continuation }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.resume(with: .failure(CancellationError())) }
+            }
+        }
+
+        func cancel() {
+            task?.cancel()
+            task = nil
+            resume(with: .failure(CancellationError()))
+        }
+
+        private func resume(with result: Result<Void, any Error>) {
+            guard let pending = waiter else { return }
+            waiter = nil
+            pending.resume(with: result)
+        }
+    }
+
     func makeCoordinator() -> Loader { Loader() }
 
     func makeNSView(context: Context) -> WitnessView {
@@ -125,7 +130,9 @@ struct VerifiedThumbnail: NSViewRepresentable {
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.image)
         view.setAccessibilityLabel("Verified original · " + StripText.plain(file.name))
-        context.coordinator.task = Task {
+        let loader = context.coordinator
+        loader.setPlay(play)
+        loader.task = Task {
             var step = PreviewLog.Step.reading
             do {
                 let lease = try await readFile()
@@ -133,7 +140,7 @@ struct VerifiedThumbnail: NSViewRepresentable {
                 step = .checking
                 guard lease.version == file.objectVersion, lease.sha256 == file.sha256 else { throw WatchIssue.changed }
                 step = .playing
-                if try await watch(view, url: lease.url), !Task.isCancelled { finished(true) }
+                if try await watch(view, url: lease.url, loader: loader), !Task.isCancelled { finished(true) }
             } catch where !Task.isCancelled {
                 PreviewLog.failed(step, error)
                 finished(false)
@@ -146,26 +153,44 @@ struct VerifiedThumbnail: NSViewRepresentable {
     @MainActor func isVisible(_ view: NSView, clear: @MainActor (NSView) -> Bool = StripVisibility.clear) -> Bool { onScreen() && clear(view) }
 
     func readFile() async throws -> EvidenceFile {
-        try await readTwice {
-            try await OwnerReadNamespace.$current.withValue("strip-" + UUID().uuidString) { try await file.readOriginal(using: client) }
+        let fetch: @Sendable () async throws -> EvidenceFile = { [file, client] in
+            try await readTwice {
+                try await OwnerReadNamespace.$current.withValue("strip-" + UUID().uuidString) {
+                    try await file.readOriginal(using: client)
+                }
+            }
         }
+        guard let project = file.projectID, let version = file.objectVersion, let digest = file.sha256 else {
+            return try await fetch()
+        }
+        let scope = try await client.currentProjectScope(project)
+        let key = SharedEvidenceCache.Key(client: client, scope: scope, project: project,
+                                          object: (version, digest, file.size))
+        return try await SharedEvidenceCache.shared.acquire(key: key, fetch: fetch)
     }
 
-    private func watch(_ view: WitnessView, url: URL) async throws -> Bool {
-        if isVisible(view) || !play {
-            let reel = try await TakeReel.open(url)
-            if try await counts(reel, in: view) { return true }
-            guard play || reel.isStill else { return false }
-        } else { try await view.showPoster(url) }
+    private func watch(_ view: WitnessView, url: URL, loader: Loader) async throws -> Bool {
+        let reel = try await TakeReel.open(url, limit: MediaPlaybackBudget.comparison)
+        if !loader.play && !reel.isStill {
+            _ = try await view.play(reel, rate: rate, autoplay: false, isVisible: { isVisible($0) })
+            try await loader.waitForPlay()
+            _ = try await reel.next(0, again: true)
+        } else if !isVisible(view) {
+            try await view.showPoster(url)
+        }
         while !Task.isCancelled {
-            while !isVisible(view) { try await Task.sleep(for: .milliseconds(125)) }
-            if try await counts(TakeReel.open(url), in: view) { return true }
+            if !loader.play && !reel.isStill { try await loader.waitForPlay(); continue }
+            guard isVisible(view) else { try await Task.sleep(for: .milliseconds(125)); continue }
+            if try await counts(reel, in: view, loader: loader) { return true }
+            _ = try await reel.next(0, again: true)
+            if loader.play || reel.isStill { try await Task.sleep(for: .milliseconds(125)) }
         }
         return false
     }
 
-    private func counts(_ reel: TakeReel, in view: WitnessView) async throws -> Bool {
-        guard try await view.play(reel, rate: rate, autoplay: play, isVisible: { isVisible($0) }) else { return false }
+    private func counts(_ reel: TakeReel, in view: WitnessView, loader: Loader) async throws -> Bool {
+        let active: @MainActor (NSView) -> Bool = { isVisible($0) && (reel.isStill || loader.play) }
+        guard try await view.play(reel, rate: rate, autoplay: loader.play, isVisible: active) else { return false }
         return try await settles(view)
     }
 
@@ -175,6 +200,6 @@ struct VerifiedThumbnail: NSViewRepresentable {
         return isVisible(view, clear: clear)
     }
 
-    func updateNSView(_ view: WitnessView, context: Context) {}
-    static func dismantleNSView(_ view: WitnessView, coordinator: Loader) { coordinator.task?.cancel(); view.clear() }
+    func updateNSView(_ view: WitnessView, context: Context) { context.coordinator.setPlay(play) }
+    static func dismantleNSView(_ view: WitnessView, coordinator: Loader) { coordinator.cancel(); view.clear() }
 }

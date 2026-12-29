@@ -53,6 +53,7 @@ package struct WorkspacePagePlace: View {
     let host: (ChecklistClient?, DesktopEvents?)
     let bridge: WorkspaceDeskBridge
     let selected: String?
+    @Environment(\.pageActive) private var pageActive
     @State private var offers = WorkspaceOffers()
     @State private var commands: PageCommands
     @AccessibilityFocusState private var focusOffer: Bool
@@ -92,8 +93,14 @@ package struct WorkspacePagePlace: View {
             SharedPage(page.name, in: registry(), projects: projects, host: (client, events),
                        window: (preference, commands))
                 .id(ObjectIdentifier(client))
+                .onChange(of: pageActive) { _, active in if !active { offers.cancel() } }
                 .onDisappear { offers.cancel() }
-                .focusedSceneValue(\.sharedPage, commands)
+                .overlay {
+                    if pageActive {
+                        Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+                            .focusedSceneValue(\.sharedPage, commands)
+                    }
+                }
         }
     }
 

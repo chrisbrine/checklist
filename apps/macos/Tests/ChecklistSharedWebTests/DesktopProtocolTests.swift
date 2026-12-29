@@ -36,15 +36,17 @@ final class DesktopProtocolTests: XCTestCase {
         XCTAssertEqual(whole.status, 200)
         XCTAssertEqual(whole.body, data)
         XCTAssertEqual(whole.headers["Content-Length"], "10")
-        for (range, expected, text) in [("2-5", "2-5", "2345"), ("8-", "8-9", "89"), ("0-0", "0-0", "0")] {
+        for (range, expected, text) in [("2-5", "2-5", "2345"), ("8-", "8-9", "89"), ("0-0", "0-0", "0"),
+                                        ("-1", "9-9", "9"), ("-4", "6-9", "6789"), ("-99", "0-9", "0123456789"),
+                                        ("1-10", "1-9", "123456789"), ("8-999", "8-9", "89")] {
             let reply = file.response("bytes=" + range)
-            XCTAssertEqual(reply.status, 206)
+            XCTAssertEqual(reply.status, 206, range)
             XCTAssertEqual(reply.headers["Content-Range"], "bytes \(expected)/10")
             XCTAssertEqual(reply.headers["Accept-Ranges"], "bytes")
             XCTAssertEqual(reply.headers["Content-Length"], String(text.count))
             XCTAssertEqual(reply.body, Data(text.utf8))
         }
-        for invalid in ["-1", "-", "10-", "1-10", "5-4", "0-1,4-7", "1- 2", "1-+2", "18446744073709551617-"] {
+        for invalid in ["-0", "-", "10-", "5-4", "0-1,4-7", "1- 2", "1-+2", "18446744073709551617-"] {
             let reply = file.response("bytes=" + invalid)
             XCTAssertEqual(reply.status, 416, invalid)
             XCTAssertEqual(reply.headers["Content-Range"], "bytes */10")

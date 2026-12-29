@@ -16,6 +16,7 @@ final class WorkspaceWindowState {
     let needsYou: NeedsYouVisit
     let workspacePages: WorkspacePagePreferences
     let administration: AdminPreferences
+    let webStore = SharedPage.WebStore()
     let watcher: WatchModel
     let inbox: OwnerInboxModel
     var destination = WorkspaceDestination.tickets
@@ -60,6 +61,7 @@ final class WorkspaceWindowState {
     private func closeWorkspace() {
         synchronizedScope = nil
         synchronizedClient = nil
+        webStore.reset()
         destination = .tickets
         mediaProject = nil
         if watcher.status == .revoked {

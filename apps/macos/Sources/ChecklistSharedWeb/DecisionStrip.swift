@@ -36,9 +36,7 @@ struct DecisionStrip: View {
         if let notice = session.notice {
             HStack {
                 Text(notice)
-                if let round = session.closedRound {
-                    Button("Create follow-up round…", action: followUp(round))
-                }
+                if let round = session.closedRound { Button("Create follow-up round…", action: followUp(round)) }
             }.padding(10)
         }
     }
@@ -181,16 +179,11 @@ extension StripContents {
             }
             if card.isAway {
                 Button("Show") { card.session?.show() }
-                    .buttonStyle(.link)
-                    .foregroundStyle(Color(nsColor: ink.link))
-                    .font(.callout.weight(.medium))
-                    .accessibilityLabel("Show \(title)")
-                    .accessibilityHint("Brings this take back onto the screen.")
+                    .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link)).font(.callout.weight(.medium))
+                    .accessibilityLabel("Show \(title)").accessibilityHint("Brings this take back onto the screen.")
             } else if card.failed {
                 Button("Retry", action: retryPreview)
-                    .buttonStyle(.link)
-                    .foregroundStyle(Color(nsColor: ink.link))
-                    .font(.callout.weight(.medium))
+                    .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link)).font(.callout.weight(.medium))
                     .accessibilityHint("Retry loading the verified preview.")
             }
             if inlineMoreNote { moreNoteButton }
@@ -198,13 +191,7 @@ extension StripContents {
         }.frame(minHeight: compactExpanded ? 15 : 18, alignment: .leading)
     }
 
-    private func retryPreview() {
-        card.invalidate()
-        card.failed = false
-        card.seen = []
-        previewID = UUID()
-    }
-
+    private func retryPreview() { card.invalidate(); card.failed = false; card.seen = []; previewID = UUID() }
     private var decided: Bool { review.recorded && !card.state.decision.isUnknown }
 
     /// Why the owner cannot decide yet. A take that is ready or decided says nothing.
@@ -223,7 +210,6 @@ extension StripContents {
     /// The exact target, basis and suggestion of the next press, whole and only on request.
     private var verification: some View {
         VStack(alignment: .leading, spacing: 2) {
-            // Each line reads its own words. SwiftUI never ends when it is asked for a label on selectable text, and the app stops.
             ForEach(displayed.identity.split(separator: "\n"), id: \.self) { Text(verbatim: String($0)) }
         }
         .font(.caption.monospaced()).foregroundStyle(Color(nsColor: ink.detail))
@@ -235,9 +221,7 @@ extension StripContents {
             let columns = compact ? 4 : StripGrid.columns(width: noteWidth)
             let size: CGFloat = compact || pictures.count > 3 ? 32 : 36
             VStack(spacing: 5) {
-                ForEach(StripGrid.rows(pictures, columns: columns), id: \.self) { row in
-                    previewRow(row, size: size)
-                }
+                ForEach(StripGrid.rows(pictures, columns: columns), id: \.self) { previewRow($0, size: size) }
             }.fixedSize()
         }
         if needsPlay && !card.play {
@@ -248,8 +232,7 @@ extension StripContents {
     private func previewRow(_ row: [MediaOriginal], size: CGFloat) -> some View {
         HStack(spacing: 5) {
             ForEach(row, id: \.self) { file in
-                thumbnail(file).frame(width: size, height: size)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+                thumbnail(file).frame(width: size, height: size).background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
             }
         }
     }
@@ -259,12 +242,11 @@ extension StripContents {
                           play: !needsPlay || card.play, onScreen: { [weak card] in card?.isInView == true },
                           isSettled: { [weak card] in card?.canPress == true }) { ok in
             if ok { card.seen.insert(file) } else { card.failed = true }
-        }.id(card.play).id(previewID)
+        }.id(previewID)
     }
 
     private func revealExclude() {
-        showExclude = true
-        card.invalidate()
+        showExclude = true; card.invalidate()
         if card.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { card.requireNote("excluded") }
     }
 
@@ -286,24 +268,20 @@ extension StripContents {
 
     private var moreNoteButton: some View {
         Button("More note text") { fullNote = true; writing = true }
-            .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
-            .font(.callout.weight(.medium))
+            .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link)).font(.callout.weight(.medium))
             .fixedSize(horizontal: true, vertical: false)
-            .accessibilityHint(fullNote
-                ? "Scroll in the note field to read the rest of the decision note."
-                : "Expand and scroll through the entire decision note.")
+            .accessibilityHint(fullNote ? "Scroll in the note field to read the rest of the decision note."
+                                        : "Expand and scroll through the entire decision note.")
     }
 
     private var backButton: some View {
         Button("Back to \(StripText.verb(card.waiting))") {
-            writing = false
-            fullNote = false
+            writing = false; fullNote = false
             DispatchQueue.main.async { card.focusWaitingChoice() }
         }
-            .keyboardShortcut(.return, modifiers: .command)
-            .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link))
-            .font(.callout.weight(.medium))
-            .fixedSize(horizontal: true, vertical: false)
+        .keyboardShortcut(.return, modifiers: .command)
+        .buttonStyle(.link).foregroundStyle(Color(nsColor: ink.link)).font(.callout.weight(.medium))
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     var note: some View {

@@ -40,6 +40,7 @@ package final class WatchTicketWindow: TicketPageWindow {
         watcher.navigation.entries.compactMap(Self.toOpenedRecord)
     }
 
+    package var activeTab: String? { watcher.tab == .epics ? "epics" : "tickets" }
     var state: TicketsViewState { TicketsViewState(tab: watcher.tab == .epics ? "epics" : "tickets", window: self) }
 
     func follow(_ commands: PageCommands, projects: [PageProject]) {

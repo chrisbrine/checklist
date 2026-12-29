@@ -55,9 +55,14 @@ package struct TicketsViewState: Equatable {
 
 @MainActor
 package protocol TicketPageWindow: TicketWindow {
+    var activeTab: String? { get }
     var expanded: [OpenedRecord] { get }
     func rememberExpanded(_ records: [OpenedRecord])
     func prepareViews() async
     func removeView(_ intent: SavedViewIntent) async throws
     func cancelRemoval()
+}
+
+package extension TicketPageWindow {
+    var activeTab: String? { nil }
 }

@@ -12,7 +12,8 @@ import SwiftUI
 extension WatchModel {
     var ticketPageProjects: [PageProject] {
         (projects.value ?? []).map {
-            PageProject(id: $0.id.project, name: $0.title, archived: $0.value["archived"].bool == true)
+            PageProject(id: $0.id.project, name: $0.title, archived: $0.value["archived"].bool == true,
+                        grantGeneration: $0.value["grant_generation"].display)
         }
     }
 }
@@ -43,10 +44,10 @@ package struct SharedTicketsView: View {
                 watcher: watcher,
                 client: client,
                 events: events,
-                preference: preferences.preference(for: watcher.tab),
+                preference: preferences.tickets,
                 callbacks: callbacks
             )
-            .id(SharedMountKey(client: ObjectIdentifier(client), tab: watcher.tab))
+            .id(ObjectIdentifier(client))
         } else {
             unavailable
         }
@@ -85,16 +86,12 @@ package struct SharedTicketsView: View {
     }
 }
 
-private struct SharedMountKey: Hashable {
-    let client: ObjectIdentifier
-    let tab: WatchTab
-}
-
 private struct SharedTicketsMounted: View {
     let watcher: WatchModel
     let client: ChecklistClient
     let events: DesktopEvents
     let preference: PagePreference
+    @Environment(\.pageActive) private var pageActive
     @State private var host: TicketPageHost
     @State private var windowVisible = false
     @State private var renewal = UUID()
@@ -138,8 +135,13 @@ private struct SharedTicketsMounted: View {
                 stripView
             }
         }
-        .focusedSceneValue(\.sharedPage, host.commands)
-        .background { TicketWindowVisibility { windowVisible = $0 } }
+        .overlay {
+            if pageActive {
+                Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+                    .focusedSceneValue(\.sharedPage, host.commands)
+            }
+        }
+        .background { SharedPage.WindowVisibility { windowVisible = $0 } }
         .environment(\.pageWindowVisible, windowVisible)
         // A renewed watch can remain Connected throughout, with no status or project change.
         .onReceive(NotificationCenter.default.publisher(for: ChecklistClient.accessRenewed, object: client)
@@ -150,6 +152,7 @@ private struct SharedTicketsMounted: View {
         .onChange(of: host.windowAdapter.state) { _, _ in
             host.windowAdapter.follow(host.commands, projects: projects)
         }
+        .onChange(of: pageActive) { _, active in if !active { host.windowAdapter.cancelRemoval() } }
         .onDisappear { host.windowAdapter.cancelRemoval() }
         .alert("Remove saved view?", isPresented: removingView, presenting: host.windowAdapter.removal) { _ in
             Button("Cancel", role: .cancel) { host.windowAdapter.cancelRemoval() }
@@ -248,41 +251,5 @@ private struct GuardedFileForm: View {
             .environment(\.commitGuard, gate)
             .background(StripSurface(gate: gate))
             .onAppear { gate.current = { true } }
-    }
-}
-
-private struct TicketWindowVisibility: NSViewRepresentable {
-    let changed: (Bool) -> Void
-
-    func makeNSView(context: Context) -> TicketWindowObserver {
-        let view = TicketWindowObserver()
-        view.changed = changed
-        return view
-    }
-
-    func updateNSView(_ view: TicketWindowObserver, context: Context) { view.changed = changed }
-}
-
-/// Stays in the window even while the failed web view is gone.
-private final class TicketWindowObserver: NSView {
-    var changed: (Bool) -> Void = { _ in }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        let center = NotificationCenter.default
-        center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
-        if let window {
-            center.addObserver(self, selector: #selector(updateVisibility),
-                               name: NSWindow.didChangeOcclusionStateNotification, object: window)
-        }
-        updateVisibility()
-    }
-
-    @objc private func updateVisibility() {
-        // AppKit can attach the view during a SwiftUI update.
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            changed(window?.occlusionState.contains(.visible) == true)
-        }
     }
 }

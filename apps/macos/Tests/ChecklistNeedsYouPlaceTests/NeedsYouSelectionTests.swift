@@ -200,6 +200,30 @@ final class NeedsYouSelectionTests: XCTestCase {
         }
     }
 
+    func testAheadPollerCapsAttemptsAndStopsWhenInactiveOrCleared() async {
+        var sent: [String] = []
+        var sleeps: [Duration] = []
+        await NeedsYouAheadPoller.run(
+            call: #"{"project_id":"p","request_id":"r1"}"#,
+            isCurrent: { true },
+            ask: { sent.append($0) },
+            sleep: { sleeps.append($0) }
+        )
+        XCTAssertEqual(sent.count, NeedsYouAheadPoller.maxAttempts)
+        XCTAssertEqual(sleeps.count, NeedsYouAheadPoller.maxAttempts - 1)
+        XCTAssertEqual(sleeps.first, .milliseconds(400))
+        XCTAssertEqual(sleeps.last, .milliseconds(3_200))
+
+        var earlySent = 0
+        await NeedsYouAheadPoller.run(
+            call: #"{"project_id":"p","request_id":"r1"}"#,
+            isCurrent: { earlySent < 2 },
+            ask: { _ in earlySent += 1 },
+            sleep: { _ in }
+        )
+        XCTAssertEqual(earlySent, 2)
+    }
+
     func testTheNativeButtonOfAnOfferCanBePressedAndRefused() async throws {
         for (button, wanted) in [("Open the ticket", ["done", "closed"]), ("Not now", ["closed"])] {
             var heard: [String] = []

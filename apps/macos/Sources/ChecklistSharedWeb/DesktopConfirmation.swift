@@ -32,4 +32,52 @@ extension DesktopHost {
         trace(result)
         reply(result, nil)
     }
+
+    /// The window shows other projects now. One that ended here cannot come back with an older list.
+    func follow(_ projects: [PageProject]) {
+        if surface.installationOnly { if !projects.isEmpty { fail(.projects) }; return }
+        let before = scope.ids
+        guard !closed, scope.replace(with: projects) else { return }
+        cancelOffer()
+        guard !scope.overflows(projects) else { return fail(.scope) }
+        guard scope.ids == before, let first = scope.projects.first else { return adopt(lost: !before.isSubset(of: scope.ids)) }
+        surface.scope(to: scope.projects)
+        stream.publish("project", id: "*", in: first.id, ["projects"])
+    }
+
+    /// Access to one project ended, or to all of them.
+    func end(_ project: String?) {
+        guard !closed else { return }
+        guard let project else { return fail(.revoked) }
+        if scope.end(project) { adopt(lost: true) }
+    }
+
+    private func adopt(lost: Bool) {
+        cancelOffer()
+        guard !scope.projects.isEmpty else { return fail(.revoked) }
+        surface.scope(to: scope.projects)
+        if lost {
+            page?.alphaValue = 0
+            scheme.files.invalidate()
+            pending.values.forEach { if $0.scoped { $0.task.cancel() } }
+            place = ""
+            keep("")
+            if ready { expect(within: .seconds(15)) }
+        }
+        stream.restart(lost: lost)
+    }
+
+    func perform(_ action: PageRequest) async throws -> Wire {
+        let reply = try await surface.perform(action)
+        guard scope.allows(action) else { throw WatchIssue.stale }
+        return reply
+    }
+
+    func keepPlace(_ request: DesktopRequest) {
+        let note = request.text("place")
+        guard request.number > placed, let value = try? JSONDecoder().decode(WatchValue.self, from: Data(note.utf8)),
+              let kept = surface.kept(of: PageValue(value)) else { return }
+        placed = request.number
+        keep(kept)
+    }
 }

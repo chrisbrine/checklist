@@ -136,6 +136,7 @@ struct WorkspaceWindowScene<Content: View>: View {
     var body: some View {
         content(state)
             .defaultAppStorage(state.preferences)
+            .environment(\.pageWebStore, state.webStore)
             .background(WorkspaceWindowFocusObserver { registry.focus(state) })
             .focusedSceneValue(\.checklistWorkspaceWindow, state)
             .onAppear { registry.attach(state) }

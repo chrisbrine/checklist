@@ -36,6 +36,14 @@ extension MediaOriginal {
         case .unversionedAttachment, .inline: 0
         }
     }
+
+    package var projectID: String? {
+        switch self {
+        case .attachment(_, let target): target.project.rawValue
+        case .managed(_, let target, _, _, _, _): target.project.rawValue
+        case .unversionedAttachment, .inline: nil
+        }
+    }
 }
 
 package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {

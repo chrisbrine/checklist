@@ -75,11 +75,34 @@ package struct NeedsYouPlace: View {
     }
 
     private var projects: [PageProject] {
-        (watcher.projects.value ?? []).map { PageProject(id: $0.id.project, name: $0.title) }
+        (watcher.projects.value ?? []).map {
+            PageProject(id: $0.id.project, name: $0.title, grantGeneration: $0.value["grant_generation"].display)
+        }
     }
 
     private var visibleProjects: Set<OpaqueID>? {
         watcher.projects.value.map { Set($0.map(\.id.project.opaqueID)) }
+    }
+}
+
+enum NeedsYouAheadPoller {
+    static let maxAttempts = 8
+
+    @MainActor
+    static func run(
+        call: String?,
+        isCurrent: @MainActor () -> Bool,
+        ask: @MainActor (String) -> Void,
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async {
+        guard let call else { return }
+        for attempt in 0..<maxAttempts {
+            guard !Task.isCancelled, isCurrent() else { return }
+            ask(call)
+            guard attempt + 1 < maxAttempts else { return }
+            let delayMs = min(400 * (1 << min(attempt, 3)), 3_200)
+            do { try await sleep(.milliseconds(delayMs)) } catch { return }
+        }
     }
 }
 
@@ -90,6 +113,7 @@ private struct SharedNeedsYou: View {
     let events: DesktopEvents
     let visit: NeedsYouVisit
     let refreshID: UUID
+    @Environment(\.pageActive) private var pageActive
     @State private var bridge: NeedsYouBridge
 
     init(projects: [PageProject], host: (ChecklistClient, DesktopEvents), visit: NeedsYouVisit, refreshID: UUID,
@@ -104,11 +128,21 @@ private struct SharedNeedsYou: View {
             if let offer = bridge.offered { NeedsYouOfferBar(offer) { bridge.offered = nil }.id(offer.id) }
             if let session = bridge.session { AnswerStrip(session: session).id(ObjectIdentifier(session.desk)) }
         }
-        .focusedSceneValue(\.sharedPage, bridge.commands)
+        .overlay {
+            if pageActive {
+                Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+                    .focusedSceneValue(\.sharedPage, bridge.commands)
+            }
+        }
         .onChange(of: bridge.draft) { _, draft in bridge.commands.ask(.draft, draft) }
         .onChange(of: refreshID) { bridge.reread() }
-        .task(id: bridge.ahead) { // The page may still have to read the new version, so one call is not enough.
-            while let call = bridge.ahead, !Task.isCancelled { bridge.commands.ask(.select, call); try? await Task.sleep(for: .milliseconds(400)) }
+        .task(id: bridge.ahead) {
+            let call = bridge.ahead
+            await NeedsYouAheadPoller.run(
+                call: call,
+                isCurrent: { pageActive && visit.preference.reason == nil && bridge.ahead == call },
+                ask: { bridge.commands.ask(.select, $0) }
+            )
         }
         .onChange(of: visit.preference.reason) { before, after in
             if before != nil, after == nil {

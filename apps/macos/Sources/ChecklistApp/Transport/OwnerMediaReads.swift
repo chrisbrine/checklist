@@ -31,8 +31,9 @@ extension ChecklistClient {
         var request = try http.request("POST", ["v1", "commands", method], token: token())
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = canonical
-        let key = ProjectionKey(installation: scope,
-                                query: QueryIdentity(url: request.url!, projectID: project, generation: canonical.sha256))
+        let tag = OwnerReadNamespace.current ?? (method == MediaRead.publicationPreview.rawValue || method == "review_prepare" ? nil : UUID().uuidString)
+        let generation = tag.map { $0 + "\n" + canonical.sha256 } ?? canonical.sha256
+        let key = ProjectionKey(installation: scope, query: QueryIdentity(url: request.url!, projectID: project, generation: generation))
         return try await exchangeProjection(request, key: key, limit: replyLimit, denied: .revoked) { reply in
             try reply.validate()
             guard reply.noStore, reply.response.mimeType == "application/json" else { throw ClientError.invalidResponse }

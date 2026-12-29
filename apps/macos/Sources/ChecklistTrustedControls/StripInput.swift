@@ -1,88 +1,51 @@
 import AppKit
 
-/// One continuous timeline for all controls, including ones replaced under a held button.
-struct StripInput {
-    enum Source: Equatable {
-        case mouse, key(UInt16), accessibility
-    }
-
-    struct Press: Equatable {
-        let source: Source
-        let control: String
-        let onset: TimeInterval
-    }
-
-    private var since: TimeInterval?
-    private var pending: Press?
-    private var requireRelease = false
-
-    func resting(at time: TimeInterval) -> Bool {
-        guard let since else { return false }
-        return pending == nil && time >= since + 0.4
-    }
-
-    static func keyHeld(_ down: (CGKeyCode) -> Bool) -> Bool {
-        (0..<128).contains { $0 != 57 && down(CGKeyCode($0)) }
-    }
-
-    mutating func reset(held: Bool) {
-        since = nil
-        pending = nil
-        requireRelease = held
-    }
-
-    mutating func presented(at now: TimeInterval, held: @autoclosure () -> Bool) {
-        guard since == nil else { return }
-        if requireRelease && held() { return }
-        requireRelease = false
-        since = now
-    }
-
-    mutating func begin(_ input: Press, trusted: Bool, focused: Bool, single: Bool) -> Bool {
-        guard pending == nil else { pending = nil; return false }
-        guard trusted, single, !requireRelease, let since,
-              input.onset >= since + 0.400,
-              focused || input.source == .mouse else { return false }
-        pending = input
-        return true
-    }
-
-    mutating func consume(_ source: Source, control: String, now: TimeInterval) -> Bool {
-        defer { pending = nil }
-        guard let pending, pending.source == source, pending.control == control else { return false }
-        return now >= pending.onset && now <= pending.onset + 0.500
-    }
-}
-
-struct ClickHistory {
-    private var previous: (time: TimeInterval, point: CGPoint)?
-
-    mutating func single(at point: CGPoint, time: TimeInterval, count: Int, interval: TimeInterval) -> Bool {
-        defer { previous = (time, point) }
-        guard count == 1 else { return false }
-        guard let previous, time <= previous.time + interval else { return true }
-        return hypot(point.x - previous.point.x, point.y - previous.point.y) > 8
-    }
-}
-
 @MainActor package final class StripGuard {
+    private final class Cleanup: @unchecked Sendable {
+        var timer: Timer?
+        var monitor: Any?
+        var changes: [NSObjectProtocol] = []
+        weak var surface: NSView?
+        var tracking: NSTrackingArea?
+
+        @MainActor private func clearNow() {
+            changes.forEach(NotificationCenter.default.removeObserver)
+            changes = []
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            timer?.invalidate()
+            timer = nil
+            if let tracking { surface?.removeTrackingArea(tracking) }
+            tracking = nil
+            surface = nil
+        }
+
+        func releaseAll() {
+            if Thread.isMainThread { MainActor.assumeIsolated { clearNow() } }
+            else { Task { @MainActor [self] in clearNow() } }
+        }
+    }
+
     private static var history = ClickHistory()
     private let visible: @MainActor (NSView) -> Bool
     package init(visible: @escaping @MainActor (NSView) -> Bool = StripVisibility.clear) { self.visible = visible }
+    deinit { cleanup.releaseAll() }
+
+    private let cleanup = Cleanup()
     private var input = StripInput()
     private var last: TimeInterval = 0
     private var focus: ObjectIdentifier?
     private var layout: [String: CGRect] = [:]
     private let controls = NSHashTable<DecisionButton>.weakObjects()
-    private var timer: Timer?
-    private var monitor: Any?
-    private var changes: [NSObjectProtocol] = []
     private var keys: Set<UInt16> = []
+    private var hovered = false
+    private var idleRested = false
     private var held: Bool {
         if !keys.isEmpty || NSEvent.pressedMouseButtons != 0 { return true }
         return StripInput.keyHeld { CGEventSource.keyState(.combinedSessionState, key: $0) }
     }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    var isTimerRunning: Bool { cleanup.timer != nil }
     package weak var surface: NSView?
     package var shortcut: (String) -> Void = { _ in }
     package var handleKey: (NSEvent) -> Bool = { _ in false }
@@ -94,54 +57,107 @@ struct ClickHistory {
     func start(_ view: NSView) {
         stop()
         surface = view
-        let timer = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-        let events = [NSApplication.didResignActiveNotification, NSWindow.didResignKeyNotification,
-                      NSWindow.willBeginSheetNotification, NSWindow.didChangeOcclusionStateNotification]
-        changes = events.map { name in
+        cleanup.surface = view
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: view, userInfo: nil)
+        view.addTrackingArea(area)
+        cleanup.tracking = area
+        let interrupts = [NSApplication.didResignActiveNotification, NSWindow.didResignKeyNotification,
+                          NSWindow.willBeginSheetNotification, NSWindow.didChangeOcclusionStateNotification]
+        let wakes = [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
+                     NSWindow.didEndSheetNotification]
+        cleanup.changes = interrupts.map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.interrupted() }
             }
-        }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .keyDown, .leftMouseDown, .flagsChanged]) { [weak self] event in
-            let handled = MainActor.assumeIsolated {
-                self?.observe(event)
-                guard let self, event.type == .keyDown, let window = self.surface?.window,
-                      window === event.window, window.isKeyWindow, window.attachedSheet == nil else { return false }
-                return self.handleKey(event)
+        } + wakes.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.wake() }
             }
-            if handled { return nil }
-            return event
         }
+        cleanup.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .keyDown, .leftMouseDown, .flagsChanged, .mouseEntered, .mouseExited]) { [weak self] event in
+            let handled = MainActor.assumeIsolated { self?.handleEvent(event) ?? false }
+            return handled ? nil : event
+        }
+        ensureTimer()
     }
 
-    // Keep sampling below the 120 ms continuity limit. Input always samples synchronously.
+    private func handleEvent(_ event: NSEvent) -> Bool {
+        if event.type == .mouseEntered || event.type == .mouseExited {
+            updateHover(event)
+            return false
+        }
+        observe(event)
+        guard event.type == .keyDown, let window = surface?.window,
+              window === event.window, window.isKeyWindow, window.attachedSheet == nil else { return false }
+        return handleKey(event)
+    }
+
+    private func updateHover(_ event: NSEvent) {
+        guard let area = cleanup.tracking, event.trackingArea === area else { return }
+        hovered = event.type == .mouseEntered
+        if hovered { wake() }
+    }
+
+    private var needsActiveSampling: Bool {
+        guard let surface, surface.window != nil, !surface.isHiddenOrHasHiddenAncestor, current() else { return false }
+        if !input.resting(at: now) { return true }
+        let actionFocused = focusedKey.map { $0 != "title" } ?? false
+        if actionFocused || hovered { return true }
+        return surface.bounds.contains(surface.convert(surface.window!.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    private func ensureTimer() {
+        guard cleanup.timer == nil, surface != nil else { return }
+        let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        cleanup.timer = timer
+    }
+
+    private func stopTimer() {
+        cleanup.timer?.invalidate()
+        cleanup.timer = nil
+    }
+
+    private func wake() {
+        guard surface != nil else { return }
+        if needsActiveSampling { ensureTimer() }
+    }
+
+    // Sample at 10 Hz only while settling or actively hovered/focused on an action button; stop completely when idle.
     private func tick() {
-        if now - last < 0.08, input.resting(at: now), let surface, let window = surface.window,
-           (window.firstResponder as? DecisionButton)?.key ?? "title" == "title",
-           !surface.bounds.contains(surface.convert(window.mouseLocationOutsideOfEventStream, from: nil)) { return }
-        _ = sample()
+        guard sample() else {
+            if !current() || surface?.window == nil || surface?.isHiddenOrHasHiddenAncestor == true { stopTimer() }
+            return
+        }
+        if !needsActiveSampling {
+            idleRested = input.resting(at: now)
+            stopTimer()
+        }
     }
 
     private func interrupted() {
         keys.removeAll()
+        hovered = false
         reset()
+        stopTimer()
     }
 
     func stop() {
-        changes.forEach(NotificationCenter.default.removeObserver)
-        changes = []
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-        timer?.invalidate()
+        cleanup.releaseAll()
         surface = nil
+        hovered = false
         reset()
     }
 
-    package func reset() { input.reset(held: held) }
+    package func reset() {
+        idleRested = false
+        input.reset(held: held)
+        if surface != nil, needsActiveSampling { ensureTimer() }
+    }
+
     func register(_ button: DecisionButton) { controls.add(button) }
 
     @discardableResult
@@ -179,22 +195,26 @@ struct ClickHistory {
         scrolls && !button.visibleRect.contains(button.bounds)
     }
 
-    func sample() -> Bool {
-        let time = now
-        guard let surface, visible(surface), let window = surface.window, current() else {
-            reset()
-            return false
-        }
-        let position = window.firstResponder.map(ObjectIdentifier.init)
+    private func controlFrames(in window: NSWindow) -> [String: CGRect]? {
         var frames = [String: CGRect]()
         for button in controls.allObjects where button.window === window {
             if clipped(button) { continue }
-            guard button.hit, frames[button.key] == nil else { reset(); return false }
+            guard button.hit, frames[button.key] == nil else { return nil }
             frames[button.key] = window.convertToScreen(button.convert(button.bounds, to: nil))
         }
-        if position != focus || layout != frames || time - last > 0.12 { reset() }
+        return frames
+    }
+
+    func sample(allowIdle: Bool = false) -> Bool {
+        let time = now
+        guard let surface, visible(surface), let window = surface.window, current(),
+              let frames = controlFrames(in: window) else { reset(); return false }
+        let position = window.firstResponder.map(ObjectIdentifier.init)
+        let gapExpired = time - last > 0.12 && !(allowIdle && idleRested)
+        if position != focus || layout != frames || gapExpired { reset() }
         (focus, layout, last) = (position, frames, time)
         input.presented(at: time, held: held)
+        if input.resting(at: time) { idleRested = true }
         return true
     }
 
@@ -206,7 +226,7 @@ struct ClickHistory {
     }
 
     func down(_ event: NSEvent?, on button: DecisionButton, source: StripInput.Source) -> Bool {
-        guard sample(), button.isEnabled, button.hit else { return false }
+        guard sample(allowIdle: true), button.isEnabled, button.hit else { return false }
         let single = source != .mouse || (lastClick?.time == event?.timestamp && lastClick?.single == true)
         let press = StripInput.Press(source: source, control: button.key, onset: event?.timestamp ?? now)
         return input.begin(press, trusted: event.map { trusted($0, on: button) } ?? (source == .accessibility),
@@ -214,7 +234,8 @@ struct ClickHistory {
     }
 
     func up(_ event: NSEvent?, on button: DecisionButton, source: StripInput.Source) -> Bool {
-        guard sample(), button.isEnabled, button.hit, event.map({ trusted($0, on: button) }) ?? (source == .accessibility),
+        guard sample(allowIdle: true), button.isEnabled, button.hit,
+              event.map({ trusted($0, on: button) }) ?? (source == .accessibility),
               input.consume(source, control: button.key, now: now) else { reset(); refused(); return false }
         reset()
         button.activate()

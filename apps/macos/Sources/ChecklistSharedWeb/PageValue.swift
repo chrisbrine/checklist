@@ -12,13 +12,15 @@ package struct PageProject: Equatable, Sendable {
     package let id: String
     package let name: String
     package let archived: Bool
+    package let grantGeneration: String?
     package var selector: String { "p1_" + id.utf8.map { String(format: "%02x", $0) }.joined() }
-    package init(id: String, name: String, archived: Bool = false) {
-        (self.id, self.name, self.archived) = (id, name, archived)
+    package init(id: String, name: String, archived: Bool = false, grantGeneration: String? = nil) {
+        (self.id, self.name, self.archived, self.grantGeneration) = (id, name, archived, grantGeneration)
     }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id.opaqueID == rhs.id.opaqueID && lhs.name.opaqueID == rhs.name.opaqueID && lhs.archived == rhs.archived
+        lhs.id.opaqueID == rhs.id.opaqueID && lhs.name.opaqueID == rhs.name.opaqueID &&
+            lhs.archived == rhs.archived && lhs.grantGeneration.opaqueID == rhs.grantGeneration.opaqueID
     }
 }
 

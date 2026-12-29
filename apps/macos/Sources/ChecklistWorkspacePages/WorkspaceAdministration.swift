@@ -135,7 +135,9 @@ package enum WorkspaceAdministration {
                 openRound(project.rawValue, round)
             }
             let preference = preference(for: desk.area, in: preferences)
-            let project = scope.anchor.map { PageProject(id: $0.id.rawValue, name: $0.name) }
+            let project = scope.anchor.map {
+                PageProject(id: $0.id.rawValue, name: $0.name, archived: $0.archived, grantGeneration: $0.grant?.rawValue)
+            }
             return AnyView(AdministrationContent(mount: .init(owner, desk), project: project, preference: preference,
                 host: (client, events)).id(scope))
         }

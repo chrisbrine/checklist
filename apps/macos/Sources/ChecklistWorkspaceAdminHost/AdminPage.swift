@@ -71,7 +71,7 @@ package struct AdminPage: View {
                        projects: [project].compactMap { $0 }, host: host, window: (preference, commands))
                 .id(Identity(client: ObjectIdentifier(host.0), desk: ObjectIdentifier(desk),
                              project: project.map { PageID($0.id) }, owner: desk.projectID.map(PageID.init), area: desk.area))
-                .focusedValue(\.sharedPage, commands)
+                .focusedSceneValue(\.sharedPage, commands)
         } else {
             ContentUnavailableView("Access changed", systemImage: "lock",
                                    description: Text("Check your connection and reopen this page."))

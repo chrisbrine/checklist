@@ -31,6 +31,11 @@ struct ChecklistWorkspace: View {
     @AppStorage("sidebarWidth") private var sidebarWidth = 224.0
     @GestureState private var sidebarDrag: CGFloat = 0
     @State private var agentSheet: WorkspaceAgentSheet?
+    @State private var visited: Set<WorkspaceDestination> = []
+
+    private var clientKey: ObjectIdentifier? {
+        watcher.status == .current ? watcher.client.map(ObjectIdentifier.init) : nil
+    }
 
     var body: some View {
         HStack(spacing: Spacing.none) {
@@ -44,6 +49,14 @@ struct ChecklistWorkspace: View {
         }
         .checklistWorkspacePreferences()
         .tint(.checklistAccentText)
+        .onChange(of: destination, initial: true) { _, next in
+            visited.insert(next)
+            if next != .agents { agentSheet = nil }
+        }
+        .onChange(of: clientKey) { _, _ in visited = [destination] }
+        .sheet(item: $agentSheet) { target in
+            SharedAgentSheet(target: target, refresh: watcher.refresh)
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button("Toggle sidebar", systemImage: "sidebar.left") { sidebarVisible.toggle() }
@@ -112,34 +125,51 @@ struct ChecklistWorkspace: View {
         width.isFinite ? min(340, max(180, width)) : 224
     }
 
-    @ViewBuilder
     private var mainPane: some View {
-        switch destination {
-        case .overview:
-            workspacePlace(.overview, preference: routes.state?.workspacePages.overview)
-        case .tickets:
-            VStack(spacing: Spacing.none) {
-                archivedProjectBanner
-                ProjectWorkspace(watcher: watcher, connectionLabel: connectionLabel,
-                                 mediaProject: $mediaProject, openTicket: openTicket)
-            }
-        case .activity:
-            workspacePlace(.activity, preference: routes.state?.workspacePages.activity)
-        case .agents:
-            workspacePlace(.agents, preference: routes.state?.workspacePages.agents)
-                .sheet(item: $agentSheet) { target in
-                    SharedAgentSheet(target: target, refresh: watcher.refresh)
-                }
-        case .needsYou:
-            if watcher.status == .current, let client = watcher.client, let visit = routes.state?.needsYou {
-                NeedsYouPlace(watcher: watcher, inbox: inbox, host: (client, visit, routes.runtime?.connection.desktopEvents),
-                              openStorage: actions.openStorage,
-                              links: (openTicket, { open(.project(WatchID($0, $0))) }))
-            } else {
-                ContentUnavailableView("Needs You unavailable", systemImage: ChecklistSymbol.needsYou,
-                                       description: Text(connectionLabel))
-            }
+        let mounted = visited.union([destination])
+        return ZStack {
+            mountedTab(.overview, in: mounted) { workspacePlace(.overview, preference: routes.state?.workspacePages.overview) }
+            mountedTab(.tickets, in: mounted) { ticketsPane }
+            mountedTab(.activity, in: mounted) { workspacePlace(.activity, preference: routes.state?.workspacePages.activity) }
+            mountedTab(.agents, in: mounted) { workspacePlace(.agents, preference: routes.state?.workspacePages.agents) }
+            mountedTab(.needsYou, in: mounted) { needsYouPane }
         }
+    }
+
+    private var ticketsPane: some View {
+        VStack(spacing: Spacing.none) {
+            archivedProjectBanner
+            ProjectWorkspace(watcher: watcher, connectionLabel: connectionLabel,
+                             mediaProject: $mediaProject, openTicket: openTicket)
+        }
+    }
+
+    @ViewBuilder
+    private func mountedTab<Content: View>(_ tab: WorkspaceDestination, in mounted: Set<WorkspaceDestination>,
+                                           @ViewBuilder content: () -> Content) -> some View {
+        if mounted.contains(tab) { tabLayer(tab, content: content) }
+    }
+
+    @ViewBuilder
+    private var needsYouPane: some View {
+        if watcher.status == .current, let client = watcher.client, let visit = routes.state?.needsYou {
+            NeedsYouPlace(watcher: watcher, inbox: inbox, host: (client, visit, routes.runtime?.connection.desktopEvents),
+                          openStorage: actions.openStorage,
+                          links: (openTicket, { open(.project(WatchID($0, $0))) }))
+        } else {
+            ContentUnavailableView("Needs You unavailable", systemImage: ChecklistSymbol.needsYou,
+                                   description: Text(connectionLabel))
+        }
+    }
+
+    private func tabLayer<Content: View>(_ tab: WorkspaceDestination, @ViewBuilder content: () -> Content) -> some View {
+        let active = destination == tab
+        return content()
+            .environment(\.pageActive, active)
+            .opacity(active ? 1 : 0)
+            .allowsHitTesting(active)
+            .accessibilityHidden(!active)
+            .zIndex(active ? 1 : 0)
     }
 
     private func workspacePlace(_ page: WorkspaceReader, preference: PagePreference?) -> some View {

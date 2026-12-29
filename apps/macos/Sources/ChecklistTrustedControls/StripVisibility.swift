@@ -40,12 +40,56 @@ import AppKit
 }
 
 /// The WindowServer includes the mouse sprite and Dock's desktop-sized surface
-/// above ordinary windows. Match process identity as well as the public row.
+/// above ordinary windows. Match process identity as well as the public row, caching verified PIDs.
 struct DesktopWindows {
     let screens: [CGRect]
-    var identify: (pid_t) -> Owner? = owner
+    var identify: @MainActor (pid_t) -> Owner? = owner
     enum Owner { case dock, server }
 
+    private static let windowServerUID: uid_t? = getpwnam("_windowserver")?.pointee.pw_uid
+
+    @MainActor
+    private final class PidCache {
+        static let shared = PidCache()
+        private var dock: (pid: pid_t, at: TimeInterval)?
+        private var server: (pid: pid_t, at: TimeInterval)?
+        private var observer: NSObjectProtocol?
+        private static let ttl: TimeInterval = 5
+
+        private init() {
+            observer = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] note in
+                let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+                MainActor.assumeIsolated {
+                    guard let self, let pid else { return }
+                    if self.dock?.pid == pid { self.dock = nil }
+                    if self.server?.pid == pid { self.server = nil }
+                }
+            }
+        }
+
+        func lookup(_ pid: pid_t, resolve: (pid_t) -> Owner?) -> Owner? {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let dock, dock.pid == pid, now - dock.at < Self.ttl { return .dock }
+            if let server, server.pid == pid, now - server.at < Self.ttl { return .server }
+            guard let found = resolve(pid) else { return nil }
+            switch found {
+            case .dock: dock = (pid, now)
+            case .server: server = (pid, now)
+            }
+            return found
+        }
+
+        func reset() { (dock, server) = (nil, nil) }
+    }
+
+    @MainActor static func resetPidCache() { PidCache.shared.reset() }
+    @MainActor static func lookupPid(_ pid: pid_t, resolve: (pid_t) -> Owner?) -> Owner? {
+        PidCache.shared.lookup(pid, resolve: resolve)
+    }
+
+    @MainActor
     func systemSurface(_ row: [String: Any], frame: CGRect) -> Bool {
         guard row[kCGWindowAlpha as String] as? Double == 1,
               let pid = row[kCGWindowOwnerPID as String] as? pid_t,
@@ -58,16 +102,21 @@ struct DesktopWindows {
             frame.width <= 128 && frame.height <= 128 && identify(pid) == .server
     }
 
+    @MainActor
     private static func owner(_ pid: pid_t) -> Owner? {
+        PidCache.shared.lookup(pid, resolve: resolveOwner)
+    }
+
+    static func resolveOwner(_ pid: pid_t) -> Owner? {
         if let app = NSRunningApplication(processIdentifier: pid),
            app.bundleIdentifier == "com.apple.dock",
            app.executableURL?.path == "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock" { return .dock }
+        guard let wsUID = windowServerUID else { return nil }
         var process = kinfo_proc()
         var size = MemoryLayout.size(ofValue: process)
         var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         guard sysctl(&query, 4, &process, &size, nil, 0) == 0, size == MemoryLayout<kinfo_proc>.size,
-              let account = getpwuid(process.kp_eproc.e_ucred.cr_uid),
-              String(cString: account.pointee.pw_name) == "_windowserver" else { return nil }
+              process.kp_eproc.e_ucred.cr_uid == wsUID else { return nil }
         let name = withUnsafeBytes(of: process.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         return name == "WindowServer" ? .server : nil
     }

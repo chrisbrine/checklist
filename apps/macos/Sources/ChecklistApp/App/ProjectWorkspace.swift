@@ -11,27 +11,50 @@ struct ProjectWorkspace: View {
     @State private var verifiedMedia: VerifiedProjectMedia?
     @Environment(\.workspaceRoutes) private var routes
     @Environment(\.mediaReviewLink) private var mediaLink
+    @Environment(\.pageActive) private var pageActive
     @State private var reader = UUID()
+    @State private var ticketsVisited = false
+
+    private var showsLinkedDetail: Bool { TicketLinkedDetail.handles(watcher.navigation.current?.destination) }
+    private var wantsTickets: Bool { !reviewingMedia && !showsLinkedDetail }
+
+    private var activeMedia: (scope: ProjectMediaScope, configuration: ProjectMediaConfiguration, client: ChecklistClient)? {
+        guard reviewingMedia, let configuration, let scope, let client = watcher.client else { return nil }
+        return (scope, configuration, client)
+    }
 
     var body: some View {
         VStack(spacing: Spacing.none) {
             if watcher.selectedProject != nil { tabs }
-            if reviewingMedia, let configuration, let scope, let client = watcher.client {
-                media(scope, configuration, client)
-            } else if TicketLinkedDetail.handles(watcher.navigation.current?.destination) {
-                TicketLinkedDetail(model: watcher)
-            } else if let ticketPages = routes.state?.ticketPages {
-                SharedTicketsView(watcher: watcher, preferences: ticketPages,
-                                  events: routes.runtime?.connection.desktopEvents, callbacks: ticketCallbacks)
-                    .modifier(LinkedTicketNotePresenter(model: watcher))
-            } else {
-                ContentUnavailableView("Tickets unavailable", systemImage: "checklist", description: Text(connectionLabel))
+            ZStack {
+                ticketsLayer
+                if let activeMedia {
+                    media(activeMedia.scope, activeMedia.configuration, activeMedia.client)
+                } else if showsLinkedDetail {
+                    TicketLinkedDetail(model: watcher)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: wantsTickets, initial: true) { _, wants in if wants { ticketsVisited = true } }
         .task(id: read) { await readMedia() }
         .onChange(of: watcher.navigation.current?.destination) { _, target in
             if target != nil { mediaProject = nil }
+        }
+    }
+
+    @ViewBuilder private var ticketsLayer: some View {
+        if let ticketPages = routes.state?.ticketPages, ticketsVisited || wantsTickets {
+            let ticketsActive = pageActive && activeMedia == nil && !showsLinkedDetail
+            SharedTicketsView(watcher: watcher, preferences: ticketPages,
+                              events: routes.runtime?.connection.desktopEvents, callbacks: ticketCallbacks)
+                .modifier(LinkedTicketNotePresenter(model: watcher))
+                .environment(\.pageActive, ticketsActive)
+                .opacity(ticketsActive ? 1 : 0)
+                .allowsHitTesting(ticketsActive)
+                .accessibilityHidden(!ticketsActive)
+        } else if wantsTickets {
+            ContentUnavailableView("Tickets unavailable", systemImage: "checklist", description: Text(connectionLabel))
         }
     }
 

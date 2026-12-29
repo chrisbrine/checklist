@@ -61,34 +61,6 @@ public struct EvidenceTarget: Hashable, Sendable {
     package static func isDigest(_ value: String?) -> Bool { value?.isSHA256Hex == true }
 }
 
-public struct EvidenceFile: Sendable {
-    public let url: URL
-    package let representation: EvidenceRepresentation
-    package let version: Int64
-    package let sha256: String
-    package let released: Bool
-
-    package static func stagedOriginal(url: URL, version: Int64, sha256: String, released: Bool) -> EvidenceFile {
-        .init(url: url, representation: .original, version: version, sha256: sha256, released: released)
-    }
-    public func discard() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-}
-
-package struct RetainedAttachment: Hashable, Sendable {
-    package let project: OpaqueID
-    let attachment: OpaqueID
-    let task: OpaqueID?
-    package let name: String
-    package let version: Int64
-    package let bytes: Int64
-    package let sha256: String
-
-    package init(_ attachment: OpaqueID, in scope: (project: OpaqueID, task: OpaqueID?), name: String, object: (version: Int64, bytes: Int64, sha256: String)) {
-        (self.attachment, project, task, self.name) = (attachment, scope.project, scope.task, name)
-        (version, bytes, sha256) = object
-    }
-}
-
 public struct EvidenceReader: Sendable {
     let client: ChecklistClient
 

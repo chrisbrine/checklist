@@ -13,8 +13,8 @@ struct ArchiveReader: PageReader {
 
 @MainActor
 final class WorkspaceArchiveTests: XCTestCase {
-    private let active = PageProject(id: "p", name: "Example")
-    private let archive = PageProject(id: "old", name: "Example", archived: true)
+    private let active = PageProject(id: "p", name: "Example", grantGeneration: "1")
+    private let archive = PageProject(id: "old", name: "Example", archived: true, grantGeneration: "1")
 
     func testWorkspaceUsesActiveOverviewAndRetainsExplicitHistory() throws {
         let rows = try [workspaceRow(), workspaceRow(id: "old", archived: true)]
