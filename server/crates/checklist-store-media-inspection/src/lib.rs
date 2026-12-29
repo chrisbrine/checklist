@@ -6,7 +6,6 @@ use object_store::{GetOptions, ObjectStore, path::Path};
 pub mod attachment_media;
 mod image;
 mod movie;
-pub mod s3_key;
 
 pub use image::{
     IconError, PreparedProjectIcon, image, normalize_project_icon, project_icon_decoded_bytes,

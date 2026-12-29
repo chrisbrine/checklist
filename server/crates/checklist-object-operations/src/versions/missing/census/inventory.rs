@@ -4,6 +4,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use std::collections::HashSet;
 use uuid::Uuid;
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Seek {
     pub source: usize,
@@ -12,14 +13,17 @@ pub struct Seek {
     pub object: Option<Uuid>,
     pub representation: Option<String>,
 }
+
 pub const INVENTORY_SQL: &str = concat!(
     include_str!("../capture-authority.sql"),
     include_str!("../inventory.sql")
 );
+
 pub struct InventoryPage {
     pub(super) rows: Vec<(Seek, Option<Requirement>)>,
     pub(super) more: bool,
 }
+
 impl InventoryPage {
     pub async fn load(
         db: &mut PgConnection,
@@ -35,6 +39,7 @@ impl InventoryPage {
         Ok(Self { rows, more })
     }
 }
+
 async fn load_losses(
     db: &mut PgConnection,
     project: &str,

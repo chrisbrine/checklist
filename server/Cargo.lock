@@ -1767,6 +1767,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-object-backup-root"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "futures-util",
+ "libc",
+ "ring",
+ "serde",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-object-delta"
 version = "0.1.0"
 dependencies = [
@@ -1784,13 +1797,12 @@ dependencies = [
 name = "checklist-object-operations"
 version = "0.1.0"
 dependencies = [
- "age",
  "aws-sdk-s3",
  "aws-smithy-http-client",
  "base64 0.22.1",
+ "checklist-object-backup-root",
  "checklist-store-media-inspection",
  "futures-util",
- "libc",
  "object_store",
  "reqwest",
  "ring",

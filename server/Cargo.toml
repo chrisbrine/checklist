@@ -50,6 +50,7 @@ checklist-integration-intake = { path = "crates/checklist-integration-intake" }
 checklist-integration-runner = { path = "crates/checklist-integration-runner" }
 checklist-integration-sentry = { path = "crates/checklist-integration-sentry" }
 checklist-integration-writeback = { path = "crates/checklist-integration-writeback" }
+checklist-object-backup-root = { path = "crates/checklist-object-backup-root" }
 checklist-quality-compiler = { path = "crates/checklist-quality-compiler" }
 checklist-quality-sql = { path = "crates/checklist-quality-sql" }
 checklist-store-identity-access = { path = "crates/checklist-store-identity-access" }

@@ -73,7 +73,7 @@ async fn batch_fixture(
         .mode(0o600)
         .open(&key_file)
         .unwrap()
-        .write_all(synthetic_identity().to_string().expose_secret().as_bytes())
+        .write_all(synthetic_age_key().as_bytes())
         .unwrap();
     let gen_id = Uuid::new_v4();
     let mut ids: Vec<Uuid> = (0..count).map(|_| Uuid::new_v4()).collect();
@@ -203,60 +203,5 @@ async fn batch_missing_source_aborts_and_retire_batch_is_idempotent() {
             .remove_backup_batch(&[locs[0].clone(), other_dir])
             .await,
         Err(Error::Forbidden)
-    ));
-}
-
-#[tokio::test]
-async fn publish_encrypted_spool_verifies_and_rejects_tamper() {
-    let (path, locator) = fixture();
-    let root =
-        BackupRoot::new(open_private_directory(&path).unwrap(), synthetic_identity()).unwrap();
-    let spool = path.join("dump.spool");
-    let data = b"PGDMP".repeat(20_000);
-    let proof = FileProof::of(&data);
-    let mut f = File::from_std(
-        OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(&spool)
-            .unwrap(),
-    );
-    {
-        let mut w = root.spool_writer(&mut f).await.unwrap();
-        w.write_all(&data).await.unwrap();
-        w.shutdown().await.unwrap();
-    }
-    f.sync_all().await.unwrap();
-    drop(f);
-    root.publish_spool(&locator, &spool, proof).await.unwrap();
-    root.verify(&StoredObject {
-        locator: locator.clone(),
-        proof,
-    })
-    .await
-    .unwrap();
-    let bad_loc = Locator::new(
-        "checklist-recovery",
-        &format!(
-            "system/backups/{}/database/{}",
-            Uuid::new_v4(),
-            Uuid::new_v4()
-        ),
-    )
-    .unwrap();
-    let mut bytes = fs::read(&spool).await.unwrap();
-    *bytes.last_mut().unwrap() ^= 0xFF;
-    fs::write(&spool, &bytes).await.unwrap();
-    assert!(matches!(
-        root.publish_spool(&bad_loc, &spool, proof).await,
-        Err(Error::Unproved)
-    ));
-    assert!(root.absent(&bad_loc).await.unwrap());
-    fs::write(&spool, &data).await.unwrap();
-    assert!(matches!(
-        root.publish_spool(&bad_loc, &spool, proof).await,
-        Err(Error::Unproved)
     ));
 }

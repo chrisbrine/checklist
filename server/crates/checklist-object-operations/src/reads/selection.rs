@@ -195,13 +195,12 @@ pub(super) fn leased_bytes(
     object: &Object,
     lease: &Lease,
 ) -> Option<u64> {
-    checklist_store_media_inspection::s3_key::leased_byte_count(
-        owner,
-        range.map(|r| (r.start(), r.end())),
-        object.size,
-        &object.digest,
-        (lease.offset, lease.length, &lease.sha256),
-    )
+    let bytes = range.map_or(object.size, |r| r.end() - r.start() + 1);
+    let ok = (bytes > 0 || owner)
+        && lease.length == bytes
+        && lease.offset == range.map_or(0, ReadRange::start)
+        && lease.sha256 == object.digest;
+    ok.then_some(bytes)
 }
 
 pub(super) fn range(
@@ -209,18 +208,26 @@ pub(super) fn range(
     size: u64,
     requested: Option<(u64, u64)>,
 ) -> Result<(u64, u64, Option<ReadRange>), Error> {
-    let (offset, length, bounds) = checklist_store_media_inspection::s3_key::compute_read_range(
-        owner_limit,
-        MAX_RANGE_BYTES,
-        size,
-        requested,
-    )
-    .map_err(|limit| match limit {
-        Some(limit) => Error::TooLarge { size, limit },
-        None => Error::InvalidInput,
-    })?;
-    let range = bounds
-        .map(|(start, end)| ReadRange::new(start, end))
-        .transpose()?;
+    let Some((offset, length)) = requested else {
+        let limit = owner_limit.unwrap_or(MAX_RANGE_BYTES);
+        if size > limit {
+            return Err(Error::TooLarge { size, limit });
+        }
+        let range = if owner_limit.is_some() || size == 0 {
+            None
+        } else {
+            Some(ReadRange::new(0, size - 1)?)
+        };
+        return Ok((0, size, range));
+    };
+    if !(1..=MAX_RANGE_BYTES).contains(&length) || (offset >= size && (offset != 0 || size != 0)) {
+        return Err(Error::InvalidInput);
+    }
+    let length = length.min(size - offset);
+    let range = if length == 0 {
+        None
+    } else {
+        Some(ReadRange::new(offset, offset + length - 1)?)
+    };
     Ok((offset, length, range))
 }

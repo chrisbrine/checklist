@@ -112,9 +112,10 @@ store or routes the action to a different server.
 | checklist-cli-capture | Source capture, contained path opens and machine-signed registration | checklist-client, checklist-domain, dev:checklist-client |
 | checklist-cli-move | Offline legacy store export, owner archive conversion and migration import. | checklist-move-json |
 | checklist-move-json | Exact numeric JSON for legacy move export, staging and projection. |  |
-| checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-store-media-inspection |
+| checklist-object-backup-root | Local encrypted backup-root filesystem storage, openat2 containment, FICLONE reflink staging, and blocking age streaming crypto |  |
+| checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-object-backup-root, checklist-store-media-inspection |
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-delta, checklist-object-operations, checklist-store-events |
-| checklist-object-delta | CL-697/CL-704 incremental object sealing, WAL checkpoints, delta manifests, and retirement planning | checklist-object-operations |
+| checklist-object-delta | CL-697/CL-704 incremental object sealing, WAL checkpoints, delta manifests, retirement planning, verified manifest streaming, and portable export object staging | checklist-object-operations |
 | checklist-transfer-edge | Transfer serving and its process entry point | checklist-object-operations, dev:checklist-object-operations |
 | checklist-wire | Portable JSON admission, MCP catalog and recovery, evidence contracts and browser media and write wire types. Re-exports communication and browser read modules for existing consumers. | checklist-council, checklist-wire-communication, checklist-wire-reads |
 | checklist-wire-overview | Portable Overview, Summary and extended Project Info wire DTOs and decoders (CL-865). | checklist-wire-reads |

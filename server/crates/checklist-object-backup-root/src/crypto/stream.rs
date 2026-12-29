@@ -1,39 +1,49 @@
-use super::{Error, IO_BUFFER_BYTES, Res, open_decryptor, unproved};
-use crate::backups::root::disk::evict_page_cache;
+use super::{Error, IO_BUFFER_BYTES, Res, copy_stream_buffered, open_decryptor, unproved};
+use crate::disk::evict_page_cache;
 use age::{Encryptor, x25519};
-use checklist_store_media_inspection::s3_key::copy_stream_buffered;
+use std::future::Future;
 use std::io::{self, BufWriter, ErrorKind, Read, Write};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::{future::Future, iter::once, marker::PhantomData, pin::Pin, task::*};
+use std::iter::once;
+use std::marker::PhantomData;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, ready};
+use tokio::fs::File;
 use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex,
 };
-use tokio::{fs::File, runtime::Handle, sync::oneshot};
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+
 type IoRes<T> = io::Result<T>;
 type PollIo<T> = Poll<IoRes<T>>;
+
 struct Pipe(DuplexStream, Handle);
+
 impl Read for Pipe {
     fn read(&mut self, buf: &mut [u8]) -> IoRes<usize> {
         self.1.block_on(self.0.read(buf))
     }
 }
+
 impl Write for Pipe {
     fn write(&mut self, buf: &[u8]) -> IoRes<usize> {
         self.1.block_on(self.0.write(buf))
     }
+
     fn flush(&mut self) -> IoRes<()> {
         self.1.block_on(self.0.flush())
     }
 }
+
 struct BlockingPipe<'a>(
     Option<DuplexStream>,
     Arc<AtomicBool>,
     Option<oneshot::Receiver<IoRes<()>>>,
     PhantomData<&'a mut File>,
 );
+
 impl BlockingPipe<'_> {
     fn poll_done(&mut self, cx: &mut Context<'_>) -> PollIo<()> {
         let Some(rx) = self.2.as_mut() else {
@@ -44,6 +54,7 @@ impl BlockingPipe<'_> {
         Poll::Ready(res.unwrap_or_else(|_| Err(ErrorKind::BrokenPipe.into())))
     }
 }
+
 impl AsyncRead for BlockingPipe<'_> {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -63,6 +74,7 @@ impl AsyncRead for BlockingPipe<'_> {
         self.poll_done(cx)
     }
 }
+
 impl AsyncWrite for BlockingPipe<'_> {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, src: &[u8]) -> PollIo<usize> {
         match self.0.as_mut() {
@@ -70,18 +82,21 @@ impl AsyncWrite for BlockingPipe<'_> {
             None => Poll::Ready(Err(ErrorKind::BrokenPipe.into())),
         }
     }
+
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollIo<()> {
         match self.0.as_mut() {
             Some(c) => Pin::new(c).poll_flush(cx),
             None => Poll::Ready(Ok(())),
         }
     }
+
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollIo<()> {
         self.1.store(true, Ordering::Release);
         self.0.take();
         self.poll_done(cx)
     }
 }
+
 async fn spawn_pipe<'a, F>(work: F) -> Res<BlockingPipe<'a>>
 where
     F: FnOnce(Pipe, Arc<AtomicBool>, oneshot::Sender<Res<()>>) -> IoRes<()> + Send + 'static,
@@ -96,7 +111,8 @@ where
     init_rx.await.map_err(unproved)??;
     Ok(BlockingPipe(Some(client), fin, Some(done_rx), PhantomData))
 }
-pub(in crate::backups::root) async fn blocking_decrypt_reader(
+
+pub(crate) async fn blocking_decrypt_reader(
     id: Arc<x25519::Identity>,
     file: File,
 ) -> Res<impl AsyncRead + Unpin + use<>> {
@@ -115,7 +131,8 @@ pub(in crate::backups::root) async fn blocking_decrypt_reader(
     })
     .await
 }
-pub(in crate::backups::root) async fn blocking_encrypt_writer<'a>(
+
+pub(crate) async fn blocking_encrypt_writer<'a>(
     rec: Arc<dyn age::Recipient + Send + Sync>,
     file: &'a mut File,
 ) -> Res<impl AsyncWrite + Unpin + use<'a>> {

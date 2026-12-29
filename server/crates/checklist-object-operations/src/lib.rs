@@ -11,10 +11,9 @@ mod storage_error;
 pub use storage_error::Error as StorageError;
 
 pub mod s3 {
-    use checklist_store_media_inspection::s3_key;
     use futures_util::TryStreamExt;
-    use object_store::{ObjectStore, path::Path};
-    use reqwest::Url;
+    use object_store::{ObjectStore, aws::AmazonS3Builder, path::Path};
+    use reqwest::{Url, header::HeaderValue};
 
     pub use object_store::aws::AmazonS3 as Bucket;
 
@@ -25,23 +24,70 @@ pub mod s3 {
         access_key: &str,
         secret_key: &str,
     ) -> Result<Bucket, &'static str> {
-        let ep = Url::parse(endpoint).map_err(|_| "invalid CHECKLIST_S3_ENDPOINT")?;
-        if !matches!(ep.scheme(), "http" | "https")
-            || ep.host().is_none()
-            || !ep.username().is_empty()
-            || ep.password().is_some()
-            || ep.query().is_some()
-            || ep.fragment().is_some()
+        if !valid_bucket_name(bucket) {
+            return Err("invalid CHECKLIST_S3_BUCKET");
+        }
+
+        for (value, error) in [
+            (region, "invalid CHECKLIST_S3_REGION"),
+            (access_key, "invalid CHECKLIST_S3_ACCESS_KEY"),
+            (secret_key, "invalid CHECKLIST_S3_SECRET_KEY"),
+        ] {
+            // The SigV4 signer builds an Authorization header from the key ID and region.
+            // Require plain HTTP header text and reject controls, including horizontal tab.
+            if value.trim().is_empty()
+                || value.chars().any(char::is_control)
+                || !HeaderValue::from_str(value).is_ok_and(|header| header.to_str().is_ok())
+            {
+                return Err(error);
+            }
+        }
+
+        let endpoint = parse_s3_endpoint(endpoint)?;
+        AmazonS3Builder::new()
+            .with_endpoint(endpoint.as_str().trim_end_matches('/'))
+            .with_region(region)
+            .with_bucket_name(bucket)
+            .with_access_key_id(access_key)
+            .with_secret_access_key(secret_key)
+            .with_allow_http(endpoint.scheme() == "http")
+            .build()
+            .map_err(|_| "invalid Checklist S3 configuration")
+    }
+
+    fn parse_s3_endpoint(endpoint: &str) -> Result<Url, &'static str> {
+        let endpoint = Url::parse(endpoint).map_err(|_| "invalid CHECKLIST_S3_ENDPOINT")?;
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || endpoint.host().is_none()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
         {
             return Err("invalid CHECKLIST_S3_ENDPOINT");
         }
-        s3_key::build_s3_bucket(
-            (ep.as_str().trim_end_matches('/'), ep.scheme() == "http"),
-            region,
-            bucket,
-            access_key,
-            secret_key,
-        )
+        Ok(endpoint)
+    }
+
+    fn valid_bucket_name(name: &str) -> bool {
+        let is_alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        let bytes = name.as_bytes();
+        if !(3..=63).contains(&bytes.len())
+            || !is_alphanumeric(bytes[0])
+            || !is_alphanumeric(bytes[bytes.len() - 1])
+            || !bytes
+                .iter()
+                .all(|&byte| is_alphanumeric(byte) || matches!(byte, b'-' | b'.'))
+            || name.contains("..")
+        {
+            return false;
+        }
+
+        // Reject IPv4-shaped names, including forms with leading zeros.
+        !(bytes.iter().filter(|&&byte| byte == b'.').count() == 3
+            && bytes
+                .iter()
+                .all(|&byte| byte.is_ascii_digit() || byte == b'.'))
     }
 
     pub async fn check(bucket: &Bucket) -> object_store::Result<()> {

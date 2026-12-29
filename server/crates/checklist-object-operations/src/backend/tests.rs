@@ -284,3 +284,111 @@ async fn exact_storage_ensure_bytes_avoids_duplicate_head() {
         ]
     );
 }
+
+async fn mock_maintenance(
+    initial: HashMap<String, (Vec<u8>, String, String)>,
+) -> (Arc<Mutex<MockS3>>, Maintenance) {
+    let state = Arc::new(Mutex::new(MockS3 {
+        objects: initial,
+        log: Vec::new(),
+    }));
+    let endpoint = start_mock_s3(state.clone()).await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://postgres@127.0.0.1:1/unused")
+        .unwrap();
+    let buckets = BucketNames::new("checklist-managed", "checklist-exports").unwrap();
+    let maintenance = Maintenance::new(
+        MaintenanceEndpoint {
+            url: &endpoint,
+            region: "us-east-1",
+            key: "k",
+            secret: "s",
+            ca: None,
+        },
+        buckets,
+        pool,
+    )
+    .unwrap();
+    (state, maintenance)
+}
+
+#[tokio::test]
+async fn maintenance_finalize_with_head_avoids_pre_copy_get_and_guards_destination() {
+    let payload = b"HEAD-only finalized managed object bytes".repeat(128);
+    let proof = FileProof::of(&payload);
+    let obj_proof = ObjectProof::from(proof);
+    let upload_id = uuid::Uuid::new_v4();
+    let staging = Locator::new("checklist-managed", &format!("staging/{upload_id}/file")).unwrap();
+    let final_key = Locator::new(
+        "checklist-managed",
+        "projects/p/tickets/t/attachment/s/v1/file",
+    )
+    .unwrap();
+    let staged_path = format!("/{}", staging.encoded_copy_source());
+    let final_path = format!("/{}", final_key.encoded_copy_source());
+    let initial = HashMap::from([(
+        staged_path.clone(),
+        (
+            payload.clone(),
+            "\"tag-staged\"".to_owned(),
+            checksum(&proof.sha256),
+        ),
+    )]);
+    let (state, maintenance) = mock_maintenance(initial).await;
+
+    let head = maintenance
+        .copy_staged_with_head(&staging, &final_key, &obj_proof, 32)
+        .await
+        .unwrap();
+    assert_eq!(head, payload[..32]);
+    assert_eq!(
+        drain_log(&state),
+        vec![
+            ("HEAD".into(), staged_path.clone()),
+            ("HEAD".into(), final_path.clone()),
+            ("PUT".into(), final_path.clone()),
+            ("GET".into(), final_path.clone()),
+        ],
+    );
+    assert_finalize_guards(&maintenance, &state, &staging, &final_key, &obj_proof).await;
+}
+
+async fn assert_finalize_guards(
+    maintenance: &Maintenance,
+    state: &Arc<Mutex<MockS3>>,
+    staging: &Locator,
+    final_key: &Locator,
+    obj_proof: &ObjectProof,
+) {
+    let staged_path = format!("/{}", staging.encoded_copy_source());
+    let final_path = format!("/{}", final_key.encoded_copy_source());
+    assert_eq!(
+        maintenance
+            .copy_staged_with_head(staging, final_key, obj_proof, 32)
+            .await,
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        drain_log(state),
+        vec![
+            ("HEAD".into(), staged_path.clone()),
+            ("HEAD".into(), final_path),
+        ],
+    );
+    let wrong_proof = ObjectProof {
+        bytes: obj_proof.bytes,
+        sha256: [0x22; 32],
+    };
+    let fresh_final = Locator::new(
+        "checklist-managed",
+        "projects/p/tickets/t/attachment/s/v2/file",
+    )
+    .unwrap();
+    assert_eq!(
+        maintenance
+            .copy_staged_with_head(staging, &fresh_final, &wrong_proof, 32)
+            .await,
+        Err(Error::Unverified)
+    );
+    assert_eq!(drain_log(state), vec![("HEAD".into(), staged_path)]);
+}

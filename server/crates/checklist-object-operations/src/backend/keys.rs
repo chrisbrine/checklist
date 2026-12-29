@@ -1,6 +1,6 @@
 use super::Error;
-use checklist_store_media_inspection::s3_key;
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use uuid::Uuid;
 
 /// Actual Garage key bytes. The S3 client escapes each UTF-8 segment in the wire path.
@@ -28,7 +28,11 @@ impl TryFrom<LocatorFields> for Locator {
 
 impl Locator {
     pub fn new(bucket: &str, key: &str) -> Result<Self, Error> {
-        if !s3_key::valid_locator(bucket, key) {
+        if !alias(bucket)
+            || key.len() > 1024
+            || key.split('/').any(|part| !segment(part))
+            || key.bytes().map(escaped_width).sum::<usize>() > 1024
+        {
             return Err(Error::InvalidKey);
         }
         Ok(Self {
@@ -46,24 +50,104 @@ impl Locator {
     }
 
     pub fn staging_upload(&self) -> Option<Uuid> {
-        s3_key::staging_upload_segment(&self.key).and_then(|id| Uuid::parse_str(id).ok())
+        let mut parts = self.key.split('/');
+        if parts.next()? != "staging" {
+            return None;
+        }
+        let id = parts.next()?;
+        let uuid = Uuid::parse_str(id).ok()?;
+        (uuid.to_string() == id && parts.next().is_some() && parts.next().is_none()).then_some(uuid)
     }
 
     pub fn is_final_managed(&self) -> bool {
-        s3_key::is_final_managed_key(&self.key)
+        let parts: Vec<_> = self.key.split('/').collect();
+        let (version, kind) = match parts.as_slice() {
+            ["projects", _, "tickets", _, kind, _, version, _]
+            | ["projects", _, "shared", kind, _, version, _] => (version, kind),
+            _ => return false,
+        };
+        !kind.is_empty()
+            && version.strip_prefix('v').is_some_and(|version| {
+                !version.starts_with('0')
+                    && version.parse::<u64>().is_ok_and(|n| n > 0)
+                    && version.bytes().all(|byte| byte.is_ascii_digit())
+            })
     }
 
     pub(super) fn is_import_blob(&self) -> bool {
-        s3_key::is_import_blob_key(&self.key)
+        let parts: Vec<_> = self.key.split('/').collect();
+        matches!(
+            parts.as_slice(),
+            ["system", "imports", incarnation, manifest, blob]
+                if Uuid::parse_str(incarnation).is_ok_and(|id| id.to_string() == *incarnation)
+                    && lowercase_sha256(manifest)
+                    && lowercase_sha256(blob)
+        )
+    }
+
+    fn is_portable(&self) -> bool {
+        matches!(
+            self.key.split('/').collect::<Vec<_>>().as_slice(),
+            ["portable", _, _]
+        )
     }
 
     pub fn encoded_copy_source(&self) -> String {
-        s3_key::encoded_copy_source(&self.bucket, &self.key)
+        let mut path = String::with_capacity(self.bucket.len() + self.key.len() + 1);
+        path.push_str(&self.bucket);
+        path.push('/');
+        for byte in self.key.bytes() {
+            push_copy_source_byte(&mut path, byte);
+        }
+        path
     }
 
     pub fn route_matches(&self, request_path: &str) -> bool {
-        s3_key::route_matches(&self.bucket, &self.key, request_path)
+        request_path
+            .strip_prefix('/')
+            .is_some_and(|rest| rest == self.encoded_copy_source())
     }
+}
+
+fn push_copy_source_byte(path: &mut String, byte: u8) {
+    if escaped_width(byte) == 1 {
+        path.push(char::from(byte));
+    } else {
+        write!(path, "%{byte:02X}").expect("write to string");
+    }
+}
+
+fn escaped_width(byte: u8) -> usize {
+    if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+        1
+    } else {
+        3
+    }
+}
+
+fn segment(part: &str) -> bool {
+    (1..=255).contains(&part.len())
+        && part != "."
+        && part != ".."
+        && !part.contains(['%', '\\'])
+        && !part.chars().any(char::is_control)
+}
+
+fn lowercase_sha256(part: &str) -> bool {
+    part.len() == 64
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+// Garage bucket aliases admit lowercase ASCII, digits and interior hyphens.
+fn alias(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    (3..=63).contains(&bytes.len())
+        && word(bytes[0])
+        && word(bytes[bytes.len() - 1])
+        && bytes.iter().all(|&b| word(b) || b == b'-')
 }
 
 #[derive(Clone)]
@@ -74,10 +158,7 @@ pub struct BucketNames {
 
 impl BucketNames {
     pub fn new(managed: &str, exports: &str) -> Result<Self, Error> {
-        if !s3_key::valid_bucket_alias(managed)
-            || !s3_key::valid_bucket_alias(exports)
-            || managed == exports
-        {
+        if !alias(managed) || !alias(exports) || managed == exports {
             return Err(Error::InvalidConfiguration);
         }
         Ok(Self {
@@ -95,18 +176,15 @@ impl BucketNames {
     }
 
     pub fn allows(&self, locator: &Locator, transfer: Transfer) -> bool {
-        let (is_put, has_range) = match transfer {
-            Transfer::Put { .. } => (true, false),
-            Transfer::Get { range } => (false, range.is_some()),
-        };
-        s3_key::bucket_allows(
-            &self.managed,
-            &self.exports,
-            &locator.bucket,
-            &locator.key,
-            is_put,
-            has_range,
-        )
+        match transfer {
+            Transfer::Put { .. } => {
+                locator.bucket == self.managed && locator.staging_upload().is_some()
+            }
+            Transfer::Get { range } => {
+                (locator.bucket == self.managed && locator.is_final_managed())
+                    || (locator.bucket == self.exports && range.is_none() && locator.is_portable())
+            }
+        }
     }
 }
 
@@ -124,7 +202,10 @@ pub struct ReadRange {
 
 impl ReadRange {
     pub fn new(start: u64, end: u64) -> Result<Self, Error> {
-        if !s3_key::valid_read_range(start, end) {
+        if end
+            .checked_sub(start)
+            .is_none_or(|diff| diff >= 8 * 1024 * 1024)
+        {
             return Err(Error::InvalidTransfer);
         }
         Ok(Self { start, end })
@@ -139,10 +220,10 @@ impl ReadRange {
     }
 
     pub fn header(self) -> String {
-        s3_key::range_header(self.start, self.end)
+        format!("bytes={}-{}", self.start, self.end)
     }
 
     pub fn content_range(self, total: u64) -> String {
-        s3_key::content_range_header(self.start, self.end, total)
+        format!("bytes {}-{}/{total}", self.start, self.end)
     }
 }

@@ -4,27 +4,14 @@ use ring::digest;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct FileProof {
-    pub bytes: u64,
-    pub sha256: [u8; 32],
-}
+pub use checklist_object_backup_root::FileProof;
+use checklist_object_backup_root::sha256_finish as finish;
 
 impl From<FileProof> for ObjectProof {
     fn from(v: FileProof) -> Self {
         Self {
             bytes: v.bytes,
             sha256: v.sha256,
-        }
-    }
-}
-
-impl FileProof {
-    pub fn of(bytes: &[u8]) -> Self {
-        let sha256 = finish(digest::digest(&digest::SHA256, bytes));
-        Self {
-            bytes: bytes.len() as u64,
-            sha256,
         }
     }
 }
@@ -57,8 +44,4 @@ pub(in crate::backups) async fn copy_verified(
         return Err(Error::Unproved);
     }
     w.flush().await.map_err(err)
-}
-
-pub(in crate::backups) fn finish(digest: digest::Digest) -> [u8; 32] {
-    digest.as_ref().try_into().expect("SHA-256")
 }

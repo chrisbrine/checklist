@@ -38,6 +38,7 @@ impl Maintenance {
     pub fn primary(&self) -> &PgPool {
         &self.primary
     }
+
     /// Plain HTTP requires numeric loopback. Other endpoints require verified HTTPS.
     pub fn new(
         e: MaintenanceEndpoint<'_>,
@@ -51,6 +52,7 @@ impl Maintenance {
             primary,
         })
     }
+
     /// Bind subsequent conditional metadata reads to the bytes that were just verified.
     pub async fn verified_etag(
         &self,
@@ -59,6 +61,7 @@ impl Maintenance {
     ) -> Result<String, Error> {
         self.verified(locator, expected).await
     }
+
     pub(crate) async fn put_report_staging(
         &self,
         locator: &Locator,
@@ -70,6 +73,7 @@ impl Maintenance {
             .ok_or(Error::Unverified)?;
         self.put_verified_if_absent(locator, proof, bytes).await
     }
+
     pub(crate) async fn read_staging(
         &self,
         locator: &Locator,
@@ -85,6 +89,7 @@ impl Maintenance {
             .await?;
         Ok(bytes)
     }
+
     pub(crate) async fn finalize_icon(
         &self,
         (staging, destination): (&Locator, &Locator),
@@ -96,6 +101,7 @@ impl Maintenance {
             .await?;
         self.put_fresh(destination, normalized, bytes).await
     }
+
     async fn put_fresh(
         &self,
         locator: &Locator,
@@ -114,6 +120,7 @@ impl Maintenance {
             .await;
         self.verify(locator, proof).await
     }
+
     /// Dispatch one final copy for the durably claimed upload. Package 4A owns authorization,
     /// the `copying` transition, reconciliation of `copy_dispatched`, and publication.
     /// An unknown dispatch consumes this key. Reconcile its exact bytes before publishing,
@@ -128,6 +135,7 @@ impl Maintenance {
             .await
             .map(|_| ())
     }
+
     pub async fn finalize_with_head(
         &self,
         staging: &Locator,
@@ -138,6 +146,17 @@ impl Maintenance {
         let upload = self.copy_upload(staging, final_key)?;
         self.dispatch_copy(upload, staging, final_key, expected, None)
             .await?;
+        self.copy_staged_with_head(staging, final_key, expected, limit)
+            .await
+    }
+
+    pub(super) async fn copy_staged_with_head(
+        &self,
+        staging: &Locator,
+        final_key: &Locator,
+        expected: &ObjectProof,
+        limit: usize,
+    ) -> Result<Vec<u8>, Error> {
         let tag =
             super::head_verified_etag(&self.client, staging, expected.bytes, &expected.sha256)
                 .await?;
@@ -147,6 +166,7 @@ impl Maintenance {
         super::copy_object_conditional(&self.client, staging, final_key, tag).await?;
         self.verify_with_head(final_key, expected, limit).await
     }
+
     fn copy_upload(&self, staging: &Locator, destination: &Locator) -> Result<uuid::Uuid, Error> {
         if staging.bucket() != self.buckets.managed()
             || destination.bucket() != self.buckets.managed()

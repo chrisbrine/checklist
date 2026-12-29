@@ -3,6 +3,7 @@ use crate::versions::Kind;
 use checklist_store_media_inspection::{IconError, PreparedProjectIcon};
 use ring::digest::{SHA256, digest};
 use tokio::sync::OwnedSemaphorePermit;
+
 pub(super) async fn copy<'a>(
     maintenance: &backend::Maintenance,
     commit: &'a Commit,
@@ -55,6 +56,7 @@ pub(super) async fn copy<'a>(
     copied.normalized = Some(proof);
     Ok(copied)
 }
+
 async fn decode(
     bytes: Vec<u8>,
     reserve: impl FnOnce(usize) -> Option<OwnedSemaphorePermit>,
@@ -81,5 +83,6 @@ async fn decode_reserved(
     .await
     .map_err(|_| backend::Error::Store.into())
 }
+
 #[cfg(test)]
 mod tests;

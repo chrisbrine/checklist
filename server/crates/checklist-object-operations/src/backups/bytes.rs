@@ -4,31 +4,39 @@ use super::{
 };
 use crate::backend::{self, Locator};
 use aws_sdk_s3::{Client, primitives::ByteStream};
-use std::{os::fd::OwnedFd, path::Path, sync::Arc};
-use tokio::{
-    fs::File,
-    io::{AsyncRead, AsyncWrite},
-};
+use std::os::fd::OwnedFd;
+use std::path::Path;
+use std::sync::Arc;
+use tokio::fs::File;
+use tokio::io::{AsyncRead, AsyncWrite};
+
 mod proof;
+
+pub(super) use proof::copy_verified;
 pub use proof::{FileProof, StoredObject};
-pub(super) use proof::{copy_verified, finish};
+
 type Res<T> = Result<T, Error>;
+
 fn s3_err<E>(_: E) -> Error {
     backend::Error::Store.into()
 }
+
 /// A private, single-namespace store for exact, verified objects.
 #[derive(Clone)]
 pub struct ExactStorage {
     backend: StorageBackend,
     bucket: String,
 }
+
 #[derive(Clone)]
 enum StorageBackend {
     S3(Client),
     BackupRoot(BackupRoot),
 }
+
 impl ExactStorage {
-    pub const MANAGED_COPY_BATCH: usize = 128;
+    pub const MANAGED_COPY_BATCH: usize = checklist_object_backup_root::MANAGED_COPY_BATCH;
+
     pub fn connect(
         ep: &str,
         region: &str,
@@ -45,54 +53,66 @@ impl ExactStorage {
             bucket: bucket.into(),
         })
     }
+
     pub fn backup_root(root: Option<&Path>) -> Res<Self> {
         let root = root.unwrap_or_else(|| Path::new(super::DEFAULT_BACKUP_ROOT));
         Self::backup_root_with_identity(root, Path::new(super::DEFAULT_BACKUP_AGE_IDENTITY_FILE))
     }
+
     pub fn backup_root_with_identity(root: &Path, identity: &Path) -> Res<Self> {
         Ok(Self::from_root(BackupRoot::open(root, identity)?))
     }
+
     pub fn backup_root_from_fd(root: OwnedFd, identity: &Path) -> Res<Self> {
         Ok(Self::from_root(BackupRoot::from_fd(root, identity)?))
     }
+
     fn from_root(root: BackupRoot) -> Self {
         Self {
             backend: StorageBackend::BackupRoot(root),
             bucket: "checklist-recovery".into(),
         }
     }
+
     fn s3(&self) -> Res<&Client> {
         let StorageBackend::S3(c) = &self.backend else {
             return Err(Error::Forbidden);
         };
         Ok(c)
     }
+
     pub fn is_backup_root(&self) -> bool {
         matches!(self.backend, StorageBackend::BackupRoot(_))
     }
+
     fn root(&self) -> Res<&BackupRoot> {
         let StorageBackend::BackupRoot(r) = &self.backend else {
             return Err(Error::Forbidden);
         };
         Ok(r)
     }
+
     pub async fn spool_reader(&self, f: File) -> Res<impl AsyncRead + Unpin + use<>> {
         self.root()?.spool_reader(f).await
     }
+
     pub async fn spool_writer<'a>(
         &self,
         f: &'a mut File,
     ) -> Res<impl AsyncWrite + Unpin + use<'a>> {
         self.root()?.spool_writer(f).await
     }
+
     pub async fn publish_encrypted_spool(&self, l: &Locator, s: &Path, e: FileProof) -> Res<()> {
         self.require(l)?;
         self.root()?.publish_spool(l, s, e).await
     }
+
     pub async fn remove_backup_batch(&self, locators: &[Locator]) -> Res<()> {
         locators.iter().try_for_each(|l| self.require(l))?;
         self.root()?.remove_batch(locators).await
     }
+
     pub async fn copy_managed_backup_batch(
         &self,
         target: &Self,
@@ -106,6 +126,7 @@ impl ExactStorage {
         })?;
         target.root()?.write_managed(self, copies, effect).await
     }
+
     pub async fn clone_backup_batch(
         &self,
         items: &[(StoredObject, Option<Locator>)],
@@ -117,25 +138,31 @@ impl ExactStorage {
         })?;
         self.root()?.clone_batch(items, effect).await
     }
-    pub async fn open_backup_file(&self, l: &Locator) -> Res<impl AsyncRead + Unpin> {
+
+    pub async fn open_backup_file(&self, l: &Locator) -> Res<impl AsyncRead + Unpin + use<>> {
         self.require(l)?;
         self.root()?.read(l).await
     }
+
     pub async fn finish_retirement(&self, gen_id: uuid::Uuid, m: &Locator) -> Res<()> {
         self.require(m)?;
         self.root()?.finish_retirement(gen_id, m).await
     }
+
     pub fn bucket(&self) -> &str {
         &self.bucket
     }
+
     pub fn locator(&self, key: &str) -> Res<Locator> {
         Ok(Locator::new(&self.bucket, key)?)
     }
+
     fn require(&self, loc: &Locator) -> Res<()> {
         (loc.bucket() == self.bucket)
             .then_some(())
             .ok_or(Error::Forbidden)
     }
+
     pub async fn absent(&self, loc: &Locator) -> Res<bool> {
         self.require(loc)?;
         if let StorageBackend::BackupRoot(root) = &self.backend {
@@ -143,6 +170,7 @@ impl ExactStorage {
         }
         Ok(backend::object_absent(self.s3()?, loc).await?)
     }
+
     pub(super) async fn open(&self, obj: &StoredObject) -> Res<(ByteStream, String)> {
         self.require(&obj.locator)?;
         let req = self
@@ -163,6 +191,7 @@ impl ExactStorage {
         let tag = resp.e_tag().ok_or(Error::Unproved)?.to_owned();
         Ok((resp.body, tag))
     }
+
     pub async fn verify(&self, obj: &StoredObject) -> Res<()> {
         self.require(&obj.locator)?;
         if let StorageBackend::BackupRoot(root) = &self.backend {
@@ -171,6 +200,7 @@ impl ExactStorage {
         let (body, _) = self.open(obj).await?;
         copy_verified(body.into_async_read(), tokio::io::sink(), obj.proof).await
     }
+
     pub async fn remove(&self, loc: &Locator) -> Res<()> {
         self.require(loc)?;
         if let StorageBackend::BackupRoot(root) = &self.backend {
@@ -183,9 +213,11 @@ impl ExactStorage {
             .key(loc.key());
         req.send().await.map(|_| ()).map_err(s3_err)
     }
+
     fn obj(locator: Locator, proof: FileProof) -> StoredObject {
         StoredObject { locator, proof }
     }
+
     async fn copy_local(&self, src: &StoredObject, dst: &Locator) -> Res<()> {
         self.require(&src.locator)?;
         let tag = backend::head_verified_etag(
@@ -205,6 +237,7 @@ impl ExactStorage {
         backend::copy_object_conditional(self.s3()?, &src.locator, dst, tag).await?;
         self.verify(&Self::obj(dst.clone(), src.proof)).await
     }
+
     pub async fn ensure_local_copy(&self, src: &StoredObject, dst: Locator) -> Res<()> {
         if self.absent(&dst).await? {
             self.copy_local(src, &dst).await
@@ -212,6 +245,7 @@ impl ExactStorage {
             self.verify(&Self::obj(dst, src.proof)).await
         }
     }
+
     pub async fn ensure_bytes(&self, loc: &Locator, bytes: &[u8], proof: FileProof) -> Res<()> {
         self.require(loc)?;
         if FileProof::of(bytes) != proof {
@@ -239,6 +273,7 @@ impl ExactStorage {
         }
         self.verify(&Self::obj(loc.clone(), proof)).await
     }
+
     pub async fn upload_bytes(&self, loc: &Locator, bytes: &[u8]) -> Res<FileProof> {
         self.require(loc)?;
         let proof = FileProof::of(bytes);
@@ -257,6 +292,7 @@ impl ExactStorage {
         self.verify(&Self::obj(loc.clone(), proof)).await?;
         Ok(proof)
     }
+
     pub async fn download(&self, obj: &StoredObject, w: impl AsyncWrite + Unpin) -> Res<()> {
         self.require(&obj.locator)?;
         if let StorageBackend::BackupRoot(root) = &self.backend {

@@ -45,7 +45,7 @@ impl Captures {
     ) -> Res<Vec<Uuid>> {
         let (mut line, mut prior) = (Vec::with_capacity(512), None);
         let remaining = usize::try_from(header.objects - next).map_err(unproved)?;
-        let mut pending_ids = Vec::with_capacity(remaining);
+        let mut pending_ids = Vec::with_capacity(remaining.min(4096));
         for ordinal in 0..header.objects {
             expect_line(&mut input, &mut line).await?;
             let item = ManifestObject::parse(

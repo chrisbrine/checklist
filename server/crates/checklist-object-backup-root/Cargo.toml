@@ -1,0 +1,20 @@
+[package]
+name = "checklist-object-backup-root"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+age = { version = "=0.13.0", default-features = false, features = ["async", "legacy"] }
+futures-util.workspace = true
+libc = "0.2"
+ring.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
+uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

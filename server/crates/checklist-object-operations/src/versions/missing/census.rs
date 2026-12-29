@@ -1,15 +1,17 @@
 mod cursor;
 mod inventory;
+
 use super::{Error, Objects, Requirement, Status};
 use crate::versions::{Authority, Issuer};
 use futures_util::StreamExt;
-pub use inventory::{INVENTORY_SQL, InventoryPage, Seek};
 use serde_json::Value;
-use std::{future::Future, time::Duration};
-use tokio::{
-    sync::OnceCell,
-    time::{Instant, timeout, timeout_at},
-};
+use std::future::Future;
+use std::time::Duration;
+use tokio::sync::OnceCell;
+use tokio::time::{Instant, timeout, timeout_at};
+
+pub use inventory::{INVENTORY_SQL, InventoryPage, Seek};
+
 /// One authorized census window, shared by the original and storage routes.
 pub struct Census<'a> {
     project: &'a str,
@@ -18,6 +20,7 @@ pub struct Census<'a> {
     limit: usize,
     start: Seek,
 }
+
 impl<'a> Census<'a> {
     pub fn new(
         project: &'a str,
@@ -44,9 +47,11 @@ impl<'a> Census<'a> {
             start,
         })
     }
+
     pub fn start(&self) -> Seek {
         self.start.clone()
     }
+
     /// This phase owns only copied descriptors. A slow object store holds no SQL connection.
     pub async fn inspect(
         self,
@@ -80,6 +85,7 @@ impl<'a> Census<'a> {
         };
         Ok((issues, next, examined))
     }
+
     async fn inspect_row(
         &self,
         objects: &Objects,
@@ -100,7 +106,9 @@ impl<'a> Census<'a> {
         Some(row.view(self.project, state))
     }
 }
+
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 pub async fn run_census<T, E: From<Error>>(
     request: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
@@ -109,6 +117,7 @@ pub async fn run_census<T, E: From<Error>>(
         .map_err(|_| Error::Rule("OBJECT_WORK_BUSY"))?;
     census_within(8, request).await
 }
+
 pub async fn census_within<T, E: From<Error>>(
     seconds: u64,
     work: impl Future<Output = Result<T, E>>,
@@ -117,5 +126,6 @@ pub async fn census_within<T, E: From<Error>>(
         .await
         .map_err(|_| Error::Rule("OBJECT_WORK_BUSY"))?
 }
+
 #[cfg(test)]
 mod tests;

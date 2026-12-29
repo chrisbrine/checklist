@@ -5,10 +5,7 @@ use crate::backups::ExactStorage;
 fn recovery_fixture() -> (PathBuf, ExactStorage) {
     let (path, _) = fixture();
     let key_file = path.join("age.key");
-    write_private(
-        &key_file,
-        synthetic_identity().to_string().expose_secret().as_bytes(),
-    );
+    write_private(&key_file, synthetic_age_key().as_bytes());
     let recovery = ExactStorage::backup_root_with_identity(&path, &key_file).unwrap();
     (path, recovery)
 }
