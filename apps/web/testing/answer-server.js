@@ -5,7 +5,12 @@ import {createServer} from "node:http";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {projectSelector} from "../routes.js";
-import {packageDirectory} from "./web-core.js";
+import {findBrowser} from "./browser.js";
+import {loadWebCore, packageDirectory} from "./web-core.js";
+
+export const browser = findBrowser();
+/** Why these tests cannot run here, or false. */
+export const skip = (await loadWebCore()).skip || !browser;
 
 const web = fileURLToPath(new URL("../", import.meta.url)), shared = join(web, "../macos/Tests/Shared");
 const {pages} = JSON.parse(readFileSync(join(shared, "page-names.json"), "utf8")), {answers} = JSON.parse(readFileSync(join(shared, "page-answers.json"), "utf8"));

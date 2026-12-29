@@ -32,6 +32,8 @@ function isTaken({path, method, mode, headers, body}) {
   }
   return method === "GET" && mode === "cors" && body === undefined && passesEdge(path);
 }
+/** The rule `@wasm` of the edge: the decoder is a file that a script may ask for, whole or only its headers. */
+const isFileTaken = ({path, method, mode, dest, body}) => path === "/checklist_web_core_bg.wasm" && ["GET", "HEAD"].includes(method) && ["cors", "same-origin"].includes(mode) && dest === "empty" && body === undefined;
 /** What is wrong with a list, in words. */
 const faults = ({requests, problems}) => [...problems, ...requests.filter(row => !isTaken(row)).map(row => `the edge refuses ${row.method} ${row.plain} (${row.page})`)];
 
@@ -39,6 +41,7 @@ test("every request of this app is known, and the web edge takes it", async () =
   const found = await list();
   assert.deepEqual(faults(found), [], "see testing/requests/questions.js for a gap in the list, and testing/edge.js for a missing rule");
   assert.ok(found.requests.length > 250, `only ${found.requests.length} requests`);
+  assert.deepEqual(found.files.map(row => [row.method, row.path, isFileTaken(row)]), [["HEAD", "/checklist_web_core_bg.wasm", true]], "the page asks for its own release");
 });
 
 /** One script with a text replaced. The text is only an example: take another place when it is gone. */

@@ -21,6 +21,8 @@ const pathname = path => new URL(path, "https://checklist.invalid").pathname;
 /** Decoded scoped reads over the ETag cache, with capability memory and cursor-reset restart. */
 export class Reader {
   #missing = new Map();
+  /** Runs when the server's answer or its refusal does not fit this page, for example because the page is older than the server. */
+  onMisfit = () => {};
   constructor(cache, core) { this.cache = cache; this.core = core; }
   clear() { this.#missing.clear(); }
   #check(info) { if (info?.project && this.#missing.get(info.project)?.has(info.capability)) throw new Unavailable(info.capability, false); }
@@ -38,7 +40,11 @@ export class Reader {
       const {text, revalidated} = await cachedRead(this.cache, path, signal);
       signal.throwIfAborted();
       return {data: this.#decoded(path, decoder, text, scope), revalidated};
-    } catch (error) { throw Object.assign(this.#refused(info, error), {path}); } // The live updates ask which list failed.
+    } catch (error) {
+      const failure = Object.assign(this.#refused(info, error), {path}); // The live updates ask which list failed.
+      if (!interrupted(failure) && ![Unavailable, CursorReset, TemporaryReadFailure, TypeError].some(kind => failure instanceof kind)) this.onMisfit();
+      throw failure;
+    }
   }
 
   /** An answer that cannot be read is forgotten. The next read sends no tag for it then, and cannot be told that nothing changed. */

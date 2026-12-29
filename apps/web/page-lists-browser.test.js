@@ -2,11 +2,9 @@
  * list, keeps all others, and shows the list by itself when it can be read again. */
 import assert from "node:assert/strict";
 import {describe, test} from "node:test";
-import {AnswerServer, places} from "./testing/answer-server.js";
-import {Tab, findBrowser, wait} from "./testing/browser.js";
-import {loadWebCore} from "./testing/web-core.js";
+import {AnswerServer, browser, places, skip} from "./testing/answer-server.js";
+import {Tab, wait} from "./testing/browser.js";
 
-const browser = findBrowser(), {skip} = await loadWebCore();
 const me = "project-identity", project = "/v1/projects/{project}", media = `${project}/media`;
 const failure = /could ?n.t load|could not (?:load|be read)|temporarily unavailable|refused this list|may be out of date|Showing earlier|Not up to date/i;
 
@@ -95,7 +93,7 @@ async function checkOthers(tab, server, lists, kind) {
 
 const isWhole = (lists, before = null) => seen => Object.values(lists).every(list => visible(seen, list) || (before && list.from === before)) && !failure.test(seen.main) && !failure.test(seen.detail);
 
-describe("one list at a time", {skip: skip || !browser, concurrency: 4}, () => {
+describe("one list at a time", {skip, concurrency: 4}, () => {
   for (const [name, one] of Object.entries(cases)) {
     const {page, lists} = one;
     describe(`${name}: a list that cannot be read costs only its own part`, {concurrency: 1}, () => {

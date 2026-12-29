@@ -77,6 +77,9 @@ export class Workspace {
   #epoch = 0; #rest = null; #restFrom = null; #restPause = new Backoff();
   #unread = new Unread(() => void this.#reconcile()); #said = null;
 
+  /** Runs with the session of the browser each time that this page began one. */
+  onSession = () => {};
+
   constructor(app) {
     this.app = app;
     app.onFailed = (error, part = "main") => this.#tryAgain(error, part);
@@ -147,6 +150,7 @@ export class Workspace {
         const {core} = this.app;
         const snapshot = await this.boot.run(signal => this.app.session.bootstrap(signal, core.decodeBootstrap, core.decodeProjects));
         if (epoch !== this.#epoch) return;
+        this.onSession(this.app.session);
         this.app.adopt(snapshot.projects, preserve, snapshot.has_integrations ?? null);
         await this.#settle(snapshot.events_covered ? snapshot.event_cursor : null, preserve ? "passive" : "initial");
         return;
@@ -157,6 +161,7 @@ export class Workspace {
           await pause(backoff.next(), this.#pause.signal);
           continue;
         }
+        this.app.reader?.onMisfit?.();
         this.app.status("Checklist could not start this session. Try Refresh.");
         return;
       }
@@ -225,6 +230,7 @@ export class Workspace {
       else if (interrupted(error)) this.#unread.again(part);
       else this.#unread.owe(part, error, {isDown});
     }
+    if ([...failures.values()].some(error => error && !interrupted(error) && !isTransient(error))) this.app.reader?.onMisfit?.();
     this.#tell(isDown);
   }
 

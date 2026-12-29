@@ -220,7 +220,7 @@ The list has two numbers of its own: `review_count`, the rounds with an open ite
 
 **The web edge must know every query name.** The edge (Fleet `stacks/checklist/web-active.caddy.tmpl`, matcher `@api`) answers an unknown path or query name with 404 by itself. The gateway and the server never log such a read. Media review never worked on the live site until CL-877, because the edge did not know `owner_inbox_kind`. `apps/web/testing/edge.js` has a copy of the rules. `edge.test.js` checks every read of the page against it, and the test server refuses what the edge refuses. Change the edge and the copy together, and release the edge rule before a page that needs it.
 
-**Every request of the app is on a list (CL-992).** `apps/web/testing/requests/` asks the app's own address builders for each request that it can send, and `requests.test.js` fails when the list is not complete or when the copy of the edge refuses a request. A Fleet deploy runs the same program with the packed app against the real edge rules, before it closes the web, and stops the release for the same reasons. A new address builder, query name, section or state needs its question in `questions.js` in the same commit. The list does not see every form: a word in a variable of a page that the questions already know, a builder under another name, or a kept address with something added. Of the browser tests only those with `testing/take-server.js` or `testing/ticket-server.js` refuse what the edge refuses. Media review has them, and many ticket pages do not. So call the builders in the plain form, and test a new read behind one of these servers.
+**Every request of the app is on a list (CL-992).** `apps/web/testing/requests/` asks the app's own address builders for each request that it can send, and `requests.test.js` fails when the list is not complete or when the copy of the edge refuses a request. A Fleet deploy runs the same program with the packed app against the real edge rules, before it closes the web, and stops the release for the same reasons. A new address builder, query name, section or state needs its question in `questions.js` in the same commit. The list does not see every form: a word in a variable of a page that the questions already know, a builder under another name, or a kept address with something added. Of the browser tests only those with `testing/take-server.js` or `testing/ticket-server.js` refuse what the edge refuses. Media review has them, and many ticket pages do not. So call the builders in the plain form, and test a new read behind one of these servers. The program also gives `files`: what the page asks for among its own files. The edge answers these by itself, so they stand apart from the requests that a deploy expects at the gateway.
 
 Still pictures follow the Mac app's page for them (CL-876, [ui.md](ui.md)):
 
@@ -595,3 +595,15 @@ One list that a page cannot read costs only its own part (CL-1026). The page ope
 - **An old list never looks current.** Its message stays until a whole read of it worked, whatever draws the page in the meantime, and **Connected** waits for that too.
 
 `live-unread.test.js` holds the races open on a small server, also in 30 random orders. `page-lists-browser.test.js` fails each list of the seven shared pages once, on the real answers of `page-answers.json`.
+
+## A tab older than the web site
+
+An open tab can be older than the web release and then fail to read an answer. It says **Checklist was updated** above the page and offers **Reload**. It never reloads by itself. With unsent text, the first press only says that a reload loses it.
+
+The edge gives each file a tag that is new with every web package, also when the bytes of that file are the same, and keeps it when only edge rules change. The page downloads its decoder at the start and keeps that tag. It asks for the headers of the same file again (`HEAD /checklist_web_core_bg.wasm`):
+
+- when it cannot read an answer, at most once a minute,
+- when its session token is another one than before, and
+- after a 401 or 403 that ended its session. Every web release restarts the gateway and so ends all sessions. The notice then takes the place of “Checklist access is required”. When nobody can tell, the old words stay.
+
+A refusal of access still clears the page at once, with any text that is not sent. The Mac app brings its own page and asks nothing.

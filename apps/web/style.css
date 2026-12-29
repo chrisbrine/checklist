@@ -264,6 +264,11 @@ button.danger { border-color: var(--danger); color: var(--danger); font-weight: 
 .form-status { margin: 0; font-size: .9rem; }
 .form-status.done { color: var(--wait); font-weight: 600; }
 
+/* The web site has a newer page. The bar grows by a line, so nothing is covered, and stays in sight while a narrow page scrolls. */
+.topbar:has(> .release-notice) { flex-wrap: wrap; position: sticky; top: 0; }
+.release-notice { flex: 1 0 100%; order: 9; display: flex; flex-wrap: wrap; align-items: center; gap: .3rem 1rem; margin-bottom: .4rem; font-size: .9rem; }
+.release-notice p { margin: 0; flex: 0 1 auto; }
+
 /* 48rem (720 px at the usual text size) and wider: the places as a rail of signs beside one pane. */
 @container page (min-width: 48rem) {
   .nav-toggle { display: none; }

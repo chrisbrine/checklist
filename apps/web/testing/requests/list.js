@@ -1,5 +1,6 @@
 /* Lists every request that the web app can send, and says when the list is not complete (CL-992).
- * node list.js APP_FOLDER   prints {requests, problems} as JSON. APP_FOLDER is a private copy of the app's scripts: lines are added at the end of its files.
+ * node list.js APP_FOLDER   prints {requests, files, problems} as JSON. The edge answers `files` by itself, so a check that waits for the gateway must not play them with the rest.
+ * APP_FOLDER is a private copy of the app's scripts: lines are added at the end of its files.
  *
  * The web edge answers an address that it does not know with 404 by itself, and no log shows that. So `requests.test.js` runs this before a push, and the deploy
  * of Fleet runs it again with the packed app and plays the list through the web edge of that release. questions.js calls the app's own address builders. This
@@ -221,11 +222,11 @@ async function list() {
   checkAddresses(rows, about);
   checkSenders(about);
   for (const name of gone) problems.push(`${name} is not in the app any more, and a question asks for it. Give the question its new name, or take the question out`);
-  return rows.map(({way = "read", path, ...row}) => ({...ways[way], ...row, path: encoded(path)}));
+  return {requests: rows.map(({way = "read", path, ...row}) => ({...ways[way], ...row, path: encoded(path)})), files: await attempt("the files of the page", () => questions.ownFiles(ask)) ?? []};
 }
 
 pretend();
 session.connect();
 profiler("enable");
-const requests = await list().catch(error => { problems.unshift(error.message); return []; });
-process.stdout.write(JSON.stringify({requests, problems}), () => process.exit(0));
+const found = await list().catch(error => { problems.unshift(error.message); return {requests: [], files: []}; });
+process.stdout.write(JSON.stringify({...found, problems}), () => process.exit(0));

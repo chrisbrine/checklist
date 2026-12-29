@@ -194,6 +194,9 @@ export const questions = {
   writes: ({app}) => [...app["host.js"].writeMethods].map(method => ({page: "owner answers and notes", path: `/v1/commands/${method}`, way: "write"})),
 };
 
+/** What the app asks for among its own files after it was loaded. The browser asks for all others itself. */
+export const ownFiles = async ({app, howSent}) => [{page: "whether the page is older than the web release", path: "/checklist_web_core_bg.wasm", ...await howSent(() => app["read.js"].askRelease())}];
+
 /** How the app sends each kind: one real call, up to the browser. The edge judges the method, the mode and the headers too. */
 export async function ways({app, howSent}) {
   const {signal} = new AbortController(), item = {path: "/x", src: "/x", size: "1", sha256: "a".repeat(64)};

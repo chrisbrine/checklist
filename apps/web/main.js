@@ -5,16 +5,20 @@ import {Workspace} from "./live.js";
 import {deadlineMilliseconds} from "./loader.js";
 import {offerPage} from "./media-host.js";
 import {loadWebCore} from "./read.js";
+import {ReleaseNotice} from "./release-notice.js";
 import {startAdmin} from "./workspace-admin.js";
 
 let workspace;
 let app;
+let release;
 
-/** Explicit authorization refusal: clear saved navigation, protected page memory and stop reconnecting. */
+/** Explicit authorization refusal: clear saved navigation, protected page memory and stop reconnecting. A new web release ends every session too, and then the page says that. */
 function clearAccess() {
+  const ended = "Checklist access is required. Use Refresh after signing in.";
   app?.forgetNav();
-  workspace.revoke("Checklist access is required. Use Refresh after signing in.");
+  workspace.revoke(ended);
   announce("Checklist access ended.");
+  void release.look(true).then(isUpdated => { if (isUpdated) app.unsay(ended); });
 }
 
 function wire(current) {
@@ -48,6 +52,13 @@ async function startWorkspace() {
   const core = await loadWebCore(deadlineMilliseconds);
   app = new App(core, clearAccess);
   workspace = new Workspace(app);
+  release = new ReleaseNotice(app.writes.forms, document.querySelector(".topbar"));
+  app.reader.onMisfit = () => void release.look();
+  let known = null;
+  workspace.onSession = ({csrfToken}) => { // The same token comes from the same gateway, and a release brings a new one.
+    if (known !== null && csrfToken !== known) void release.look(true);
+    known = csrfToken;
+  };
   wire(app);
   void workspace.bootstrap(false);
 }

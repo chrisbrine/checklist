@@ -272,6 +272,22 @@ export function loadWebCore(timeout = deadlineMilliseconds) {
   return overviewCores.get(page);
 }
 
+const coreFile = () => new URL("./checklist_web_core_bg.wasm", import.meta.url);
+let coreTag = null;
+
+/** Asks for the headers of a file of this page, as the web site has it now. */
+export const askRelease = () => fetch(coreFile(), {...applicationFetch, method: "HEAD", signal: AbortSignal.timeout(deadlineMilliseconds)});
+
+/**
+ * Whether the web site has other files now than those of this page. The web edge gives the files of each release a tag of their own, also when their bytes are the same, and
+ * keeps it when only its rules change. False when nobody can tell.
+ */
+export async function isReleaseGone() {
+  if (!coreTag) return false;
+  const {ok, headers} = await askRelease(), tag = ok && headers.get("ETag");
+  return Boolean(tag) && tag !== coreTag;
+}
+
 async function initializeCore(milliseconds) {
   const request = new AbortController();
   let timer;
@@ -285,9 +301,9 @@ async function initializeCore(milliseconds) {
     return await Promise.race([(async () => {
       const binding = await import("./checklist_web_core.js");
       request.signal.throwIfAborted();
-      const url = new URL("./checklist_web_core_bg.wasm", import.meta.url);
-      const response = await fetch(url, {signal: request.signal, redirect: "error"});
+      const response = await fetch(coreFile(), {signal: request.signal, redirect: "error"});
       if (!response.ok) throw new Error("WebAssembly download failed");
+      coreTag = response.headers.get("ETag");
       await binding.default({module_or_path: response});
       return binding;
     })(), timeout]);
