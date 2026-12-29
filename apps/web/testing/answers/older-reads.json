@@ -1,0 +1,75 @@
+{
+"about": "What the pages of the Mac apps before 29 December 2026 ask. Those apps have no page-names.json, and the routes in their Swift source are the same as in the first list of 28 December. This copy never changes: a commit that moves an address must not move it here too. It goes together with the older part of lists.js.",
+"reads": {
+"media": [
+{"path": "projects/{project}", "query": [], "example": "projects/{project}"},
+{"path": "projects/{project}/tickets/{id}/attachments", "query": [], "example": "projects/{project}/tickets/ticket-one/attachments"},
+{"path": "workspace", "query": ["cursor", "limit", "owner_inbox_kind", "project_id", "surface"], "example": "workspace?surface=requests&project_id={project}&owner_inbox_kind=media&limit=50", "surface": ["requests"]},
+{"path": "projects/{project}/media/types", "query": ["cursor", "limit"], "example": "projects/{project}/media/types?limit=50"},
+{"path": "projects/{project}/media/rounds", "query": ["cursor", "limit", "state", "type_id"], "example": "projects/{project}/media/rounds?state=live&limit=50"},
+{"path": "projects/{project}/media/rounds/{id}", "query": ["directions"], "example": "projects/{project}/media/rounds/r-1"},
+{"path": "projects/{project}/media/rounds/{id}", "query": ["tickets"], "example": "projects/{project}/media/rounds/r-1"},
+{"path": "projects/{project}/media/rounds/{id}/items", "query": ["cursor", "filter", "limit"], "example": "projects/{project}/media/rounds/r-1/items?limit=50"},
+{"path": "projects/{project}/media/rounds/{id}/counts", "query": ["filter", "item_id"], "example": "projects/{project}/media/rounds/r-1/counts?item_id=i-1"},
+{"path": "projects/{project}/media/rounds/{id}/items/{id}", "query": [], "example": "projects/{project}/media/rounds/r-1/items/i-1"},
+{"path": "projects/{project}/media/rounds/{id}/items/{id}/examples", "query": ["cursor", "limit", "match"], "example": "projects/{project}/media/rounds/r-1/items/i-1/examples?match=WyJhLGIiXQ&limit=4"}
+],
+"needs_you": [
+{"path": "workspace", "query": ["cursor", "limit", "owner_inbox_status", "project_id", "surface", "text"], "example": "workspace?surface=requests&owner_inbox_status=open&limit=50", "surface": ["requests"]},
+{"path": "tickets", "query": ["cursor", "facets", "filter", "limit"], "example": "tickets?filter=eyJ2aWV3Ijp7Imdyb3VwX2J5Ijoic3RhdHVzIiwib3JkZXJfYnkiOiJtYW51YWwiLCJwbGFubmVkX2Fzc2lnbmVlIjoiaHVtYW4iLCJzdGF0dXNfZmlsdGVyIjoiYWxsIiwic3VyZmFjZSI6InRpY2tldHMiLCJ0YWdfZmlsdGVyIjoiYWxsIn19&facets=none&limit=50"},
+{"path": "projects/{project}/requests/{id}", "query": ["more"], "example": "projects/{project}/requests/r?more=1"},
+{"path": "projects/{project}/requests/{id}/answers", "query": ["cursor", "limit"], "example": "projects/{project}/requests/r/answers?limit=50"},
+{"path": "projects/{project}/requests/{id}/files", "query": ["cursor", "kind", "limit"], "example": "projects/{project}/requests/r/files?kind=earlier_request&limit=50"},
+{"path": "projects/{project}/requests/{id}/recipients", "query": ["answer", "cursor", "limit"], "example": "projects/{project}/requests/r/recipients?answer=a1&limit=50"}
+],
+"tickets": [
+{"path": "tickets", "query": ["cursor", "facets", "filter", "ids", "limit", "text"], "example": "tickets?limit=50"},
+{"path": "projects/{project}/tickets", "query": ["cursor", "facets", "filter", "ids", "limit", "text"], "example": "projects/{project}/tickets?limit=50"},
+{"path": "projects/{project}", "query": ["more"], "example": "projects/{project}?more=1"},
+{"path": "projects/{project}/policy", "query": [], "example": "projects/{project}/policy"},
+{"path": "projects/{project}/taxonomy", "query": [], "example": "projects/{project}/taxonomy"},
+{"path": "projects/{project}/triages", "query": ["cursor", "limit", "state", "text", "triage_id"], "example": "projects/{project}/triages?limit=50"},
+{"path": "projects/{project}/triages/{id}/stays", "query": ["cursor", "limit", "state"], "example": "projects/{project}/triages/triage/stays?limit=50"},
+{"path": "projects/{project}/triages/{id}/batches", "query": ["cursor", "limit"], "example": "projects/{project}/triages/triage/batches?limit=50"},
+{"path": "projects/{project}/batches/{id}", "query": ["members"], "example": "projects/{project}/batches/batch-1"},
+{"path": "projects/{project}/epics", "query": ["archived", "cursor", "epic_id", "limit", "text"], "example": "projects/{project}/epics?limit=50"},
+{"path": "projects/{project}/history", "query": ["cursor", "kind", "limit", "task_id", "triage_id"], "example": "projects/{project}/history?task_id=ticket-one&limit=50"},
+{"path": "projects/{project}/tickets/{id}", "query": [], "example": "projects/{project}/tickets/ticket-one"},
+{"path": "projects/{project}/tickets/{id}/relations", "query": ["cursor", "limit"], "example": "projects/{project}/tickets/ticket-one/relations?limit=50"},
+{"path": "projects/{project}/tickets/{id}/attempts", "query": ["cursor", "limit"], "example": "projects/{project}/tickets/ticket-one/attempts?limit=50"},
+{"path": "projects/{project}/tickets/{id}/review", "query": ["cursor", "limit"], "example": "projects/{project}/tickets/ticket-one/review?limit=50"},
+{"path": "projects/{project}/tickets/{id}/attachments", "query": ["cursor", "limit", "more"], "example": "projects/{project}/tickets/ticket-one/attachments?more=1&limit=50"},
+{"path": "projects/{project}/tickets/{id}/requests", "query": ["cursor", "limit"], "example": "projects/{project}/tickets/ticket-one/requests?limit=50"},
+{"path": "projects/{project}/tickets/{id}/health", "query": [], "example": "projects/{project}/tickets/ticket-one/health"},
+{"path": "projects/{project}/tickets/{id}/earlier-files", "query": ["cursor", "limit"], "example": "projects/{project}/tickets/ticket-one/earlier-files?limit=50"},
+{"path": "projects/{project}/tickets/{id}/sources", "query": ["cursor", "limit"], "example": "projects/{project}/tickets/ticket-one/sources?limit=50"},
+{"path": "projects/{project}/tickets/{id}/submissions", "query": ["cursor", "limit"], "example": "projects/{project}/tickets/ticket-one/submissions?limit=50"},
+{"path": "projects/{project}/tickets/{id}/submissions/{id}", "query": [], "example": "projects/{project}/tickets/ticket-one/submissions/manifest"},
+{"path": "projects/{project}/messages/{id}", "query": [], "example": "projects/{project}/messages/owner-note"},
+{"path": "projects/{project}/messages/{id}/deliveries", "query": ["cursor", "limit"], "example": "projects/{project}/messages/owner-note/deliveries?limit=50"},
+{"path": "agents", "query": ["cursor", "include_ended", "limit", "machine_id", "project_id"], "example": "agents?project_id={project}&limit=50"}
+],
+"agents": [
+{"path": "agents/roster", "query": ["cursor", "include_quiet", "limit", "project_id", "view"], "example": "agents/roster?view=work&limit=50"},
+{"path": "agents", "query": ["cursor", "include_ended", "limit", "machine_id", "project_id", "view"], "example": "agents?project_id={project}&view=work&limit=50"},
+{"path": "agents/{id}/received", "query": ["cursor", "limit", "project_id"], "example": "agents/sess-working/received?project_id={project}&limit=50"},
+{"path": "agents/{id}/received", "query": ["message_id", "project_id"], "example": "agents/sess-working/received?project_id={project}&message_id=msg-long", "text": true}
+],
+"activity": [
+{"path": "workspace/activity", "query": ["cursor", "limit", "project_id", "text"], "example": "workspace/activity?limit=50"}
+],
+"overview": [
+{"path": "workspace/overview", "query": ["cursor", "limit", "project_id", "since", "surface"], "surface": ["overview"], "example": "workspace/overview?surface=overview&since=2026-12-01T00:00:00Z"},
+{"path": "workspace/overview", "query": ["cursor", "limit", "project_id", "since", "surface"], "surface": ["completed_since", "needs_active", "needs_pickup", "needs_quiet", "needs_recovery", "needs_review"], "example": "workspace/overview?surface=needs_pickup&limit=50"},
+{"path": "workspace/overview", "query": ["cursor", "limit", "project_id", "since", "surface"], "surface": ["project_counts"], "example": "workspace/overview?surface=project_counts&limit=50"},
+{"path": "workspace/overview", "query": ["cursor", "limit", "project_id", "since", "surface"], "surface": ["recent_reviews"], "example": "workspace/overview?surface=recent_reviews&limit=50"},
+{"path": "workspace/overview/summary", "query": ["cursor", "limit", "project_id", "text"], "example": "workspace/overview/summary?limit=50"},
+{"path": "projects/{project}/requests/{id}", "query": [], "example": "projects/p1_70726f6a6563742d6964656e74697479/requests/request"}
+],
+"project_info": [
+{"path": "projects/{project}", "query": ["view"], "example": "projects/{project}?view=info"},
+{"path": "projects/{project}/policy", "query": [], "example": "projects/{project}/policy"},
+{"path": "projects/{project}/taxonomy", "query": [], "example": "projects/{project}/taxonomy"}
+]
+}
+}

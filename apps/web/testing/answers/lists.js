@@ -1,11 +1,12 @@
-/* The field lists of a Mac app release (CL-1028).
+/* What the pages of a Mac app release read and show (CL-1028).
  *
- * Tests/Shared/page-names.json says what each page reads and shows, and a test of the app keeps it equal to the app. The releases before 29 December 2026 have no such
- * file. For them the lists come from the Swift source, and what the pages ask comes from the file of today. Remove that part when no such release can come back. */
-import {existsSync, readFileSync} from "node:fs";
+ * app/lists has the page-names.json of its commit. A test of the app keeps that file equal to the app. Two commits can have the same app and different files, so there can be more
+ * than one. The releases before 29 December 2026 have none. For them the fields come from the Swift source, and older-reads.json says what they ask. Remove that part and the
+ * file when no such release can come back. */
+import {existsSync, readFileSync, readdirSync} from "node:fs";
 import {join} from "node:path";
 
-const pages = file => JSON.parse(readFileSync(file, "utf8")).pages;
+const json = (...path) => JSON.parse(readFileSync(join(...path), "utf8"));
 const older = {
   media: ["ChecklistSharedWeb/MediaSurface.swift", "fields"], needs_you: ["ChecklistSharedNeedsYou/NeedsYouReads.swift", "fields"], tickets: ["ChecklistSharedTickets/TicketsReads.swift", "fields"],
   overview: ["ChecklistWorkspaceSummary/SummaryReads.swift", "overviewFields"], project_info: ["ChecklistWorkspaceSummary/SummaryReads.swift", "projectInfoFields"],
@@ -27,16 +28,16 @@ export function namesOf(source, name) {
   return value();
 }
 
-/** The pages of the app in this copy of its apps/macos. `today`: the page-names.json of this commit. `closes`: it does not leave out a name that it does not list, it closes the page (before CL-993). */
-export function lists(app, today) {
-  const own = join(app, "Tests/Shared/page-names.json");
-  if (existsSync(own)) return {closes: false, pages: pages(own)};
+/** The lists of the app in this folder. `closes`: it does not leave out a name that it does not list, it closes the page (before CL-993). */
+export function lists(app) {
+  const own = join(app, "lists");
+  if (existsSync(own)) return {closes: false, all: readdirSync(own).sort().map(name => json(own, name).pages)};
   const source = file => readFileSync(join(app, "Sources", file), "utf8");
   return {
     closes: !source("ChecklistSharedWeb/DesktopProjection.swift").includes("leftOut("),
-    pages: Object.fromEntries(Object.entries(pages(today)).filter(([page]) => older[page]).map(([page, {reads}]) => {
+    all: [Object.fromEntries(Object.entries(json(import.meta.dirname, "older-reads.json").reads).map(([page, reads]) => {
       const [file, name] = older[page];
-      return [page, {fields: [...namesOf(source(file), name)], reads: reads.map(({fields: _, ...read}) => read)}];
-    })),
+      return [page, {fields: [...namesOf(source(file), name)], reads}];
+    }))],
   };
 }
