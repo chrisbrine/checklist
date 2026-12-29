@@ -177,6 +177,7 @@ impl CredentialsStore {
         request: PairFinish,
     ) -> Result<Credentials, Error> {
         let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
+        lock_owner_pair(&mut tx, audience).await?;
         let (binding, expires) = self
             .approval(
                 &mut tx,
@@ -205,17 +206,7 @@ impl CredentialsStore {
             .verify(&envelope, &request.signature)
             .map_err(|_| Error::Unauthorized)?;
         consume(&mut tx, request.challenge_id).await?;
-        let consumed = sqlx::query!(
-            "UPDATE checklist.auth_enrollments SET used_at=clock_timestamp()
-             WHERE id=$1 AND used_at IS NULL AND expires_at > clock_timestamp()",
-            request.approval_id,
-        )
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if consumed != 1 {
-            return Err(Error::Unauthorized);
-        }
+        consume_enrollment(&mut tx, request.approval_id).await?;
         activate(&mut tx, &binding, request.public_key).await?;
         let result = self
             .issue_family(
@@ -230,4 +221,23 @@ impl CredentialsStore {
         tx.commit().await?;
         Ok(result)
     }
+}
+
+async fn lock_owner_pair(db: &mut PgConnection, audience: Audience) -> Result<(), Error> {
+    if audience == Audience::Owner {
+        crate::broker::lock_container_project_grants(db).await?;
+    }
+    Ok(())
+}
+
+async fn consume_enrollment(db: &mut PgConnection, approval_id: Uuid) -> Result<(), Error> {
+    let consumed = sqlx::query!(
+        "UPDATE checklist.auth_enrollments SET used_at=clock_timestamp()
+             WHERE id=$1 AND used_at IS NULL AND expires_at > clock_timestamp()",
+        approval_id,
+    )
+    .execute(db)
+    .await?
+    .rows_affected();
+    (consumed == 1).then_some(()).ok_or(Error::Unauthorized)
 }

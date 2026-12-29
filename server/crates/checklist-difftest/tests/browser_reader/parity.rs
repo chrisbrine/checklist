@@ -17,7 +17,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
-async fn seed_project(db: &mut PgConnection, id: &str) {
+pub(super) async fn seed_project(db: &mut PgConnection, id: &str) {
     for sql in [
         "INSERT INTO checklist.projects
          (id,revision,name,key_prefix,agent_rule_changes,policy_revision,taxonomy_revision,settings_revision,
@@ -94,7 +94,7 @@ async fn newly_committed_project_is_immediately_visible_without_separate_grant()
 }
 
 /// The owner's signed project_create, sent to the native command route.
-async fn owner_create(f: &Fixture, name: &str) -> String {
+pub(super) async fn owner_create(f: &Fixture, name: &str) -> String {
     let args = json!({"name":name,"key_prefix":"OWP"});
     let signed = sign_command(f, "project_create", None, &args).await;
     let admission = signed.mutation();
@@ -173,7 +173,10 @@ async fn owner_created_project_appears_in_the_readers_project_list() {
     assert_eq!(web_ids, ids(&owner_listed));
 }
 
-async fn enroll_owner_device(f: &Fixture, issuer_id: &str) -> Credentials {
+pub(super) async fn approve_owner_device(
+    f: &Fixture,
+    issuer_id: &str,
+) -> (Key, checklist_store_runtime::identity::ApprovedEnrollment) {
     let key = Key::new();
     let purpose = EnrollmentPurpose::AdditionalOwner;
     let target = key.target(issuer_id, KeyPurpose::OwnerSigning);
@@ -184,7 +187,12 @@ async fn enroll_owner_device(f: &Fixture, issuer_id: &str) -> Credentials {
         .approve_enrollment(&f.owner.access_token, signed.mutation(), target, None, purpose)
         .await
         .unwrap();
-    pair(&f.service, Audience::Owner, &approval.unwrap(), &key).await
+    (key, approval.unwrap())
+}
+
+async fn enroll_owner_device(f: &Fixture, issuer_id: &str) -> Credentials {
+    let (key, approved) = approve_owner_device(f, issuer_id).await;
+    pair(&f.service, Audience::Owner, &approved, &key).await
 }
 
 async fn seed_pre_cutover_drift(f: &Fixture, second_id: &str, revoked_id: &str) {
@@ -217,6 +225,27 @@ async fn seed_pre_cutover_drift(f: &Fixture, second_id: &str, revoked_id: &str) 
     .unwrap();
 }
 
+pub(super) async fn desktop_and_web_active_ids(
+    f: &Fixture,
+    second_token: &str,
+    reader: &reader::Reader,
+) -> [Vec<String>; 3] {
+    let (_, a_read) = f.service.owner_web_snapshot(&f.owner.access_token).await.unwrap();
+    let (_, b_read) = f.service.owner_web_snapshot(second_token).await.unwrap();
+    let (_, w_read) = f
+        .service
+        .browser_snapshot(&reader.credentials.access_token, reader.peer())
+        .await
+        .unwrap();
+    [&a_read, &b_read, &w_read].map(|read| {
+        read.grants()
+            .iter()
+            .filter(|g| !g.project_archived)
+            .map(|g| g.project_id.clone())
+            .collect()
+    })
+}
+
 /// CL-1032 AC1: reconciling an existing second live Desktop device missing a
 /// historical project grant brings both Desktop devices and Web into exact parity,
 /// without reviving a revoked Desktop issuer or an explicitly revoked grant.
@@ -243,20 +272,8 @@ async fn two_desktop_devices_upgrade_reconciliation_matches_web() {
     .unwrap();
     let created = owner_create(&f, "Post-reconcile parity").await;
 
-    let (_, a_read) = f.service.owner_web_snapshot(&f.owner.access_token).await.unwrap();
-    let (_, b_read) = f.service.owner_web_snapshot(&second.access_token).await.unwrap();
-    let (_, w_read) = f
-        .service
-        .browser_snapshot(&reader.credentials.access_token, reader.peer())
-        .await
-        .unwrap();
-    let [a_ids, b_ids, w_ids] = [&a_read, &b_read, &w_read].map(|read| {
-        read.grants()
-            .iter()
-            .filter(|g| !g.project_archived)
-            .map(|g| g.project_id.clone())
-            .collect::<Vec<_>>()
-    });
+    let [a_ids, b_ids, w_ids] =
+        desktop_and_web_active_ids(&f, &second.access_token, &reader).await;
     assert_eq!(a_ids, w_ids);
     assert!(b_ids.contains(&OTHER_PROJECT.to_owned()) && b_ids.contains(&created));
     let expected_b: Vec<String> =

@@ -6,6 +6,8 @@ mod ingress;
 mod many;
 #[path = "browser_reader/parity.rs"]
 mod parity;
+#[path = "browser_reader/parity_race.rs"]
+mod parity_race;
 #[path = "browser_reader/partial.rs"]
 mod partial;
 
