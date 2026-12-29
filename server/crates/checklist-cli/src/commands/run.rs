@@ -35,8 +35,8 @@ pub(crate) async fn run(
         }
         Command::ContainerMcp => return super::container_mcp::run(),
         #[cfg(target_os = "linux")]
-        Command::ContainerHost { config } => {
-            checklist_cli_container_host::run_from_config(&config)?
+        Command::ContainerHost { .. } => {
+            unreachable!("container-host runs outside the current_thread runtime")
         }
         command => return run_host_or_channel(server, command).await,
     }

@@ -41,17 +41,56 @@ impl Cli {
 }
 
 #[cfg(not(test))]
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let parsed = Cli::try_parse_from(std::env::args_os());
+    #[cfg(target_os = "linux")]
+    let parsed = match parsed {
+        Ok(Cli {
+            server,
+            command: Command::ContainerHost { config },
+        }) => return run_container_host(&server, &config),
+        other => other,
+    };
+    run_in_current_thread(parsed)
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+fn run_container_host(server: &str, config: &std::path::Path) -> ExitCode {
+    if !valid_origin(server) {
+        return ExitCode::FAILURE;
+    }
+    match checklist_cli_container_host::run_from_config(config) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Checklist: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn run_in_current_thread(parsed: Result<Cli, clap::Error>) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("Checklist: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(run_cli(parsed))
+}
+
+#[cfg(not(test))]
+async fn run_cli(parsed: Result<Cli, clap::Error>) -> ExitCode {
     if let Some(code) = checklist_cli_native::dispatch().await {
         return code;
     }
-    let cli = Cli::try_parse_from(std::env::args_os()).unwrap_or_else(|error| error.exit());
-    if !matches!(cli.command, Command::Server { .. })
-        && checklist_client::commands::validate_origin(&cli.server).is_err()
-    {
-        eprintln!("Checklist requires a canonical HTTPS server origin.");
+    let cli = parsed.unwrap_or_else(|error| error.exit());
+    if !matches!(cli.command, Command::Server { .. }) && !valid_origin(&cli.server) {
         return ExitCode::FAILURE;
     }
     match commands::run(&cli.server, cli.command).await {
@@ -61,6 +100,15 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(not(test))]
+fn valid_origin(server: &str) -> bool {
+    if checklist_client::commands::validate_origin(server).is_err() {
+        eprintln!("Checklist requires a canonical HTTPS server origin.");
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]
