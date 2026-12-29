@@ -17,13 +17,15 @@ final class ReconnectNetwork: @unchecked Sendable {
     private let pictures: [Data]
     let historyOnly: Bool
     private let directions: Bool
+    /// The app's own strip gets its round and its item too, so it stands below the page with its note.
+    private let hasStrip: Bool
     private let grant = UUID().uuidString.lowercased()
 
     /// Action, direction and number of the takes. The second and the third one are both for North.
     private static let takes = [("Run", "N", 1), ("Walk", "N", 1), ("Walk", "N", 2)] + ["NE", "E", "SE", "S", "SW", "W", "NW"].map { ("Walk", $0, 1) } + [("Fly", "N", 1)]
 
-    init(directions: Bool = false, historyOnly: Bool = false) throws {
-        self.historyOnly = historyOnly
+    init(directions: Bool = false, historyOnly: Bool = false, hasStrip: Bool = false) throws {
+        (self.historyOnly, self.hasStrip) = (historyOnly, hasStrip)
         self.directions = directions
         pictures = try [(200, 400), (400, 200), (300, 300)].map { try PageClip.sheet(width: $0, height: $1) }
     }
@@ -55,7 +57,8 @@ final class ReconnectNetwork: @unchecked Sendable {
         case "/v1/workspace":
             ["owner_inbox": ["version": 1, "status": "open", "actionable_count": 0, "has_more": false, "next_cursor": NSNull(), "rows": []]]
         case "/v1/queries/media_navigation": ["types": [["id": "looks", "title": "Looks", "project_id": "p", "enabled": !historyOnly]]]
-        case "/v1/queries/media_item_get": items["item_id"].flatMap(Self.number).map(original)
+        case "/v1/queries/media_item_get": items["item_id"].flatMap(Self.number).map { hasStrip ? stripItem($0) : original($0) }
+        case "/v1/queries/media_round_header": hasStrip ? stripRound(items["round_id"] ?? "") : nil
         default: nil
         }
     }
@@ -181,6 +184,24 @@ final class ReconnectNetwork: @unchecked Sendable {
         return ["id": "i\(item)", "project_id": "p", "round_id": item < 200 ? "looks" : "newer", "revision": 1, "published": true,
                 "target": ["id": "t\(item)"], "originals": originals,
                 "candidates": originals.enumerated().map { ["id": "c\($0)", "slots": [$1]] as [String: Any] }]
+    }
+
+    private func stripItem(_ item: Int) -> [String: Any] {
+        let plain = original(item), ids = (1...3).map { "c\($0)" }
+        let slots = (plain["originals"] as? [[String: Any]] ?? []).map { $0.merging(["slot_id": "image"]) { $1 } }
+        return plain.merging([
+            "publication_ready": true, "disposition": disposition(item), "owner_dispositions": ["accepted", "changes_requested", "needs_look", "excluded"],
+            "candidates": zip(ids, slots).map { ["id": $0, "slots": [$1]] as [String: Any] },
+            "target": ["id": "t\(item)", "title": "Look \(1000 + item)", "revision": 1, "review_basis_signature": fixtureDigest, "candidate_ids": ids,
+                       "attachment_reference_ids": [String](), "manifest_id": "manifest", "metadata": [String: Any]()],
+        ]) { $1 }
+    }
+
+    private func stripRound(_ round: String) -> [String: Any] {
+        ["id": round, "project_id": "p", "type_id": "art", "title": round.capitalized, "state": "open", "revision": 1, "observed_context_token": "context",
+         "attention": [[String: Any]](), "manifest": ["id": "manifest", "digest": fixtureDigest],
+         "type_revision": ["schema": ["layout": ["kind": "image_compare", "loop": false, "review_in_draft": true, "primary_slot_id": "image", "reference_slot_ids": [String]()],
+                                      "slots": [["id": "image", "label": "Picture"]], "fields": [[String: Any]]()]]]
     }
 
     private func lease(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {

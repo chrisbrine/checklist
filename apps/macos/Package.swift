@@ -134,9 +134,11 @@ let package = Package(
                       "Tickets/WorkReview", "Tickets/DetailFeatures", "ProjectSettings", "Settings", "Storage", "Media",
                       "Agents/T3Ticket.swift", "Agents/T3TicketActions.swift"]
         ),
+        // The web view class of all shared pages, with its presses and its keyboard rule. It knows no page.
+        .target(name: "ChecklistPageBrowser", dependencies: ["ChecklistTrustedControls"]),
         .target(name: "ChecklistSharedWeb", dependencies: [
             "ChecklistTransport", "ChecklistEvidence", "ChecklistOwner", "ChecklistProjectSettings",
-            "ChecklistStyle", "ChecklistWatchCore", "ChecklistMedia", "ChecklistTrustedControls",
+            "ChecklistStyle", "ChecklistWatchCore", "ChecklistMedia", "ChecklistTrustedControls", "ChecklistPageBrowser",
         ]),
         // Values and protocols only; imports zero internal modules.
         .target(name: "ChecklistTicketIntents"),
@@ -245,7 +247,7 @@ let package = Package(
         .testTarget(name: "ChecklistProjectSettingsTests", dependencies: ["ChecklistProjectSettings", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport"]),
         .testTarget(name: "ChecklistStorageSettingsTests", dependencies: [
             "ChecklistPreferences", "ChecklistOwner", "ChecklistTransport", "ChecklistStyle", "ChecklistMedia",
-            "ChecklistTestViews", "ChecklistSharedWeb", "ChecklistNeedsYou",
+            "ChecklistTestViews", "ChecklistSharedWeb", "ChecklistNeedsYou", "ChecklistTrustedControls",
         ]),
         .testTarget(name: "ChecklistIntegrationsTests", dependencies: ["ChecklistIntegrations", "ChecklistPreferences", "ChecklistTransport", "ChecklistTestFixtures"]),
         .testTarget(name: "ChecklistSharedTicketsTests", dependencies: ["ChecklistSharedTickets", "ChecklistTicketIntents", "ChecklistSharedWeb", "ChecklistTransport"], exclude: ["Fixtures"]),

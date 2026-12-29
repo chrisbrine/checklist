@@ -4,6 +4,8 @@ import SwiftUI
 /// Only these AppKit entry points can consume the displayed intent.
 package final class DecisionButton: NSButton {
     var key = ""
+    /// The title of a strip. It has the keyboard while no button is chosen.
+    package var isAtRest: Bool { key == "title" }
     var textScale: CGFloat?
     var wraps = false
     var primary = false {

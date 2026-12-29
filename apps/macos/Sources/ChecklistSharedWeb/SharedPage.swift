@@ -89,7 +89,11 @@ struct PageRecovery<Content: View>: View {
 @MainActor @Observable
 package final class PageCommands {
     /// What the app may ask of a page, and the draft that it tells. None of them decides anything.
-    package enum Call: String { case refresh, move, select, find, back, draft, showField = "show_field" }
+    package enum Call: String {
+        case refresh, move, select, find, back, draft, showField = "show_field"
+        /// The owner goes into the page with it, also out of a note, so the page gets the keyboard.
+        var leads: Bool { [.move, .find, .back, .showField].contains(self) }
+    }
 
     weak var page: WKWebView? { didSet { isOpen = false } }
     @ObservationIgnored private var isOpen = false
@@ -108,6 +112,7 @@ package final class PageCommands {
     /// earlier runs in the empty document before the page and is lost with it.
     package func ask(_ call: Call, _ json: String = "null") {
         guard isOpen, let page else { return waiting.append((call, json)) }
+        if call.leads { page.window?.makeFirstResponder(page) }
         page.callAsyncJavaScript("globalThis.__checklistPage?.[name]?.(JSON.parse(json))", arguments: ["name": call.rawValue, "json": json],
                                  in: nil, in: .page, completionHandler: nil)
     }
@@ -126,7 +131,10 @@ package final class PageCommands {
         finding = false
     }
 
-    package func back() { page?.evaluateJavaScript("document.getElementById('back').click()") }
+    package func back() {
+        window?.makeFirstResponder(page)
+        page?.evaluateJavaScript("document.getElementById('back').click()")
+    }
     package func refresh() { page?.evaluateJavaScript("document.getElementById('refresh').click()") }
     func next() { page?.find(query, configuration: WKFindConfiguration()) { _ in } }
 }

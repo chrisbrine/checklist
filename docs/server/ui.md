@@ -160,6 +160,21 @@ Neither shortcut sends a decision. A separate press confirms the choice.
 With an empty project list, **Settings → Storage** still shows installation
 health, backups and retention. Project controls require a current project grant.
 Copy, Paste, Close Window and the app’s text size commands still work.
+
+A shared page never takes the keyboard from something that you use in the app.
+A note, an answer, the Find bar and every other native text keep it through live
+changes, decisions, closing menus and a reconnect. So do a button of the strip
+that you have chosen, and a control that you reached with Tab. All else only
+holds the keyboard for the window: the sidebar at the start or after a click in
+it, and a strip that rests on its title. A page that opens takes it from there,
+so its keys work at once. The page always moves its own place along, so a click
+or Tab leads back to where you are. A strip that appears or changes by itself
+leaves a field alone in which you type. All shared pages use one web view class
+with this rule (`MediaBrowser` in `ChecklistPageBrowser`). It uses a switch of
+WebKit that has no public name, because the public ways come too late. If a
+macOS does not have it, the app works as before and says so in its log
+(`SharedPage`).
+
 VoiceOver identifies the page. The page follows the
 window’s appearance. Turning on Reduce Motion pauses playback, including
 a take started on its own. **Play** and **Play all takes** still work
