@@ -83,7 +83,7 @@ fn write_projected_chunks(
         assert_eq!(written, 0);
         assert_eq!(
             budget.bytes.available_permits(),
-            TRANSIENT_BYTES - ORDINARY_OUTPUT_BYTES
+            TRANSIENT_BYTES - PROJECTION_CHUNK_BYTES
         );
         return Ok(());
     }
@@ -91,18 +91,15 @@ fn write_projected_chunks(
     while remaining > 0 {
         let step = remaining.min(chunk);
         output.write_all(&block[..step])?;
-        assert_eq!(
-            budget.bytes.available_permits(),
-            TRANSIENT_BYTES - ORDINARY_OUTPUT_BYTES
-        );
+        assert!(budget.bytes.available_permits() < TRANSIENT_BYTES);
         remaining -= step;
     }
     Ok(())
 }
 
-fn budget_with_spare(spare: usize) -> FrameBudget {
+fn budget_with_total(total: usize) -> FrameBudget {
     FrameBudget {
-        bytes: Arc::new(Semaphore::new(ORDINARY_OUTPUT_BYTES + spare)),
+        bytes: Arc::new(Semaphore::new(total)),
         ..FrameBudget::default()
     }
 }
@@ -110,7 +107,7 @@ fn budget_with_spare(spare: usize) -> FrameBudget {
 #[test]
 fn projected_outputs_stay_charged_for_their_allocated_capacity() {
     let budget = FrameBudget::default();
-    let cases = [
+    for (length, chunk) in [
         (0, 1),
         (1, 1),
         (11, 11),
@@ -121,28 +118,16 @@ fn projected_outputs_stay_charged_for_their_allocated_capacity() {
         (ORDINARY_OUTPUT_BYTES - 1, 300 * 1024),
         (ORDINARY_OUTPUT_BYTES, 1024 * 1024 + 3),
         (ORDINARY_OUTPUT_BYTES, ORDINARY_OUTPUT_BYTES),
-    ];
-    for (length, chunk) in cases {
-        let projection = budget
-            .project(|output| write_projected_chunks(output, length, chunk, &budget))
+    ] {
+        let p = budget
+            .project(|o| write_projected_chunks(o, length, chunk, &budget))
             .unwrap();
-        let allocated = projection.bytes.capacity();
-        let charged = projection._permit.num_permits();
-        assert_eq!(projection.as_ref().len(), length);
-        assert!(
-            allocated <= ORDINARY_OUTPUT_BYTES,
-            "{length}/{chunk}: {allocated}"
-        );
-        assert!(
-            charged >= allocated,
-            "{length}/{chunk}: {charged} < {allocated}"
-        );
+        let (alloc, charged) = (p.bytes.capacity(), p._permit.num_permits());
+        assert_eq!(p.as_ref().len(), length);
+        assert!(alloc <= ORDINARY_OUTPUT_BYTES && charged >= alloc);
         assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES - charged);
-        if (length, chunk) == (1800, 600) {
-            assert_eq!(allocated, 2400);
-            assert_eq!(charged, allocated);
-        }
-        drop(projection);
+        assert!((length, chunk) != (1800, 600) || (alloc, charged) == (2400, 2400));
+        drop(p);
         assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES);
     }
 }
@@ -150,33 +135,27 @@ fn projected_outputs_stay_charged_for_their_allocated_capacity() {
 #[test]
 fn projection_writer_caps_growth_and_holds_permits_at_every_step() {
     let budget = FrameBudget::default();
-    let permit = budget.reserve(ORDINARY_OUTPUT_BYTES).unwrap();
-    let mut writer = ProjectionWriter {
-        budget: &budget,
-        bytes: Vec::new(),
-        permit,
-        error: None,
-    };
+    let mut writer =
+        ChargedWriter::new(Some(&budget), ORDINARY_OUTPUT_BYTES, PROJECTION_CHUNK_BYTES).unwrap();
     let chunk = vec![b'a'; 400 * 1024];
     let mut saw_slack = false;
-    while writer.bytes.len() < ORDINARY_OUTPUT_BYTES {
-        let step = chunk.len().min(ORDINARY_OUTPUT_BYTES - writer.bytes.len());
-        let written = writer.write(&chunk[..step]).unwrap();
-        assert_eq!(written, step);
-        let allocated = writer.bytes.capacity();
-        let held = writer.permit.num_permits();
-        assert!(
-            allocated <= ORDINARY_OUTPUT_BYTES,
-            "capacity exceeded limit: {allocated}"
+    while writer.as_slice().len() < ORDINARY_OUTPUT_BYTES {
+        let step = chunk
+            .len()
+            .min(ORDINARY_OUTPUT_BYTES - writer.as_slice().len());
+        assert_eq!(writer.write(&chunk[..step]).unwrap(), step);
+        let (used, len) = (
+            TRANSIENT_BYTES - budget.bytes.available_permits(),
+            writer.as_slice().len(),
         );
-        assert!(held >= allocated, "held {held} < allocated {allocated}");
-        assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES - held);
-        saw_slack |= allocated > writer.bytes.len();
+        assert!(used >= len && used <= ORDINARY_OUTPUT_BYTES);
+        saw_slack |= used > len;
     }
     assert!(saw_slack);
-    assert_eq!(writer.bytes.len(), ORDINARY_OUTPUT_BYTES);
-    assert_eq!(writer.bytes.capacity(), ORDINARY_OUTPUT_BYTES);
-    drop(writer);
+    let (bytes, permit) = writer.finish(None).unwrap();
+    assert_eq!(bytes.len(), ORDINARY_OUTPUT_BYTES);
+    assert_eq!(bytes.capacity(), ORDINARY_OUTPUT_BYTES);
+    assert_eq!(permit.unwrap().num_permits(), ORDINARY_OUTPUT_BYTES);
     assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES);
 }
 
@@ -190,42 +169,71 @@ fn assert_move_charge(first: usize, second: usize, expected_cap: usize) {
         })
     };
 
-    let tight = budget_with_spare(first - 1);
+    let tight = budget_with_total(expected_cap + first - 1);
     assert_eq!(write_two(&tight).err(), Some(FrameError::Busy));
-    assert_eq!(
-        tight.bytes.available_permits(),
-        ORDINARY_OUTPUT_BYTES + first - 1
-    );
+    assert_eq!(tight.bytes.available_permits(), expected_cap + first - 1);
 
-    let enough = budget_with_spare(first);
-    let projection = write_two(&enough).unwrap();
-    assert_eq!(projection.as_ref().len(), first + second);
-    assert_eq!(projection.bytes.capacity(), expected_cap);
-    assert_eq!(projection._permit.num_permits(), expected_cap);
-    drop(projection);
+    let enough = budget_with_total(expected_cap + first);
+    let p = write_two(&enough).unwrap();
     assert_eq!(
-        enough.bytes.available_permits(),
-        ORDINARY_OUTPUT_BYTES + first
+        (
+            p.as_ref().len(),
+            p.bytes.capacity(),
+            p._permit.num_permits()
+        ),
+        (first + second, expected_cap, expected_cap)
     );
+    drop(p);
+    assert_eq!(enough.bytes.available_permits(), expected_cap + first);
 }
 
 #[test]
 fn growing_a_projected_output_charges_the_buffer_it_moves() {
-    assert_move_charge(600, 600, 1200);
+    assert_move_charge(20_000, 20_000, 40_000);
     assert_move_charge(3_000_000, 100, ORDINARY_OUTPUT_BYTES);
-
-    let exact_single = budget_with_spare(0);
+    let exact = budget_with_total(ORDINARY_OUTPUT_BYTES);
     let full = vec![b'z'; ORDINARY_OUTPUT_BYTES];
-    let single = exact_single
-        .project(|output| output.write_all(&full))
-        .unwrap();
-    assert_eq!(single.bytes.capacity(), ORDINARY_OUTPUT_BYTES);
-    assert_eq!(single._permit.num_permits(), ORDINARY_OUTPUT_BYTES);
-    drop(single);
+    let single = exact.project(|o| o.write_all(&full)).unwrap();
     assert_eq!(
-        exact_single.bytes.available_permits(),
-        ORDINARY_OUTPUT_BYTES
+        (single.bytes.capacity(), single._permit.num_permits()),
+        (ORDINARY_OUTPUT_BYTES, ORDINARY_OUTPUT_BYTES)
     );
+    drop(single);
+    assert_eq!(exact.bytes.available_permits(), ORDINARY_OUTPUT_BYTES);
+}
+
+fn encode_barrier_json(
+    budget: &FrameBudget,
+    barrier: &std::sync::Barrier,
+    payload: &serde_json::Value,
+) -> Projection {
+    budget
+        .project(|output| {
+            output.write_all(b"{\"data\":")?;
+            barrier.wait();
+            serde_json::to_writer(&mut *output, payload).map_err(io::Error::other)?;
+            output.write_all(b"}")
+        })
+        .unwrap()
+}
+
+#[test]
+fn project_supports_more_than_32_concurrent_json_responses_up_to_ordinary_cap() {
+    let budget = FrameBudget::default();
+    let n = limits::ORDINARY_REQUESTS;
+    assert!(n > 32);
+    let barrier = Arc::new(std::sync::Barrier::new(n));
+    let payload = json!({"status": "ok", "items": ["a", "b", "c"]});
+    let handles: Vec<_> = (0..n)
+        .map(|_| {
+            let (budget, barrier, payload) = (budget.clone(), barrier.clone(), payload.clone());
+            std::thread::spawn(move || encode_barrier_json(&budget, &barrier, &payload))
+        })
+        .collect();
+    let projections: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(projections.len(), n);
+    drop(projections);
+    assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES);
 }
 
 #[test]
@@ -256,39 +264,35 @@ fn project_json_charges_capacity_and_releases_when_response_drops() {
 
 #[test]
 fn projected_output_errors_and_overflow_release_all_permits() {
-    let under_budget = FrameBudget {
-        bytes: Arc::new(Semaphore::new(ORDINARY_OUTPUT_BYTES - 1)),
-        ..FrameBudget::default()
-    };
+    let under_budget = budget_with_total(PROJECTION_CHUNK_BYTES - 1);
     let mut invoked = false;
     let refused = under_budget.project(|_| {
         invoked = true;
         Ok(())
     });
-    assert_eq!(refused.err(), Some(FrameError::Busy));
-    assert!(!invoked);
+    assert_eq!((refused.err(), invoked), (Some(FrameError::Busy), false));
     assert_eq!(
         under_budget.bytes.available_permits(),
-        ORDINARY_OUTPUT_BYTES - 1
+        PROJECTION_CHUNK_BYTES - 1
     );
 
     let budget = FrameBudget::default();
     let over = vec![b'x'; ORDINARY_OUTPUT_BYTES + 1];
     assert_eq!(
-        budget.project(|output| output.write_all(&over)).err(),
+        budget.project(|o| o.write_all(&over)).err(),
         Some(FrameError::TooLarge)
     );
     assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES);
 
-    let chunked_over = budget.project(|output| {
-        output.write_all(&over[..ORDINARY_OUTPUT_BYTES])?;
-        output.write_all(b"!")
+    let chunked_over = budget.project(|o| {
+        o.write_all(&over[..ORDINARY_OUTPUT_BYTES])?;
+        o.write_all(b"!")
     });
     assert_eq!(chunked_over.err(), Some(FrameError::TooLarge));
     assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES);
 
-    let interrupted = budget.project(|output| {
-        output.write_all(b"partial")?;
+    let interrupted = budget.project(|o| {
+        o.write_all(b"partial")?;
         Err(io::Error::other("encoder failure"))
     });
     assert_eq!(interrupted.err(), Some(FrameError::Interrupted));
@@ -307,13 +311,14 @@ fn swallowed_projection_writer_errors_preserve_first_failure() {
     assert_eq!(swallowed_overflow.err(), Some(FrameError::TooLarge));
     assert_eq!(budget.bytes.available_permits(), TRANSIENT_BYTES);
 
-    let tight = budget_with_spare(0);
+    let tight = budget_with_total(PROJECTION_CHUNK_BYTES);
+    let block = vec![b'a'; PROJECTION_CHUNK_BYTES];
     let swallowed_busy = tight.project(|output| {
-        output.write_all(b"abcd")?;
+        output.write_all(&block)?;
         assert!(output.write(b"efgh").is_err());
         assert!(output.write(b"x").is_err());
         Ok(())
     });
     assert_eq!(swallowed_busy.err(), Some(FrameError::Busy));
-    assert_eq!(tight.bytes.available_permits(), ORDINARY_OUTPUT_BYTES);
+    assert_eq!(tight.bytes.available_permits(), PROJECTION_CHUNK_BYTES);
 }

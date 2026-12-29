@@ -13,7 +13,7 @@ pub use changes::{
 
 pub use checklist_store_activity::{
     ChangesCursorOrigin, ChangesReadQuery, ChangesScopeTarget, Cursor, CursorKey, EventPage,
-    HistoryQuery, HistorySubject, SnapshotWindow, Start,
+    HistoryQuery, HistorySubject, ObservedEvents, SnapshotWindow, Start, StreamWakeScope,
 };
 pub use health::{
     HealthAnswer, HealthFacts, HealthLookup, HealthNotes, HealthObservation, HealthTarget,

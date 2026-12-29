@@ -148,4 +148,8 @@ impl Registry {
     pub fn protect_mcp(&self, router: Router) -> Router {
         checklist_api_mcp::protect(self.mcp.clone(), router)
     }
+
+    pub fn set_shutdown(&self, shutdown: watch::Receiver<bool>) {
+        self.core.events().set_shutdown(shutdown);
+    }
 }

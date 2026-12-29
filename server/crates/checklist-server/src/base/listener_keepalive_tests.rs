@@ -201,3 +201,59 @@ pub(super) async fn assert_backpressure_revocation(method: Method, path: &str) {
 async fn stalled_finite_response_rechecks_authority_after_backpressure() {
     assert_backpressure_revocation(Method::POST, "/mcp").await;
 }
+
+async fn next_channel_frame(
+    (mut rx, auth): (mpsc::Receiver<&'static [u8]>, StreamAuthority),
+) -> Option<(Bytes, (mpsc::Receiver<&'static [u8]>, StreamAuthority))> {
+    let frame = rx.recv().await?;
+    auth.set_fresh_verification(true);
+    Some((Bytes::from_static(frame), (rx, auth)))
+}
+
+async fn open_sse_channel(
+    authority: StreamAuthority,
+    body_rx: Arc<tokio::sync::Mutex<Option<mpsc::Receiver<&'static [u8]>>>>,
+) -> Response {
+    let rx = body_rx.lock().await.take().unwrap();
+    let body =
+        checklist_api::base::stream::unfold_body((rx, authority.clone()), next_channel_frame);
+    let mut response = Response::new(body);
+    response.extensions_mut().insert(authority);
+    response
+}
+
+fn sse_channel_router(authority: StreamAuthority, rx: mpsc::Receiver<&'static [u8]>) -> Router {
+    let body_rx = Arc::new(tokio::sync::Mutex::new(Some(rx)));
+    Router::new().route(
+        "/v1/events",
+        get(move || open_sse_channel(authority.clone(), body_rx.clone())),
+    )
+}
+
+#[tokio::test]
+async fn streaming_response_coalesces_fresh_verification_and_notifies_write_complete() {
+    let checks = Arc::new(AtomicUsize::new(0));
+    let written = Arc::new(AtomicUsize::new(0));
+    let (checks_clone, written_clone) = (checks.clone(), written.clone());
+    let authority = counted_authority(checks_clone).with_write_complete(move || {
+        written_clone.fetch_add(1, Ordering::SeqCst);
+    });
+    let (tx, rx) = mpsc::channel::<&'static [u8]>(4);
+    let router = sse_channel_router(authority, rx);
+    let (control, server, request) = serve_https(router, Method::GET, "/v1/events").await;
+    let mut reply = request.send().await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    tx.send(b": f1\n\n").await.unwrap();
+    assert_eq!(reply.chunk().await.unwrap().unwrap(), &b": f1\n\n"[..]);
+    let after_first = checks.load(Ordering::SeqCst);
+    for frame in [b": f2\n\n".as_slice(), b": f3\n\n".as_slice()] {
+        tx.send(frame).await.unwrap();
+        assert_eq!(reply.chunk().await.unwrap().unwrap(), frame);
+    }
+    assert_eq!(checks.load(Ordering::SeqCst), after_first);
+    assert!(written.load(Ordering::SeqCst) >= 3);
+    drop(tx);
+    let _ = reply.chunk().await;
+    control.shutdown();
+    server.await.unwrap().unwrap();
+}

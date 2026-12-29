@@ -31,29 +31,28 @@ impl Bridge {
             .and_then(|ConnectInfo(output)| output.addresses)
             .is_some_and(|(local, peer)| self.matches(local, peer))
     }
-
     fn matches(self, local: SocketAddr, peer: SocketAddr) -> bool {
         local.ip() == self.server && peer.ip() == self.gateway
     }
 }
-
 #[derive(Clone)]
 struct Ingress {
     api: BrowserApi,
     owner_writes: bool,
     private: Option<(Bridge, String, Router)>,
 }
-
 pub(super) fn layer(
     native: Router,
     registry: Registry,
     config: &Settings,
     wakes: watch::Receiver<Option<u64>>,
+    shutdown: watch::Receiver<bool>,
     budget: FrameBudget,
 ) -> Router {
-    let (api, events, media) = registry.browser_api(
+    let (api, events, media, media_watch) = registry.browser_api(
         &config.browser_web_origin,
         wakes.clone(),
+        shutdown,
         config.browser_m4_enabled,
     );
     let private = config
@@ -66,11 +65,12 @@ pub(super) fn layer(
                 budget.clone(),
                 FrameKind::Ordinary,
             )
+            .merge(routing::media_watch_ingress(media_watch, budget.clone()))
             .merge(routing::stream_ingress(streams, budget));
             let authority = config
                 .authority
                 .as_ref()
-                .map(|setting| setting.0.as_str())
+                .map(|s| s.0.as_str())
                 .unwrap_or_default();
             (
                 Bridge { server, gateway },
@@ -150,7 +150,6 @@ pub(super) struct BrowserWakes {
     generation: u64,
     sender: watch::Sender<Option<u64>>,
 }
-
 impl BrowserWakes {
     pub(super) fn new() -> (Self, watch::Receiver<Option<u64>>) {
         let (sender, receiver) = watch::channel(None);
@@ -162,16 +161,13 @@ impl BrowserWakes {
             receiver,
         )
     }
-
     pub(super) fn connected(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.sender.send_replace(Some(self.generation));
     }
-
     pub(super) fn disconnected(&self) {
         self.sender.send_replace(None);
     }
-
     pub(super) fn authority_changed(&self) {
         self.sender.send_modify(|_| {});
     }
@@ -202,7 +198,15 @@ pub async fn serve_browser_ingress_fixture(
             .expect("fixture authority");
     settings.authority = Some(super::settings::AuthoritySetting(authority.clone()));
     let native = routing::client_allowlist(registry.routers().ordinary);
-    let router = layer(native, registry, &settings, wakes, FrameBudget::default());
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let router = layer(
+        native,
+        registry,
+        &settings,
+        wakes,
+        shutdown_rx,
+        FrameBudget::default(),
+    );
     let router = super::listener::client_connection(routing::authority_ingress(router, authority));
     let listener = super::bounded_server(
         socket,
@@ -223,11 +227,14 @@ pub(super) fn protect_client_routes(
         client_routes = routing::client_allowlist(client_routes);
     }
     if let Some((runtime, config)) = runtime.zip(config) {
+        let shutdown = super::host_hints::server_shutdown();
+        runtime.registry.set_shutdown(shutdown.clone());
         client_routes = layer(
             client_routes,
             runtime.registry.clone(),
             config,
             runtime.browser_wakes.clone(),
+            shutdown,
             budget,
         );
     }

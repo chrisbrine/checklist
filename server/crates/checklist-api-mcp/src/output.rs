@@ -1,11 +1,14 @@
 use super::*;
 use checklist_api::base::BoundedRawOutput;
+use checklist_api::base::framing::FrameBudget;
 use checklist_api::base::mcp::reconciliation::{is_lock_contention, lock_contention_details};
 use checklist_api::base::mcp::recovery::{CallHint, decorate_with, format_tool_error};
 pub(super) use checklist_api::base::mcp::tool_result;
-use checklist_api::base::mcp::wire_format::{self as wf, maybe_compact_tool_result as tool_res};
+use checklist_api::base::mcp::wire_format::{
+    self as wf, WireEncodeError, maybe_compact_tool_result as tool_res,
+};
 use checklist_api::base::receipt::{self, ReceiptFault, ReceiptKind, explained_receipt};
-use checklist_api_registry_core::{bulk_wire, is_bulk_receipt};
+use checklist_api_registry_core::{bulk_wire, held_response, is_bulk_receipt};
 use checklist_domain::{authority, catalog_rules, error_recovery};
 
 impl McpService {
@@ -13,16 +16,32 @@ impl McpService {
         &self,
         ext: &Extensions,
         id: &Value,
-        (sse, format): (bool, McpResultFormat),
+        wire_fmt: (bool, McpResultFormat),
         mut result: Value,
         mut output: ToolOutput,
     ) -> Response {
-        let (auth, raw) = (output.authority.take(), output.raw.take());
-        let (is_tool, max) = (output.call.is_some(), BOUNDED_RAW_BYTES);
-        let wire = wf::encode_mcp_output(id, (sse, format), is_tool, &mut result, raw, max);
-        let mut res = match wire {
-            Ok(wire) => self.core.raw(ext, wire),
-            Err(_) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        let (auth, raw, _raw_permit) = (
+            output.authority.take(),
+            output.raw.take(),
+            output.raw_permit.take(),
+        );
+        let (is_tool, budget) = (output.call.is_some(), ext.get::<FrameBudget>());
+        let encoded = wf::encode_mcp_output_budgeted(
+            id,
+            wire_fmt,
+            is_tool,
+            &mut result,
+            raw,
+            (BOUNDED_RAW_BYTES, budget),
+        );
+        drop(_raw_permit);
+        let mut res = match encoded {
+            Ok(charged) => match charged.permit {
+                Some(permit) => self.core.raw_held(charged.text, permit),
+                None => self.core.raw(ext, charged.text),
+            },
+            Err(WireEncodeError::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Err(WireEncodeError::Busy) => StatusCode::TOO_MANY_REQUESTS.into_response(),
         };
         let status = res.status();
         let refusal = (!status.is_success())
@@ -33,20 +52,35 @@ impl McpService {
                     .then(|| tool_failure(ReadError::Rule("RESULT_TOO_LARGE", json!({}))))
             });
         if let Some(refusal) = refusal {
-            let dec = decorate_projection(&result, &output, refusal);
-            let body = wf::encode_bounded_refusal(id, (sse, format), dec, max);
-            res = Response::new(Body::from(body));
-            res.extensions_mut().insert(BoundedRawOutput);
-            let ct = HeaderValue::from_static("application/json");
-            res.headers_mut().insert(header::CONTENT_TYPE, ct);
-            no_store(&mut res);
+            res = refusal_response(
+                id,
+                wire_fmt,
+                decorate_projection(&result, &output, refusal),
+                budget,
+            );
         }
-        wf::apply_wire_headers(&mut res, sse, format);
+        wf::apply_wire_headers(&mut res, wire_fmt.0, wire_fmt.1);
         if let Some(authority) = auth {
             protect_response(&mut res, authority);
         }
         res
     }
+}
+
+fn refusal_response(
+    id: &Value,
+    wire: (bool, McpResultFormat),
+    dec: Value,
+    budget: Option<&FrameBudget>,
+) -> Response {
+    let charged = wf::encode_bounded_refusal_budgeted(id, wire, dec, budget);
+    if let Some(permit) = charged.permit {
+        return held_response(charged.text.into_bytes(), permit, "application/json");
+    }
+    let mut fallback = ([(header::CONTENT_TYPE, "application/json")], charged.text).into_response();
+    fallback.extensions_mut().insert(BoundedRawOutput);
+    no_store(&mut fallback);
+    fallback
 }
 
 pub(super) fn protect_response(response: &mut Response, authority: StreamAuthority) {
@@ -194,81 +228,109 @@ pub(super) fn command_input(tool: &Tool, args: Value, call: &ToolCall<'_>) -> Re
 }
 
 #[cfg(test)]
-#[test]
-fn raw_reply_keeps_the_source_encoding_in_both_copies() {
-    let src = r#"{"deliveries":[{"message":{"content":{"amount":1.2300e+03}}}]}"#;
-    let (fmt, mut null) = ((false, McpResultFormat::LegacyDual), Value::Null);
-    let raw = Some(src.to_owned());
-    let rpc = wf::encode_mcp_output(&json!(1), fmt, true, &mut null, raw, 4096).unwrap();
-    let env: BTreeMap<String, &RawValue> = serde_json::from_str(&rpc).unwrap();
-    let wire: BTreeMap<String, &RawValue> = serde_json::from_str(env["result"].get()).unwrap();
-    assert_eq!(wire["structuredContent"].get(), src);
-    let content: Value = serde_json::from_str(wire["content"].get()).unwrap();
-    assert_eq!(content, json!([{"type":"text","text":src}]));
-}
+mod tests {
+    use super::*;
 
-#[cfg(test)]
-#[tokio::test]
-async fn composed_egress_checks_every_captured_authority() {
-    for (outer, inner) in [(true, true), (true, false), (false, true)] {
-        let mut res = Response::new(Body::from("bounded response"));
-        protect_response(&mut res, StreamAuthority::new(move || async move { inner }));
-        protect_response(&mut res, StreamAuthority::new(move || async move { outer }));
-        let proof = res.extensions().get::<StreamAuthority>().unwrap();
-        assert_eq!(proof.check().await, outer && inner);
+    #[test]
+    fn raw_reply_keeps_the_source_encoding_in_both_copies() {
+        let src = r#"{"deliveries":[{"message":{"content":{"amount":1.2300e+03}}}]}"#;
+        let (fmt, mut null) = ((false, McpResultFormat::LegacyDual), Value::Null);
+        let budget = FrameBudget::default();
+        let raw = Some(src.to_owned());
+        let charged = wf::encode_mcp_output_budgeted(
+            &json!(1),
+            fmt,
+            true,
+            &mut null,
+            raw,
+            (4096, Some(&budget)),
+        )
+        .unwrap();
+        let permit = charged.permit.expect("budgeted wire holds permit");
+        assert!(permit.num_permits() >= charged.text.capacity());
+        let env: BTreeMap<String, &RawValue> = serde_json::from_str(&charged.text).unwrap();
+        let wire: BTreeMap<String, &RawValue> = serde_json::from_str(env["result"].get()).unwrap();
+        assert_eq!(wire["structuredContent"].get(), src);
+        let content: Value = serde_json::from_str(wire["content"].get()).unwrap();
+        assert_eq!(content, json!([{"type":"text","text":src}]));
     }
-}
 
-#[cfg(test)]
-#[test]
-fn raw_committed_receipt_hitting_413_is_classified_as_applied_do_not_retry() {
-    let (cmd, fmt) = (Uuid::new_v4().to_string(), McpResultFormat::LegacyDual);
-    let bulk = json!({"kind": "task_bulk_edit", "rows": []});
-    let mut out = ToolOutput::default();
-    let ok = json!({"command_id": cmd, "command_outcome": "succeeded", "data": bulk});
-    let reply = settled_reply(StatusCode::OK, ok, fmt, &mut out);
-    assert!(reply.is_null() && out.raw.is_some() && out.applied_receipt);
-    out.call = Some(("task_bulk_edit".to_owned(), json!({"project_id": "proj-1"})));
-    let dec = |st| {
-        let r = projection_refusal(&reply, Some(&cmd), st).unwrap();
-        decorate_projection(&reply, &out, r)["structuredContent"].take()
-    };
-    let d = dec(StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(d["error"]["code"], "RECEIPT_UNAVAILABLE");
-    assert_eq!(d["write_outcome"], "applied");
-    assert_eq!(d["recovery"]["write_outcome"], "applied");
-    assert_eq!(d["recovery"]["retry"]["retryable"], false);
-    assert_eq!(d["recovery"]["retry"]["intent_policy"], "do_not_retry");
-    let tr = dec(StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(tr["write_outcome"], "unknown");
-    assert_eq!(
-        tr["recovery"]["retry"]["intent_policy"],
-        "reconcile_original_intent"
-    );
-    let mut failed_out = ToolOutput::default();
-    let rej = json!({"command_id": cmd, "command_outcome": "rejected", "data": bulk});
-    let _ = settled_reply(StatusCode::CONFLICT, rej, fmt, &mut failed_out);
-    assert!(!failed_out.applied_receipt);
-}
+    #[tokio::test]
+    async fn composed_egress_checks_every_captured_authority() {
+        for (outer, inner) in [(true, true), (true, false), (false, true)] {
+            let mut res = Response::new(Body::from("bounded response"));
+            protect_response(
+                &mut res,
+                StreamAuthority::new(move || std::future::ready(inner)),
+            );
+            protect_response(
+                &mut res,
+                StreamAuthority::new(move || std::future::ready(outer)),
+            );
+            let proof = res.extensions().get::<StreamAuthority>().unwrap();
+            assert_eq!(proof.check().await, outer && inner);
+        }
+    }
 
-#[cfg(test)]
-#[test]
-fn pending_notes_and_direct_rpc_encoding_preserve_wire_contract() {
-    use checklist_api::base::{limits::encode_mcp_rpc, mcp::rpc_result};
-    use checklist_store_communication_service::communication::attach_pending_notes;
-    let mut reply = tool_result(false, json!({"task": {"id": "t-1"}}));
-    let notes = json!({"schema_version": 1, "status": "pending_pickup", "items": [], "has_more": false, "skipped_malformed": 0, "count_system": 1});
-    attach_pending_notes(&mut reply, notes.clone());
-    for sse in [false, true] {
-        let enc = encode_mcp_rpc(&json!(9), &reply, sse);
-        assert_eq!(enc, rpc_result(&json!(9), &reply.to_string(), sse));
-        let body = enc
-            .strip_prefix("event: message\ndata: ")
-            .and_then(|r| r.strip_suffix("\n\n"))
-            .unwrap_or(&enc);
-        let wire: Value = serde_json::from_str(body).unwrap();
-        let sc = &wire["result"]["structuredContent"];
-        assert_eq!(sc["_checklist"]["pending_notes"], notes);
-        assert_eq!(wire["result"]["content"].as_array().unwrap().len(), 2);
+    #[test]
+    fn raw_committed_receipt_hitting_413_is_classified_as_applied_do_not_retry() {
+        let (cmd, fmt) = (Uuid::new_v4().to_string(), McpResultFormat::LegacyDual);
+        let bulk = json!({"kind": "task_bulk_edit", "rows": []});
+        let mut out = ToolOutput::default();
+        let ok = json!({"command_id": cmd, "command_outcome": "succeeded", "data": bulk});
+        let reply = settled_reply(StatusCode::OK, ok, fmt, &mut out);
+        assert!(reply.is_null() && out.raw.is_some() && out.applied_receipt);
+        out.call = Some(("task_bulk_edit".to_owned(), json!({"project_id": "proj-1"})));
+        let dec = |st| {
+            let r = projection_refusal(&reply, Some(&cmd), st).unwrap();
+            decorate_projection(&reply, &out, r)["structuredContent"].take()
+        };
+        let d = dec(StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(d["error"]["code"], "RECEIPT_UNAVAILABLE");
+        assert_eq!(d["write_outcome"], "applied");
+        assert_eq!(d["recovery"]["write_outcome"], "applied");
+        assert_eq!(d["recovery"]["retry"]["retryable"], false);
+        assert_eq!(d["recovery"]["retry"]["intent_policy"], "do_not_retry");
+        let tr = dec(StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(tr["write_outcome"], "unknown");
+        assert_eq!(
+            tr["recovery"]["retry"]["intent_policy"],
+            "reconcile_original_intent"
+        );
+        let mut failed_out = ToolOutput::default();
+        let rej = json!({"command_id": cmd, "command_outcome": "rejected", "data": bulk});
+        let _ = settled_reply(StatusCode::CONFLICT, rej, fmt, &mut failed_out);
+        assert!(!failed_out.applied_receipt);
+    }
+
+    #[test]
+    fn pending_notes_and_direct_rpc_encoding_preserve_wire_contract() {
+        use checklist_api::base::limits::{MIB, encode_mcp_rpc};
+        use checklist_store_communication_service::communication::attach_pending_notes;
+        let mut reply = tool_result(false, json!({"task": {"id": "t-1"}}));
+        let notes = json!({"schema_version": 1, "status": "pending_pickup", "items": [], "has_more": false, "skipped_malformed": 0, "count_system": 1});
+        attach_pending_notes(&mut reply, notes.clone());
+        for sse in [false, true] {
+            let enc = encode_mcp_rpc(&json!(9), &reply, sse);
+            let mut null = Value::Null;
+            let budgeted = wf::encode_mcp_output_budgeted(
+                &json!(9),
+                (sse, McpResultFormat::LegacyDual),
+                false,
+                &mut null,
+                Some(reply.to_string()),
+                (16 * MIB, None),
+            )
+            .unwrap();
+            assert_eq!(enc, budgeted.text);
+            let body = enc
+                .strip_prefix("event: message\ndata: ")
+                .and_then(|r| r.strip_suffix("\n\n"))
+                .unwrap_or(&enc);
+            let wire: Value = serde_json::from_str(body).unwrap();
+            let sc = &wire["result"]["structuredContent"];
+            assert_eq!(sc["_checklist"]["pending_notes"], notes);
+            assert_eq!(wire["result"]["content"].as_array().unwrap().len(), 2);
+        }
     }
 }

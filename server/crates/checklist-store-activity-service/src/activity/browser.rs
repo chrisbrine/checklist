@@ -3,12 +3,10 @@ use checklist_domain::identity::{
     Audience, BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid,
     identifier_valid,
 };
+use checklist_store_activity::ticket_deltas;
 use checklist_store_core::Error;
 use serde::Serialize;
 use sqlx::PgConnection;
-use std::collections::BTreeSet;
-
-const MAX_TICKET_DELTAS: usize = 50;
 
 pub(super) struct BrowserChange<'a> {
     pub sequence: i64,
@@ -16,17 +14,6 @@ pub(super) struct BrowserChange<'a> {
     pub projections: &'a [String],
     pub tickets: &'a [(String, Option<i64>)],
     pub reserved_bytes: usize,
-}
-
-pub(super) fn ticket_deltas_json(tickets: &[(String, Option<i64>)]) -> serde_json::Value {
-    let items: Vec<serde_json::Value> = tickets
-        .iter()
-        .map(|(id, rev)| match rev {
-            Some(rev) => serde_json::json!({"id": id, "revision": rev.to_string()}),
-            None => serde_json::json!({"id": id}),
-        })
-        .collect();
-    serde_json::Value::Array(items)
 }
 
 type Project = (String, i64, Vec<BrowserCapability>);
@@ -92,7 +79,9 @@ pub(super) async fn scan(
     replaying: bool,
 ) -> Result<PageScan, Error> {
     if head <= after {
-        return Ok(PageScan::new(after, true));
+        let mut scan = PageScan::new(after, true);
+        scan.complete_observation = true;
+        return Ok(scan);
     }
     let Some((min_at, max_at)) = checklist_store_events::event_time_bounds(db, after, head).await?
     else {
@@ -154,13 +143,11 @@ fn merge_projs(dst: &mut Vec<String>, src: &[String]) {
     dst.sort_by_key(|n| ORDER.split(' ').position(|p| p == n).unwrap_or(11));
 }
 
-fn emit_merged(
+fn merge_rows(
     base: Vec<BrowserRow>,
     media: Vec<BrowserRow>,
-    cursor: &Cursor<'_>,
-    (after, head): (i64, i64),
-    replaying: bool,
-) -> Result<PageScan, Error> {
+    head: i64,
+) -> (i64, std::collections::BTreeMap<i64, BrowserRow>) {
     let cap = |r: &[BrowserRow]| {
         if r.len() as i64 >= PAGE_ROWS {
             r.last().map_or(head, |x| x.seq)
@@ -180,16 +167,29 @@ fn emit_merged(
             .and_modify(|e| merge_projs(&mut e.projections, &row.projections))
             .or_insert(row);
     }
+    (cutoff, merged)
+}
+
+fn emit_merged(
+    base: Vec<BrowserRow>,
+    media: Vec<BrowserRow>,
+    cursor: &Cursor<'_>,
+    (after, head): (i64, i64),
+    replaying: bool,
+) -> Result<PageScan, Error> {
+    let (cutoff, merged) = merge_rows(base, media, head);
     let (mut result, reserve, mut emitted) = (
         PageScan::new(after, true),
         if replaying { 8192 } else { 0 },
         0,
     );
+    let total_merged = merged.len() as i64;
     for row in merged.into_values() {
         if emitted >= PAGE_ROWS {
-            result.mark_truncated(after);
+            result.truncated = true;
             return Ok(result);
         }
+        result.record_observed(Some(&row.project_id));
         let tickets = ticket_deltas(
             &row.projections,
             row.ticket_ids.as_deref(),
@@ -208,7 +208,10 @@ fn emit_merged(
         emitted += 1;
     }
     if cutoff < head {
-        result.mark_truncated(cutoff);
+        result.truncated = true;
+        result.position = result.position.max(cutoff);
+    } else if total_merged == head - after {
+        result.complete_observation = true;
     }
     Ok(result)
 }
@@ -220,34 +223,6 @@ struct BrowserRow {
     projections: Vec<String>,
     ticket_ids: Option<Vec<String>>,
     entity_revision: Option<i64>,
-}
-
-fn ticket_deltas(
-    projections: &[String],
-    ticket_ids: Option<&[String]>,
-    entity_revision: Option<i64>,
-) -> Vec<(String, Option<i64>)> {
-    if !projections.iter().any(|name| name == "tickets") {
-        return Vec::new();
-    }
-    let Some(ids) = ticket_ids else {
-        return Vec::new();
-    };
-    let mut seen = BTreeSet::new();
-    let mut valid = Vec::with_capacity(ids.len().min(MAX_TICKET_DELTAS));
-    for id in ids {
-        if !identifier_valid(id) || !seen.insert(id.as_str()) {
-            continue;
-        }
-        if valid.len() >= MAX_TICKET_DELTAS {
-            return Vec::new();
-        }
-        valid.push(id.clone());
-    }
-    let rev = (valid.len() == 1)
-        .then(|| entity_revision.filter(|rev| *rev > 0))
-        .flatten();
-    valid.into_iter().map(|id| (id, rev)).collect()
 }
 
 const CHANGES: &str = concat!(

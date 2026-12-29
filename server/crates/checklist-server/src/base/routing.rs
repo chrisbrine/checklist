@@ -1,6 +1,8 @@
 mod authority;
+mod streams;
 pub(super) use authority::authority_ingress;
 use authority::target_too_long;
+pub(super) use streams::{media_watch_ingress, stream_ingress};
 
 use super::framing::{
     BudgetedOutput, FrameBudget, FrameKind, JsonFrame, check_encoding, declared_length,
@@ -14,10 +16,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use checklist_api::{
-    activity::StreamAuthority,
-    base::limits::{ORDINARY_OUTPUT_BYTES, STREAM_OUTPUT_BYTES},
-};
+use checklist_api::{activity::StreamAuthority, base::limits::ORDINARY_OUTPUT_BYTES};
 use checklist_api_identity::desktop_observations::HINTS_PATH;
 use checklist_api_registry::registry::Registry;
 use std::{future::poll_fn, pin::Pin, sync::Arc};
@@ -28,61 +27,18 @@ pub(super) fn application_ingress(router: Router, budget: FrameBudget, kind: Fra
         admit_application(request, next, budget.clone(), kind)
     }))
 }
-
-pub(super) fn stream_ingress(router: Router, budget: FrameBudget) -> Router {
-    router.layer(middleware::from_fn(move |request: Request, next: Next| {
-        admit_stream(request, next, budget.clone())
-    }))
-}
-
-async fn admit_stream(mut request: Request, next: Next, budget: FrameBudget) -> Response {
-    if request.method() != Method::GET {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-    if target_too_long(&request) {
-        return StatusCode::URI_TOO_LONG.into_response();
-    }
-    if let Err(error) = check_encoding(request.headers()) {
-        return error.status().into_response();
-    }
-    let len = declared_length(request.headers())
-        .ok()
-        .flatten()
-        .unwrap_or(0);
-    if !request.body().is_end_stream() || len != 0 {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let stream = stream_path(request.uri().path());
-    request.extensions_mut().insert(budget.clone());
-    if !stream {
-        return next.run(request).await;
-    }
-    let Ok(permit) = budget.reserve(STREAM_OUTPUT_BYTES) else {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    };
-    let response = next.run(request).await;
-    if !response.status().is_success() {
-        return response;
-    }
-    let (parts, body) = response.into_parts();
-    Response::from_parts(parts, guarded_stream(body, Arc::new(permit)))
-}
-
 fn guarded_stream<T: Send + Sync + 'static>(body: Body, guard: Arc<T>) -> Body {
-    let stream = futures_util::StreamExt::map(body.into_data_stream(), move |frame| {
-        frame.map(|bytes| guarded_bytes(bytes, guard.clone()))
-    });
-    Body::from_stream(stream)
+    Body::from_stream(futures_util::StreamExt::map(
+        body.into_data_stream(),
+        move |frame| frame.map(|bytes| guarded_bytes(bytes, guard.clone())),
+    ))
 }
-
 fn guarded_bytes<T: Send + Sync + 'static>(bytes: Bytes, _guard: Arc<T>) -> Bytes {
     Bytes::from_owner(GuardedBytes { bytes, _guard })
 }
-
 pub(super) fn client_egress(router: Router) -> Router {
     router.layer(middleware::from_fn(fence_response))
 }
-
 fn stream_path(path: &str) -> bool {
     matches!(path, "/v1/events" | "/mcp" | HINTS_PATH)
 }
@@ -134,20 +90,16 @@ struct GuardedBytes<T> {
     bytes: Bytes,
     _guard: Arc<T>,
 }
-
 impl<T> AsRef<[u8]> for GuardedBytes<T> {
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
 }
-
 enum Admission {
     Empty { _slot: OwnedSemaphorePermit },
     Json(Arc<JsonFrame>),
 }
-
 struct RequestBody(Arc<Admission>);
-
 impl AsRef<[u8]> for RequestBody {
     fn as_ref(&self) -> &[u8] {
         match self.0.as_ref() {
@@ -194,10 +146,8 @@ async fn admit_application(
     }
     parts.extensions.insert(budget);
     let body = Body::from(Bytes::from_owner(RequestBody(admission.clone())));
-    let request = Request::from_parts(parts, body);
-    bounded_response(next.run(request).await, admission).await
+    bounded_response(next.run(Request::from_parts(parts, body)).await, admission).await
 }
-
 async fn bounded_response(response: Response, admission: Arc<Admission>) -> Response {
     let (mut parts, mut body) = response.into_parts();
     if body.is_end_stream() {
@@ -211,9 +161,7 @@ async fn bounded_response(response: Response, admission: Arc<Admission>) -> Resp
         return Response::from_parts(parts, guarded_stream(body, admission));
     }
     if parts.extensions.remove::<BudgetedOutput>().is_some() {
-        // The projection body owns exactly one already charged data frame.
-        let Some(Ok(frame)) = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await
-        else {
+        let Some(Ok(frame)) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
         return match frame.into_data() {
@@ -228,11 +176,8 @@ async fn bounded_response(response: Response, admission: Arc<Admission>) -> Resp
     if body.size_hint().lower() > ORDINARY_OUTPUT_BYTES as u64 {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    // An application handler must reserve and encode through FrameBudget.
-    // A status with an empty body needs no projection.
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
-
 pub(super) fn health_ingress(router: Router) -> Router {
     router.route_layer(middleware::from_fn(
         |request: Request, next: Next| async move {
@@ -243,7 +188,6 @@ pub(super) fn health_ingress(router: Router) -> Router {
         },
     ))
 }
-
 fn check_health_request(request: &Request) -> Result<(), StatusCode> {
     let headers = request.headers();
     if request.uri().query().is_some() || headers.contains_key(header::TRANSFER_ENCODING) {

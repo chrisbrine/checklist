@@ -26,6 +26,7 @@ pub(super) struct ToolCall<'a> {
     pub(super) params: &'a Value,
     pub(super) raw: &'a str,
     pub(super) inbox_budget: InboxBudget,
+    pub(super) ext: &'a Extensions,
     pub(super) transport: Option<&'a ReceiptWaitDeadline>,
     pub(super) result_format: McpResultFormat,
 }
@@ -80,11 +81,11 @@ impl McpService {
     ) -> Value {
         let (access, fmt) = (call.access, call.result_format);
         if matches!(tool.name, "history_list" | "session_inbox") {
-            let res = self
-                .raw_read(access, tool.name, &args, call.inbox_budget)
-                .await;
-            return match res {
-                Ok(data) => set_raw(output, data, false),
+            return match self
+                .raw_read(call.ext, access, tool.name, &args, call.inbox_budget)
+                .await
+            {
+                Ok((data, permit)) => set_raw_held(output, data, permit),
                 Err(error) => tool_failure_for(error, fmt),
             };
         }
@@ -231,6 +232,15 @@ pub(super) fn reject_integration_credentials(
     checklist_api_integrations::sanitize::reject_raw_credentials_in_json(args)
         .err()
         .map(|err| tool_failure_for(err.into_read_error(), fmt))
+}
+
+fn set_raw_held(
+    output: &mut ToolOutput,
+    raw: String,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> Value {
+    output.raw_permit = permit;
+    set_raw(output, raw, false)
 }
 
 fn set_raw(output: &mut ToolOutput, raw: String, applied: bool) -> Value {

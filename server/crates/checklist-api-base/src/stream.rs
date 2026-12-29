@@ -3,7 +3,14 @@ use axum::{
     http::{HeaderMap, HeaderValue, header},
     response::Response,
 };
-use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc, time::Duration};
+use futures_util::future::{FutureExt, Shared};
+use std::{
+    convert::Infallible,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 use tokio::{
@@ -14,6 +21,8 @@ use tokio::{
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
 pub const NATIVE_SEND_BYTES: usize = 96 * 1024;
 pub const STREAM_CONNECTIONS: usize = 64;
+pub const MEDIA_WATCH_CONNECTIONS: usize = 32;
+pub const MEDIA_WATCH_OUTPUT_BYTES: usize = 4 * 1024;
 
 pub enum ResumeError {
     Multiple,
@@ -37,7 +46,9 @@ pub const SEND_BUDGET: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct StreamAuthority {
     check: Arc<dyn Fn() -> BoxFuture<bool> + Send + Sync>,
-    interrupt: Option<Arc<dyn Fn() -> BoxFuture<()> + Send + Sync>>,
+    interrupt: Option<Shared<BoxFuture<()>>>,
+    fresh_verified: Arc<Mutex<Option<Instant>>>,
+    on_written: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl StreamAuthority {
@@ -49,28 +60,49 @@ impl StreamAuthority {
         Self {
             check: Arc::new(move || Box::pin(check())),
             interrupt: None,
+            fresh_verified: Arc::new(Mutex::new(None)),
+            on_written: None,
         }
     }
 
     pub fn check(&self) -> BoxFuture<bool> {
         (self.check)()
     }
-
     pub fn interrupt(&self) -> Option<BoxFuture<()>> {
-        self.interrupt.as_ref().map(|interrupt| interrupt())
+        self.interrupt.clone().map(|s| Box::pin(s) as BoxFuture<()>)
     }
-
     pub fn with_browser_wake(mut self, wake: BrowserWake) -> Self {
         let check = self.clone();
-        self.interrupt = Some(Arc::new(move || {
-            interruption(
-                wake.receiver.clone(),
-                wake.generation,
-                check.clone(),
-                wake.deadline,
-            )
-        }));
+        self.interrupt = Some(
+            (Box::pin(async move {
+                let mut wakes = wake.receiver;
+                let _ =
+                    timeout_at(wake.deadline, monitor(&mut wakes, wake.generation, &check)).await;
+            }) as BoxFuture<()>)
+                .shared(),
+        );
         self
+    }
+    pub fn with_write_complete(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_written = Some(Arc::new(hook));
+        self
+    }
+    pub fn note_written(&self) {
+        if let Some(hook) = &self.on_written {
+            hook();
+        }
+    }
+    pub fn set_fresh_verification(&self, fresh: bool) {
+        if let Ok(mut v) = self.fresh_verified.lock() {
+            *v = fresh.then(Instant::now);
+        }
+    }
+    pub fn consume_fresh_verification(&self, window: Duration) -> bool {
+        self.fresh_verified
+            .lock()
+            .ok()
+            .and_then(|mut v| v.take())
+            .is_some_and(|at| at.elapsed() < window)
     }
 }
 
@@ -96,14 +128,14 @@ where
     Next: Fn(S) -> Step + Send + 'static,
     Step: Future<Output = Option<(Bytes, S)>> + Send + 'static,
 {
-    let stream = futures_util::stream::unfold(
+    let body = unfold_body(
         (state, next, authority.interrupt()),
         |(state, next, mut interrupt)| async move {
-            let frame = next_or_interrupt(next(state), interrupt.as_mut()).await;
-            frame.map(|(bytes, state)| (Ok::<_, Infallible>(bytes), (state, next, interrupt)))
+            let (bytes, state) = next_or_interrupt(next(state), interrupt.as_mut()).await?;
+            Some((bytes, (state, next, interrupt)))
         },
     );
-    let mut response = Response::new(Body::from_stream(stream));
+    let mut response = Response::new(body);
     response.extensions_mut().insert(authority);
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -201,26 +233,20 @@ impl AsRef<[u8]> for PendingFrame {
     }
 }
 
-fn interruption(
-    mut wakes: watch::Receiver<Option<u64>>,
-    expected: u64,
-    check: StreamAuthority,
-    deadline: Instant,
-) -> BoxFuture<()> {
-    Box::pin(async move {
-        let _ = timeout_at(deadline, monitor(&mut wakes, expected, &check)).await;
-    })
+pub async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    while !*shutdown.borrow_and_update() {
+        if shutdown.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 async fn monitor(wakes: &mut watch::Receiver<Option<u64>>, expected: u64, check: &StreamAuthority) {
     loop {
-        if *wakes.borrow_and_update() != Some(expected) {
-            return;
-        }
-        if !matches!(timeout(SEND_BUDGET, check.check()).await, Ok(true)) {
-            return;
-        }
-        if wakes.changed().await.is_err() {
+        if *wakes.borrow_and_update() != Some(expected)
+            || !matches!(timeout(SEND_BUDGET, check.check()).await, Ok(true))
+            || wakes.changed().await.is_err()
+        {
             return;
         }
     }
@@ -229,6 +255,17 @@ async fn monitor(wakes: &mut watch::Receiver<Option<u64>>, expected: u64, check:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn interruption(
+        mut wakes: watch::Receiver<Option<u64>>,
+        expected: u64,
+        check: StreamAuthority,
+        deadline: Instant,
+    ) -> BoxFuture<()> {
+        Box::pin(async move {
+            let _ = timeout_at(deadline, monitor(&mut wakes, expected, &check)).await;
+        })
+    }
 
     #[test]
     fn browser_frames_and_total_output_are_bounded() {
@@ -290,5 +327,76 @@ mod tests {
         alive.store(false, std::sync::atomic::Ordering::Release);
         notify.send_modify(|_| ());
         timeout(SEND_BUDGET, monitor).await.unwrap().unwrap();
+    }
+
+    fn counted_probe(
+        alive: Arc<std::sync::atomic::AtomicBool>,
+        checks: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> StreamAuthority {
+        use std::sync::atomic::Ordering;
+        StreamAuthority::new(move || {
+            checks.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(alive.load(Ordering::Acquire))
+        })
+    }
+
+    async fn run_shutdown_waiter(mut rx: watch::Receiver<bool>) {
+        wait_for_shutdown(&mut rx).await;
+    }
+
+    #[tokio::test]
+    async fn browser_interrupt_shares_one_monitor_across_stream_and_listener() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (notify, wakes) = watch::channel(Some(1));
+        let alive = Arc::new(AtomicBool::new(true));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let auth = counted_probe(alive.clone(), checks.clone()).with_browser_wake(BrowserWake {
+            receiver: wakes,
+            generation: 1,
+            deadline: Instant::now() + BROWSER_LIFETIME,
+        });
+        let first = tokio::spawn(auth.interrupt().unwrap());
+        let second = tokio::spawn(auth.interrupt().unwrap());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+        assert!(!first.is_finished() && !second.is_finished());
+        alive.store(false, Ordering::Release);
+        notify.send_modify(|_| ());
+        timeout(SEND_BUDGET, first).await.unwrap().unwrap();
+        timeout(SEND_BUDGET, second).await.unwrap().unwrap();
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn wait_for_shutdown_resolves_only_on_true() {
+        let (tx_drop, mut dropped) = watch::channel(false);
+        drop(tx_drop);
+        assert!(
+            timeout(Duration::from_millis(25), wait_for_shutdown(&mut dropped))
+                .await
+                .is_err()
+        );
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(run_shutdown_waiter(rx));
+        let _ = tx.send(false);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert!(!task.is_finished());
+        let _ = tx.send(true);
+        timeout(Duration::from_millis(200), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn fresh_verification_is_one_shot_and_cleared_on_invalidation() {
+        let auth = StreamAuthority::new(allow);
+        assert!(!auth.consume_fresh_verification(Duration::from_secs(1)));
+        auth.set_fresh_verification(true);
+        assert!(auth.consume_fresh_verification(Duration::from_secs(1)));
+        assert!(!auth.consume_fresh_verification(Duration::from_secs(1)));
+        auth.set_fresh_verification(true);
+        auth.set_fresh_verification(false);
+        assert!(!auth.consume_fresh_verification(Duration::from_secs(1)));
     }
 }

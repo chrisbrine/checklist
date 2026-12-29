@@ -9,7 +9,7 @@ pub use named_query::{matches_query_field, named_query};
 use axum::response::Response;
 pub use checklist_api_base::{
     BoundedRawOutput, JsonSyntax, ReserveOutput, explained_receipt_response, framing, limits, mcp,
-    projected_receipt_response, receipt, receipt_refusal_response,
+    projected_receipt_response, receipt, receipt_refusal_response, stream,
 };
 use checklist_store_core::{AuthError, Error};
 use receipt::ReceiptKind;

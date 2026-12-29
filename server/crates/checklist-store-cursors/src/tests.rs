@@ -82,3 +82,52 @@ fn page_round_trip_rejects_expiry_and_mismatched_binding() {
         Err(Error::CursorReset)
     ));
 }
+
+#[test]
+fn cached_cipher_key_matches_stateless_wire_format() {
+    let now = 1_797_800_000_i64;
+    let bucket = now - (now % 3600);
+    let cached = CipherKey::new(&TEST_KEY);
+    let alt = CipherKey::new(&ALT_KEY);
+
+    let stable_page = cached.seal_stable_page(99, "stream-a", bucket).unwrap();
+    assert_eq!(
+        stable_page,
+        seal_stable_page(99, "stream-a", bucket, &TEST_KEY).unwrap()
+    );
+    assert_eq!(cached.open_page(&stable_page, "stream-a", now).unwrap(), 99);
+    assert_eq!(
+        open_page(&stable_page, "stream-a", now, &TEST_KEY).unwrap(),
+        99
+    );
+    assert!(alt.open_page(&stable_page, "stream-a", now).is_err());
+
+    let page = cached.seal_page(200, "stream-a", now).unwrap();
+    assert_eq!(page.len(), 59);
+    assert_eq!(cached.open_page(&page, "stream-a", now).unwrap(), 200);
+    assert_eq!(open_page(&page, "stream-a", now, &TEST_KEY).unwrap(), 200);
+
+    let stable_payload = cached
+        .seal_stable_payload(b"keyset-v1", "scope-a", bucket)
+        .unwrap();
+    assert_eq!(
+        stable_payload,
+        seal_stable_payload(b"keyset-v1", "scope-a", bucket, &TEST_KEY).unwrap()
+    );
+    assert_eq!(
+        cached
+            .open_payload(&stable_payload, "scope-a", now)
+            .unwrap(),
+        b"keyset-v1"
+    );
+
+    let payload = cached.seal_payload(b"cursor-v2", "scope-b", now).unwrap();
+    assert_eq!(
+        open_payload(&payload, "scope-b", now, &TEST_KEY).unwrap(),
+        b"cursor-v2"
+    );
+    assert_eq!(
+        cached.open_payload(&payload, "scope-b", now).unwrap(),
+        b"cursor-v2"
+    );
+}

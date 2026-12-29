@@ -1,5 +1,7 @@
 //! The HTTPS surface for trusted native host brokers.
 
+pub mod witnesses;
+
 pub const HINTS_PATH: &str = "/v1/host/deliveries/hints";
 
 use crate::{
@@ -140,7 +142,7 @@ fn typed<T: DeserializeOwned>(body: Value) -> Result<T, Error> {
     serde_json::from_value(body).map_err(|_| Error::InvalidInput)
 }
 
-fn machine_header(headers: &HeaderMap) -> Option<&str> {
+pub fn machine_header(headers: &HeaderMap) -> Option<&str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let (scheme, token) = values.next()?.to_str().ok()?.split_once(' ')?;
     (values.next().is_none()

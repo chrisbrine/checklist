@@ -2,7 +2,10 @@
 //! definition again on each call, for every grant scope.
 
 use super::*;
-use checklist_api::base::{limits::encode_mcp_rpc, mcp::rpc_result};
+use checklist_api::base::{
+    limits::{MIB, encode_mcp_rpc},
+    mcp::wire_format::{McpResultFormat, encode_mcp_output_budgeted},
+};
 use checklist_domain::catalog_rules::lift_top_level_combinators;
 
 /// `tools/list` as built before definitions were cached: each call re-read the wire
@@ -60,8 +63,18 @@ fn grant_scopes() -> Vec<(String, Vec<bool>)> {
 fn assert_same_envelopes(cached: &str, previous: &Value, case: &str) {
     for id in [json!(7), json!("list-\"quoted\"")] {
         for sse in [false, true] {
+            let mut null = Value::Null;
+            let budgeted = encode_mcp_output_budgeted(
+                &id,
+                (sse, McpResultFormat::LegacyDual),
+                false,
+                &mut null,
+                Some(cached.to_owned()),
+                (16 * MIB, None),
+            )
+            .expect("cached tools/list fits budget");
             assert_eq!(
-                rpc_result(&id, cached, sse),
+                budgeted.text,
                 encode_mcp_rpc(&id, previous, sse),
                 "{case}, sse {sse}"
             );

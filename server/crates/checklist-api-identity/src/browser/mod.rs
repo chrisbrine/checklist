@@ -134,16 +134,43 @@ impl BrowserApi {
         ))
     }
 
-    fn reply(&self, extensions: &Extensions, result: Result<Value, AuthError>) -> Response {
+    pub(crate) fn reply(
+        &self,
+        extensions: &Extensions,
+        result: Result<Value, AuthError>,
+    ) -> Response {
         match result {
             Ok(data) => harden((self.respond)(extensions, &data)),
-            Err(error) => reject(error),
+            Err(error) => self.reject_in(extensions, error),
         }
+    }
+
+    pub(crate) fn json_status(
+        &self,
+        extensions: &Extensions,
+        status: StatusCode,
+        data: &Value,
+    ) -> Response {
+        let mut response = (self.respond)(extensions, data);
+        if response.status().is_success() {
+            *response.status_mut() = status;
+        }
+        harden(response)
+    }
+
+    pub(crate) fn reject_in(&self, extensions: &Extensions, error: AuthError) -> Response {
+        let (status, sqlstate) = error_status_and_sqlstate(&error);
+        let body = json!({"error":{"code":error.code(),"details":{}}});
+        let mut response = self.json_status(extensions, status, &body);
+        response
+            .extensions_mut()
+            .insert(diagnostics::Refusal::new(error.code(), sqlstate));
+        response
     }
 }
 
-pub fn reject(error: AuthError) -> Response {
-    let status = match &error {
+fn error_status_and_sqlstate(error: &AuthError) -> (StatusCode, Option<&str>) {
+    let status = match error {
         AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
         AuthError::Store(
             Error::Unauthorized | Error::CapabilityForbidden | Error::OwnerProofRefused,
@@ -156,10 +183,15 @@ pub fn reject(error: AuthError) -> Response {
         }
         AuthError::Store(_) => StatusCode::SERVICE_UNAVAILABLE,
     };
-    let sqlstate = match &error {
+    let sqlstate = match error {
         AuthError::Store(store) => store.sqlstate(),
         AuthError::Unauthenticated => None,
     };
+    (status, sqlstate)
+}
+
+pub fn reject(error: AuthError) -> Response {
+    let (status, sqlstate) = error_status_and_sqlstate(&error);
     let mut response = refusal(status, error.code(), json!({}));
     response
         .extensions_mut()
@@ -246,6 +278,6 @@ async fn simple_read(State(api): State<BrowserApi>, request: Request) -> Respons
     .await;
     match result {
         Ok(reply) => reads::respond(api.respond, &parts.extensions, reply),
-        Err(error) => reject(error),
+        Err(error) => api.reject_in(&parts.extensions, error),
     }
 }

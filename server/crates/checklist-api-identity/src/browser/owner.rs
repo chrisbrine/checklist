@@ -2,17 +2,13 @@
 
 mod receipt;
 
-use crate::{
-    base::communication_input::decode_command_args,
-    browser::{BrowserApi, reject},
-    identity::field,
-};
+use crate::{base::communication_input::decode_command_args, browser::BrowserApi, identity::field};
 use axum::{
-    Json, Router,
+    Router,
     body::to_bytes,
     extract::{Request, State},
-    http::{HeaderMap, Method},
-    response::{IntoResponse, Response},
+    http::{HeaderMap, Method, StatusCode},
+    response::Response,
     routing::post,
 };
 use checklist_domain::{
@@ -49,18 +45,24 @@ pub(super) fn router() -> Router<BrowserApi> {
 }
 
 async fn dispatch(State(api): State<BrowserApi>, request: Request) -> Response {
-    handle(&api, request).await.unwrap_or_else(reject)
+    let (parts, body) = request.into_parts();
+    handle(&api, &parts, body)
+        .await
+        .unwrap_or_else(|error| api.reject_in(&parts.extensions, error))
 }
 
-async fn handle(api: &BrowserApi, request: Request) -> Result<Response, AuthError> {
-    let (parts, body) = request.into_parts();
+async fn handle(
+    api: &BrowserApi,
+    parts: &axum::http::request::Parts,
+    body: axum::body::Body,
+) -> Result<Response, AuthError> {
     let reader = browser_request(api, &parts.headers)?;
     let path_action = BrowserAction::path(parts.uri.path());
     let proof = path_action
         .map(|_| ProofHeaders::parse(&parts.headers))
         .transpose()
         .map_err(|_| Error::OwnerProofRefused)?;
-    let bytes = read_body(&parts, body, path_action).await?;
+    let bytes = read_body(parts, body, path_action).await?;
     let (action, wire) = input(path_action, &bytes)?;
     let chosen = command_id(wire.command_id.as_deref(), path_action.is_none())?;
     let args = serde_json::to_vec(&wire.args).map_err(|_| Error::InvalidInput)?;
@@ -71,29 +73,51 @@ async fn handle(api: &BrowserApi, request: Request) -> Result<Response, AuthErro
         command_id: chosen,
         args: args.normalized(),
     };
+    submit_owner_intent(
+        api,
+        &parts.extensions,
+        &reader,
+        proof,
+        intent,
+        args.normalized(),
+    )
+    .await
+}
+
+async fn submit_owner_intent(
+    api: &BrowserApi,
+    extensions: &axum::http::Extensions,
+    reader: &BrowserRequest,
+    proof: Option<ProofHeaders<'_>>,
+    intent: BrowserOwnerIntent<'_>,
+    normalized: &Value,
+) -> Result<Response, AuthError> {
     let identity = api.identity.access_handle();
     let Some(proof) = proof else {
-        let challenge = identity.browser_owner_challenge(&reader, intent).await?;
-        return Ok(output(Json(challenge).into_response()));
+        let challenge = identity.browser_owner_challenge(reader, intent).await?;
+        let data = serde_json::to_value(challenge).map_err(|_| Error::Conflict)?;
+        return Ok(api.json_status(extensions, StatusCode::OK, &data));
     };
+    let action = intent.action;
+    let project = intent.project.to_owned();
+    let result_project = project.clone();
+    let args = normalized.clone();
     let submission = BrowserOwnerSubmission {
         intent,
         admission: proof.admission,
         challenge_id: proof.challenge_id,
         signature: proof.signature,
     };
-    let project = wire.project_id.clone();
-    let normalized = args.normalized().clone();
     let result = identity
-        .submit_browser_owner(&reader, submission, move |db, owner| {
-            let project = project.clone();
-            let args = normalized.clone();
+        .submit_browser_owner(reader, submission, move |db, owner| {
+            let (project, args) = (project.clone(), args.clone());
             Box::pin(async move {
                 apply(db, action.method(), &project, &args, Author::Owner(&owner)).await
             })
         })
         .await?;
-    Ok(output(receipt::response(result, action, &wire.project_id)?))
+    let (status, data) = receipt::response(result, action, &result_project)?;
+    Ok(api.json_status(extensions, status, &data))
 }
 
 fn browser_request(api: &BrowserApi, headers: &HeaderMap) -> Result<BrowserRequest, AuthError> {
@@ -185,11 +209,4 @@ impl<'a> ProofHeaders<'a> {
             signature: Signature::parse(required("checklist-signature")?)?,
         })
     }
-}
-
-fn output(mut response: Response) -> Response {
-    response
-        .extensions_mut()
-        .insert(crate::base::BoundedRawOutput);
-    crate::browser::harden(response)
 }

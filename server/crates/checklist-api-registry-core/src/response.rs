@@ -32,6 +32,7 @@ pub fn held_response(
         bytes,
         _permit: permit,
     })));
+    response.extensions_mut().insert(BoundedRawOutput);
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -65,6 +66,22 @@ fn raw_stream(value: String, permit: OwnedSemaphorePermit) -> Response {
     response
 }
 
+fn raw_kind(value: &str) -> Result<bool, Response> {
+    use checklist_api::base::limits::ORDINARY_OUTPUT_BYTES;
+    if value.len() > BOUNDED_RAW_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+    }
+    Ok(value.len() <= ORDINARY_OUTPUT_BYTES)
+}
+
+fn emit_raw(response: Option<Response>) -> Response {
+    let Some(mut response) = response else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    no_store(&mut response);
+    response
+}
+
 impl RegistryCore {
     pub fn json(&self, extensions: &Extensions, value: &Value, status: StatusCode) -> Response {
         let mut response = (self.respond())(extensions, value);
@@ -76,19 +93,26 @@ impl RegistryCore {
     }
 
     pub fn raw(&self, extensions: &Extensions, value: String) -> Response {
-        use checklist_api::base::limits::ORDINARY_OUTPUT_BYTES;
-        if value.len() > BOUNDED_RAW_BYTES {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        match raw_kind(&value) {
+            Err(response) => response,
+            Ok(true) => emit_raw(Some((self.respond_raw())(extensions, &value))),
+            Ok(false) => {
+                let permit = (self.reserve())(extensions, value.capacity());
+                emit_raw(permit.map(|permit| raw_stream(value, permit)))
+            }
         }
-        let mut response = if value.len() <= ORDINARY_OUTPUT_BYTES {
-            (self.respond_raw())(extensions, &value)
-        } else if let Some(permit) = (self.reserve())(extensions, value.capacity()) {
-            raw_stream(value, permit)
-        } else {
-            return StatusCode::TOO_MANY_REQUESTS.into_response();
-        };
-        no_store(&mut response);
-        response
+    }
+
+    pub fn raw_held(&self, value: String, permit: OwnedSemaphorePermit) -> Response {
+        match raw_kind(&value) {
+            Err(response) => response,
+            Ok(true) => emit_raw(Some(held_response(
+                value.into_bytes(),
+                permit,
+                "application/json",
+            ))),
+            Ok(false) => emit_raw(Some(raw_stream(value, permit))),
+        }
     }
 
     pub fn fail(

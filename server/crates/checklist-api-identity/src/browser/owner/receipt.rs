@@ -1,8 +1,4 @@
-use axum::{
-    Json,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
+use axum::http::StatusCode;
 use checklist_domain::browser_write::{BrowserAction, ProofKind};
 use checklist_store_admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_core::Error;
@@ -12,7 +8,7 @@ pub(super) fn response(
     receipt: Receipt,
     action: BrowserAction,
     project: &str,
-) -> Result<Response, Error> {
+) -> Result<(StatusCode, Value), Error> {
     let result = match receipt.outcome {
         ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(result))) => result,
         ReceiptOutcome::Terminal(Terminal::Failure { code, .. }) => return Ok(error(&code)),
@@ -25,11 +21,13 @@ pub(super) fn response(
                "revision":result["revision"].as_i64().ok_or(Error::Conflict)?.to_string(),
                "owner_snoozed":result["owner_snoozed"]})
     };
-    Ok(Json(json!({
-        "command_id":receipt.command_id,"status":"succeeded",
-        "proof_kind":ProofKind::BrowserAutheliaSession,"result":result
-    }))
-    .into_response())
+    Ok((
+        StatusCode::OK,
+        json!({
+            "command_id":receipt.command_id,"status":"succeeded",
+            "proof_kind":ProofKind::BrowserAutheliaSession,"result":result
+        }),
+    ))
 }
 
 fn message(result: Value, project: &str) -> Result<Value, Error> {
@@ -48,7 +46,7 @@ fn message(result: Value, project: &str) -> Result<Value, Error> {
               "delivery_status":result["delivery_status"],"deliveries":deliveries}))
 }
 
-fn error(code: &str) -> Response {
+fn error(code: &str) -> (StatusCode, Value) {
     let status = match code {
         "INVALID_INPUT" | "REVISION_REQUIRED" => StatusCode::BAD_REQUEST,
         "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "POLICY_DENIED" => StatusCode::FORBIDDEN,
@@ -57,5 +55,5 @@ fn error(code: &str) -> Response {
         "REQUEST_CHANGED" | "REVISION_CONFLICT" | "RECIPIENT_CHANGED" => StatusCode::CONFLICT,
         _ => StatusCode::UNPROCESSABLE_ENTITY,
     };
-    (status, Json(json!({"error":{"code":code,"details":{}}}))).into_response()
+    (status, json!({"error":{"code":code,"details":{}}}))
 }

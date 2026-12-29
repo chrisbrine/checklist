@@ -175,6 +175,7 @@ fn valid_rpc_id(id: Option<&Value>) -> bool {
 #[derive(Default)]
 struct ToolOutput {
     raw: Option<String>,
+    raw_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     receipt_id: Option<String>,
     authority: Option<StreamAuthority>,
     call: Option<(String, Value)>,

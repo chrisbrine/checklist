@@ -61,7 +61,8 @@ pub fn modern_headers(headers: &HeaderMap, method: &str, params: &Value) -> bool
     actual == Some(expected)
 }
 
-pub fn rpc_result(id: &Value, result: &str, sse: bool) -> String {
+#[cfg(test)]
+pub(crate) fn rpc_result(id: &Value, result: &str, sse: bool) -> String {
     let id = id.to_string();
     let (prefix, suffix) = if sse {
         (

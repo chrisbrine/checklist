@@ -44,8 +44,9 @@ impl Registry {
         &self,
         origin: &str,
         wakes: tokio::sync::watch::Receiver<Option<u64>>,
+        shutdown: tokio::sync::watch::Receiver<bool>,
         owner_writes: bool,
-    ) -> (BrowserApi, super::Events, Router) {
+    ) -> (BrowserApi, super::Events, Router, Router) {
         let config = self.core.config();
         let draft_readiness = checklist_store_owner_service::owner_inbox::DRAFT_READINESS;
         let api = BrowserApi::new(
@@ -73,9 +74,16 @@ impl Registry {
         let integrations_route = Router::new()
             .route("/v1/integrations", get(handle_browser_integrations))
             .with_state(state);
-        let extra = checklist_api_identity::browser_media::router(api.clone(), service, wakes)
-            .merge(integrations_route);
-        (api, self.core.events().clone(), extra)
+        let ordinary_extra =
+            checklist_api_identity::browser_media::router(api.clone(), service.clone())
+                .merge(integrations_route);
+        let media_watch = checklist_api_identity::browser_media::watch_router(
+            api.clone(),
+            service,
+            wakes,
+            shutdown,
+        );
+        (api, self.core.events().clone(), ordinary_extra, media_watch)
     }
 }
 

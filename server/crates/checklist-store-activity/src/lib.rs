@@ -22,10 +22,14 @@ pub use changes_cursor::{
 };
 pub use changes_query::{build_changes_reply, next_cursor_seq, parse_changes_query};
 pub use history::{HistoryQuery, HistorySubject};
-pub use stream::{EventPage, Start};
+pub use stream::{
+    EventPage, ObservedEvents, PageBuffer, Start, StreamWakeScope, ticket_deltas,
+    ticket_deltas_json,
+};
 
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
+use checklist_store_cursors::CipherKey;
 use serde_json::Value;
 
 /// The caller supplies a purpose-specific key from outside the database.
@@ -33,11 +37,16 @@ use serde_json::Value;
 pub struct CursorKey {
     version: u32,
     bytes: [u8; 32],
+    cipher: CipherKey,
 }
 
 impl CursorKey {
     pub fn new(version: u32, bytes: [u8; 32]) -> Self {
-        Self { version, bytes }
+        Self {
+            version,
+            bytes,
+            cipher: CipherKey::new(&bytes),
+        }
     }
 
     /// One-way fingerprint binding cursor-bearing validators to this key without exposing bytes.
@@ -79,34 +88,35 @@ impl<'a> Cursor<'a> {
     }
 
     pub fn seal(&self, sequence: i64) -> Result<String, Error> {
-        checklist_store_cursors::seal_page(sequence, &self.binding, self.now, &self.key.bytes)
+        self.key.cipher.seal_page(sequence, &self.binding, self.now)
     }
 
     pub fn seal_stable(&self, sequence: i64) -> Result<String, Error> {
         let bucket = self.now.div_euclid(3600) * 3600;
-        checklist_store_cursors::seal_stable_page(sequence, &self.binding, bucket, &self.key.bytes)
+        self.key
+            .cipher
+            .seal_stable_page(sequence, &self.binding, bucket)
     }
 
     pub fn open(&self, token: &str) -> Result<i64, Error> {
-        checklist_store_cursors::open_page(token, &self.binding, self.now, &self.key.bytes)
+        self.key.cipher.open_page(token, &self.binding, self.now)
     }
 
     pub fn seal_payload(&self, payload: &[u8]) -> Result<String, Error> {
-        checklist_store_cursors::seal_payload(payload, &self.binding, self.now, &self.key.bytes)
+        self.key
+            .cipher
+            .seal_payload(payload, &self.binding, self.now)
     }
 
     pub fn seal_stable_payload(&self, payload: &[u8]) -> Result<String, Error> {
         let bucket = self.now.div_euclid(3600) * 3600;
-        checklist_store_cursors::seal_stable_payload(
-            payload,
-            &self.binding,
-            bucket,
-            &self.key.bytes,
-        )
+        self.key
+            .cipher
+            .seal_stable_payload(payload, &self.binding, bucket)
     }
 
     pub fn open_payload(&self, token: &str) -> Result<Vec<u8>, Error> {
-        checklist_store_cursors::open_payload(token, &self.binding, self.now, &self.key.bytes)
+        self.key.cipher.open_payload(token, &self.binding, self.now)
     }
 }
 

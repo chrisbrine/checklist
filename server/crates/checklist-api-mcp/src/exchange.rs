@@ -211,6 +211,7 @@ impl Exchange<'_> {
             params,
             raw,
             inbox_budget,
+            ext: self.ext,
             transport: self.ext.get(),
             result_format: self.format,
         };

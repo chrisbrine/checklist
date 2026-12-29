@@ -1,33 +1,46 @@
 use axum::{
-    Json, Router,
-    extract::{DefaultBodyLimit, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{
-        IntoResponse, Response, Sse,
-        sse::{Event, KeepAlive},
-    },
-    routing::{get, post},
+    Router,
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::Response,
+    routing::get,
 };
 use checklist_api::activity::StreamAuthority;
-use checklist_api_identity::{desktop_observations::HINTS_PATH, host_attestation::reported_host};
+use checklist_api::base::stream::{unfold_body, wait_for_shutdown};
+pub(super) use checklist_api_identity::desktop_observations::witnesses::inactive_hint_router;
+use checklist_api_identity::{
+    desktop_observations::{
+        HINTS_PATH, machine_header,
+        witnesses::{WitnessTracker, check_transport},
+    },
+    host_attestation::reported_host,
+};
 use checklist_domain::communication::container_relay::{WAKE_CONTEXT_HEADER, WAKE_CONTEXT_VERSION};
 use checklist_store_activity_service::activity::{Cursor, CursorKey};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_runtime::desktop_observations::{
     DeliveryHint, HintAuthority, HintIdentity, HintScope,
 };
-use futures_util::stream;
-use serde::Deserialize;
 use std::{
-    future::{pending, poll_fn},
-    io,
-    pin::pin,
     sync::{Arc, Mutex},
-    task::Poll,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use uuid::Uuid;
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    time::{Instant, sleep_until},
+};
+
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
+static SERVER_SHUTDOWN: Mutex<Option<watch::Receiver<bool>>> = Mutex::new(None);
+
+pub(in crate::base) fn server_shutdown() -> watch::Receiver<bool> {
+    SERVER_SHUTDOWN
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| watch::channel(false).1)
+}
 
 #[derive(Clone)]
 struct Routes {
@@ -44,16 +57,10 @@ pub(super) fn hint_router(
     shutdown: watch::Receiver<bool>,
     key: CursorKey,
 ) -> Router {
-    let slots = Arc::new(Semaphore::new(32));
-    Router::new()
-        .route(HINTS_PATH, get(connect))
-        .with_state(Routes {
-            identity,
-            wake,
-            shutdown,
-            slots,
-            key,
-        })
+    if let Ok(mut slot) = SERVER_SHUTDOWN.lock() {
+        *slot = Some(shutdown.clone());
+    }
+    build_router(identity, wake, shutdown, key)
 }
 
 #[cfg(feature = "difftest-fixture")]
@@ -63,42 +70,29 @@ pub fn hint_router_for_fixture(
     shutdown: Option<watch::Receiver<bool>>,
     key: CursorKey,
 ) -> Router {
-    let shutdown = shutdown.unwrap_or_else(|| watch::channel(false).1);
-    hint_router(identity, wake, shutdown, key)
+    build_router(
+        identity,
+        wake,
+        shutdown.unwrap_or_else(|| watch::channel(false).1),
+        key,
+    )
 }
 
-pub(super) fn inactive_hint_router(identity: Arc<HintIdentity>) -> Router {
+fn build_router(
+    identity: Arc<HintIdentity>,
+    wake: watch::Receiver<()>,
+    shutdown: watch::Receiver<bool>,
+    key: CursorKey,
+) -> Router {
     Router::new()
-        .route(HINTS_PATH, post(inactive))
-        .layer(DefaultBodyLimit::max(1024))
-        .with_state(identity)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Inactive {
-    recipient_session_id: Uuid,
-    message_id: Uuid,
-}
-
-async fn inactive(
-    State(identity): State<Arc<HintIdentity>>,
-    headers: HeaderMap,
-    Json(i): Json<Inactive>,
-) -> StatusCode {
-    let Some(bearer) = machine_header(&headers) else {
-        return StatusCode::UNAUTHORIZED;
-    };
-    let (s, m) = (i.recipient_session_id, i.message_id);
-    if s.is_nil() || m.is_nil() {
-        return StatusCode::BAD_REQUEST;
-    }
-    match identity.inactive_delivery_hint(bearer, s, m).await {
-        Ok(()) => StatusCode::NO_CONTENT,
-        Err(AuthError::Unauthenticated) => StatusCode::UNAUTHORIZED,
-        Err(AuthError::Store(Error::Unauthorized)) => StatusCode::FORBIDDEN,
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
-    }
+        .route(HINTS_PATH, get(connect))
+        .with_state(Routes {
+            identity,
+            wake,
+            shutdown,
+            slots: Arc::new(Semaphore::new(32)),
+            key,
+        })
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>, ()> {
@@ -110,13 +104,6 @@ fn single_header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Optio
     }
 }
 
-fn machine_header(headers: &HeaderMap) -> Option<&str> {
-    let (scheme, token) = single_header(headers, header::AUTHORIZATION.as_str())
-        .ok()??
-        .split_once(' ')?;
-    (scheme.eq_ignore_ascii_case("bearer") && (1..=128).contains(&token.len())).then_some(token)
-}
-
 async fn connect(
     State(mut routes): State<Routes>,
     headers: HeaderMap,
@@ -125,17 +112,21 @@ async fn connect(
     if *routes.shutdown.borrow() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let slot = routes.slots.clone().try_acquire_owned();
-    let slot = slot.map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
-    // Subscribe before capturing the committed head so racing changes stay pending.
+    let slot = routes
+        .slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     routes.wake.borrow_and_update();
     let host = reported_host(&headers).map_err(|_| StatusCode::BAD_REQUEST)?;
     let wake_context = wake_context_requested(&headers)?;
-    let id = &routes.identity;
-    let opened = id.open_delivery_hints(bearer, host.as_ref()).await;
+    let opened = routes
+        .identity
+        .open_delivery_hints(bearer, host.as_ref())
+        .await;
     let (scope, initial) = opened.map_err(|e| connect_error(host.is_some(), e))?;
-    let after = resume(&routes.key, &scope, &headers).ok();
-    let after = after
+    let after = resume(&routes.key, &scope, &headers)
+        .ok()
         .filter(|a| a.is_none_or(|seq| seq <= initial.checkpoint))
         .ok_or(StatusCode::CONFLICT)?;
     Ok(reply(Source {
@@ -146,7 +137,8 @@ async fn connect(
         drain: after.is_some(),
         ready: true,
         wake_context,
-        witnesses: Arc::new(Mutex::new(Vec::new())),
+        witnesses: WitnessTracker::default(),
+        keepalive_at: Instant::now() + KEEPALIVE_INTERVAL,
         _slot: slot,
     }))
 }
@@ -161,32 +153,28 @@ fn connect_error(reporting: bool, error: AuthError) -> StatusCode {
     }
 }
 
-async fn check_transport(
-    id: Arc<HintIdentity>,
-    scope: Arc<HintScope>,
-    bearer: Arc<str>,
-    witnesses: Arc<Mutex<Vec<HintAuthority>>>,
-) -> bool {
-    let Some(proofs) = witnesses.lock().ok().map(|p| p.clone()) else {
-        return false;
-    };
-    id.check_delivery_hint_transport(&bearer, &scope, &proofs)
-        .await
-        .is_ok()
-}
-
 fn reply(source: Source) -> Response {
-    let (id, sc) = (source.routes.identity.clone(), source.scope.clone());
-    let (br, wit) = (source.bearer.clone(), source.witnesses.clone());
+    let (id, sc, br, wit) = (
+        source.routes.identity.clone(),
+        source.scope.clone(),
+        source.bearer.clone(),
+        source.witnesses.clone(),
+    );
+    let on_written = wit.clone();
     let check = StreamAuthority::new(move || {
         check_transport(id.clone(), sc.clone(), br.clone(), wit.clone())
-    });
-    let frames = stream::unfold(source, |mut s| async { s.next().await.map(|i| (i, s)) });
-    let keep = KeepAlive::new()
-        .interval(Duration::from_secs(20))
-        .text("idle");
-    let mut response = Sse::new(frames).keep_alive(keep).into_response();
+    })
+    .with_write_complete(move || on_written.note_written());
+    let body = unfold_body(
+        source,
+        |mut s| async move { s.next().await.map(|b| (b, s)) },
+    );
+    let mut response = Response::new(body);
     response.extensions_mut().insert(check);
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
     checklist_api::activity::set_sse_transport_headers(response.headers_mut());
     response
 }
@@ -199,93 +187,74 @@ struct Source {
     drain: bool,
     ready: bool,
     wake_context: bool,
-    witnesses: Arc<Mutex<Vec<HintAuthority>>>,
+    witnesses: WitnessTracker<HintAuthority>,
+    keepalive_at: Instant,
     _slot: OwnedSemaphorePermit,
 }
 
 impl Source {
-    async fn next(&mut self) -> Option<io::Result<Event>> {
+    async fn next(&mut self) -> Option<Bytes> {
         if std::mem::take(&mut self.ready) {
-            return Some(self.frame(self.checkpoint, None));
+            self.keepalive_at = Instant::now() + KEEPALIVE_INTERVAL;
+            return self.format_frame(self.checkpoint, None).ok();
         }
-        let (seq, hint) = loop {
-            match self.read_next_page().await? {
-                Some(item) => break item,
+        loop {
+            match self.step().await? {
+                Some(frame) => return Some(frame),
                 None => continue,
             }
-        };
-        self.record_witness(&hint.authority)
-            .then(|| self.frame(seq, Some(hint)))
+        }
     }
 
-    async fn read_next_page(&mut self) -> Option<Option<(i64, DeliveryHint)>> {
+    async fn step(&mut self) -> Option<Option<Bytes>> {
+        if self.wait_next().await? {
+            self.keepalive_at = Instant::now() + KEEPALIVE_INTERVAL;
+            return Some(Some(Bytes::from_static(b": idle\n\n")));
+        }
+        let (_, page) = self
+            .routes
+            .identity
+            .delivery_hint_page(&self.bearer, Some((&*self.scope, self.checkpoint)))
+            .await
+            .ok()?;
+        (self.checkpoint, self.drain) = (page.checkpoint, page.more);
+        let Some((seq, hint)) = page.hints.into_iter().next() else {
+            return Some(None);
+        };
+        self.keepalive_at = Instant::now() + KEEPALIVE_INTERVAL;
+        self.format_frame(seq, Some(hint)).ok().map(Some)
+    }
+
+    async fn wait_next(&mut self) -> Option<bool> {
         if *self.routes.shutdown.borrow() {
             return None;
         }
-        let (w, s) = (&mut self.routes.wake, &mut self.routes.shutdown);
-        if !self.drain && !wait_for_wake_or_shutdown(w, s).await {
-            return None;
+        if self.drain {
+            return Some(false);
         }
-        let id = &self.routes.identity;
-        let scope = Some((&*self.scope, self.checkpoint));
-        let (_, page) = id.delivery_hint_page(&self.bearer, scope).await.ok()?;
-        self.checkpoint = page.checkpoint;
-        self.drain = page.more;
-        Some(page.hints.into_iter().next())
+        tokio::select! {
+            biased;
+            () = wait_for_shutdown(&mut self.routes.shutdown) => None,
+            () = sleep_until(self.keepalive_at) => Some(true),
+            _changed = self.routes.wake.changed() => _changed.ok().map(|()| false),
+        }
     }
 
-    fn record_witness(&self, authority: &HintAuthority) -> bool {
-        let Ok(mut witnesses) = self.witnesses.lock() else {
-            return false;
-        };
-        if witnesses.contains(authority) {
-            return true;
-        }
-        if witnesses.len() >= 64 {
-            return false;
-        }
-        witnesses.push(authority.clone());
-        true
-    }
-
-    fn frame(&self, sequence: i64, hint: Option<DeliveryHint>) -> io::Result<Event> {
-        let sealed = cursor(&self.routes.key, &self.scope).and_then(|c| c.seal(sequence));
-        let frame = Event::default().id(sealed.map_err(io::Error::other)?);
+    fn format_frame(&self, sequence: i64, hint: Option<DeliveryHint>) -> Result<Bytes, Error> {
+        let sealed = cursor(&self.routes.key, &self.scope)?.seal(sequence)?;
         let Some(hint) = hint else {
-            return Ok(frame.event("ready").data("{}"));
+            return Ok(Bytes::from(format!(
+                "event: ready\nid: {sealed}\ndata: {{}}\n\n"
+            )));
         };
-        let p = if self.wake_context {
+        let payload = if self.wake_context {
             hint.payload_with_context()
         } else {
             hint.payload()
         };
-        frame
-            .event("delivery")
-            .json_data(p)
-            .map_err(io::Error::other)
-    }
-}
-
-async fn wait_for_wake_or_shutdown(
-    wake: &mut watch::Receiver<()>,
-    shutdown: &mut watch::Receiver<bool>,
-) -> bool {
-    let mut shut = pin!(wait_for_shutdown(shutdown));
-    let mut changed = pin!(wake.changed());
-    poll_fn(|cx| {
-        if shut.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(false);
-        }
-        changed.as_mut().poll(cx).map(|res| res.is_ok())
-    })
-    .await
-}
-
-async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
-    while !*shutdown.borrow_and_update() {
-        if shutdown.changed().await.is_err() {
-            pending::<()>().await;
-        }
+        let data = serde_json::to_string(&payload).map_err(|_| Error::Conflict)?;
+        let bytes = Bytes::from(format!("event: delivery\nid: {sealed}\ndata: {data}\n\n"));
+        Ok(self.witnesses.guard_frame(bytes, hint.authority))
     }
 }
 
@@ -295,15 +264,15 @@ fn resume(key: &CursorKey, scope: &HintScope, headers: &HeaderMap) -> Result<Opt
 }
 
 fn cursor<'a>(key: &'a CursorKey, scope: &HintScope) -> Result<Cursor<'a>, Error> {
-    let elapsed = SystemTime::now()
+    let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Conflict)?;
-    let (now, auth) = (elapsed.as_secs() as i64, scope.cursor_authority());
+        .map_err(|_| Error::Conflict)?
+        .as_secs() as i64;
     Cursor::new(
         key,
         now,
         "machine-delivery-hints",
-        &auth,
+        &scope.cursor_authority(),
         &serde_json::Value::Null,
     )
 }

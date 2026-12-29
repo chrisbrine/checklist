@@ -1,27 +1,47 @@
 //! Negotiated internal single-representation MCP tool result framing (CL-724).
 
-use crate::limits::{ByteCounter, ORDINARY_OUTPUT_BYTES, encode_mcp_rpc};
+#[cfg(test)]
+mod tests;
+
+use crate::framing::{ChargedWriter, FrameBudget, FrameError, PROJECTION_CHUNK_BYTES};
+use crate::limits::{ByteCounter, KIB, ORDINARY_OUTPUT_BYTES, encode_mcp_rpc};
 use axum::{
     http::{HeaderMap, HeaderValue},
     response::Response,
 };
-use serde::Serialize;
 use serde_json::{Map, Value};
-use std::io::{self, Write};
+use tokio::sync::OwnedSemaphorePermit;
 
 pub const MCP_RESULT_FORMAT_HEADER: &str = "checklist-mcp-result-format";
 const STRUCTURED_V1: &str = "structured-v1";
-const MAX_FORMAT_HEADER_BYTES: usize = 64;
-const MAX_FORMAT_TOKENS: usize = 8;
-const SSE_OPEN: &str = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":";
-const JSON_OPEN: &str = "{\"jsonrpc\":\"2.0\",\"id\":";
-const RPC_RESULT_KEY: &str = ",\"result\":";
-const RAW_PUBLIC_PRE: &str = "{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":";
-const RAW_PUBLIC_MID: &str = "}],\"structuredContent\":";
-const RAW_COMPACT_PRE: &str = "{\"isError\":false,\"structuredContent\":";
+const REFUSAL_MAX_BYTES: usize = 16 * KIB;
 const CONTENT_FIELD_LEN: usize = ",\"content\":[{\"type\":\"text\",\"text\":}]".len();
 const CONTENT_BLOCK_SEP_LEN: usize = "{\"type\":\"text\",\"text\":},".len();
 const CONTENT_BLOCK_END_LEN: usize = "{\"type\":\"text\",\"text\":}".len();
+
+#[cfg(feature = "difftest-fixture")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WireTooLarge;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WireEncodeError {
+    TooLarge,
+    Busy,
+}
+
+impl From<FrameError> for WireEncodeError {
+    fn from(e: FrameError) -> Self {
+        match e {
+            FrameError::Busy => Self::Busy,
+            _ => Self::TooLarge,
+        }
+    }
+}
+
+pub struct ChargedWire {
+    pub text: String,
+    pub permit: Option<OwnedSemaphorePermit>,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum McpResultFormat {
@@ -36,30 +56,23 @@ impl McpResultFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WireTooLarge;
-
-/// Negotiate the response representation from request headers.
-/// Returns `None` on duplicate or malformed header values (HTTP 400).
 pub fn negotiate_result_format(headers: &HeaderMap, modern: bool) -> Option<McpResultFormat> {
     let mut values = headers.get_all(MCP_RESULT_FORMAT_HEADER).iter();
     let Some(first) = values.next() else {
         return Some(McpResultFormat::LegacyDual);
     };
-    if values.next().is_some() {
-        return None;
-    }
-    let raw = first.to_str().ok()?;
-    if raw.is_empty() || raw.len() > MAX_FORMAT_HEADER_BYTES {
-        return None;
-    }
+    let raw = first
+        .to_str()
+        .ok()
+        .filter(|s| values.next().is_none() && !s.is_empty() && s.len() <= 64)?;
     let (mut matched, mut count) = (false, 0usize);
     for part in raw.split(',') {
         count += 1;
-        if count > MAX_FORMAT_TOKENS {
+        let t = part.trim_matches([' ', '\t']);
+        if count > 8 || !valid_token(t) {
             return None;
         }
-        matched |= parse_format_token(part.trim_matches([' ', '\t']), modern)?;
+        matched |= modern && t == STRUCTURED_V1;
     }
     Some(if matched {
         McpResultFormat::StructuredV1
@@ -68,14 +81,13 @@ pub fn negotiate_result_format(headers: &HeaderMap, modern: bool) -> Option<McpR
     })
 }
 
-fn parse_format_token(token: &str, modern: bool) -> Option<bool> {
-    let valid = !token.is_empty()
-        && token.len() <= 32
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    valid.then_some(modern && token == STRUCTURED_V1)
+fn valid_token(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 32
+        && t.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
+
 pub fn maybe_compact_tool_result(error: bool, data: Value, format: McpResultFormat) -> Value {
     if format == McpResultFormat::StructuredV1 {
         serde_json::json!({"isError": error, "structuredContent": data})
@@ -83,63 +95,74 @@ pub fn maybe_compact_tool_result(error: bool, data: Value, format: McpResultForm
         super::tool_result(error, data)
     }
 }
+
 fn strip_duplicate_content(result: &mut Value) {
-    let Some(obj) = result.as_object_mut() else {
+    let Some(obj) = result
+        .as_object_mut()
+        .filter(|o| o.contains_key("structuredContent"))
+    else {
         return;
     };
-    if !obj.contains_key("structuredContent") {
-        return;
-    }
-    let remove_key = match obj.get_mut("content").and_then(Value::as_array_mut) {
-        Some(items) if items.len() > 1 => {
+    if let Some(items) = obj.get_mut("content").and_then(Value::as_array_mut) {
+        if items.len() > 1 {
             items.remove(0);
-            false
+        } else {
+            obj.remove("content");
         }
-        Some(_) => true,
-        None => return,
-    };
-    if remove_key {
-        obj.remove("content");
     }
 }
-fn json_byte_len<T: Serialize + ?Sized>(value: &T) -> usize {
-    let mut counter = ByteCounter(0);
-    let _ = serde_json::to_writer(&mut counter, value);
-    counter.0
-}
+
 fn added_public_content_bytes(structured: &str, existing: Option<usize>) -> usize {
-    let overhead = match existing {
+    let mut counter = ByteCounter(0);
+    let _ = serde_json::to_writer(&mut counter, structured);
+    counter.0.saturating_add(match existing {
         None => CONTENT_FIELD_LEN,
         Some(0) => CONTENT_BLOCK_END_LEN,
         Some(_) => CONTENT_BLOCK_SEP_LEN,
-    };
-    json_byte_len(structured).saturating_add(overhead)
+    })
 }
 
-/// Encode any MCP RPC output (`tools/call`, `tools/list`, or ordinary RPC methods),
-/// enforcing both wire size and expanded public reply size for tool calls.
-pub fn encode_mcp_output(
+pub fn encode_mcp_output_budgeted(
     id: &Value,
     (sse, format): (bool, McpResultFormat),
     is_tool: bool,
     result: &mut Value,
     raw: Option<String>,
-    max_bytes: usize,
-) -> Result<String, WireTooLarge> {
+    (max_bytes, budget): (usize, Option<&FrameBudget>),
+) -> Result<ChargedWire, WireEncodeError> {
     match raw {
-        Some(raw) if is_tool => encode_raw_tool_rpc(id, &raw, sse, format, max_bytes),
-        Some(raw) => Ok(super::rpc_result(id, &raw, sse)),
+        Some(raw) if is_tool => encode_raw_tool_rpc(id, &raw, (sse, format), max_bytes, budget),
+        Some(raw) => encode_rpc_envelope(id, sse, (max_bytes, budget), |w| {
+            w.push(raw.as_bytes())?;
+            Ok(0)
+        }),
         None if is_tool => {
             if format == McpResultFormat::StructuredV1 {
                 strip_duplicate_content(result);
             }
-            encode_tool_rpc(id, result, sse, format, max_bytes)
+            encode_tool_rpc(id, result, (sse, format), max_bytes, budget)
         }
-        None => Ok(encode_mcp_rpc(id, result, sse)),
+        None => encode_rpc_envelope(id, sse, (max_bytes, budget), |w| {
+            w.push_json(result)?;
+            Ok(0)
+        }),
     }
 }
 
-/// Attach SSE and negotiated format headers to successful MCP responses.
+#[cfg(feature = "difftest-fixture")]
+pub fn encode_mcp_output(
+    id: &Value,
+    mode: (bool, McpResultFormat),
+    is_tool: bool,
+    result: &mut Value,
+    raw: Option<String>,
+    max_bytes: usize,
+) -> Result<String, WireTooLarge> {
+    encode_mcp_output_budgeted(id, mode, is_tool, result, raw, (max_bytes, None))
+        .map(|w| w.text)
+        .map_err(|_| WireTooLarge)
+}
+
 pub fn apply_wire_headers(response: &mut Response, sse: bool, format: McpResultFormat) {
     if !response.status().is_success() {
         return;
@@ -154,72 +177,87 @@ pub fn apply_wire_headers(response: &mut Response, sse: bool, format: McpResultF
     }
 }
 
-/// Encode a bounded MCP refusal body, stripping duplicate text in compact mode.
-pub fn encode_bounded_refusal(
+pub fn encode_bounded_refusal_budgeted(
     id: &Value,
-    (sse, format): (bool, McpResultFormat),
+    mode: (bool, McpResultFormat),
     mut refusal: Value,
-    max_bytes: usize,
-) -> String {
-    if format == McpResultFormat::StructuredV1 {
+    budget: Option<&FrameBudget>,
+) -> ChargedWire {
+    if mode.1 == McpResultFormat::StructuredV1 {
         strip_duplicate_content(&mut refusal);
     }
-    encode_tool_rpc(id, &refusal, sse, format, max_bytes)
-        .unwrap_or_else(|_| encode_mcp_rpc(id, &refusal, sse))
+    encode_tool_rpc(id, &refusal, mode, REFUSAL_MAX_BYTES, budget).unwrap_or_else(|_| {
+        let text = encode_tool_rpc(id, &refusal, mode, REFUSAL_MAX_BYTES, None)
+            .map_or_else(|_| encode_mcp_rpc(id, &refusal, mode.0), |w| w.text);
+        ChargedWire { text, permit: None }
+    })
+}
+
+#[cfg(feature = "difftest-fixture")]
+pub fn encode_bounded_refusal(
+    id: &Value,
+    mode: (bool, McpResultFormat),
+    refusal: Value,
+    _max_bytes: usize,
+) -> String {
+    encode_bounded_refusal_budgeted(id, mode, refusal, None).text
 }
 
 fn encode_rpc_envelope(
     id: &Value,
     sse: bool,
-    max_bytes: usize,
-    write_result: impl FnOnce(&mut LimitedWriter) -> Result<usize, WireTooLarge>,
-) -> Result<String, WireTooLarge> {
+    (max_bytes, budget): (usize, Option<&FrameBudget>),
+    write_result: impl FnOnce(&mut ChargedWriter<'_>) -> Result<usize, WireEncodeError>,
+) -> Result<ChargedWire, WireEncodeError> {
     let (pre, suf) = if sse {
-        (SSE_OPEN, "}\n\n")
+        (
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":",
+            "}\n\n",
+        )
     } else {
-        (JSON_OPEN, "}")
+        ("{\"jsonrpc\":\"2.0\",\"id\":", "}")
     };
-    let mut w = LimitedWriter {
-        buf: Vec::new(),
-        max: max_bytes,
-        overflow: false,
-    };
-    w.bytes(pre.as_bytes())?;
-    w.json(id)?;
-    w.bytes(RPC_RESULT_KEY.as_bytes())?;
+    let mut w = ChargedWriter::new(budget, max_bytes, PROJECTION_CHUNK_BYTES)?;
+    w.push(pre.as_bytes())?;
+    w.push_json(id)?;
+    w.push(b",\"result\":")?;
     let extra_public = write_result(&mut w)?;
-    w.bytes(suf.as_bytes())?;
-    if w.buf.len().saturating_add(extra_public) > max_bytes {
-        return Err(WireTooLarge);
+    w.push(suf.as_bytes())?;
+    if w.as_slice().len().saturating_add(extra_public) > max_bytes {
+        return Err(WireEncodeError::TooLarge);
     }
-    Ok(w.into_string())
+    let (bytes, permit) = w.finish(Some(ORDINARY_OUTPUT_BYTES))?;
+    Ok(ChargedWire {
+        text: String::from_utf8(bytes).expect("JSON-RPC serialization is UTF-8"),
+        permit,
+    })
 }
 
 fn encode_raw_tool_rpc(
     id: &Value,
     raw_data: &str,
-    sse: bool,
-    format: McpResultFormat,
+    (sse, format): (bool, McpResultFormat),
     max_bytes: usize,
-) -> Result<String, WireTooLarge> {
+    budget: Option<&FrameBudget>,
+) -> Result<ChargedWire, WireEncodeError> {
     let extra = if format == McpResultFormat::StructuredV1 {
         added_public_content_bytes(raw_data, None)
     } else {
         0
     };
     if raw_data.len().saturating_add(extra) > max_bytes {
-        return Err(WireTooLarge);
+        return Err(WireEncodeError::TooLarge);
     }
-    encode_rpc_envelope(id, sse, max_bytes, |w| {
+    encode_rpc_envelope(id, sse, (max_bytes, budget), |w| {
         if format == McpResultFormat::StructuredV1 {
-            w.bytes(RAW_COMPACT_PRE.as_bytes())?;
+            w.push(br#"{"isError":false,"structuredContent":"#)?;
         } else {
-            w.bytes(RAW_PUBLIC_PRE.as_bytes())?;
-            w.json(raw_data)?;
-            w.bytes(RAW_PUBLIC_MID.as_bytes())?;
+            w.push(br#"{"isError":false,"content":[{"type":"text","text":"#)?;
+            w.push_json(raw_data)?;
+            w.push(br#"}],"structuredContent":"#)?;
         }
-        w.bytes(raw_data.as_bytes())?;
-        w.bytes(b"}")?;
+        w.push(raw_data.as_bytes())?;
+        w.push(b"}")?;
         Ok(extra)
     })
 }
@@ -227,30 +265,29 @@ fn encode_raw_tool_rpc(
 fn encode_tool_rpc(
     id: &Value,
     result: &Value,
-    sse: bool,
-    format: McpResultFormat,
+    (sse, format): (bool, McpResultFormat),
     max_bytes: usize,
-) -> Result<String, WireTooLarge> {
-    if format == McpResultFormat::StructuredV1
-        && let Some(obj) = result.as_object()
-        && let Some(structured) = obj.get("structuredContent")
-    {
-        return encode_rpc_envelope(id, sse, max_bytes, |w| {
+    budget: Option<&FrameBudget>,
+) -> Result<ChargedWire, WireEncodeError> {
+    encode_rpc_envelope(id, sse, (max_bytes, budget), |w| {
+        if format == McpResultFormat::StructuredV1
+            && let Some(obj) = result.as_object()
+            && let Some(structured) = obj.get("structuredContent")
+        {
             write_compact_result(w, obj, structured)
-        });
-    }
-    encode_rpc_envelope(id, sse, max_bytes, |w| {
-        w.json(result)?;
-        Ok(0)
+        } else {
+            w.push_json(result)?;
+            Ok(0)
+        }
     })
 }
 
 fn write_compact_result(
-    w: &mut LimitedWriter,
+    w: &mut ChargedWriter<'_>,
     obj: &Map<String, Value>,
     structured: &Value,
-) -> Result<usize, WireTooLarge> {
-    w.bytes(b"{")?;
+) -> Result<usize, WireEncodeError> {
+    w.push(b"{")?;
     let (mut first, mut existing) = (true, None);
     for (key, value) in obj {
         if key == "structuredContent" {
@@ -259,66 +296,27 @@ fn write_compact_result(
         if key == "content" {
             existing = value.as_array().map(Vec::len);
         }
-        write_key(w, &mut first, key)?;
-        w.json(value)?;
+        write_entry_key(w, &mut first, key)?;
+        w.push_json(value)?;
     }
-    write_key(w, &mut first, "structuredContent")?;
-    let sc_start = w.buf.len();
-    w.json(structured)?;
-    let sc_end = w.buf.len();
-    w.bytes(b"}")?;
-    let sc_str = std::str::from_utf8(&w.buf[sc_start..sc_end]).expect("JSON is UTF-8");
+    write_entry_key(w, &mut first, "structuredContent")?;
+    let sc_start = w.as_slice().len();
+    w.push_json(structured)?;
+    let sc_end = w.as_slice().len();
+    w.push(b"}")?;
+    let sc_str = std::str::from_utf8(&w.as_slice()[sc_start..sc_end]).expect("JSON is UTF-8");
     Ok(added_public_content_bytes(sc_str, existing))
 }
 
-fn write_key(w: &mut LimitedWriter, first: &mut bool, key: &str) -> Result<(), WireTooLarge> {
-    if !*first {
-        w.bytes(b",")?;
+fn write_entry_key(
+    w: &mut ChargedWriter<'_>,
+    first: &mut bool,
+    key: &str,
+) -> Result<(), WireEncodeError> {
+    if !std::mem::replace(first, false) {
+        w.push(b",")?;
     }
-    *first = false;
-    w.json(key)?;
-    w.bytes(b":")
-}
-
-struct LimitedWriter {
-    buf: Vec<u8>,
-    max: usize,
-    overflow: bool,
-}
-
-impl LimitedWriter {
-    fn bytes(&mut self, bytes: &[u8]) -> Result<(), WireTooLarge> {
-        self.write_all(bytes).map_err(|_| WireTooLarge)
-    }
-    fn json<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), WireTooLarge> {
-        serde_json::to_writer(&mut *self, value).map_err(|_| WireTooLarge)
-    }
-    fn into_string(mut self) -> String {
-        if self.buf.len() > ORDINARY_OUTPUT_BYTES {
-            self.buf.shrink_to_fit();
-        }
-        String::from_utf8(self.buf).expect("JSON-RPC serialization is UTF-8")
-    }
-}
-
-impl Write for LimitedWriter {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.overflow || data.len() > self.max.saturating_sub(self.buf.len()) {
-            self.overflow = true;
-            self.buf = Vec::new();
-            return Err(io::Error::other("MCP wire reply exceeds limit"));
-        }
-        let (needed, cap) = (self.buf.len() + data.len(), self.buf.capacity());
-        if needed > cap {
-            let target = needed.max(cap.saturating_mul(2)).min(self.max);
-            self.buf
-                .try_reserve_exact(target - self.buf.len())
-                .map_err(|_| io::Error::other("MCP wire reply allocation failed"))?;
-        }
-        self.buf.extend_from_slice(data);
-        Ok(data.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+    w.push_json(key)?;
+    w.push(b":")?;
+    Ok(())
 }

@@ -213,10 +213,19 @@ impl LimitedStream {
         if writable.is_pending() {
             self.write_check = None;
             self.authorized_burst_at = None;
+            authority.set_fresh_verification(false);
             #[cfg(test)]
             self.output.probe.blocked.notify_one();
         }
         ready!(writable)?;
+        if streaming
+            && !is_flush
+            && self.write_check.is_none()
+            && authority.consume_fresh_verification(FINITE_WRITE_WINDOW)
+        {
+            self.authorized_burst_at = Some(Instant::now());
+            return Poll::Ready(Ok(()));
+        }
         let check = self.write_check.get_or_insert_with(|| authority.check());
         let allowed = ready!(check.as_mut().poll(context));
         self.write_check = None;
@@ -267,6 +276,13 @@ impl LimitedStream {
             write.is_pending() || matches!(write, Poll::Ready(Ok(bytes)) if bytes < requested);
         if pending {
             self.authorized_burst_at = None;
+            self.active_authority
+                .iter()
+                .for_each(|(a, _)| a.set_fresh_verification(false));
+        } else if matches!(write, Poll::Ready(Ok(bytes)) if bytes != 0)
+            && let Some((authority, true)) = &self.active_authority
+        {
+            authority.note_written();
         }
         #[cfg(test)]
         if write.is_pending() {

@@ -95,13 +95,23 @@ async fn communication(reads: Reads, request: Request, query: CommunicationRead<
             reads.0.json(ext, &json!({"data":data}), StatusCode::OK)
         }
         Ok(CommunicationProjection::Raw(data)) => {
-            let length = data.get().len() + 9;
+            let raw = data.get();
+            let length = raw.len() + r#"{"data":}"#.len();
             raw_response(&reads.0, ext, length, "application/json", || {
-                format!("{{\"data\":{}}}", data.get()).into_bytes()
+                wrap_raw_data(raw)
             })
         }
         Err(error) => reads.0.refused_read(ext, error),
     }
+}
+
+fn wrap_raw_data(raw: &str) -> Vec<u8> {
+    let length = raw.len() + r#"{"data":}"#.len();
+    let mut out = String::with_capacity(length);
+    out.push_str(r#"{"data":"#);
+    out.push_str(raw);
+    out.push('}');
+    out.into_bytes()
 }
 
 fn raw_response(
@@ -120,6 +130,22 @@ fn raw_response(
         );
     };
     held_response(encode(), permit, content_type)
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::wrap_raw_data;
+
+    #[test]
+    fn wrap_raw_data_allocates_exact_capacity_without_overshoot() {
+        let payload = format!("[{}]", r#"{"id":"m"}"#.repeat(4096));
+        let bytes = wrap_raw_data(&payload);
+        let expected = payload.len() + r#"{"data":}"#.len();
+        assert_eq!(bytes.len(), expected);
+        assert_eq!(bytes.capacity(), expected);
+        assert!(bytes.starts_with(br#"{"data":["#));
+        assert!(bytes.ends_with(b"]}"));
+    }
 }
 
 #[cfg(test)]

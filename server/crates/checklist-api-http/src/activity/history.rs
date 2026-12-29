@@ -43,6 +43,9 @@ pub async fn history_response(
             .map(|page| Ok::<_, Infallible>(Bytes::from_owner(page))),
     );
     let mut response = Response::new(Body::from_stream(body));
+    response
+        .extensions_mut()
+        .insert(crate::base::BoundedRawOutput);
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),

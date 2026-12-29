@@ -18,7 +18,7 @@ async fn read(State(api): State<BrowserApi>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     match project(&api, &parts).await {
         Ok(reply) => respond(api.respond, &parts.extensions, reply),
-        Err(error) => reject(error),
+        Err(error) => api.reject_in(&parts.extensions, error),
     }
 }
 
@@ -111,14 +111,7 @@ pub(super) fn respond(
     } else {
         match reply.body {
             BrowserBody::Json(data) => respond(extensions, &data),
-            BrowserBody::Text(text) => {
-                let mut response =
-                    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response();
-                response
-                    .extensions_mut()
-                    .insert(crate::base::BoundedRawOutput);
-                response
-            }
+            BrowserBody::Text(text) => charged_text(extensions, text),
         }
     };
     if let Some(etag) = reply.etag {
@@ -128,4 +121,39 @@ pub(super) fn respond(
         );
     }
     harden(response)
+}
+
+struct OwnedText {
+    bytes: Vec<u8>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for OwnedText {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+fn charged_text(extensions: &Extensions, text: String) -> Response {
+    let mut response = if let Some(budget) = extensions.get::<crate::base::framing::FrameBudget>() {
+        let bytes = text.into_bytes();
+        match budget.reserve(bytes.capacity().max(1)) {
+            Ok(permit) => axum::body::Body::from(axum::body::Bytes::from_owner(OwnedText {
+                bytes,
+                _permit: permit,
+            }))
+            .into_response(),
+            Err(error) => return error.status().into_response(),
+        }
+    } else {
+        text.into_response()
+    };
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response
+        .extensions_mut()
+        .insert(crate::base::BoundedRawOutput);
+    response
 }
