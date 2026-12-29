@@ -88,16 +88,23 @@ export const fromEdge = (tab, item, part, edge) => tab.run((id, wanted, isLower)
 /** What the app asks of the page: to "look" again at what is on the screen, to "show" the take of the strip, or to choose "again" after a note. */
 export const ask = (tab, what) => tab.run(wanted => window.strip.ask(wanted), what);
 
-/** Real steps of a wheel over the page, and then a rest that is long enough for the page to choose. */
+const scrolls = (tab, isOn) => tab.run(on => { if (window.strip) window.strip.isScrolling = on; }, isOn);
+
+/** The last step of a scroll was made. The rest is long enough for the page to choose. */
+export async function endScroll(tab, rest = 450) {
+  await scrolls(tab, false);
+  await wait(rest);
+  // WebKit goes on for a while after the last step.
+  await tab.until("a page at rest", () => !window.strip || window.strip.rests() || window.strip.follow !== "yes");
+}
+
+/** Real steps of a wheel over the page, and then the rest. With a rest of 0 the scroll stays open, so a test can look at a page that moves, until `endScroll` or the next scroll. */
 export async function wheel(tab, distance, {step = 120, rest = 450, x = 400, y = 400} = {}) {
-  const steps = Math.max(1, Math.round(Math.abs(distance) / step)), scrolls = isOn => tab.run(on => { if (window.strip) window.strip.isScrolling = on; }, isOn);
-  await scrolls(true);
+  const steps = Math.max(1, Math.round(Math.abs(distance) / step));
+  await scrolls(tab, true);
   for (let at = 0; at < steps; at += 1) {
     await tab.send("Input.dispatchMouseEvent", {type: "mouseWheel", x, y, deltaX: 0, deltaY: distance / steps});
     await wait(16);
   }
-  await scrolls(false);
-  await wait(rest);
-  // WebKit goes on for a while after the last step. A rest of nothing looks at the page while it moves.
-  if (rest) await tab.until("a page at rest", () => !window.strip || window.strip.rests() || window.strip.follow !== "yes");
+  if (rest) await endScroll(tab, rest);
 }

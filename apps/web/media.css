@@ -118,6 +118,7 @@
   .shell[data-surface="media"] { grid-template: "rail bar" auto "rail main" minmax(0, 1fr) / 13rem minmax(0, 1fr); }
   .shell[data-surface="media"][data-view="list"] .detail-pane { display: none; }
   .shell[data-surface="media"][data-view="detail"] { grid-template: "rail bar bar" auto "rail main detail" minmax(0, 1fr) / 13rem minmax(0, 1fr) 20rem; }
+  :root[data-chrome="host"] .shell[data-surface="media"][data-view="detail"] { grid-template: "main detail" minmax(0, 1fr) / minmax(0, 1fr) 20rem; }
   .shell[data-surface="media"][data-view="detail"] .detail-pane { grid-area: detail; justify-self: stretch; width: auto; box-shadow: none; }
   .shell[data-surface="media"][data-view] .list-pane { --side-room: var(--s6); }
 }

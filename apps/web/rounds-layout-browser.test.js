@@ -219,9 +219,11 @@ test("Details has room for its words at every width, in a browser and in the Mac
       await page.openRounds([stills()], {width, height: 860, host});
       await page.press(".card:first-child button", "Details");
       await tab.until("the details", () => /The warm fire stands out best/.test(document.querySelector("#detail-body").textContent));
-      const [chrome, left, right, wide] = await tab.run(() => { const box = document.getElementById("detail").getBoundingClientRect(); return [document.documentElement.dataset.chrome ?? null, box.left, box.right, box.width]; });
+      const [chrome, left, right, wide, start, end] = await tab.run(() => { const box = document.getElementById("detail").getBoundingClientRect(), list = document.getElementById("main").getBoundingClientRect(); return [document.documentElement.dataset.chrome ?? null, box.left, box.right, box.width, list.left, list.right]; });
       assert.equal(chrome, host ? "host" : null);
       assert.ok(wide >= least && left >= 0 && right <= width + 1, `${width} ${chrome}: ${JSON.stringify([left, right, wide])}`);
+      // The app has no places beside the page, so the takes begin at the edge. They end where Details begins, or lie under it.
+      if (host) assert.deepEqual([start, Math.round(end)], [0, width > 1100 ? Math.round(left) : width], `the takes at ${width}`);
       assert.deepEqual(await sideways(), [], `${width} ${chrome}`);
     }
   }
