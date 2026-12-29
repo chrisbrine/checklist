@@ -97,3 +97,28 @@ for (const way of ["held", "failed"]) {
     goOn();
   });
 }
+
+for (const [way, hasDetails] of [["held", true], ["held", false], ["failed", false]]) {
+  test(`another round locks the strip at once, while its read is ${way}${hasDetails ? ", from Details" : ""}`, {skip}, async () => {
+    const next = {...players(clip, 6), id: "second", title: "The next round"};
+    next.items = next.items.map(item => ({...item, id: `s${item.id}`, title: `Next ${item.title}`}));
+    await open([players(clip, 9), next], {width: 1280, height: 800});
+    if (hasDetails) {
+      await tab.run(() => document.querySelector('[data-key="item:t00"]').click());
+      await tab.until("the facts in Details", () => document.querySelector("#detail-body .state"));
+    }
+    await tab.until("the take of the first round", () => window.strip.decides() === "t00");
+    const goOn = stop(({pathname}) => pathname.includes("/rounds/second"), way);
+    // So the app opens the next round.
+    await tab.run(() => {
+      history.replaceState(null, "", `#${new URLSearchParams({project: "project-one", tab: "media", round: "second"})}`);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    for (let time = 0; time < 4; time += 1) {
+      await wait(150);
+      assert.equal((await strip()).decides, null, `the take of the round before, after ${(time + 1) * 150} ms`);
+    }
+    goOn();
+    await tab.until("the first take of the next round", () => window.strip.decides() === "st00");
+  });
+}

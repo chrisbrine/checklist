@@ -25,6 +25,8 @@ export class Sight {
   #input = -Infinity;
   #timer = null;
   #told = null;
+  /** The take that the app heard of last. */
+  #named = null;
   /** The app counts what the owner does in the page. A word of the page says up to which number it knows. */
   #heard = "0";
   /** The last question to the app. A scroll after it makes the answer old. */
@@ -157,7 +159,8 @@ export class Sight {
   /** Tells the app how it is now. The app asks for that after each input that it sees. */
   look(isAsked = false) {
     if (isAsked) this.#told = null;
-    if (this.#isOn) this.#tell(this.#state());
+    if (this.#isOn && this.page.rounds.current) this.#tell(this.#state());
+    else this.#takeBack();
   }
 
   /** The current take rests on the screen or away from it, or the page moves and the take still goes along or has left the screen. */
@@ -230,10 +233,18 @@ export class Sight {
     if (current) void this.#send(state);
   }
 
+  /** The page has let go of its take, and the next one is still to be read. The app does not wait for that. */
+  #takeBack() {
+    const named = this.#named;
+    this.#named = this.#told = null;
+    if (named) void desktop().request("sight", {...named, state: "away", next: null, heard: this.#heard}).catch(() => {});
+  }
+
   async #send(state, next = null) {
     const {current} = this.page.rounds;
     if (!current) return next ? {follow: "yes"} : null;
     const {project_id, round_id, id: item_id, target_id} = current;
+    this.#named = {project_id, round_id, item_id, target_id};
     try { return await desktop().request("sight", {project_id, round_id, item_id, target_id, state, next, heard: this.#heard}); }
     catch {
       this.#told = null;

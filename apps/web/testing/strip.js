@@ -69,7 +69,7 @@ export async function agrees(tab, what, wanted) {
 }
 
 /** Opens one round in a window of the Mac app, as large as the app leaves it above its strip. */
-export const openBesideStrip = (page, round, options = {}) => page.openRounds([round], {width: 1280, height: 780, host: stripHost, script, ...options}).then(() => wait(300));
+export const openBesideStrip = (page, round, options = {}) => page.openRounds([round].flat(), {width: 1280, height: 780, host: stripHost, script, ...options}).then(() => wait(300));
 
 /** One page beside a strip for all tests of a file. `ready` gets the page, its tab, a clip, and `open` and `agrees` for them. */
 export function useStrip(ready) {
