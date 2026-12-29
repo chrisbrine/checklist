@@ -329,6 +329,8 @@ A browser has neither capability. Its page selects as before, and a press on a c
 
 `sight.test.js` checks the rule by numbers. `sight-scroll-browser.test.js`, `sight-choice-browser.test.js`, `sight-window-browser.test.js`, `sight-still-browser.test.js` and `sight-away-browser.test.js` use real wheel steps, and `sight-random-browser.test.js` mixes everything in a random order beside a strip with the rule of the app. `StripSightTests.swift` checks the app's side.
 
+The app reads a file of the page or of the strip once more when its permit had ended or the transfer was cut (`SecondRead.swift`). The second try asks for a new permit, so the service decides on the access again. A refusal is never tried again, nor is a second failure. Project icons keep the tries of their own reader.
+
 When the small preview of the strip stays empty, the log of the app gets one line for each kind of error in a run (`PreviewLog.swift`): the step (`reading`, `checking` or `playing`) and the name or number of the error. It holds no name, address, identity or text. To read it on the Mac: `log show --last 1d --predicate 'category == "StripPreview"'`.
 
 The page sets `window.__checklistPage` with `refresh`, `move`, `select`, `playAll` and `setTextScale` (0.8 to 1.8). None of them decides anything. Another version of the app counts as none.
