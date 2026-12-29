@@ -93,26 +93,11 @@ async fn load_visible_connections(
     links: &[IntegrationLinkRecord],
 ) -> ApiRes<Vec<Value>> {
     let store = svc.store.integrations();
-    let mut conns = store.list_all_connections(prov, None).await?;
-    if !show {
-        let refs: BTreeSet<&str> = links.iter().map(|l| l.connection_id.as_str()).collect();
-        let (mut tx, _) = svc.store.primary().begin(Lane::Read).await?;
-        let rule_ok = !filter_rule_allowed_projects(&mut tx, pids).await.is_empty();
-        tx.commit().await.map_err(StoreError::from)?;
-        let foreign: BTreeSet<String> = if rule_ok {
-            let set: BTreeSet<&str> = pids.iter().map(String::as_str).collect();
-            store
-                .list_all_non_removed_links()
-                .await?
-                .into_iter()
-                .filter(|l| !set.contains(l.project_id.as_str()))
-                .map(|l| l.connection_id)
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-        conns.retain(|c| refs.contains(c.id.as_str()) || (rule_ok && !foreign.contains(&c.id)));
-    }
+    let conns = if show {
+        store.list_all_connections(prov, None).await?
+    } else {
+        load_non_privileged_connections(svc, prov, pids, links).await?
+    };
     let pending = load_pending_counts(svc, &conns).await?;
     Ok(conns
         .into_iter()
@@ -122,6 +107,43 @@ async fn load_visible_connections(
             connection_json(c, show_vault, n)
         })
         .collect())
+}
+
+async fn load_non_privileged_connections(
+    svc: &Svc,
+    prov: Option<&str>,
+    pids: &[String],
+    links: &[IntegrationLinkRecord],
+) -> ApiRes<Vec<ConnectionRecord>> {
+    let store = svc.store.integrations();
+    let (mut tx, _) = svc.store.primary().begin(Lane::Read).await?;
+    let rule_ok = !filter_rule_allowed_projects(&mut tx, pids).await.is_empty();
+    tx.commit().await.map_err(StoreError::from)?;
+    if !rule_ok {
+        let ref_ids: Vec<String> = links
+            .iter()
+            .map(|l| l.connection_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut conns = store.get_connections_by_ids(&ref_ids).await?;
+        if let Some(p) = prov {
+            conns.retain(|c| c.provider_id == p);
+        }
+        return Ok(conns);
+    }
+    let refs: BTreeSet<&str> = links.iter().map(|l| l.connection_id.as_str()).collect();
+    let set: BTreeSet<&str> = pids.iter().map(String::as_str).collect();
+    let foreign: BTreeSet<String> = store
+        .list_all_non_removed_links()
+        .await?
+        .into_iter()
+        .filter(|l| !set.contains(l.project_id.as_str()))
+        .map(|l| l.connection_id)
+        .collect();
+    let mut conns = store.list_all_connections(prov, None).await?;
+    conns.retain(|c| refs.contains(c.id.as_str()) || !foreign.contains(&c.id));
+    Ok(conns)
 }
 
 async fn integration_status(svc: &Svc, access: &str, args: &Value) -> ApiRes {

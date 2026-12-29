@@ -8,7 +8,7 @@ use std::sync::{
 };
 
 use checklist_integration_activity::{
-    SNAPSHOT_FILENAME, SnapshotAttachmentStore, SnapshotWriteRequest,
+    PgDetailsSnapshotStore, SNAPSHOT_FILENAME, SnapshotAttachmentStore, SnapshotWriteRequest,
 };
 use checklist_integration_core::{
     ExternalAttachmentRef, FakeAttachmentBehavior, FakeIssueSource, FakeSourceConfig,
@@ -52,6 +52,10 @@ impl FakeObjectBackend {
             .cloned()
     }
 
+    fn object_count(&self) -> usize {
+        self.objects.lock().unwrap().len()
+    }
+
     fn put_sync(
         &self,
         bucket: &str,
@@ -65,11 +69,18 @@ impl FakeObjectBackend {
         if digest::digest(&digest::SHA256, &bytes).as_ref() != sha256 {
             return Err("sha256 mismatch".into());
         }
-        self.objects
-            .lock()
-            .unwrap()
-            .insert((bucket.to_owned(), key.to_owned()), bytes);
-        Ok(())
+        let mut map = self.objects.lock().unwrap();
+        let entry_key = (bucket.to_owned(), key.to_owned());
+        match map.get(&entry_key) {
+            Some(existing) if existing.as_slice() == bytes.as_slice() => Ok(()),
+            Some(_) => {
+                Err("immutable managed object key already exists with different bytes".into())
+            }
+            None => {
+                map.insert(entry_key, bytes);
+                Ok(())
+            }
+        }
     }
 
     fn read_sync(
@@ -158,6 +169,7 @@ async fn managed_stager_persists_attachments_and_snapshot_read_after_write_and_o
     let backend = Arc::new(FakeObjectBackend::new());
     let backend_dyn: Arc<dyn ManagedObjectBackend> = backend.clone();
     let (stager, snapshots) = build_managed_stores(Arc::clone(&fx.primary), backend_dyn);
+    verify_multibyte_filename_key_bounds(stager.as_ref()).await;
     configure_runtime_hooks(
         fx.identity,
         Arc::new(AtomicBool::new(false)),
@@ -179,8 +191,20 @@ async fn managed_stager_persists_attachments_and_snapshot_read_after_write_and_o
         (&task_id, &item_id, &snap_id),
     )
     .await;
-    verify_snapshot_read_after_write(&backend, snapshots.as_ref(), (&task_id, &item_id, &snap_id))
-        .await;
+    verify_pg_failure_after_s3_put_does_not_brick_refresh(
+        &fx,
+        &backend,
+        snapshots.as_ref(),
+        (&task_id, &item_id, &snap_id),
+    )
+    .await;
+    verify_snapshot_read_after_write(
+        &fx,
+        &backend,
+        snapshots.as_ref(),
+        (&task_id, &item_id, &snap_id),
+    )
+    .await;
     fx.teardown().await;
 }
 
@@ -241,26 +265,139 @@ async fn verify_snapshot_failure_leaves_pg_clean(
     assert_eq!(rev, 1, "PG row must stay untouched when S3 put fails");
 }
 
-async fn verify_snapshot_read_after_write(
+async fn verify_pg_failure_after_s3_put_does_not_brick_refresh(
+    fx: &TestHarness,
     backend: &FakeObjectBackend,
     snapshots: &dyn SnapshotAttachmentStore,
     ids: (&str, &str, &str),
 ) {
     let (task_id, item_id, snap_id) = ids;
     backend.set_fail_puts(false);
-    let v2 =
-        br#"{"schema_version":1,"labels":["bug","verified-v2"],"comment_ids":["c-9"]}"#.to_vec();
+    let objects_before = backend.object_count();
+    install_fail_objects_trigger(fx).await;
+
+    let orphan_bytes = br#"{"schema_version":1,"observed_at":"2026-12-28T00:00:01Z"}"#.to_vec();
+    let res = snapshots
+        .save_snapshot(snapshot_write_req(task_id, item_id, snap_id, orphan_bytes))
+        .await;
+    drop_fail_objects_trigger(fx).await;
+    assert!(res.is_err(), "injected PG failure must fail save_snapshot");
+    assert_eq!(
+        backend.object_count(),
+        objects_before + 1,
+        "S3 PUT must have committed an orphaned object before PG rolled back"
+    );
+
+    let retry_bytes = br#"{"schema_version":1,"observed_at":"2026-12-28T00:00:02Z"}"#.to_vec();
+    save_and_verify_snapshot(snapshots, ids, retry_bytes).await;
+    assert_eq!(backend.object_count(), objects_before + 2);
+}
+
+async fn save_and_verify_snapshot(
+    snapshots: &dyn SnapshotAttachmentStore,
+    ids: (&str, &str, &str),
+    bytes: Vec<u8>,
+) {
+    let (task_id, item_id, snap_id) = ids;
     let stored = snapshots
-        .save_snapshot(snapshot_write_req(task_id, item_id, snap_id, v2.clone()))
+        .save_snapshot(snapshot_write_req(task_id, item_id, snap_id, bytes.clone()))
         .await
-        .expect("refreshed snapshot save succeeds");
+        .expect("snapshot save succeeds");
     assert_eq!(stored.attachment_id, snap_id);
     let loaded = snapshots
         .load_snapshot("proj-alpha", task_id, &stored.attachment_id)
         .await
         .expect("read after write succeeds")
         .expect("snapshot bytes present");
-    assert_eq!(loaded, v2);
+    assert_eq!(loaded, bytes);
+}
+
+async fn verify_multibyte_filename_key_bounds(
+    stager: &dyn checklist_integration_intake::AttachmentStager,
+) {
+    let cjk = "漢".repeat(100);
+    let emoji = "😀".repeat(100);
+    for name in [
+        cjk.as_str(),
+        emoji.as_str(),
+        "../bad%name\\file\x07.png",
+        "..",
+    ] {
+        let staged = stager
+            .stage_downloaded_bytes("proj-alpha", "att-mb", name, "text/plain", b"hi".to_vec())
+            .await
+            .expect("multibyte filename stages cleanly");
+        let obj = staged.object_ref.expect("object_ref populated");
+        let parts: Vec<&str> = obj.object_key.split('/').collect();
+        assert_eq!(parts.len(), 7);
+        assert!(parts[6].starts_with(&format!("{}-", obj.object_id)));
+        assert!(parts.iter().all(|p| (1..=255).contains(&p.len())));
+        assert!(
+            parts
+                .iter()
+                .all(|p| !p.contains(['%', '\\']) && !p.chars().any(char::is_control))
+        );
+        let escaped: usize = obj
+            .object_key
+            .bytes()
+            .map(|b| 3 - 2 * usize::from(b.is_ascii_alphanumeric() || b"/-_.~".contains(&b)))
+            .sum();
+        assert!(escaped <= 1024);
+    }
+}
+
+async fn install_fail_objects_trigger(fx: &TestHarness) {
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION checklist.cl997_fail_object_insert()
+         RETURNS trigger AS $$
+         BEGIN
+             RAISE EXCEPTION 'injected PG commit failure after S3 PUT';
+         END;
+         $$ LANGUAGE plpgsql",
+    )
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER cl997_fail_objects_trig
+         BEFORE INSERT ON checklist.objects
+         FOR EACH ROW EXECUTE FUNCTION checklist.cl997_fail_object_insert()",
+    )
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+}
+
+async fn drop_fail_objects_trigger(fx: &TestHarness) {
+    sqlx::query("DROP TRIGGER IF EXISTS cl997_fail_objects_trig ON checklist.objects")
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION IF EXISTS checklist.cl997_fail_object_insert()")
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+}
+
+async fn verify_snapshot_read_after_write(
+    fx: &TestHarness,
+    backend: &FakeObjectBackend,
+    snapshots: &dyn SnapshotAttachmentStore,
+    ids: (&str, &str, &str),
+) {
+    let (_, _, snap_id) = ids;
+    backend.set_fail_puts(false);
+    let v2 =
+        br#"{"schema_version":1,"labels":["bug","verified-v2"],"comment_ids":["c-9"]}"#.to_vec();
+    save_and_verify_snapshot(snapshots, ids, v2).await;
+    let pg = PgDetailsSnapshotStore::new(Arc::clone(&fx.primary));
+    assert!(
+        pg.load_object_locator("proj-alpha", "wrong-task-id", snap_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "load_object_locator must enforce ticket_id scope"
+    );
 }
 
 fn snapshot_write_req(

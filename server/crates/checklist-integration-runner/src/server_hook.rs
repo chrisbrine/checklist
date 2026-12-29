@@ -12,8 +12,8 @@ use checklist_integration_core::IntegrationProviderRegistry;
 use checklist_integration_edge::IntegrationEdgeClient;
 use checklist_integration_intake::{EdgeClientFetcher, IntegrationIntakeService};
 use checklist_store_core::Primary;
-use checklist_store_integrations::{CheckRunState, IntegrationStore};
-use time::OffsetDateTime;
+use checklist_store_integrations::{CheckRunState, IntegrationStore, ORPHAN_RUNNING_STALE_SECONDS};
+use time::{Duration, OffsetDateTime};
 
 use crate::admission::PrimaryWriteAdmissionGate;
 use crate::composite::CompositeLinkProcessor;
@@ -226,12 +226,31 @@ impl IntegrationRuntime {
 
     async fn reconcile_and_reclaim_runs(&self) {
         // Reclaim orphaned Running runs FIRST so unattached observers never join a dead run.
-        let active_ids = self.active_in_process_run_ids();
-        match self
-            .store
-            .reclaim_orphaned_running_runs(&active_ids, None)
-            .await
-        {
+        self.reclaim_orphaned_runs().await;
+        if let Err(err) = self.store.reconcile_unattached_check_observers().await {
+            warn_refusal(
+                "unattached integration check observer reconciliation",
+                err.code(),
+            );
+        }
+    }
+
+    async fn reclaim_orphaned_runs(&self) {
+        // Gate immediate (stale_before = None) reclaim on `runner.run_lane` so no concurrent
+        // `execute_run` can transition a live run to `running` while reclaim waits on
+        // `CHECK_RUN_ADMISSION_LOCK`. When the lane is busy, only reclaim runs older than
+        // `ORPHAN_RUNNING_STALE_SECONDS` excluding active in-process runs.
+        let res = if let Some(_lane_guard) = self.runner.try_lock_run_lane() {
+            self.store.reclaim_orphaned_running_runs(&[], None).await
+        } else {
+            let active_ids = self.active_in_process_run_ids();
+            let stale_before =
+                OffsetDateTime::now_utc() - Duration::seconds(ORPHAN_RUNNING_STALE_SECONDS);
+            self.store
+                .reclaim_orphaned_running_runs(&active_ids, Some(stale_before))
+                .await
+        };
+        match res {
             Ok(reclaimed) if !reclaimed.is_empty() => {
                 tracing::warn!(
                     count = reclaimed.len(),
@@ -240,12 +259,6 @@ impl IntegrationRuntime {
             }
             Ok(_) => {}
             Err(err) => warn_refusal("orphaned running integration check reclaim", err.code()),
-        }
-        if let Err(err) = self.store.reconcile_unattached_check_observers().await {
-            warn_refusal(
-                "unattached integration check observer reconciliation",
-                err.code(),
-            );
         }
     }
 }

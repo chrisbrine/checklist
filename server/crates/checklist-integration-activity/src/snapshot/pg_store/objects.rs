@@ -20,12 +20,16 @@ const LOAD_ATTACHMENT_REV_SQL: &str = "SELECT revision::bigint
 const LOAD_OBJECT_LOCATOR_SQL: &str = "SELECT o.bucket, o.object_key, o.size::bigint
      FROM checklist.object_references r
      JOIN checklist.objects o ON o.id = r.object_id
+     JOIN checklist.attachments a
+       ON a.project_id = r.project_id AND a.id = r.ref_id AND a.task_id = r.ticket_id
      WHERE r.project_id = $1
+       AND r.ticket_id = $2
        AND r.ref_kind = 'attachment'
-       AND r.ref_id = $2
+       AND r.ref_id = $3
        AND r.active = true
        AND r.representation = 'original'
        AND o.state = 'available'
+       AND a.unlinked = false
      LIMIT 1";
 
 const LOAD_OBJECT_SERIES_SQL: &str = "SELECT o.object_series_id, MAX(o.object_version)::bigint
@@ -91,15 +95,17 @@ pub struct SnapshotObjectWrite {
 }
 
 impl PgDetailsSnapshotStore {
-    /// Look up the active managed S3 object locator for `attachment_id`.
+    /// Look up the active managed S3 object locator for `attachment_id` on `task_id`.
     pub async fn load_object_locator(
         &self,
         project_id: &str,
+        task_id: &str,
         attachment_id: &str,
     ) -> Result<Option<SnapshotObjectLocator>, ActivityError> {
         let (mut tx, _) = self.primary.begin(Lane::Read).await?;
         let row: Option<(String, String, i64)> = sqlx::query_as(LOAD_OBJECT_LOCATOR_SQL)
             .bind(project_id)
+            .bind(task_id)
             .bind(attachment_id)
             .fetch_optional(&mut *tx)
             .await?;

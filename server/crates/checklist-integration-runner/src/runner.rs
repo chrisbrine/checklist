@@ -68,6 +68,14 @@ impl IntegrationCheckRunner {
         self.active_run.current()
     }
 
+    /// Try to acquire the single check-execution lane without blocking.
+    ///
+    /// While held, no `execute_run` task in this process can start or transition
+    /// a check run to `running`, making immediate orphaned-run reclaim race-free.
+    pub(crate) fn try_lock_run_lane(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        Arc::clone(&self.run_lane).try_lock_owned().ok()
+    }
+
     /// Override runner paging and write-admission wait configuration.
     pub fn with_config(mut self, config: RunnerConfig) -> Self {
         self.config = config;

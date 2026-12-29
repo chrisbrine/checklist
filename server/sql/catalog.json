@@ -22423,6 +22423,18 @@
       ]
     },
     {
+      "id": "c7151d7e4e1d",
+      "sql": "SELECT o.bucket, o.object_key, o.size::bigint FROM checklist.object_references r JOIN checklist.objects o ON o.id = r.object_id JOIN checklist.attachments a ON a.project_id = r.project_id AND a.id = r.ref_id AND a.task_id = r.ticket_id WHERE r.project_id = $1 AND r.ticket_id = $2 AND r.ref_kind = 'attachment' AND r.ref_id = $3 AND r.active = true AND r.representation = 'original' AND o.state = 'available' AND a.unlinked = false LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-integration-activity",
+          "file": "server/crates/checklist-integration-activity/src/snapshot/pg_store/objects.rs",
+          "function": "load_object_locator",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "c72ed9c9d843",
       "sql": "SELECT DISTINCT ON (m.task_id) t.id::text AS task_id, t.key, t.title, t.revision::bigint, s.name AS status_name, s.category AS status_category, t.current_manifest_id::text, m.exited_at IS NULL AS in_current_triage, m.exit_reason, to_char(m.exited_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS exited_at, (extract(epoch FROM m.joined_at) * 1000000)::bigint AS joined_epoch_us, COALESCE((extract(epoch FROM t.updated_at) * 1000000)::bigint, 0) AS updated_epoch_us, (SELECT count(*)::bigint FROM checklist.findings f WHERE f.project_id=t.project_id AND f.task_id=t.id AND f.state='open' AND f.severity<>'advice') AS open_blocking_findings, (SELECT count(*)::bigint FROM checklist.human_requests r WHERE r.project_id=t.project_id AND r.task_id=t.id AND r.state='pending' AND r.blocking) AS pending_blocking_requests, (SELECT count(*)::bigint FROM checklist.relations r LEFT JOIN checklist.tickets p ON p.project_id=r.project_id AND p.id=r.target_task_id AND r.state<>'unresolved' LEFT JOIN checklist.statuses ps ON ps.project_id=p.project_id AND ps.id=p.status_id WHERE r.project_id=t.project_id AND r.source_task_id=t.id AND r.relation='depends_on' AND r.state<>'removed' AND COALESCE(r.required,true) AND (p.id IS NULL OR p.purged OR p.trashed OR COALESCE(ps.category,'')<>'done')) AS unsatisfied_required_prereqs FROM checklist.triage_memberships m JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE m.project_id=$1 AND m.triage_id=$2 AND NOT t.trashed AND NOT t.purged AND (m.exited_at IS NULL OR (s.category='done' AND m.exit_reason='done')) ORDER BY m.task_id, (m.exited_at IS NULL) DESC, m.joined_at DESC, m.id DESC LIMIT 200",
       "sites": [
@@ -24448,12 +24460,6 @@
       "id": "d922548cd9b1",
       "sql": "SELECT o.bucket, o.object_key, o.size::bigint FROM checklist.object_references r JOIN checklist.objects o ON o.id = r.object_id WHERE r.project_id = $1 AND r.ref_kind = 'attachment' AND r.ref_id = $2 AND r.active = true AND r.representation = 'original' AND o.state = 'available' LIMIT 1",
       "sites": [
-        {
-          "crate": "checklist-integration-activity",
-          "file": "server/crates/checklist-integration-activity/src/snapshot/pg_store/objects.rs",
-          "function": "load_object_locator",
-          "kind": "query_as"
-        },
         {
           "crate": "checklist-integration-intake",
           "file": "server/crates/checklist-integration-intake/src/external_items/snapshot_reader.rs",
