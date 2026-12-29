@@ -27,7 +27,7 @@ use crate::staging::stage_credential;
 use crate::take_opt_str;
 use crate::types::query_pairs_to_json;
 
-pub const ROUTE_STAGE_CREDENTIAL: &str = "/v1/integrations/credentials/stage";
+pub use checklist_integration_bridge::cli_stdin::ROUTE_API_STAGE_CREDENTIAL as ROUTE_STAGE_CREDENTIAL;
 pub const ROUTE_APP_FLOW_START: &str = "/v1/integrations/app-flow/start";
 const STAGE_LIMIT: usize = 64 * 1024;
 const CMD_LIMIT: usize = 128 * 1024;

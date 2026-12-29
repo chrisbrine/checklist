@@ -1,13 +1,13 @@
 //! Verified broker transport (machine-host `CHECKLIST_BROKER_FD` and Linux container-host socket)
 //! for `checklist integration connect|edit --token-stdin` (`CL-751`).
 
-use checklist_api_integrations::cli_stdin::{StdinTarget, read_token_from_reader};
 #[cfg(all(target_os = "linux", not(test)))]
 use checklist_cli_container_host::shim::INTEGRATION_SOCKET;
 use checklist_cli_host::shim::Channel;
 #[cfg(target_os = "linux")]
 use checklist_client::commands::zeroize_bytes;
 use checklist_client::commands::{INTEGRATION_STDIN_METHOD, zeroize_string};
+use checklist_integration_bridge::cli_stdin::{StdinTarget, read_token_from_reader};
 use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
 use std::path::Path;

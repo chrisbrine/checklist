@@ -974,6 +974,7 @@ dependencies = [
  "axum-server",
  "checklist-api-base",
  "checklist-domain",
+ "checklist-integration-bridge",
  "checklist-integration-core",
  "checklist-integration-edge",
  "checklist-integration-gitea",
@@ -992,7 +993,6 @@ dependencies = [
  "checklist-store-runtime",
  "reqwest",
  "ring",
- "rustls",
  "serde",
  "serde_json",
  "sqlx",
@@ -1162,11 +1162,11 @@ dependencies = [
 name = "checklist-cli"
 version = "0.1.0"
 dependencies = [
- "checklist-api-integrations",
  "checklist-cli-container-host",
  "checklist-cli-host",
  "checklist-cli-native",
  "checklist-client",
+ "checklist-integration-bridge",
  "checklist-integration-core",
  "clap",
  "libc",
@@ -1558,7 +1558,10 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "checklist-integration-core",
+ "reqwest",
+ "rustls",
  "serde",
+ "serde_json",
  "time",
  "uuid",
  "zeroize",

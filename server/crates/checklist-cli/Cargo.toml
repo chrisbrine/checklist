@@ -9,11 +9,11 @@ name = "checklist"
 path = "src/main.rs"
 
 [dependencies]
-checklist-api-integrations.workspace = true
 checklist-cli-container-host = { path = "../checklist-cli-container-host" }
 checklist-cli-host = { path = "../checklist-cli-host" }
 checklist-cli-native = { path = "../checklist-cli-native" }
 checklist-client = { path = "../checklist-client" }
+checklist-integration-bridge.workspace = true
 checklist-integration-core.workspace = true
 clap.workspace = true
 rustls.workspace = true

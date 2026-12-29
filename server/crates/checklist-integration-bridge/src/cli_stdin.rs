@@ -4,12 +4,14 @@ use std::fmt;
 use std::io::Read;
 
 use checklist_integration_core::{CredentialKind, SetupMethodKind};
-use checklist_integration_edge::{StageCredentialResponse, StageMethodKind};
 use serde_json::{Value, json};
+use zeroize::Zeroize;
 
-use crate::http::ROUTE_STAGE_CREDENTIAL;
-use crate::sanitize::zeroize_bytes;
+use crate::protocol::{StageCredentialResponse, StageMethodKind};
 
+/// Client-to-server HTTP route for ephemeral credential staging (`CL-751`, §7.1).
+/// Distinct from `protocol::ROUTE_STAGE_CREDENTIAL` (the internal server-to-edge route).
+pub const ROUTE_API_STAGE_CREDENTIAL: &str = "/v1/integrations/credentials/stage";
 const MAX_BYTES: usize = 32 * 1024;
 const ROUTE_COMMAND_ADMISSIONS: &str = "/v1/command-admissions";
 type E = CliStdinError;
@@ -24,7 +26,7 @@ impl ZeroizingSecret {
 }
 impl Drop for ZeroizingSecret {
     fn drop(&mut self) {
-        zeroize_bytes(&mut self.bytes);
+        self.bytes.zeroize();
     }
 }
 impl fmt::Debug for ZeroizingSecret {
@@ -91,15 +93,15 @@ impl std::error::Error for E {}
 pub fn read_token_from_reader<R: Read>(r: &mut R) -> Result<ZeroizingSecret, E> {
     let mut raw = Vec::new();
     if let Err(e) = r.take((MAX_BYTES + 1) as u64).read_to_end(&mut raw) {
-        zeroize_bytes(&mut raw);
+        raw.zeroize();
         return Err(E::Io(e.to_string()));
     }
     if raw.len() > MAX_BYTES {
-        zeroize_bytes(&mut raw);
+        raw.zeroize();
         return Err(E::TokenTooLarge);
     }
     while let Some(last) = raw.last_mut().filter(|b| matches!(b, b'\n' | b'\r')) {
-        zeroize_bytes(std::slice::from_mut(last));
+        last.zeroize();
         raw.pop();
     }
     if raw.is_empty() || std::str::from_utf8(&raw).is_err() {
@@ -108,7 +110,7 @@ pub fn read_token_from_reader<R: Read>(r: &mut R) -> Result<ZeroizingSecret, E> 
         } else {
             E::InvalidUtf8
         };
-        zeroize_bytes(&mut raw);
+        raw.zeroize();
         return Err(err);
     }
     Ok(ZeroizingSecret { bytes: raw })
@@ -151,19 +153,30 @@ pub async fn stage_and_connect_from_stdin<R: Read>(
 ) -> Result<Value, E> {
     let secret = read_token_from_reader(r)?;
     let (prov, host, kind, disp) = target_meta(&o.target);
-    let s_body = enc(&json!({
+    let mut stage_json = json!({
         "provider_id": prov, "method_kind": StageMethodKind::Token,
         "secret_payload": secret.as_str()?, "host": host, "credential_kind": kind, "account_hint": disp,
-    }))?;
+    });
+    let encoded = enc(&stage_json);
+    if let Some(Value::String(s)) = stage_json.get_mut("secret_payload") {
+        s.zeroize();
+    }
     drop(secret);
+    let mut s_body = encoded?;
     let base = o.base_url.trim_end_matches('/');
     let (cid, adm) = match (o.command_id.as_deref(), o.admission.as_deref()) {
         (Some(id), Some(proof)) => (id.to_owned(), proof.to_owned()),
-        _ => mint_admission(c, base, &o.bearer_token).await?,
+        _ => match mint_admission(c, base, &o.bearer_token).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                s_body.zeroize();
+                return Err(err);
+            }
+        },
     };
     let s_resp = post_json(
         c,
-        &format!("{base}{ROUTE_STAGE_CREDENTIAL}"),
+        &format!("{base}{ROUTE_API_STAGE_CREDENTIAL}"),
         &o.bearer_token,
         (None, None),
         s_body,
@@ -287,4 +300,66 @@ async fn post_json(
         return Err(E::HttpStatus { status, body });
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn api_stage_route_is_distinct_from_internal_edge_route() {
+        assert_eq!(
+            ROUTE_API_STAGE_CREDENTIAL,
+            "/v1/integrations/credentials/stage"
+        );
+        assert_ne!(
+            ROUTE_API_STAGE_CREDENTIAL,
+            crate::protocol::ROUTE_STAGE_CREDENTIAL
+        );
+    }
+
+    #[test]
+    fn read_token_enforces_utf8_and_redacts_secret() {
+        let mut valid = Cursor::new(b"tok_bridge_unit_test_01\n".to_vec());
+        let secret = read_token_from_reader(&mut valid).unwrap();
+        assert_eq!(secret.as_str().unwrap(), "tok_bridge_unit_test_01");
+        assert_eq!(format!("{secret:?}"), "ZeroizingSecret([REDACTED])");
+
+        let mut bad_utf8 = Cursor::new(vec![0xff, 0xfe, b'\n']);
+        assert!(matches!(
+            read_token_from_reader(&mut bad_utf8),
+            Err(CliStdinError::InvalidUtf8)
+        ));
+    }
+
+    #[test]
+    fn build_cmd_produces_expected_connect_and_edit_envelopes() {
+        let connect = StdinTarget::Connect {
+            provider_id: "gitea".into(),
+            host: Some("git.nalgrove.home.arpa".into()),
+            credential_kind: None,
+            account_display: None,
+        };
+        let (method, body) = build_cmd(&connect, "handle-1");
+        assert_eq!(method, "integration_connect");
+        assert_eq!(body["credential_handle"], "handle-1");
+        assert_eq!(body["setup_method"], "token");
+        assert_eq!(body["host"], "git.nalgrove.home.arpa");
+
+        let edit = StdinTarget::Edit {
+            connection_id: "conn-9".into(),
+            provider_id: "github".into(),
+            expected_revision: 7,
+            host: None,
+            credential_kind: None,
+            account_display: None,
+        };
+        let (method, body) = build_cmd(&edit, "handle-2");
+        assert_eq!(method, "integration_connection_edit");
+        assert_eq!(body["connection_id"], "conn-9");
+        assert_eq!(body["expected_revision"], 7);
+        assert_eq!(body["credential_handle"], "handle-2");
+    }
 }

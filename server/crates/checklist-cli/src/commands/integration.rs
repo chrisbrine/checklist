@@ -5,9 +5,9 @@ mod broker;
 
 #[cfg(not(test))]
 use broker::{broker_exit_code, run_via_broker};
-use checklist_api_integrations::cli_stdin::StdinTarget;
+use checklist_integration_bridge::cli_stdin::StdinTarget;
 #[cfg(not(test))]
-use checklist_api_integrations::cli_stdin::{
+use checklist_integration_bridge::cli_stdin::{
     StdinConnectOptions, stage_and_connect_with_default_client,
 };
 use checklist_integration_core::CredentialKind;

@@ -8,6 +8,7 @@ rust-version.workspace = true
 axum.workspace = true
 checklist-api-base.workspace = true
 checklist-domain = { path = "../checklist-domain" }
+checklist-integration-bridge.workspace = true
 checklist-integration-core.workspace = true
 checklist-integration-edge.workspace = true
 checklist-integration-gitea.workspace = true
@@ -23,8 +24,6 @@ checklist-store-integrations.workspace = true
 checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-store-routing = { path = "../checklist-store-routing" }
 checklist-store-runtime = { path = "../checklist-store-runtime" }
-reqwest.workspace = true
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["json", "time", "uuid"] }
@@ -35,6 +34,7 @@ uuid = { workspace = true, features = ["serde"] }
 [dev-dependencies]
 axum-server.workspace = true
 checklist-store-migrations.workspace = true
+reqwest.workspace = true
 ring.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 

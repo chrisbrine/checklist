@@ -245,7 +245,7 @@ class AffectedStoreTests(unittest.TestCase):
         cli = {"client_protocol", "parity_storage_access"}
         for name in ("tickets", "triage"):
             packages, _, gates = self.routes.for_path(f"crates/checklist-store-{name}/src/lib.rs", False)
-            self.assertIn("checklist-cli", packages)
+            self.assertNotIn("checklist-cli", packages)
             self.assertFalse(gates & cli)
         self.assertLessEqual(cli, self.routes.for_path("crates/checklist-cli/src/main.rs", False)[2])
 

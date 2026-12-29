@@ -2,7 +2,7 @@
 
 use std::io::Cursor;
 
-use checklist_api_integrations::cli_stdin::{
+use checklist_integration_bridge::cli_stdin::{
     CliStdinError, StdinConnectOptions, StdinTarget, read_token_from_reader,
     stage_and_connect_from_stdin,
 };

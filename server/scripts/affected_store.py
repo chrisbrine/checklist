@@ -23,8 +23,7 @@ STORE_GATE_UMBRELLAS = frozenset({
     "checklist-api-catalog", "checklist-api-registry-core", "checklist-api-commands",
     "checklist-api-commands-work", "checklist-api-reads", "checklist-api-reads-workflow",
     "checklist-api-mcp", "checklist-api", "checklist-api-registry",
-    # The CLI imports only cli_stdin from integrations. Its store dependencies
-    # do not exercise CLI move, protocol or storage parity through that import.
+    # External integrations HTTP/MCP API surface (umbrella; CLI uses checklist-integration-bridge).
     "checklist-api-integrations", "checklist-server", "checklist-difftest",
 })
 FULL_CATALOG_GATES = frozenset({"catalog", "catalog_scoped"})

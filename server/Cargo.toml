@@ -42,6 +42,7 @@ checklist-cli-native-proof = { path = "crates/checklist-cli-native-proof" }
 checklist-cli-skill-status = { path = "crates/checklist-cli-skill-status" }
 checklist-client-session = { path = "crates/checklist-client-session" }
 checklist-integration-activity = { path = "crates/checklist-integration-activity" }
+checklist-integration-bridge = { path = "crates/checklist-integration-bridge" }
 checklist-integration-core = { path = "crates/checklist-integration-core" }
 checklist-integration-edge = { path = "crates/checklist-integration-edge" }
 checklist-integration-gitea = { path = "crates/checklist-integration-gitea" }

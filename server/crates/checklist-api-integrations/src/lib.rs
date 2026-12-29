@@ -1,10 +1,9 @@
-//! Setup routes, credential staging, MCP tools, scope suggestions, browser projection, and CLI stdin (`CL-751`).
+//! Setup routes, credential staging, MCP tools, scope suggestions, and browser projection (`CL-751`).
 
 pub mod app_flow;
 pub mod auth;
 pub mod browser;
 mod browser_types;
-pub mod cli_stdin;
 pub mod commands;
 pub mod error;
 pub mod http;
