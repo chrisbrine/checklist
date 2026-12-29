@@ -8,10 +8,9 @@ use std::{
     fmt::Write as _,
     fs::File,
     io,
-    mem::size_of,
+    mem::{MaybeUninit, size_of},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::Path,
-    time::UNIX_EPOCH,
 };
 
 const MACHINE_ID: &str = "/etc/machine-id";
@@ -41,17 +40,37 @@ pub fn read(
 }
 
 fn marks(folder: &File, machine_id: &Path) -> io::Result<FolderMarks> {
-    let born = folder.metadata()?.created()?;
-    let born = born.duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
     Ok(FolderMarks {
         host: host(machine_id)?,
         filesystem: filesystem_id(folder)?,
         handle: handle(folder)?,
-        born: (
-            born.as_secs().try_into().map_err(io::Error::other)?,
-            born.subsec_nanos(),
-        ),
+        born: born(folder)?,
     })
+}
+
+/// The folder's birth time. `Metadata::created` cannot read it in the release build, which
+/// uses musl, so this asks the kernel itself.
+fn born(folder: &File) -> io::Result<(i64, u32)> {
+    let mut data = MaybeUninit::<libc::statx>::uninit();
+    // SAFETY: the empty name selects the open folder; statx fills its output on success.
+    let result = unsafe {
+        libc::statx(
+            folder.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            libc::STATX_BTIME,
+            data.as_mut_ptr(),
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel initialized the structure on successful return.
+    let data = unsafe { data.assume_init() };
+    if data.stx_mask & libc::STATX_BTIME == 0 || data.stx_btime.tv_sec <= 0 {
+        return Err(io::Error::other("the folder has no birth time"));
+    }
+    Ok((data.stx_btime.tv_sec, data.stx_btime.tv_nsec))
 }
 
 /// The machine ID is private to the host, so only its digest leaves.

@@ -56,6 +56,23 @@ fn marks_follow_the_folder_and_not_its_path() {
     );
 }
 
+/// Where the standard library can read the birth time, it reads the same one. The release
+/// build cannot, and there `created` fails; the marks must not.
+#[test]
+fn the_birth_time_is_read_in_every_build() {
+    let fixture = Folder::new();
+    let folder = File::open(fixture.path("project")).unwrap();
+    let (seconds, nanos) = born(&folder).unwrap();
+    assert!(seconds > 1_700_000_000 && nanos < 1_000_000_000);
+    if let Ok(created) = folder.metadata().unwrap().created() {
+        let created = created.duration_since(std::time::UNIX_EPOCH).unwrap();
+        assert_eq!(
+            (created.as_secs(), created.subsec_nanos()),
+            (seconds.unsigned_abs(), nanos)
+        );
+    }
+}
+
 /// Made and removed many times, a folder can get the same inode number back.
 #[test]
 fn a_folder_made_again_never_has_the_marks_of_the_removed_one() {
