@@ -160,7 +160,13 @@ fn capture(
     verify_conversation()?;
     Ok(CapturedSource {
         bytes: archive.bytes,
-        archive_sha256: hex(archive.hash.expect("archive has a digest").finish().as_ref()),
+        archive_sha256: encode_hex(
+            archive
+                .hash
+                .expect("archive has a digest")
+                .finish()
+                .as_ref(),
+        ),
         sha256: sha(&encoded),
         base_revision: catalog.base_revision,
         index_sha256: catalog.index_sha256,
@@ -268,7 +274,7 @@ fn hash_file(leaf: &Leaf<'_>, stat: &Observation, mut writer: impl Write) -> io:
     {
         return Err(refused("SOURCE_CHANGED"));
     }
-    Ok(hex(hash.finish().as_ref()))
+    Ok(encode_hex(hash.finish().as_ref()))
 }
 
 /// Counts every archive byte (magic, file bytes, catalog and trailer) against `limit`.
@@ -300,18 +306,10 @@ impl<W: Write> Write for ArchiveWriter<W> {
     }
 }
 
-fn sha(value: &[u8]) -> String {
-    hex(digest(&SHA256, value).as_ref())
-}
+use checklist_client::transport::encode_hex;
 
-pub(super) fn hex(value: &[u8]) -> String {
-    const HEX: &[u8] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(value.len() * 2);
-    for &byte in value {
-        encoded.push(HEX[(byte >> 4) as usize] as char);
-        encoded.push(HEX[(byte & 0xf) as usize] as char);
-    }
-    encoded
+fn sha(value: &[u8]) -> String {
+    encode_hex(digest(&SHA256, value).as_ref())
 }
 
 #[cfg(test)]

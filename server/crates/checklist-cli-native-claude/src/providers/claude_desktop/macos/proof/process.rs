@@ -1,10 +1,10 @@
+pub use checklist_cli_native_proof::macos::processes::account_home;
 use std::{
     ffi::{CStr, OsStr},
     io,
     mem::MaybeUninit,
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
     path::PathBuf,
-    ptr,
 };
 use tokio::net::UnixStream;
 
@@ -178,32 +178,3 @@ pub fn matches_peer(
 
 #[cfg(test)]
 mod tests;
-
-pub fn account_home(uid: u32) -> Option<PathBuf> {
-    let mut record = MaybeUninit::<libc::passwd>::uninit();
-    let mut result = ptr::null_mut();
-    let mut storage = [0_u8; 16 * 1024];
-    // SAFETY: all outputs and the backing storage are writable for the call.
-    let status = unsafe {
-        libc::getpwuid_r(
-            uid,
-            record.as_mut_ptr(),
-            storage.as_mut_ptr().cast(),
-            storage.len(),
-            &mut result,
-        )
-    };
-    if status != 0 || result.is_null() {
-        return None;
-    }
-    // SAFETY: the result points to a complete record and its path lives in storage.
-    let home = unsafe { record.assume_init().pw_dir };
-    if home.is_null() {
-        return None;
-    }
-    // SAFETY: getpwuid_r returns a NUL-terminated home.
-    let path = PathBuf::from(std::ffi::OsStr::from_bytes(
-        unsafe { CStr::from_ptr(home) }.to_bytes(),
-    ));
-    path.is_absolute().then_some(path)
-}

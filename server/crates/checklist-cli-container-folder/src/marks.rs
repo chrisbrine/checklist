@@ -4,8 +4,8 @@
 
 use checklist_cli_capture::file_scopes::{contained, filesystem_id};
 use checklist_client::commands::{Digest, FolderMarks, LastingFolder};
+use checklist_client::transport::encode_hex;
 use std::{
-    fmt::Write as _,
     fs::File,
     io,
     mem::{MaybeUninit, size_of},
@@ -114,11 +114,11 @@ fn handle(folder: &File) -> io::Result<String> {
     let length = usize::try_from(handle.head.handle_bytes).map_err(io::Error::other)?;
     let bytes = handle.bytes.get(..length).filter(|bytes| !bytes.is_empty());
     let bytes = bytes.ok_or_else(|| io::Error::other("the folder has no handle"))?;
-    let mut text = format!("{:x}:", handle.head.handle_type);
-    for byte in bytes {
-        write!(text, "{byte:02x}").map_err(io::Error::other)?;
-    }
-    Ok(text)
+    Ok(format!(
+        "{:x}:{}",
+        handle.head.handle_type,
+        encode_hex(bytes)
+    ))
 }
 
 const _: () = assert!(size_of::<Handle>() == size_of::<libc::file_handle>() + HANDLE_BYTES);

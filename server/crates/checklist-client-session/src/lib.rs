@@ -7,6 +7,7 @@ pub mod broker_catalog;
 pub mod events;
 pub mod integration_stdin;
 pub mod open_command;
+pub mod process;
 mod projection;
 pub mod shim_protocol;
 pub mod source_receipt;

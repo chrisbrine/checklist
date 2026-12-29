@@ -6,7 +6,9 @@ checklist-relay WORKSPACE version | connect | tools | call TOOL [JSON]
 
 WORKSPACE is a folder name under /workspaces in the agent container.
 Queries use the broker's read-only channel. Agents use the provider MCP connection.
-On Windows, CHECKLIST_WSL_DISTRO selects the distribution (default Ubuntu).";
+Optional overrides: CHECKLIST_RELAY_CONTAINER, CHECKLIST_RELAY_QUERIES,
+CHECKLIST_RELAY_WEB_HOST, and (on Windows) CHECKLIST_WSL_DISTRO.";
+const CONTAINER: &str = "t3code";
 const QUERIES: &str = "/shared/run/checklist-relay/current/queries";
 const WEB: &str = "checklist-web.nalgrove.home.arpa";
 
@@ -36,10 +38,21 @@ fn main() -> ExitCode {
 }
 
 fn launch(args: &[String]) -> Result<Command, &'static str> {
+    launch_with(args, cfg!(windows), |key| std::env::var(key).ok())
+}
+
+fn launch_with(
+    args: &[String],
+    windows: bool,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Command, &'static str> {
     match args {
-        [verb] if verb == "--web" => browser(WEB),
-        [verb, host] if verb == "--web" => browser(host),
-        [slug, query @ ..] if component(slug) => read(slug, query),
+        [verb] if verb == "--web" => {
+            let host = env("CHECKLIST_RELAY_WEB_HOST").unwrap_or_else(|| WEB.into());
+            browser_for_os(&host, windows)
+        }
+        [verb, host] if verb == "--web" => browser_for_os(host, windows),
+        [slug, query @ ..] if component(slug) => read_with(slug, query, windows, &env),
         _ => Err("Expected a single workspace folder name."),
     }
 }
@@ -55,20 +68,63 @@ fn component(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn read(slug: &str, query: &[String]) -> Result<Command, &'static str> {
-    let mut command = docker()?;
+fn valid_queries_dir(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    !rest.is_empty()
+        && path.len() <= 1024
+        && rest
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | "..") && component(segment))
+}
+
+fn valid_hostname(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host
+            .split('.')
+            .all(|s| component(s) && s.len() <= 63 && !s.ends_with('-') && !s.contains('_'))
+}
+
+fn read_with(
+    slug: &str,
+    query: &[String],
+    windows: bool,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, &'static str> {
+    let container = env("CHECKLIST_RELAY_CONTAINER").unwrap_or_else(|| CONTAINER.into());
+    if !component(&container) {
+        return Err("Invalid container name.");
+    }
+    let queries = env("CHECKLIST_RELAY_QUERIES").unwrap_or_else(|| QUERIES.into());
+    if !valid_queries_dir(&queries) {
+        return Err("Invalid queries directory.");
+    }
+    let mut command = docker_for_os(windows, env)?;
     command.args([
         "exec",
         "--user",
         "1000:1000",
         "--workdir",
         &format!("/workspaces/{slug}"),
-        "t3code",
-        &format!("{QUERIES}/{slug}"),
+        &container,
+        &format!("{queries}/{slug}"),
     ]);
+    append_query(&mut command, query)?;
+    Ok(command)
+}
+
+fn append_query(command: &mut Command, query: &[String]) -> Result<(), &'static str> {
     match query {
-        [verb] if verb == "version" => command.arg("--version"),
-        [verb] if matches!(verb.as_str(), "connect" | "tools") => command.args(query),
+        [verb] if verb == "version" => {
+            command.arg("--version");
+            Ok(())
+        }
+        [verb] if matches!(verb.as_str(), "connect" | "tools") => {
+            command.args(query);
+            Ok(())
+        }
         [verb, tool, rest @ ..] if verb == "call" && component(tool) && rest.len() <= 1 => {
             if rest
                 .first()
@@ -76,16 +132,19 @@ fn read(slug: &str, query: &[String]) -> Result<Command, &'static str> {
             {
                 return Err("Tool arguments must be a JSON object.");
             }
-            command.args(query)
+            command.args(query);
+            Ok(())
         }
-        _ => return Err("Expected a read-only command."),
-    };
-    Ok(command)
+        _ => Err("Expected a read-only command."),
+    }
 }
 
-fn docker() -> Result<Command, &'static str> {
-    if cfg!(windows) {
-        let distro = std::env::var("CHECKLIST_WSL_DISTRO").unwrap_or_else(|_| "Ubuntu".into());
+fn docker_for_os(
+    windows: bool,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, &'static str> {
+    if windows {
+        let distro = env("CHECKLIST_WSL_DISTRO").unwrap_or_else(|| "Ubuntu".into());
         if !component(&distro) {
             return Err("Invalid WSL distribution name.");
         }
@@ -97,22 +156,25 @@ fn docker() -> Result<Command, &'static str> {
     }
 }
 
-fn browser(host: &str) -> Result<Command, &'static str> {
-    if !host
-        .split('.')
-        .all(|s| component(s) && s.len() <= 63 && !s.ends_with('-') && !s.contains('_'))
-    {
+fn browser_for_os(host: &str, windows: bool) -> Result<Command, &'static str> {
+    if !valid_hostname(host) {
         return Err("Expected an HTTPS hostname.");
     }
-    let mut command = if cfg!(windows) {
-        let mut open = Command::new("rundll32.exe");
-        open.arg("url.dll,FileProtocolHandler");
-        open
+    let url = format!("https://{host}/");
+    if windows {
+        let mut open = Command::new("powershell.exe");
+        open.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("$ErrorActionPreference='Stop'; Start-Process -FilePath '{url}'"),
+        ]);
+        Ok(open)
     } else {
-        Command::new("xdg-open")
-    };
-    command.arg(format!("https://{host}/"));
-    Ok(command)
+        let mut open = Command::new("xdg-open");
+        open.arg(url);
+        Ok(open)
+    }
 }
 
 #[cfg(test)]

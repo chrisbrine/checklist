@@ -1,4 +1,7 @@
-use checklist_client::commands::{Enrollment, Error, Machine, events::Sse};
+use checklist_client::commands::{
+    Enrollment, Error, Machine,
+    events::{self, DeliveryHintFrame, Sse},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -11,10 +14,7 @@ pub struct DeliveryHint {
 
 pub struct DeliveryHints(Sse);
 
-pub struct HintFrame {
-    pub hint: Option<DeliveryHint>,
-    pub checkpoint: String,
-}
+pub type HintFrame = DeliveryHintFrame<DeliveryHint>;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -37,48 +37,24 @@ impl NativeRecipient {
 
 impl DeliveryHints {
     pub async fn connect(machine: &Machine, checkpoint: Option<&str>) -> Result<Self, Error> {
-        if let Some(checkpoint) = checkpoint {
-            validate_checkpoint(checkpoint)?;
+        if let Some(checkpoint) = checkpoint
+            && !events::valid_delivery_hint_checkpoint(checkpoint)
+        {
+            return Err(Error::Protocol("invalid delivery hint checkpoint"));
         }
         Ok(Self(machine.delivery_hint_stream(checkpoint, false).await?))
     }
 
     pub async fn next(&mut self) -> Result<Option<HintFrame>, Error> {
-        self.0
-            .next()
-            .await?
-            .map(|frame| {
-                let checkpoint = frame
-                    .id
-                    .ok_or(Error::Protocol("delivery hint is missing its checkpoint"))?;
-                validate_checkpoint(&checkpoint)?;
-                let hint = match frame.event.as_str() {
-                    "delivery" => Some(parse(&frame.data)?),
-                    "ready" if frame.data == "{}" => None,
-                    _ => return Err(Error::Protocol("invalid delivery hint event")),
-                };
-                Ok(HintFrame { hint, checkpoint })
-            })
-            .transpose()
+        events::next_delivery_hint(&mut self.0, decode_desktop_hint).await
     }
 }
 
-fn validate_checkpoint(checkpoint: &str) -> Result<(), Error> {
-    (checkpoint.len() == 59
-        && checkpoint
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)))
-    .then_some(())
-    .ok_or(Error::Protocol("invalid delivery hint checkpoint"))
-}
-
-fn parse(data: &str) -> Result<DeliveryHint, Error> {
-    let hint: DeliveryHint =
-        serde_json::from_str(data).map_err(|_| Error::Protocol("invalid delivery hint"))?;
-    if hint.recipient_session_id.is_nil() || hint.message_id.is_nil() {
-        return Err(Error::Protocol("invalid delivery hint identity"));
-    }
-    Ok(hint)
+fn decode_desktop_hint(payload: &str) -> Result<DeliveryHint, Error> {
+    let parsed: DeliveryHint =
+        serde_json::from_str(payload).map_err(|_| Error::Protocol("invalid delivery hint"))?;
+    events::check_delivery_hint_ids(parsed.recipient_session_id, parsed.message_id)?;
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -90,14 +66,19 @@ mod tests {
     fn delivery_hint_only_accepts_the_two_exact_non_nil_ids() {
         let id = Uuid::new_v4();
         let valid = json!({"recipient_session_id":id,"message_id":id});
-        assert_eq!(parse(&valid.to_string()).unwrap().recipient_session_id, id);
+        assert_eq!(
+            decode_desktop_hint(&valid.to_string())
+                .unwrap()
+                .recipient_session_id,
+            id
+        );
         for (field, value) in [
             ("message_id", json!(Uuid::nil())),
             ("content", json!("fixture")),
         ] {
             let mut invalid = valid.clone();
             invalid[field] = value;
-            assert!(parse(&invalid.to_string()).is_err());
+            assert!(decode_desktop_hint(&invalid.to_string()).is_err());
         }
     }
 }

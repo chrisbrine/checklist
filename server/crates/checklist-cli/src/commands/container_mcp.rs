@@ -99,14 +99,7 @@ fn matches_pin(mut file: &std::fs::File, pin: &str) -> bool {
             Err(_) => return false,
         }
     }
-    input.limit() > 0
-        && digest
-            .finish()
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-            == pin
+    input.limit() > 0 && checklist_client::transport::encode_hex(digest.finish().as_ref()) == pin
 }
 
 #[cfg(target_os = "linux")]

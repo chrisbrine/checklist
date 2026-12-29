@@ -41,14 +41,19 @@ pub fn process_record(pid: u32) -> Option<libc::proc_bsdinfo> {
 }
 
 pub fn home_directory() -> Option<PathBuf> {
+    // SAFETY: getuid has no arguments.
+    account_home(unsafe { libc::getuid() })
+}
+
+pub fn account_home(uid: u32) -> Option<PathBuf> {
     let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut found = std::ptr::null_mut();
     let mut buffer = [0_u8; 16 * 1024];
-    // SAFETY: getuid has no arguments. The passwd call borrows writable storage
-    // for the result and any backing strings for the duration of the call.
+    // SAFETY: The passwd call borrows writable storage for the result and any
+    // backing strings for the duration of the call.
     if unsafe {
         libc::getpwuid_r(
-            libc::getuid(),
+            uid,
             pwd.as_mut_ptr(),
             buffer.as_mut_ptr().cast(),
             buffer.len(),

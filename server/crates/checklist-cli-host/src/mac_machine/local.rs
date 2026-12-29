@@ -26,7 +26,7 @@ impl MacStore {
     ) -> io::Result<BrokerBinding> {
         let config = self.current_config()?;
         let grant = config.desktop_grant(owner, provider, path)?;
-        let code: String = code.iter().map(|b| format!("{b:02x}")).collect();
+        let code = checklist_client::transport::encode_hex(&code);
         if !grant.root_ref.starts_with(&format!("mac-{code}-"))
             || !matches!(
                 provider,

@@ -109,12 +109,7 @@ pub(super) fn pinned_shim(path: &Path, sha256: &str) -> io::Result<(u64, u64)> {
         }
         hasher.update(&buf[..count]);
     }
-    let hex: String = hasher
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex = checklist_client::transport::encode_hex(hasher.finish().as_ref());
     if hex != sha256 {
         return Err(io::Error::other(
             "the shim file does not match its pinned hash",

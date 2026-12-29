@@ -64,3 +64,14 @@ impl Error {
             || matches!(self, Self::Http(status) if status.is_server_error())
     }
 }
+
+/// Encode bytes as lowercase ASCII hexadecimal in one allocation.
+pub fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}

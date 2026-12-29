@@ -251,7 +251,41 @@ fn inspect_line_cwd(line: &[u8]) -> Option<Result<String, Refusal>> {
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
+    let Some((&first, tail)) = needle.split_first() else {
+        return false;
+    };
+    let last_byte = *needle.last().unwrap_or(&first);
+    let last_offset = tail.len();
+    let Some(max_pos) = haystack.len().checked_sub(needle.len()) else {
+        return false;
+    };
+    let mut idx = 0;
+    while let Some(step) = haystack[idx..=max_pos].iter().position(|&b| b == first) {
+        let pos = idx + step;
+        if haystack[pos + last_offset] == last_byte
+            && haystack[pos + 1..pos + needle.len()] == *tail
+        {
+            return true;
+        }
+        idx = pos + 1;
+        if idx > max_pos {
+            break;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::contains_bytes;
+
+    #[test]
+    fn fast_marker_search_handles_boundaries_and_overlapping_prefixes() {
+        assert!(!contains_bytes(b"turn_contex", b"turn_context"));
+        assert!(contains_bytes(b"turn_context", b"turn_context"));
+        assert!(contains_bytes(b"ttturn_context!", b"turn_context"));
+        assert!(!contains_bytes(b"turn_contenx", b"turn_context"));
+        assert!(!contains_bytes(b"anything", b""));
+        assert!(contains_bytes(b"xyz", b"z"));
+    }
 }

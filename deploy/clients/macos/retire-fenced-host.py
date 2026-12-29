@@ -10,22 +10,21 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-import uuid
+import sys
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import mac_host_security as security
 
 MACHINE = Path("/Library/ChecklistMachine")
 LABEL = "system/com.checklist.mac-supervisor"
-ORIGIN = "https://checklist.nalgrove.home.arpa:8443"
+ORIGIN = security.ORIGIN
 
-
-def require(condition, reason):
-    if not condition:
-        raise ValueError(reason)
-
-
-def unique(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs), "duplicate receipt field")
-    return result
+require = security.require
+unique = security.unique
+wire_id = security.valid_uuid
 
 
 def checked_file(path):
@@ -33,17 +32,8 @@ def checked_file(path):
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
             (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, 0, 0o600),
             "unexpected machine state ownership or mode")
-    check_acl(path)
+    security.check_acl(path, timeout=5)
     return path
-
-
-def check_acl(path):
-    listing = subprocess.check_output(["/bin/ls", "-lde", str(path)], timeout=5)
-    require(len(listing.splitlines()) == 1, "unexpected machine state ACL")
-
-
-def wire_id(value):
-    return isinstance(value, str) and str(uuid.UUID(value)) == value and uuid.UUID(value).int != 0
 
 
 def verify(records, args):
@@ -70,10 +60,9 @@ def check_receipts(data, used):
 def confirm(args):
     records = {}
     for name in ("config", "credentials", "pairing-pending", "computer-id"):
-        with checked_file(MACHINE / (name + ".json")).open("rb") as source:
-            raw = source.read(65537)
-            require(len(raw) <= 65536, "oversized receipt")
-            records[name] = raw
+        path = MACHINE / (name + ".json")
+        security.check_acl(path, timeout=5)
+        records[name] = security.read_file(path, security.CONFIG_LIMIT, owner=(0, 0), mode=0o600)
     verify(records, args)
 
 
@@ -87,11 +76,7 @@ def inactive():
 
 
 def protected_dir(path, mode=None):
-    info = path.lstat()
-    require(stat.S_ISDIR(info.st_mode) and (info.st_uid, info.st_gid) == (0, 0)
-            and not info.st_mode & 0o022, "unexpected installation directory")
-    require(mode is None or stat.S_IMODE(info.st_mode) == mode, "directory mode differs")
-    check_acl(path)
+    security.protected_directory(path, (0, 0), mode)
 
 
 def retire(args):

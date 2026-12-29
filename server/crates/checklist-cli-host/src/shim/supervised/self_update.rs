@@ -218,8 +218,8 @@ impl Updater {
         // Both files passed the signature check, so their hashes reveal no root-only file.
         let shas = format!(
             "candidate {} installed {}",
-            hex(&candidate),
-            hex(&installed)
+            encode_hex(&candidate),
+            encode_hex(&installed)
         );
         if let Err(reason) = self.admit(signed, &installed) {
             return Ok(Outcome::Refused(format!("{reason}; {shas}")));
@@ -426,9 +426,7 @@ impl<W: Write> Write for Hashed<'_, W> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+use checklist_client::transport::encode_hex;
 
 #[cfg(test)]
 mod tests;

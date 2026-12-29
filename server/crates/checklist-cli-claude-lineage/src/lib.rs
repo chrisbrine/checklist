@@ -99,10 +99,27 @@ pub fn open_recent_file(
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
+    let Some((&first, rest)) = needle.split_first() else {
+        return false;
+    };
+    let Some(last_start) = haystack.len().checked_sub(needle.len()) else {
+        return false;
+    };
+    let mut cursor = 0;
+    while cursor <= last_start {
+        let Some(offset) = haystack[cursor..=last_start]
+            .iter()
+            .position(|&b| b == first)
+        else {
+            return false;
+        };
+        let pos = cursor + offset;
+        if haystack[pos + 1..pos + needle.len()] == *rest {
+            return true;
+        }
+        cursor = pos + 1;
+    }
+    false
 }
 
 fn line_holds_call(
@@ -160,4 +177,20 @@ pub fn parse_uuid(stem: &str) -> Option<Uuid> {
     (stem.len() == 36)
         .then(|| Uuid::parse_str(stem).ok())?
         .filter(|id| !id.is_nil())
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::contains_bytes;
+
+    #[test]
+    fn fast_byte_search_matches_edges_and_repeated_prefixes() {
+        assert!(!contains_bytes(b"abc", b""));
+        assert!(!contains_bytes(b"ab", b"abc"));
+        assert!(contains_bytes(b"abc", b"a"));
+        assert!(contains_bytes(b"abc", b"c"));
+        assert!(contains_bytes(b"aaab", b"aab"));
+        assert!(contains_bytes(b"{\"id\":\"toolu_01XYZ\"}", b"toolu_01XYZ"));
+        assert!(!contains_bytes(b"{\"id\":\"toolu_01XY\"}", b"toolu_01XYZ"));
+    }
 }

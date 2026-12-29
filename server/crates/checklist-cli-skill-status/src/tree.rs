@@ -1,6 +1,7 @@
 //! Bounded read-only skill folder hashing and receipt reading (CL-330). The digest is SHA-256
 //! over sorted `relative/path NUL sha256 LF` lines, as `scripts/skill_manifest.py` computes it.
 
+use checklist_client_transport::encode_hex;
 use ring::digest::{Context, SHA256, digest};
 use serde_json::Value;
 use std::{
@@ -78,7 +79,7 @@ fn add_file(root: &Path, path: &Path, len: u64, walk: &mut Walk) -> Result<(), S
     }
     let content = fs::read(path).map_err(|e| format!("cannot read skill file: {e}"))?;
     walk.files
-        .insert(rel, hex_lower(digest(&SHA256, &content).as_ref()));
+        .insert(rel, encode_hex(digest(&SHA256, &content).as_ref()));
     Ok(())
 }
 
@@ -90,11 +91,7 @@ pub(super) fn tree_hash(files: &Files) -> String {
         ctx.update(sha.as_bytes());
         ctx.update(b"\n");
     }
-    hex_lower(ctx.finish().as_ref())
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    encode_hex(ctx.finish().as_ref())
 }
 
 pub(super) fn skill_name(folder: &Path) -> Option<String> {

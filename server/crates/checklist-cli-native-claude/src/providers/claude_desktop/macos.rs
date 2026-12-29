@@ -372,11 +372,7 @@ fn evidence_digest(label: &[u8], peer: Peer, target: &Target, reported_uuid: Uui
         sha.update(reported_uuid.as_bytes());
     }
     sha.update(&target.recipient_generation.to_be_bytes());
-    sha.finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    checklist_client::transport::encode_hex(sha.finish().as_ref())
 }
 
 #[cfg(test)]

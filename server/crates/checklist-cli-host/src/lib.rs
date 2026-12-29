@@ -8,4 +8,6 @@ pub mod passing;
 pub mod shim;
 pub mod stdio;
 
+#[cfg(target_os = "macos")]
+pub use checklist_client::transport::process::{read_child_stdout_bounded, reap_child};
 pub use machine::{Control, ProvisionedHost, inherited_stream};

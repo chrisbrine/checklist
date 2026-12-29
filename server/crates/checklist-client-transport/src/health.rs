@@ -1,10 +1,10 @@
 //! A client bound to one server URL and one TLS trust configuration.
 
-use reqwest::{Certificate, Client, StatusCode, Url, redirect::Policy};
+use crate::http::{hardened_client_builder, parse_roots};
+use reqwest::{Client, StatusCode, Url};
 use std::{net::IpAddr, time::Duration};
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_CA_PEM_BYTES: usize = 1024 * 1024;
 
 pub enum Trust<'a> {
     Platform,
@@ -19,21 +19,12 @@ pub struct Endpoint {
 impl Endpoint {
     pub fn new(base_url: &str, trust: Trust<'_>) -> Result<Self, &'static str> {
         let url = parse_url(base_url)?;
-        let mut builder = Client::builder()
-            .https_only(url.scheme() == "https")
-            .timeout(HEALTH_TIMEOUT)
-            .redirect(Policy::none())
-            .no_proxy()
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd();
-
-        if let Trust::PemRoots(pem) = trust {
-            builder = builder.tls_certs_only(endpoint_roots(&url, pem)?);
+        if matches!(trust, Trust::PemRoots(_)) && url.scheme() != "https" {
+            return Err("invalid endpoint CA roots");
         }
-
-        let client = builder
+        let roots = parse_roots(&trust)?;
+        let client = hardened_client_builder(url.scheme() == "https", roots.as_deref())
+            .timeout(HEALTH_TIMEOUT)
             .build()
             .map_err(|_| "could not configure endpoint TLS")?;
         Ok(Self { url, client })
@@ -58,17 +49,6 @@ pub async fn check_health(base_url: &str) -> Result<(), String> {
     Endpoint::new(base_url, Trust::Platform)?
         .check_health()
         .await
-}
-
-fn endpoint_roots(url: &Url, pem: &[u8]) -> Result<Vec<Certificate>, &'static str> {
-    if url.scheme() != "https" || pem.len() > MAX_CA_PEM_BYTES {
-        return Err("invalid endpoint CA roots");
-    }
-    let roots = Certificate::from_pem_bundle(pem).map_err(|_| "invalid endpoint CA roots")?;
-    if roots.is_empty() {
-        return Err("invalid endpoint CA roots");
-    }
-    Ok(roots)
 }
 
 fn parse_url(base_url: &str) -> Result<Url, &'static str> {

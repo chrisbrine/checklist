@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -11,6 +12,15 @@ import uuid
 from pathlib import Path
 
 from profile_config import host_config
+
+
+def fsync_dir(path):
+    """Fsync a directory descriptor so atomic renames and creations are durable."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def protected(path, *, directory=False):
@@ -36,12 +46,23 @@ def verify(binary, pin):
 
 
 def private_json(path, value):
-    with path.open("x", encoding="utf-8") as handle:
-        os.fchmod(handle.fileno(), 0o600)
-        json.dump(value, handle, indent=2)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    created = False
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            created = True
+            os.fchmod(handle.fileno(), 0o600)
+            json.dump(value, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        if created:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+        raise
+    fsync_dir(path.parent)
 
 
 def config(directory):
@@ -71,33 +92,49 @@ def active(root):
 def point(root, directory):
     link = root / f".next-{uuid.uuid4().hex}"
     link.symlink_to(directory.name)
-    link.replace(root / "current")
+    try:
+        link.replace(root / "current")
+    except BaseException:
+        try:
+            os.unlink(link)
+        except FileNotFoundError:
+            pass
+        raise
+    fsync_dir(root)
 
 
 def stage(root, source, profile, pin, prior):
     # rsync replaces the feed by rename. A hard link keeps the exact inode that
     # the host admits and lets the original /shared/bin/checklist work too.
     directory = Path(tempfile.mkdtemp(prefix="release-", dir=root))
-    binary = directory / "checklist"
-    os.link(source, binary, follow_symlinks=False)
-    verify(binary, pin)
-    # The read-only broker has a fallback workspace. Give the native client an
-    # executable path only for explicitly approved folders, so typos fail closed.
-    queries = directory / "queries"
-    queries.mkdir()
-    for slug in profile["projects"]:
-        (queries / slug).symlink_to("../checklist")
-    queries.chmod(0o755)
-    settings = host_config(profile, directory, pin)
-    if prior:
-        previous = directory / "checklist.previous"
-        os.link(prior / "checklist", previous, follow_symlinks=False)
-        old_pin = config(prior)["shim_sha256"]
-        verify(previous, old_pin)
-        settings["previous_shim"] = {"path": str(previous), "sha256": old_pin}
-    private_json(directory / "config.json", settings)
-    directory.chmod(0o755)
-    return directory
+    try:
+        binary = directory / "checklist"
+        os.link(source, binary, follow_symlinks=False)
+        verify(binary, pin)
+        # The read-only broker has a fallback workspace. Give the native client an
+        # executable path only for explicitly approved folders, so typos fail closed.
+        queries = directory / "queries"
+        queries.mkdir()
+        for slug in profile["projects"]:
+            (queries / slug).symlink_to("../checklist")
+        queries.chmod(0o755)
+        fsync_dir(queries)
+        settings = host_config(profile, directory, pin)
+        if prior:
+            previous = directory / "checklist.previous"
+            os.link(prior / "checklist", previous, follow_symlinks=False)
+            old_pin = config(prior)["shim_sha256"]
+            verify(previous, old_pin)
+            settings["previous_shim"] = {"path": str(previous), "sha256": old_pin}
+        private_json(directory / "config.json", settings)
+        directory.chmod(0o755)
+        fsync_dir(directory)
+        fsync_dir(root)
+        return directory
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        fsync_dir(root)
+        raise
 
 
 def restore(root, previous, service):
@@ -108,6 +145,7 @@ def restore(root, previous, service):
         link = root / "current"
         if link.is_symlink():
             link.rename(root / f".failed-{uuid.uuid4().hex}")
+            fsync_dir(root)
         service.stop()
 
 
@@ -129,6 +167,27 @@ def recover(root, service, registry=None):
         # absent Checklist row cannot prove that an interrupted sync finished.
         registry.register(add=transaction["restore_registration"], force=True)
     pending.rename(root / f".resolved-{uuid.uuid4().hex}")
+    fsync_dir(root)
+
+
+def _activate(root, candidate, unchanged, prior, record, transaction, service, registry):
+    if unchanged:
+        service.ensure_running()
+    else:
+        point(root, candidate)
+        service.restart()
+    if registry is None:
+        return
+    # Verify the container bind-mount is live before recording registration
+    # recovery state or mutating mcp.json, avoiding stale-mount recovery loops.
+    registry.check_mount()
+    # A Fleet kit refresh can drop the registry entry while the old
+    # release still serves every provider. Restore it on any upgrade.
+    transaction["restore_registration"] = registry.inspect() or prior is not None
+    private_json(record, transaction)
+    record.replace(root / "pending")
+    fsync_dir(root)
+    registry.register(checked_mount=True)
 
 
 def switch(root, source, profile, pin, service, registry=None):
@@ -148,23 +207,17 @@ def switch(root, source, profile, pin, service, registry=None):
     transaction = {"previous": prior.name if prior else None, "registry_only": unchanged}
     private_json(record, transaction)
     record.rename(root / "pending")
+    fsync_dir(root)
     try:
-        if unchanged:
-            service.ensure_running()
-        else:
-            point(root, candidate)
-            service.restart()
-        if registry is not None:
-            # A Fleet kit refresh can drop the registry entry while the old
-            # release still serves every provider. Restore it on any upgrade.
-            transaction["restore_registration"] = registry.inspect() or prior is not None
-            private_json(record, transaction)
-            record.replace(root / "pending")
-            registry.register()
+        _activate(root, candidate, unchanged, prior, record, transaction, service, registry)
     except Exception:
         recover(root, service, registry)
+        if not unchanged and candidate != active(root):
+            shutil.rmtree(candidate, ignore_errors=True)
+            fsync_dir(root)
         raise
     (root / "pending").rename(record)
+    fsync_dir(root)
     return "current" if unchanged else "updated"
 
 

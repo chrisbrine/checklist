@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import time
@@ -49,7 +50,7 @@ class Service:
     def ready(self, previous=None):
         for _ in range(100):
             generation = socket_generation()
-            if generation and generation != previous:
+            if _sockets_rebound(generation, previous):
                 break
             time.sleep(0.1)
         else:
@@ -69,14 +70,31 @@ def sockets():
     return [profile.RUN / f"checklist-host{suffix}.sock" for suffix in ("", "-ro", "-integration")]
 
 
+def _sockets_rebound(generation, previous):
+    if not generation:
+        return False
+    if previous is None:
+        return True
+    if isinstance(generation, tuple) and isinstance(previous, tuple):
+        return len(generation) == len(previous) and all(
+            cur != prev for cur, prev in zip(generation, previous)
+        )
+    return generation != previous
+
+
 def socket_generation():
     # A stopped host may leave its socket files behind until the new bind.
+    # Record every socket's (dev, ino, ctime_ns) so all three must be rebound.
     try:
-        if all(path.is_socket() for path in sockets()):
-            return sockets()[-1].stat().st_ctime_ns
+        identities = []
+        for path in sockets():
+            info = path.lstat()
+            if not stat.S_ISSOCK(info.st_mode):
+                return None
+            identities.append((info.st_dev, info.st_ino, info.st_ctime_ns))
+        return tuple(identities)
     except FileNotFoundError:
-        pass
-    return None
+        return None
 
 
 def prepare(args):
@@ -126,7 +144,7 @@ def update(pin):
     profile.RELEASES.mkdir(exist_ok=True, mode=0o755)
     release.protected(profile.RELEASES, directory=True)
     profile.RELEASES.chmod(0o755)
-    registry = Registry(KIT / "mcp.json", docker)
+    registry = Registry(KIT / "mcp.json", docker, settings["providers"])
     state = release.switch(profile.RELEASES, profile.FEED, settings, pin, Service(settings), registry)
     release.retire_old(profile.RELEASES, release.active(profile.RELEASES))
     print(f"Checklist relay {state}")
@@ -152,7 +170,13 @@ def main():
             raise ValueError("no verified active release")
         return
     with Path("/run/checklist-relay.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if args.action == "update":
+                print("Checklist update deferred; another relay operation is already running.")
+                return
+            parser.exit(1, "Another Checklist relay operation is already running.\n")
         if args.action == "prepare":
             prepare(args)
         else:

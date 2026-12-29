@@ -4,9 +4,12 @@
 //! process is visible with its host PID.
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
+
+const PROC_LIMIT: u64 = 64 * 1024;
 
 /// One process directory in a `/proc` tree.
 pub struct Process {
@@ -35,34 +38,55 @@ impl Process {
 
     /// The parent PID and start time.
     pub fn stat(&self) -> io::Result<Stat> {
-        parse_stat(&fs::read_to_string(self.dir.join("stat"))?).ok_or_else(malformed)
+        parse_stat(&self.read_proc_file("stat")?).ok_or_else(malformed)
+    }
+
+    /// The parent PID and start time, requiring a live non-zombie/non-stopped state (`R/S/D/I`).
+    pub fn runnable_stat(&self) -> io::Result<Stat> {
+        let text = self.read_proc_file("stat")?;
+        let (state, stat) = parse_stat_with_state(&text).ok_or_else(malformed)?;
+        matches!(state, "R" | "S" | "D" | "I")
+            .then_some(stat)
+            .ok_or_else(malformed)
     }
 
     /// The real user ID from `status`.
     pub fn uid(&self) -> io::Result<u32> {
-        let status = self.status()?;
+        let status = self.status_text()?;
         Ok(ids(&status, "Uid:")?[0])
     }
 
     /// The real and effective user and group IDs must match host policy.
     pub fn has_user(&self, (uid, gid): (u32, u32)) -> io::Result<bool> {
-        let status = self.status()?;
+        let status = self.status_text()?;
         Ok(ids(&status, "Uid:")? == [uid; 2] && ids(&status, "Gid:")? == [gid; 2])
     }
 
-    fn status(&self) -> io::Result<String> {
-        fs::read_to_string(self.dir.join("status"))
+    /// Read `/proc/<pid>/status` with the standard 64 KiB bound.
+    pub fn status_text(&self) -> io::Result<String> {
+        self.read_proc_file("status")
     }
 
     /// The unified (cgroup v2) path, for example `/system.slice/docker-<id>.scope`.
     pub fn cgroup(&self) -> io::Result<String> {
-        let text = fs::read_to_string(self.dir.join("cgroup"))?;
+        let text = self.read_proc_file("cgroup")?;
         let mut lines = text.lines();
         let path = lines.next().and_then(|line| line.strip_prefix("0::"));
         match (path, lines.next()) {
             (Some(path), None) => Ok(path.to_owned()),
             _ => Err(malformed()),
         }
+    }
+
+    fn read_proc_file(&self, name: &str) -> io::Result<String> {
+        let mut text = String::new();
+        File::open(self.dir.join(name))?
+            .take(PROC_LIMIT + 1)
+            .read_to_string(&mut text)?;
+        if text.len() as u64 > PROC_LIMIT {
+            return Err(malformed());
+        }
+        Ok(text)
     }
 
     /// The namespace link text, for example `pid:[4026532001]`.
@@ -222,21 +246,35 @@ fn direct_codex_command<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> bool {
 
 /// Parse the fields after the command name, which can hold spaces and parentheses.
 fn parse_stat(text: &str) -> Option<Stat> {
+    parse_stat_with_state(text).map(|(_, stat)| stat)
+}
+
+fn parse_stat_with_state(text: &str) -> Option<(&str, Stat)> {
     let fields: Vec<&str> = text
         .get(text.rfind(')')? + 1..)?
         .split_whitespace()
         .collect();
-    Some(Stat {
-        ppid: fields.get(1)?.parse().ok()?,
-        start: fields.get(19)?.parse().ok()?,
-    })
+    Some((
+        *fields.first()?,
+        Stat {
+            ppid: fields.get(1)?.parse().ok()?,
+            start: fields.get(19)?.parse().ok()?,
+        },
+    ))
+}
+
+/// Extract a trimmed value line from `/proc/<pid>/status` by prefix (e.g. `"Uid:"`).
+pub fn status_field<'a>(status: &'a str, field: &str) -> Option<&'a str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .map(str::trim)
 }
 
 /// The PID in one `/proc/self/fdinfo/<pidfd>` text. A pidfd of an ended process reads `-1`.
 pub fn fdinfo_pid(text: &str) -> Option<i32> {
-    text.lines()
-        .find_map(|line| line.strip_prefix("Pid:"))
-        .and_then(|pid| pid.trim().parse().ok())
+    status_field(text, "Pid:")
+        .and_then(|pid| pid.parse().ok())
         .filter(|pid| *pid > 0)
 }
 
@@ -248,9 +286,7 @@ fn link_text(path: &Path) -> io::Result<String> {
 }
 
 fn ids(status: &str, field: &str) -> io::Result<[u32; 2]> {
-    let mut values = status
-        .lines()
-        .find_map(|line| line.strip_prefix(field))
+    let mut values = status_field(status, field)
         .ok_or_else(malformed)?
         .split_whitespace();
     let mut next = || {
@@ -291,5 +327,37 @@ mod tests {
         );
         assert_eq!(fdinfo_pid("pos:\t0\nPid:\t-1\n"), None);
         assert_eq!(fdinfo_pid("pos:\t0\n"), None);
+    }
+
+    #[test]
+    fn runnable_stat_and_status_field_reject_zombies_and_extract_values() {
+        let dir = std::env::temp_dir().join(format!("procfs-test-{}", uuid::Uuid::new_v4()));
+        let proc_pid = dir.join("42");
+        fs::create_dir_all(&proc_pid).unwrap();
+        fs::write(
+            proc_pid.join("stat"),
+            "42 (codex) S 10 42 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 0 0",
+        )
+        .unwrap();
+        let p = Process::new(&dir, 42);
+        assert_eq!(
+            p.runnable_stat().unwrap(),
+            Stat {
+                ppid: 10,
+                start: 555
+            }
+        );
+        fs::write(
+            proc_pid.join("stat"),
+            "42 (codex) Z 10 42 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 0 0",
+        )
+        .unwrap();
+        assert!(p.runnable_stat().is_err());
+        assert_eq!(
+            status_field("Uid:\t1000\t1000\nNoNewPrivs:\t1\n", "NoNewPrivs:"),
+            Some("1")
+        );
+        assert_eq!(status_field("Uid:\t1000\n", "TracerPid:"), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

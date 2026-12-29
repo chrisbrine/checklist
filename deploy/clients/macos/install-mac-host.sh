@@ -2,9 +2,9 @@
 set -eu
 PATH=/usr/bin:/bin
 export PATH
-exec /usr/bin/python3 -I -B - "${0%/*}" "$@" <<'PY'
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec /usr/bin/python3 -I -B - "$SCRIPT_DIR" "$@" <<'PY'
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -15,93 +15,36 @@ import re
 import stat
 import subprocess
 import sys
-import uuid
+import time
 
-ORIGIN = "https://checklist.nalgrove.home.arpa:8443"
+if __name__ == "__main__" and len(sys.argv) > 1:
+    _script_dir = str(pathlib.Path(sys.argv[1]).resolve(strict=True))
+    if _script_dir not in sys.path:
+        sys.path.insert(0, _script_dir)
+
+import mac_host_security as security
+
+ORIGIN = security.ORIGIN
 CLI = "/Library/ChecklistMachine/checklist"
 BUNDLE = "/Applications/Checklist.app"
-TEAM = "M97PTQ2G59"
 LABEL = "com.checklist.mac-supervisor"
 LOG = "/Library/ChecklistMachine/supervisor.log"
-CONFIG_LIMIT = 64 * 1024
-PEM = re.compile(r"-----BEGIN CERTIFICATE-----\n((?:[A-Za-z0-9+/]{1,64}={0,2}\n)+)-----END CERTIFICATE-----\n?")
+CONFIG_LIMIT = security.CONFIG_LIMIT
+Refused = security.ValidationError
 
-
-class Refused(Exception):
-    pass
-
-
-def require(condition, reason):
-    if not condition:
-        raise Refused(reason)
-
-
-def unique(pairs):
-    output = dict(pairs)
-    require(len(output) == len(pairs), "duplicate JSON key")
-    return output
-
-
-def read_file(path, limit, owner=None, mode=None):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
-        info = os.fstat(source.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "unexpected file type or hard link")
-        require(owner is None or (info.st_uid, info.st_gid) == owner, "file ownership differs")
-        require(mode is None or stat.S_IMODE(info.st_mode) == mode, "file mode differs")
-        data = source.read(limit + 1)
-    require(len(data) <= limit, "file exceeds the size limit")
-    return data
-
-
-def command(args, **kwargs):
-    return subprocess.run(args, check=True, timeout=35, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs).stdout
-
-
-def protected_directory(path, owner, mode=None):
-    info = path.lstat()
-    require(stat.S_ISDIR(info.st_mode) and (info.st_uid, info.st_gid) == owner,
-            "directory ownership or type differs")
-    require(info.st_mode & 0o022 == 0, "directory is writable by another user")
-    require(mode is None or stat.S_IMODE(info.st_mode) == mode, "directory mode differs")
-    check_acl(path)
-
-
-def check_acl(path):
-    listing = command(["/bin/ls", "-lde", str(path)]).splitlines()
-    require(len(listing) == 1, "path has an extended ACL")
-
-
-def canonical(path):
-    require(path.is_absolute() and path.resolve(strict=True) == path, "path is not canonical")
-    return path
-
-
-def signed(path, identifier, hardened=False):
-    requirement = f'anchor apple generic and identifier "{identifier}" and certificate leaf[subject.OU] = "{TEAM}"'
-    command(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + requirement, str(path)])
-    if hardened:
-        result = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=4", str(path)],
-                                check=True, timeout=10, capture_output=True)
-        require(b"(runtime)" in result.stderr, "bundled CLI lacks Hardened Runtime")
-
-
-def object_fields(value, required, optional=()):
-    return isinstance(value, dict) and set(required) <= value.keys() <= set(required) | set(optional)
-
-
-def identifier(value):
-    return isinstance(value, str) and bool(re.fullmatch(r"[0-9A-Za-z_.-]{1,160}", value))
-
-
-def valid_uuid(value):
-    return isinstance(value, str) and str(uuid.UUID(value)) == value and uuid.UUID(value).int != 0
-
-
-def workspace_digest(ref, info):
-    value = json.dumps(["checklist-cli-workspace-v1", ref, str(info.st_dev), str(info.st_ino)],
-                       separators=(",", ":"))
-    return hashlib.sha256(value.encode()).hexdigest()
+require = security.require
+unique = security.unique
+read_file = security.read_file
+command = security.command
+protected_directory = security.protected_directory
+check_acl = security.check_acl
+canonical = security.canonical_path
+signed = security.verify_codesign
+object_fields = security.object_fields
+identifier = security.identifier
+valid_uuid = security.valid_uuid
+workspace_digest = security.workspace_digest
+pinned_root = security.pinned_root
 
 
 def check_grant(grant, user):
@@ -128,24 +71,6 @@ def check_grant(grant, user):
     return grant["provider"], grant["workspace_path"]
 
 
-def pinned_root(pem):
-    """Null keeps platform trust. A string must be one self-signed CA certificate: the only root the daemon trusts."""
-    if pem is None:
-        return None
-    match = PEM.fullmatch(pem) if isinstance(pem, str) and len(pem) <= 8192 else None
-    require(match is not None, "the pinned server root must be one PEM certificate")
-    try:
-        der = base64.b64decode(match.group(1).replace("\n", ""), validate=True)
-        text = subprocess.run(["/usr/bin/openssl", "x509", "-noout", "-text"], input=pem.encode(), check=True,
-                              timeout=10, capture_output=True).stdout.decode()
-    except (ValueError, subprocess.CalledProcessError):
-        raise Refused("the pinned server root is not a readable certificate") from None
-    names = [re.findall(rf"(?m)^\s*{field}: (.*)$", text) for field in ("Issuer", "Subject")]
-    require(re.search(r"Basic Constraints:(?: critical)?\n\s*CA:TRUE", text) is not None and
-            len(names[0]) == 1 and names[0] == names[1], "the pinned server root is not a self-signed CA")
-    return hashlib.sha256(der).hexdigest()
-
-
 def provisioning_replacement(machine, config, owner):
     """Replace the provisioning only to change the pinned root, and only before any pairing attempt."""
     current = json.loads(read_file(machine / "config.json", CONFIG_LIMIT, owner, 0o600), object_pairs_hook=unique)
@@ -158,13 +83,7 @@ def provisioning_replacement(machine, config, owner):
 
 def provisioning(path, user):
     config = json.loads(read_file(path, CONFIG_LIMIT), object_pairs_hook=unique)
-    require(object_fields(config, ("origin", "installation", "ca_pem", "grants"), ("cli_installation", "project_id")),
-            "unexpected machine provisioning fields")
-    require(config["origin"] == ORIGIN, "expected the pinned HTTPS origin")
-    server_root = pinned_root(config["ca_pem"])
-    installation = config["installation"]
-    require(object_fields(installation, ("server_id", "incarnation")) and
-            all(valid_uuid(value) for value in installation.values()), "invalid server installation")
+    server_root = security.validate_provisioning_envelope(config)
     grants = config["grants"]
     require(isinstance(grants, list) and 1 <= len(grants) <= 32, "expected one to 32 approved workspace grants")
     bindings = [check_grant(grant, user) for grant in grants]
@@ -176,7 +95,7 @@ def provisioning(path, user):
     cli = [item["native_installation"] for item in grants if item["provider"] == "codex_cli"]
     selected = config.get("cli_installation")
     require(cli == ([] if selected is None else [selected]), "Codex exec requires one exact launch grant")
-    return json.dumps(config, sort_keys=True, separators=(",", ":")).encode() + b"\n", selected, server_root
+    return security.canonical_json(config) + b"\n", selected, server_root
 
 
 def check_destination(path, data, owner, mode, limit, replace=False):
@@ -205,11 +124,19 @@ def check_log(path, owner):
 
 def create_log(path, owner):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_APPEND, 0o640)
+    completed = False
     try:
         os.fchown(fd, *owner)
         os.fchmod(fd, 0o640)
+        completed = True
     finally:
         os.close(fd)
+        if not completed:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+    security.fsync_dir(path.parent)
 
 
 def service_loaded():
@@ -225,8 +152,13 @@ def stop_service():
     for _ in range(100):
         if not service_loaded():
             return
-        subprocess.run(["/bin/sleep", "0.25"], check=True, timeout=5)
+        time.sleep(0.25)
     raise Refused("the previous supervisor did not stop")
+
+
+def start_service(daemon):
+    command(["/bin/launchctl", "enable", "system/" + LABEL])
+    command(["/bin/launchctl", "bootstrap", "system", str(daemon)])
 
 
 def protected_state(path, owner):
@@ -242,19 +174,29 @@ def protected_state(path, owner):
 def publish(path, data, mode, verify=None):
     stage = path.with_name(f".{path.name}.checklist-install")
     fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    with os.fdopen(fd, "wb") as output:
-        os.fchmod(output.fileno(), mode)
-        output.write(data)
-        output.flush()
-        os.fsync(output.fileno())
-    if verify is not None:
-        verify(stage)
-    os.replace(stage, path)
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    replaced = False
     try:
-        os.fsync(fd)
+        try:
+            output = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with output:
+            os.fchmod(output.fileno(), mode)
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        if verify is not None:
+            verify(stage)
+        os.replace(stage, path)
+        replaced = True
     finally:
-        os.close(fd)
+        if not replaced:
+            try:
+                os.unlink(stage)
+            except FileNotFoundError:
+                pass
+    security.fsync_dir(path.parent)
 
 
 def record_computer_id(bundle, home, user):
@@ -402,17 +344,36 @@ def update(path, old, data):
     mode = mode_of(path, old)
     stage = stage_path(path)
     fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    os.fchmod(fd, mode)
-    with os.fdopen(fd, "wb") as target:
-        target.write(data)
-        target.flush()
-        os.fsync(target.fileno())
-    os.replace(stage, path)
+    replaced = False
+    try:
+        try:
+            os.fchmod(fd, mode)
+            target = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with target:
+            target.write(data)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(stage, path)
+        replaced = True
+    finally:
+        if not replaced:
+            try:
+                os.unlink(stage)
+            except FileNotFoundError:
+                pass
+    dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 def plan(changes):
     paths = []
     fingerprints = []
-    immutable = stat.UF_IMMUTABLE | stat.SF_IMMUTABLE | stat.UF_APPEND | stat.SF_APPEND
+    immutable = getattr(stat, "UF_IMMUTABLE", 0) | getattr(stat, "SF_IMMUTABLE", 0) | getattr(stat, "UF_APPEND", 0) | getattr(stat, "SF_APPEND", 0)
     for path, old, new, previous in changes:
         # Claude Code rewrites ~/.claude.json often, so its preflight bytes are not pinned: a rewrite while the
         # supervisor is stopped must not leave it down. update() still re-checks it against the fresh read.
@@ -420,9 +381,9 @@ def plan(changes):
         fingerprints.append(hashlib.sha256(old).hexdigest() if pinned else None)
         if old == new:
             continue
-        validate(os.access(path.parent, os.W_OK | os.X_OK) and path.parent.stat().st_flags & immutable == 0,
+        validate(os.access(path.parent, os.W_OK | os.X_OK) and getattr(path.parent.stat(), "st_flags", 0) & immutable == 0,
                  "client configuration directory is not writable")
-        validate(old is None or path.stat().st_flags & immutable == 0, "client configuration is immutable")
+        validate(old is None or getattr(path.stat(), "st_flags", 0) & immutable == 0, "client configuration is immutable")
         backup, _, existing = rollback(path, previous)
         for output in ([backup, path] if existing is None else [path]):
             stage = stage_path(output)
@@ -478,6 +439,68 @@ def environment(args):
     return pathlib.Path("/"), canonical(pathlib.Path(account.pw_dir)), (uid, account.pw_gid), (0, 0)
 
 
+def _publish_machine_state(ctx):
+    if ctx["args"].replace_provisioning:
+        # The old supervisor could pair until it stopped, so check its state again before the write.
+        provisioning_replacement(ctx["machine"], ctx["config"], ctx["owner"])
+    new_computer_id = None
+    if not ctx["fixture"]:
+        identity = record_computer_id(ctx["bundle"], ctx["home"], ctx["user"])
+        if check_destination(ctx["computer_id"], identity, ctx["owner"], 0o600, len(identity)):
+            new_computer_id = identity
+    if ctx["create_machine"]:
+        ctx["machine"].mkdir(mode=0o755)
+        ctx["machine"].chmod(0o755)
+    if new_computer_id is not None:
+        publish(ctx["computer_id"], new_computer_id, 0o600)
+    for path, data, mode, verify in ctx["pending"]:
+        if path != ctx["daemon"]:
+            publish(path, data, mode, verify)
+    if not ctx["fixture"]:
+        fingerprint = command([str(ctx["machine"] / "checklist"), "--server", ORIGIN,
+                               "mac-supervisor", "--initialize"], env={"PATH": "/usr/bin:/bin"})
+        require(re.fullmatch(rb"[0-9a-f]{64}\n", fingerprint), "supervisor did not return its public fingerprint")
+        print("Machine attestor SHA-256", fingerprint.decode().strip(), flush=True)
+        print("Installed provisioning SHA-256", hashlib.sha256(ctx["config"]).hexdigest(), flush=True)
+        print("Pinned server root SHA-256", ctx["server_root"] or "none (platform trust)", flush=True)
+
+
+def apply_installation(ctx):
+    was_loaded = (not ctx["fixture"]) and service_loaded()
+    write_client = lambda: client(
+        ctx["home"], ctx["user"], ctx["args"].client_python,
+        "write", ctx["client_templates"], json.dumps(ctx["client_pins"]),
+    )
+    if was_loaded:
+        # Apply client config writes before unloading an active supervisor so a
+        # client config failure never leaves com.checklist.mac-supervisor stopped.
+        write_client()
+    stopped = False
+    started = False
+    if was_loaded:
+        stop_service()
+        stopped = True
+    try:
+        _publish_machine_state(ctx)
+        if not was_loaded:
+            write_client()
+        if ctx["new_log"]:
+            create_log(ctx["log"], ctx["log_owner"])
+        for path, data, mode, verify in ctx["pending"]:
+            if path == ctx["daemon"]:
+                publish(path, data, mode, verify)
+        if not ctx["fixture"]:
+            start_service(ctx["daemon"])
+            started = True
+    except BaseException:
+        if stopped and not started and ctx["daemon"].exists():
+            try:
+                start_service(ctx["daemon"])
+            except (OSError, subprocess.SubprocessError):
+                pass
+        raise
+
+
 def main(args):
     prefix, home, user, owner = environment(args)
     dry = args.dry_run
@@ -489,7 +512,7 @@ def main(args):
     bundle = canonical(prefix / BUNDLE.lstrip("/"))
     require(args.candidate_cli is None or (dry and not fixture), "candidate CLI is only for a live dry run")
     executable = canonical(args.candidate_cli or (bundle / "Contents/MacOS/checklist"))
-    require(re.fullmatch(r"[0-9a-f]{64}", args.cli_sha256), "expected the reviewed CLI SHA-256")
+    require(security.digest(args.cli_sha256), "expected the reviewed CLI SHA-256")
     signed(executable, "org.checklist.app.cli", hardened=True)
     signed(bundle, "org.checklist.app", hardened=not fixture)
     binary = read_file(executable, 128 * 1024 * 1024)
@@ -552,66 +575,39 @@ def main(args):
         print(mode, path, flush=True)
     if dry:
         return
-    new_computer_id = None
-    if not fixture:
-        if service_loaded():
-            stop_service()
-    if args.replace_provisioning:
-        # The old supervisor could pair until it stopped, so check its state again before the write.
-        provisioning_replacement(machine, config, owner)
-    if not fixture:
-        identity = record_computer_id(bundle, home, user)
-        if check_destination(computer_id, identity, owner, 0o600, len(identity)):
-            new_computer_id = identity
-    if create_machine:
-        machine.mkdir(mode=0o755)
-        machine.chmod(0o755)
-    if new_computer_id is not None:
-        publish(computer_id, new_computer_id, 0o600)
-    for path, data, mode, verify in pending:
-        if path != daemon:
-            publish(path, data, mode, verify)
-    if not fixture:
-        fingerprint = command([str(machine / "checklist"), "--server", ORIGIN,
-                               "mac-supervisor", "--initialize"], env={"PATH": "/usr/bin:/bin"})
-        require(re.fullmatch(rb"[0-9a-f]{64}\n", fingerprint), "supervisor did not return its public fingerprint")
-        print("Machine attestor SHA-256", fingerprint.decode().strip(), flush=True)
-        print("Installed provisioning SHA-256", hashlib.sha256(config).hexdigest(), flush=True)
-        print("Pinned server root SHA-256", server_root or "none (platform trust)", flush=True)
-    client(home, user, args.client_python, "write", client_templates, json.dumps(client_pins))
-    if new_log:
-        create_log(log, log_owner)
-    for path, data, mode, verify in pending:
-        if path == daemon:
-            publish(path, data, mode, verify)
-    if not fixture:
-        command(["/bin/launchctl", "enable", "system/" + LABEL])
-        command(["/bin/launchctl", "bootstrap", "system", str(daemon)])
+    apply_installation(dict(
+        fixture=fixture, daemon=daemon, machine=machine, computer_id=computer_id,
+        log=log, log_owner=log_owner, bundle=bundle, home=home, user=user, owner=owner,
+        config=config, server_root=server_root, args=args, create_machine=create_machine,
+        pending=pending, new_log=new_log, client_templates=client_templates,
+        client_pins=client_pins,
+    ))
 
 
-parser = argparse.ArgumentParser(description="Install the Checklist Mac supervisor and MCP entries")
-parser.add_argument("templates", help=argparse.SUPPRESS)
-parser.add_argument("--dry-run", action="store_true")
-parser.add_argument("--test-prefix", type=pathlib.Path)
-parser.add_argument("--candidate-cli", type=pathlib.Path)
-parser.add_argument("--provision", type=pathlib.Path, required=True)
-parser.add_argument("--cli-sha256", required=True)
-parser.add_argument("--client-python", default="/opt/homebrew/bin/python3")
-parser.add_argument("--codex-binary", type=pathlib.Path)
-parser.add_argument("--replace-provisioning", action="store_true",
-                    help="replace an unpaired machine's provisioning; only ca_pem may change")
-try:
-    os.umask(0o077)
-    main(parser.parse_args())
-except Refused as error:
-    raise SystemExit(f"Mac host installation refused. {error}")
-except subprocess.CalledProcessError as error:
-    if error.cmd[0] in ("/bin/ls", "/usr/bin/codesign", "/bin/launchctl"):
-        raise SystemExit(f"Mac host installation refused. {error.cmd[0]} exited {error.returncode}.")
-    details = error.stderr.decode(errors="replace").strip()
-    if re.fullmatch(r"[A-Za-z0-9_ .]{1,120}", details):
-        raise SystemExit(f"Mac host installation refused. {details}")
-    raise SystemExit("Mac host installation refused. Client configuration preflight failed.")
-except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
-    raise SystemExit(f"Mac host installation refused. {type(error).__name__}.")
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Install the Checklist Mac supervisor and MCP entries")
+    parser.add_argument("templates", help=argparse.SUPPRESS)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--test-prefix", type=pathlib.Path)
+    parser.add_argument("--candidate-cli", type=pathlib.Path)
+    parser.add_argument("--provision", type=pathlib.Path, required=True)
+    parser.add_argument("--cli-sha256", required=True)
+    parser.add_argument("--client-python", default="/opt/homebrew/bin/python3")
+    parser.add_argument("--codex-binary", type=pathlib.Path)
+    parser.add_argument("--replace-provisioning", action="store_true",
+                        help="replace an unpaired machine's provisioning; only ca_pem may change")
+    try:
+        os.umask(0o077)
+        main(parser.parse_args())
+    except Refused as error:
+        raise SystemExit(f"Mac host installation refused. {error}")
+    except subprocess.CalledProcessError as error:
+        if error.cmd[0] in ("/bin/ls", "/usr/bin/codesign", "/bin/launchctl"):
+            raise SystemExit(f"Mac host installation refused. {error.cmd[0]} exited {error.returncode}.")
+        details = error.stderr.decode(errors="replace").strip()
+        if re.fullmatch(r"[A-Za-z0-9_ .]{1,120}", details):
+            raise SystemExit(f"Mac host installation refused. {details}")
+        raise SystemExit("Mac host installation refused. Client configuration preflight failed.")
+    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"Mac host installation refused. {type(error).__name__}.")
 PY

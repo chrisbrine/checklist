@@ -1,16 +1,18 @@
 //! The process steps of a self-update: one start of the verified copy, then the exec.
 
+use checklist_client::transport::process::read_child_stdout_bounded;
 use std::{
-    io::{self, Read},
+    io,
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
-    thread,
     time::{Duration, Instant},
 };
 
 /// The verified copy must finish `--version` within this time.
 const START_LIMIT: Duration = Duration::from_secs(10);
+/// Bounded stdout capture for the `--version` line.
+const VERSION_OUTPUT_LIMIT: usize = 4096;
 /// clap prints the package name and version.
 const VERSION_PREFIX: &[u8] = b"checklist-cli ";
 
@@ -24,23 +26,18 @@ pub(super) fn start_check(path: &Path) -> io::Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let deadline = Instant::now() + START_LIMIT;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+    let (status, output) = read_child_stdout_bounded(
+        &mut child,
+        Instant::now() + START_LIMIT,
+        VERSION_OUTPUT_LIMIT,
+    )
+    .map_err(|err| {
+        if err.kind() == io::ErrorKind::TimedOut {
+            io::Error::other("no exit within the time limit")
+        } else {
+            err
         }
-        if Instant::now() >= deadline {
-            // The child is this process's own; stop it and collect its status.
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::other("no exit within the time limit"));
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    let mut output = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        stdout.read_to_end(&mut output)?;
-    }
+    })?;
     if status.success() && output.starts_with(VERSION_PREFIX) {
         Ok(())
     } else {

@@ -41,7 +41,7 @@ fn stream_verified(
     }
     if pos != expected.len() { return Err(refused("SOURCE_CHANGED")); }
     ensure_unchanged(source, expected_fp)?;
-    Ok((pos, hex_digest(hash.finish().as_ref())))
+    Ok((pos, checklist_client::transport::encode_hex(hash.finish().as_ref())))
 }
 
 pub fn copy_verified(
@@ -119,7 +119,7 @@ pub fn inspect_file_from_dir(
     }
     Ok(InspectOutcome::Verified {
         relative_path: rel, size: actual_size, sha256: actual_sha256,
-        offset: spec.offset, length: spec.length, range_sha256: hex_digest(range_hash.finish().as_ref()),
+        offset: spec.offset, length: spec.length, range_sha256: checklist_client::transport::encode_hex(range_hash.finish().as_ref()),
     })
 }
 
@@ -129,16 +129,6 @@ fn fingerprint(seen: &Metadata) -> [i128; 9] {
         seen.mode().into(), seen.mtime().into(), seen.mtime_nsec().into(),
         seen.ctime().into(), seen.ctime_nsec().into(),
     ]
-}
-
-fn hex_digest(bytes: &[u8]) -> String {
-    const HEX: &[u8] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 fn classify_evidence(path: &str, head: &[u8]) -> Option<String> {

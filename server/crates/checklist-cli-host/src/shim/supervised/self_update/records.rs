@@ -1,7 +1,8 @@
 //! The root-only records of the updater: the CLI it installed and the CLI that
 //! failed to start. Each record is written through a staged file and a rename.
 
-use super::{FAILED, PREVIOUS, RECORD, Updater, digest_file, hex};
+use super::{FAILED, PREVIOUS, RECORD, Updater, digest_file};
+use checklist_client::transport::encode_hex;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -19,9 +20,9 @@ impl Updater {
         self.write_record(
             RECORD,
             &serde_json::json!({
-                "sha256": hex(installed),
+                "sha256": encode_hex(installed),
                 "signed_at": signed_at,
-                "previous_sha256": hex(&previous),
+                "previous_sha256": encode_hex(&previous),
             }),
         )
     }
@@ -40,7 +41,7 @@ impl Updater {
         self.write_record(
             FAILED,
             &serde_json::json!({
-                "sha256": hex(&digest_file(&target)?),
+                "sha256": encode_hex(&digest_file(&target)?),
                 "signed_at": signed_at,
             }),
         )
@@ -63,7 +64,7 @@ impl Updater {
         candidate: f64,
         installed: &[u8; 32],
     ) -> Result<(), &'static str> {
-        if self.read_record(RECORD)["sha256"].as_str() == Some(hex(installed).as_str()) {
+        if self.read_record(RECORD)["sha256"].as_str() == Some(encode_hex(installed).as_str()) {
             return Ok(());
         }
         let placed = fs::symlink_metadata(self.target())

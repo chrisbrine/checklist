@@ -132,9 +132,13 @@ class Releases(unittest.TestCase):
     def fail_registration(self, error):
         before = {"existing": {"command": "keep"}}
         registry = self.registry(before)
+        inode = str(registry.path.stat().st_ino).encode()
         previous = release.active(self.root)
         restored = profile.MCP if previous else None
-        registry.docker.side_effect = [json.dumps(profile.MCP), b"no", error, json.dumps(restored), b"", b"yes"]
+        registry.docker.side_effect = [
+            inode, json.dumps(profile.MCP), b"no", error,
+            inode, json.dumps(restored), b"", b"yes",
+        ]
         with self.assertRaises(type(error)):
             release.switch(self.root, self.source, SETTINGS, self.publish(b"new"), self.service, registry)
         if isinstance(error, KeyboardInterrupt):
@@ -172,19 +176,45 @@ class Releases(unittest.TestCase):
 
     def test_partial_first_sync_always_reconciles_other_tools_and_retains_pending_on_failure(self):
         registry = self.registry({"existing": {"command": "keep"}})
-        registry.docker.side_effect = [json.dumps(profile.MCP), b"no", KeyboardInterrupt()]
+        inode = str(registry.path.stat().st_ino).encode()
+        registry.docker.side_effect = [inode, json.dumps(profile.MCP), b"no", KeyboardInterrupt()]
         with self.assertRaises(KeyboardInterrupt):
             release.switch(self.root, self.source, SETTINGS, self.pin, self.service, registry)
-        registry.docker.side_effect = [b"null", RuntimeError("cannot finish sync")]
+        registry.docker.side_effect = [inode, b"null", RuntimeError("cannot finish sync")]
         with self.assertRaisesRegex(RuntimeError, "cannot finish sync"):
             release.recover(self.root, self.service, registry)
         self.assertTrue((self.root / "pending").exists())
         self.assertIsNone(release.active(self.root))
-        registry.docker.side_effect = [b"null", b"", b"yes"]
+        registry.docker.side_effect = [inode, b"null", b"", b"yes"]
         release.recover(self.root, self.service, registry)
         self.assertFalse((self.root / "pending").exists())
         self.assertEqual(sum(c.args[0] == "fleet-agent" for c in registry.docker.call_args_list), 3)
         self.assertEqual(json.loads(registry.path.read_bytes())["mcpServers"], {"existing": {"command": "keep"}})
+
+    def test_stale_bind_mount_aborts_before_mutating_and_avoids_recovery_loop(self):
+        self.switch(self.pin)
+        saved = release.active(self.root)
+        before = {"existing": {"command": "keep"}}
+        registry = self.registry(before)
+        registry.docker.return_value = b"999999999"
+        with self.assertRaisesRegex(RuntimeError, "stale MCP file mount"):
+            release.switch(self.root, self.source, SETTINGS, self.publish(b"next"), self.service, registry)
+        self.assertEqual(release.active(self.root), saved)
+        self.assertFalse((self.root / "pending").exists())
+        self.assertEqual(json.loads(registry.path.read_bytes())["mcpServers"], before)
+        self.assertEqual(registry.docker.call_count, 1)
+
+    def test_failed_stage_and_rollback_clean_up_stage_dirs_and_fsync_parent(self):
+        with patch.object(release, "verify", side_effect=[None, ValueError("bad stage")]), \
+             patch.object(release, "fsync_dir", wraps=release.fsync_dir) as synced:
+            with self.assertRaisesRegex(ValueError, "bad stage"):
+                release.switch(self.root, self.source, SETTINGS, self.pin, self.service)
+            self.assertEqual(list(self.root.glob("release-*")), [])
+            self.assertGreaterEqual(synced.call_count, 1)
+        self.service.restart.side_effect = RuntimeError("start failed")
+        with self.assertRaisesRegex(RuntimeError, "start failed"):
+            self.switch(self.pin)
+        self.assertEqual(list(self.root.glob("release-*")), [])
 
     def test_executable_and_ownership_checks(self):
         self.source.chmod(0o600)
@@ -271,6 +301,35 @@ class Fleet(unittest.TestCase):
             relay.Service(SETTINGS).restart()
         run.assert_called_once_with("systemctl", "restart", relay.UNIT)
 
+    def test_all_three_sockets_must_change_identity_before_ready(self):
+        old = ((1, 10, 100), (1, 11, 100), (1, 12, 100))
+        partial = ((1, 10, 100), (1, 11, 100), (1, 99, 200))
+        fresh = ((1, 20, 200), (1, 21, 200), (1, 22, 200))
+        service = relay.Service(SETTINGS)
+        reply = json.dumps({**IDENTITY, "caller": {"home_project_id": PROJECT}}).encode()
+        with patch.object(relay, "socket_generation", side_effect=[partial, fresh]), \
+             patch.object(relay.time, "sleep") as nap, patch.object(relay, "command", return_value=reply):
+            service.ready(old)
+        nap.assert_called_once_with(0.1)
+        stats = [Mock(st_mode=stat.S_IFSOCK | 0o660, st_dev=1, st_ino=10 + i, st_ctime_ns=100 + i)
+                 for i in range(3)]
+        with patch.object(Path, "lstat", side_effect=stats):
+            self.assertEqual(relay.socket_generation(), ((1, 10, 100), (1, 11, 101), (1, 12, 102)))
+
+    def test_ssh_keepalives_and_concurrent_lock_handling(self):
+        self.assertIn("ServerAliveInterval=15", forward.SSH)
+        self.assertIn("ServerAliveCountMax=3", forward.SSH)
+        lock_file = scratch() / "relay.lock"
+        with patch.object(relay, "Path", return_value=lock_file), \
+             patch.object(relay.os, "geteuid", return_value=0), \
+             patch.object(relay.fcntl, "flock", side_effect=BlockingIOError):
+            with patch.object(relay.sys, "argv", ["relay.py", "update", "a" * 64]):
+                relay.main()
+            with patch.object(relay.sys, "argv", ["relay.py", "prepare", "a" * 64, "--project", "one=" + PROJECT]):
+                with self.assertRaises(SystemExit) as exited:
+                    relay.main()
+                self.assertEqual(exited.exception.code, 1)
+
     def test_offline_is_deferred_and_receiver_errors_are_visible(self):
         receipt = json.dumps({"state": "succeeded", "client_sha256": "a"*64})
         client = scratch() / "active"
@@ -301,25 +360,32 @@ class Registration(unittest.TestCase):
 
     def docker(self, program, *args, **kwargs):
         actual = json.loads(self.path.read_bytes())["mcpServers"].get("checklist")
+        if program == "stat":
+            return str(self.path.stat().st_ino).encode()
         if program == "jq":
             return json.dumps(actual).encode()
         if program == "python3":
-            return b"yes" if json.loads(args[-1]) == self.settings else b"no"
+            self.assertEqual(json.loads(args[4]), self.registry.providers)
+            return b"yes" if json.loads(args[3]) == self.settings else b"no"
         self.assertEqual((program, args), ("fleet-agent", ("sync-mcp",)))
         self.syncs += 1
         self.settings = actual
 
-    def test_registration_preserves_other_tools_and_the_file_bind(self):
+    def test_registration_preserves_other_tools_backup_and_the_file_bind(self):
         self.assertFalse(self.registry.inspect())
         self.registry.register()
+        backup = self.path.with_name(".mcp.json.bak")
+        self.assertEqual(json.loads(backup.read_bytes()), self.before)
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
         self.registry.register()
         self.assertTrue(self.registry.inspect())
         self.assertEqual(self.syncs, 1)
         self.registry.register(add=False)
         self.assertEqual(self.path.stat().st_ino, self.inode)
         self.assertEqual(json.loads(self.path.read_bytes()), self.before)
+        self.assertEqual(json.loads(backup.read_bytes())["mcpServers"]["checklist"], profile.MCP)
 
-    def test_check_parses_all_provider_settings_and_exact_launch(self):
+    def test_check_parses_provider_subsets_and_exact_launch(self):
         paths = [self.root / name for name in (".claude.json", ".codex/config.toml", ".gemini/config/mcp_config.json")]
         for path in paths:
             path.parent.mkdir(exist_ok=True, parents=True)
@@ -334,10 +400,11 @@ class Registration(unittest.TestCase):
                 contents = json.dumps({"mcpServers": {name: entry}})
             paths[index].write_text(contents)
 
-        def matches():
-            return subprocess.check_output(
-                ["python3", "-IB", "-c", CHECK, json.dumps(profile.MCP)],
-                env={**os.environ, "HOME": str(self.root)}).strip() == b"yes"
+        def matches(providers=None):
+            argv = ["python3", "-IB", "-c", CHECK, json.dumps(profile.MCP)]
+            if providers is not None:
+                argv.append(json.dumps(providers))
+            return subprocess.check_output(argv, env={**os.environ, "HOME": str(self.root)}).strip() == b"yes"
 
         for i in range(3):
             write(i, profile.MCP["args"])
@@ -350,3 +417,10 @@ class Registration(unittest.TestCase):
             write(i, profile.MCP["args"])
         paths[1].write_text("malformed = [")
         self.assertFalse(matches())
+        self.assertTrue(matches(["claude", "gemini"]))
+        self.assertFalse(matches([]))
+        self.assertFalse(matches(["unknown"]))
+        with self.assertRaises(ValueError):
+            Registry(self.path, self.docker, providers=[])
+        with self.assertRaises(ValueError):
+            Registry(self.path, self.docker, providers=["unknown"])

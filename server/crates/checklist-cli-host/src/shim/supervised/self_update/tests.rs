@@ -16,7 +16,7 @@ impl Fixture {
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(directory.join("checklist"), installed).unwrap();
         // The updater installed this binary, so the installer pin does not apply.
-        let digest = hex(&digest_file(&directory.join("checklist")).unwrap());
+        let digest = encode_hex(&digest_file(&directory.join("checklist")).unwrap());
         let record = serde_json::json!({ "sha256": digest }).to_string();
         fs::write(directory.join(RECORD), record).unwrap();
         // SAFETY: getuid has no preconditions.
@@ -116,7 +116,7 @@ fn self_update_swaps_the_newer_copy_and_keeps_the_previous_binary() {
     let record: serde_json::Value = serde_json::from_slice(&fixture.file(RECORD).unwrap()).unwrap();
     assert_eq!(
         record["sha256"],
-        hex(&digest_file(&fixture.updater.target()).unwrap())
+        encode_hex(&digest_file(&fixture.updater.target()).unwrap())
     );
     assert_eq!(record["signed_at"], 30.0);
     let mode = fs::metadata(fixture.updater.target()).unwrap().mode();

@@ -1,11 +1,11 @@
 //! Event-driven child waiting for host Git using Linux `pidfd_open` + `poll` (CL-994).
 
 use super::super::paths::refused;
+use checklist_client::transport::process::{reap_child, wait_child_bounded};
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     process::{Child, ExitStatus},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -16,7 +16,7 @@ pub(super) fn wait_for_git(child: &mut Child) -> io::Result<ExitStatus> {
     if let Some(pidfd) = open_pidfd(child.id()) {
         return wait_with_pidfd(child, pidfd, deadline);
     }
-    wait_fallback(child, deadline)
+    wait_child_bounded(child, deadline).map_err(|_| refused("SOURCE_GIT_FAILED"))
 }
 
 fn open_pidfd(pid: u32) -> Option<OwnedFd> {
@@ -32,8 +32,8 @@ fn wait_with_pidfd(child: &mut Child, pidfd: OwnedFd, deadline: Instant) -> io::
         if remaining.is_zero() {
             return kill_and_fail(child);
         }
-        let timeout_ms = i32::try_from(remaining.as_millis().clamp(1, i32::MAX as u128))
-            .unwrap_or(i32::MAX);
+        let timeout_ms =
+            i32::try_from(remaining.as_millis().clamp(1, i32::MAX as u128)).unwrap_or(i32::MAX);
         let mut pfd = libc::pollfd {
             fd: pidfd.as_raw_fd(),
             events: libc::POLLIN,
@@ -51,22 +51,7 @@ fn wait_with_pidfd(child: &mut Child, pidfd: OwnedFd, deadline: Instant) -> io::
     }
 }
 
-fn wait_fallback(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
-    let mut backoff = Duration::from_micros(200);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() < deadline => {
-                thread::sleep(backoff);
-                backoff = (backoff * 2).min(Duration::from_millis(20));
-            }
-            _ => return kill_and_fail(child),
-        }
-    }
-}
-
 fn kill_and_fail(child: &mut Child) -> io::Result<ExitStatus> {
-    let _ = child.kill();
-    let _ = child.wait();
+    reap_child(child);
     Err(refused("SOURCE_GIT_FAILED"))
 }

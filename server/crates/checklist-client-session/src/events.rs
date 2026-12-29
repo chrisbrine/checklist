@@ -5,6 +5,7 @@ use checklist_client_transport::http::send;
 pub use checklist_client_transport::sse::{Frame, Sse};
 use reqwest::{Method, header::HeaderValue};
 use serde_json::Value;
+use uuid::Uuid;
 
 const MAX_EVENT_BYTES: usize = 256 * 1024;
 const CURSOR_BYTES: usize = 4096;
@@ -111,4 +112,49 @@ fn validate_cursor(cursor: &str) -> Result<(), Error> {
         return Err(Error::Invalid("invalid event cursor"));
     }
     Ok(())
+}
+
+/// One SSE delivery-hint frame carrying an optional parsed hint and its checkpoint.
+pub struct DeliveryHintFrame<T> {
+    pub hint: Option<T>,
+    pub checkpoint: String,
+}
+
+/// Validate a 59-character URL-safe base64 delivery-hint SSE checkpoint ID.
+pub fn valid_delivery_hint_checkpoint(id: &str) -> bool {
+    id.len() == 59
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
+
+/// Reject nil recipient or message UUIDs in a parsed delivery-hint payload.
+pub fn check_delivery_hint_ids(recipient: Uuid, message: Uuid) -> Result<(), Error> {
+    if recipient.is_nil() || message.is_nil() {
+        return Err(Error::Protocol("invalid delivery hint identity"));
+    }
+    Ok(())
+}
+
+/// Read the next `delivery` or `ready` SSE frame with a validated checkpoint.
+pub async fn next_delivery_hint<T>(
+    stream: &mut Sse,
+    parse: impl FnOnce(&str) -> Result<T, Error>,
+) -> Result<Option<DeliveryHintFrame<T>>, Error> {
+    stream
+        .next()
+        .await?
+        .map(|frame| {
+            let checkpoint = frame
+                .id
+                .filter(|id| valid_delivery_hint_checkpoint(id))
+                .ok_or(Error::Protocol("invalid delivery hint checkpoint"))?;
+            let hint = match frame.event.as_str() {
+                "delivery" => Some(parse(&frame.data)?),
+                "ready" if frame.data == "{}" => None,
+                _ => return Err(Error::Protocol("invalid delivery hint event")),
+            };
+            Ok(DeliveryHintFrame { hint, checkpoint })
+        })
+        .transpose()
 }

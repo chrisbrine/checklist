@@ -117,6 +117,7 @@ pub(crate) fn spawn_unprivileged_hash(
     req: &HelperHashRequest,
     budget: std::time::Duration,
 ) -> Result<HashedEntry, ProofError> {
+    use checklist_cli_host::{read_child_stdout_bounded, reap_child};
     use std::{
         os::unix::process::CommandExt,
         process::{Command, Stdio},
@@ -145,13 +146,18 @@ pub(crate) fn spawn_unprivileged_hash(
         reap_child(&mut child);
         return Err(ProofError::Signing);
     }
-    let stdout = child.stdout.take().ok_or(ProofError::Signing)?;
-    let reader = std::thread::spawn(move || read_bounded(stdout, MAX_WIRE_FRAME_BYTES));
-    wait_child_bounded(&mut child, Instant::now() + budget)?;
-    let output = reader
-        .join()
-        .map_err(|_| ProofError::Signing)?
-        .map_err(|_| ProofError::Signing)?;
+    let (status, output) =
+        read_child_stdout_bounded(&mut child, Instant::now() + budget, MAX_WIRE_FRAME_BYTES)
+            .map_err(|err| {
+                if err.kind() == io::ErrorKind::TimedOut {
+                    ProofError::Changed
+                } else {
+                    ProofError::Signing
+                }
+            })?;
+    if !status.success() {
+        return Err(ProofError::Signing);
+    }
     decode_reply(&output)
 }
 
@@ -163,35 +169,6 @@ fn write_helper_stdin(child: &mut std::process::Child, encoded: &[u8]) -> io::Re
         .ok_or_else(|| io::Error::other("missing helper stdin"))?;
     stdin.write_all(encoded)?;
     stdin.flush()
-}
-
-#[cfg(target_os = "macos")]
-fn wait_child_bounded(
-    child: &mut std::process::Child,
-    deadline: std::time::Instant,
-) -> Result<(), ProofError> {
-    use std::time::{Duration, Instant};
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(_)) => return Err(ProofError::Signing),
-            Ok(None) if Instant::now() >= deadline => {
-                reap_child(child);
-                return Err(ProofError::Changed);
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(_) => {
-                reap_child(child);
-                return Err(ProofError::Signing);
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn reap_child(child: &mut std::process::Child) {
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 #[cfg(target_os = "macos")]

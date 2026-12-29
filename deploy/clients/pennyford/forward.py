@@ -9,7 +9,8 @@ from pathlib import Path
 RECEIPT = Path("/opt/fleet/stacks/ai-agents/shared/run/checklist-deploy-status.json")
 ACTIVE = Path("/opt/checklist/release/checklist")
 SSH = ["/usr/bin/docker", "exec", "agent-claude-1", "ssh", "-o", "BatchMode=yes",
-       "-o", "ConnectTimeout=8", "pennyford-linux"]
+       "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15",
+       "-o", "ServerAliveCountMax=3", "pennyford-linux"]
 
 
 def approved(receipt):

@@ -25,7 +25,7 @@ pub struct Clients {
 }
 impl Clients {
     pub fn new(trust: &Trust<'_>, https_only: bool) -> Result<Self, Error> {
-        let roots = parse_roots(trust)?;
+        let roots = parse_roots(trust).map_err(Error::Invalid)?;
         let r = roots.as_deref();
         Ok(Self {
             pooled: build_client(r, https_only, Some(REQUEST_TIME), false)?,
@@ -41,12 +41,8 @@ pub(crate) fn server_client(
     https_only: bool,
     read_timeout: Option<Duration>,
 ) -> Result<Client, Error> {
-    build_client(
-        parse_roots(trust)?.as_deref(),
-        https_only,
-        read_timeout,
-        false,
-    )
+    let roots = parse_roots(trust).map_err(Error::Invalid)?;
+    build_client(roots.as_deref(), https_only, read_timeout, false)
 }
 
 #[cfg(test)]
@@ -54,24 +50,23 @@ fn single_use_client(trust: &Trust<'_>, https_only: bool) -> Result<Client, Erro
     Ok(Clients::new(trust, https_only)?.single_use)
 }
 
-fn parse_roots(trust: &Trust<'_>) -> Result<Option<Vec<Certificate>>, Error> {
+pub(crate) fn parse_roots(trust: &Trust<'_>) -> Result<Option<Vec<Certificate>>, &'static str> {
     let Trust::PemRoots(pem) = trust else {
         return Ok(None);
     };
-    let bad = Error::Invalid("invalid endpoint CA roots");
+    let bad = "invalid endpoint CA roots";
     if pem.len() > 1024 * 1024 {
         return Err(bad);
     }
-    let roots = Certificate::from_pem_bundle(pem).map_err(|_| bad.clone())?;
+    let roots = Certificate::from_pem_bundle(pem).map_err(|_| bad)?;
     (!roots.is_empty()).then_some(Some(roots)).ok_or(bad)
 }
-fn build_client(
-    roots: Option<&[Certificate]>,
+
+pub(crate) fn hardened_client_builder(
     https_only: bool,
-    read_timeout: Option<Duration>,
-    single_use: bool,
-) -> Result<Client, Error> {
-    let mut b = Client::builder()
+    roots: Option<&[Certificate]>,
+) -> reqwest::ClientBuilder {
+    let b = Client::builder()
         .https_only(https_only)
         .redirect(Policy::none())
         .retry(reqwest::retry::never())
@@ -80,16 +75,25 @@ fn build_client(
         .no_brotli()
         .no_deflate()
         .no_zstd()
-        .pool_idle_timeout(Some(POOL_IDLE))
         .connect_timeout(Duration::from_secs(5));
+    match roots {
+        Some(r) => b.tls_certs_only(r.to_vec()),
+        None => b,
+    }
+}
+
+fn build_client(
+    roots: Option<&[Certificate]>,
+    https_only: bool,
+    read_timeout: Option<Duration>,
+    single_use: bool,
+) -> Result<Client, Error> {
+    let mut b = hardened_client_builder(https_only, roots).pool_idle_timeout(Some(POOL_IDLE));
     if let Some(t) = read_timeout {
         b = b.read_timeout(t);
     }
     if single_use {
         b = b.pool_max_idle_per_host(0);
-    }
-    if let Some(r) = roots {
-        b = b.tls_certs_only(r.to_vec());
     }
     b.build()
         .map_err(|_| Error::Invalid("could not configure endpoint TLS"))

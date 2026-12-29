@@ -1,4 +1,5 @@
 //! Docker facts: bounded `docker inspect` with deadline, line parser and cgroup container ID.
+use checklist_client::transport::process::{reap_child, wait_child_bounded};
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -25,7 +26,7 @@ fn run_bounded(cmd: &mut Command, lim: Duration, max: usize, partial: bool) -> i
     let err_h = spawn_reader(child.stderr.take(), STDERR_MAX_BYTES, tx, false);
     let collected = collect_pipes(&rx, deadline, max);
     if collected.is_err() {
-        let (_k, _w) = (child.kill(), child.wait());
+        reap_child(&mut child);
     }
     let (_a, _b) = (out_h.join(), err_h.join());
     let (stdout, stderr) = collected?;
@@ -74,19 +75,13 @@ fn collect_pipes(
     Ok((out.unwrap_or_default(), err.unwrap_or_default()))
 }
 fn wait_status(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
-    let mut wait = Duration::from_millis(1);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
+    wait_child_bounded(child, deadline).map_err(|err| {
+        if err.kind() == io::ErrorKind::TimedOut {
+            timed_out()
+        } else {
+            err
         }
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            let (_k, _w) = (child.kill(), child.wait());
-            return Err(timed_out());
-        }
-        thread::sleep(wait.min(rem));
-        wait = (wait * 2).min(Duration::from_millis(50));
-    }
+    })
 }
 fn check_status(st: ExitStatus, out: Vec<u8>, err: &[u8], partial: bool) -> io::Result<Vec<u8>> {
     let text = String::from_utf8_lossy(err);

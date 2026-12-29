@@ -1,4 +1,7 @@
-use checklist_client::commands::{Error, Machine, WakeContext, events::Sse};
+use checklist_client::commands::{
+    Error, Machine, WakeContext,
+    events::{self, DeliveryHintFrame, Sse},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -28,10 +31,7 @@ impl DeliveryHint {
     }
 }
 
-pub(crate) struct HintFrame {
-    pub hint: Option<DeliveryHint>,
-    pub checkpoint: String,
-}
+pub(crate) type HintFrame = DeliveryHintFrame<DeliveryHint>;
 
 pub(crate) struct DeliveryHints(Sse);
 
@@ -44,38 +44,14 @@ impl DeliveryHints {
     }
 
     pub(crate) async fn next(&mut self) -> Result<Option<HintFrame>, Error> {
-        self.0
-            .next()
-            .await?
-            .map(|frame| {
-                let checkpoint = frame
-                    .id
-                    .filter(|id| valid_checkpoint(id))
-                    .ok_or(Error::Protocol("invalid container hint checkpoint"))?;
-                let hint = match frame.event.as_str() {
-                    "delivery" => Some(parse(&frame.data)?),
-                    "ready" if frame.data == "{}" => None,
-                    _ => return Err(Error::Protocol("invalid container hint event")),
-                };
-                Ok(HintFrame { hint, checkpoint })
-            })
-            .transpose()
+        events::next_delivery_hint(&mut self.0, parse).await
     }
-}
-
-fn valid_checkpoint(id: &str) -> bool {
-    id.len() == 59
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
 fn parse(data: &str) -> Result<DeliveryHint, Error> {
     let hint: DeliveryHint =
         serde_json::from_str(data).map_err(|_| Error::Protocol("invalid container hint"))?;
-    if hint.recipient_session_id.is_nil() || hint.message_id.is_nil() {
-        return Err(Error::Protocol("invalid container hint identity"));
-    }
+    events::check_delivery_hint_ids(hint.recipient_session_id, hint.message_id)?;
     Ok(hint)
 }
 

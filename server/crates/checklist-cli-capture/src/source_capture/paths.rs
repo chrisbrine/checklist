@@ -327,11 +327,6 @@ pub(super) fn copy_file(
     {
         return Err(refused("SOURCE_CHANGED"));
     }
-    let checksum = hash
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let checksum = checklist_client::transport::encode_hex(hash.finish().as_ref());
     Ok((size, checksum))
 }

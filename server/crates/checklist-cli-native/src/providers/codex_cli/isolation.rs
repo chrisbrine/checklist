@@ -1,4 +1,6 @@
 use super::proof_refused;
+use checklist_cli_native_proof::procfs::{Process as ProcProcess, status_field};
+use checklist_client::transport::encode_hex;
 use std::{
     fs::{self, File, Metadata},
     io::{self, Read},
@@ -12,8 +14,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const PROC_LIMIT: u64 = 64 * 1024;
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+const PROC_ROOT: &str = "/proc";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Inode(u64, u64);
@@ -100,7 +102,9 @@ impl Isolation {
             self.root.1.to_string(),
         ))
         .map_err(io::Error::other)?;
-        Ok(hex(ring::digest::digest(&ring::digest::SHA256, &data)))
+        Ok(encode_hex(
+            ring::digest::digest(&ring::digest::SHA256, &data).as_ref(),
+        ))
     }
 
     pub(super) fn verify(&self) -> io::Result<()> {
@@ -123,103 +127,62 @@ impl Isolation {
     }
 }
 
+fn proc_entry(pid: i32) -> ProcProcess {
+    ProcProcess::new(Path::new(PROC_ROOT), pid)
+}
+
 fn workspace(expected: &Path, pid: i32) -> io::Result<Inode> {
-    let cwd = format!("/proc/{pid}/cwd");
+    let entry = proc_entry(pid);
     if !expected.is_absolute()
         || fs::canonicalize(expected)? != expected
-        || fs::read_link(&cwd)? != expected
+        || Path::new(&entry.cwd().map_err(|_| proof_refused())?) != expected
     {
         return Err(proof_refused());
     }
-    let actual = Inode::of(&fs::metadata(cwd)?);
+    let (dev, ino) = entry.cwd_identity().map_err(|_| proof_refused())?;
+    let actual = Inode(dev, ino);
     if actual != Inode::of(&fs::metadata(expected)?) {
         return Err(proof_refused());
     }
     Ok(actual)
 }
 
-fn proc_file(pid: i32, file: &str) -> io::Result<String> {
-    let mut text = String::new();
-    File::open(format!("/proc/{pid}/{file}"))?
-        .take(PROC_LIMIT + 1)
-        .read_to_string(&mut text)?;
-    if text.len() as u64 > PROC_LIMIT {
-        return Err(proof_refused());
-    }
-    Ok(text)
-}
-
 fn process(pid: i32, uid: u32) -> io::Result<Process> {
-    let read_stat = || stat_fields(&proc_file(pid, "stat")?);
-    let (parent, start_time) = read_stat()?;
-    let text = proc_file(pid, "status")?;
-    let status = |key| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(key))
-            .map(str::trim)
-            .ok_or_else(proof_refused)
-    };
+    let entry = proc_entry(pid);
+    let stat = entry.runnable_stat().map_err(|_| proof_refused())?;
+    let text = entry.status_text().map_err(|_| proof_refused())?;
+    let field = |key| status_field(&text, key).ok_or_else(proof_refused);
     let expected = uid.to_string();
-    let uids: Vec<_> = status("Uid:")?.split_whitespace().collect();
-    if uids != [expected.as_str(); 4]
-        || status("NoNewPrivs:")? != "1"
-        || status("TracerPid:")? != "0"
+    let uids: Vec<_> = field("Uid:")?.split_whitespace().collect();
+    if uids != [expected.as_str(); 4] || field("NoNewPrivs:")? != "1" || field("TracerPid:")? != "0"
     {
         return Err(proof_refused());
     }
     for key in ["CapPrm:", "CapEff:", "CapAmb:"] {
-        if status(key)? != "0000000000000000" {
+        if field(key)? != "0000000000000000" {
             return Err(proof_refused());
         }
     }
-    if status("Gid:")?
+    if field("Gid:")?
         .split_whitespace()
-        .chain(status("Groups:")?.split_whitespace())
+        .chain(field("Groups:")?.split_whitespace())
         .any(|group| group == "0")
     {
         return Err(proof_refused());
     }
-    let exe = Inode::of(&fs::metadata(format!("/proc/{pid}/exe"))?);
-    if read_stat()? != (parent, start_time) {
+    let (dev, ino) = entry.exe_identity().map_err(|_| proof_refused())?;
+    if entry.runnable_stat().map_err(|_| proof_refused())? != stat {
         return Err(proof_refused());
     }
     Ok(Process {
-        parent,
-        start_time,
-        exe,
+        parent: stat.ppid,
+        start_time: stat.start,
+        exe: Inode(dev, ino),
     })
 }
 
-fn stat_fields(stat: &str) -> io::Result<(i32, u64)> {
-    // The executable name in parentheses may itself contain spaces and ')'.
-    let (_, fields) = stat.rsplit_once(") ").ok_or_else(proof_refused)?;
-    let mut fields = fields.split_whitespace();
-    if !matches!(fields.next(), Some("R" | "S" | "D" | "I")) {
-        return Err(proof_refused());
-    }
-    let parent = fields
-        .next()
-        .ok_or_else(proof_refused)?
-        .parse()
-        .map_err(|_| proof_refused())?;
-    let start_time = fields
-        .nth(17)
-        .ok_or_else(proof_refused)?
-        .parse()
-        .map_err(|_| proof_refused())?;
-    Ok((parent, start_time))
-}
-
 fn process_cgroup(pid: i32) -> io::Result<String> {
-    let value = proc_file(pid, "cgroup")?;
-    let cgroup = value
-        .trim_end_matches('\n')
-        .strip_prefix("0::")
-        .ok_or_else(proof_refused)?;
-    if cgroup.contains('\n') {
-        return Err(proof_refused());
-    }
-    Ok(cgroup.to_owned())
+    proc_entry(pid).cgroup().map_err(|_| proof_refused())
 }
 
 fn verify_cgroup(cgroup: &str) -> io::Result<()> {
@@ -285,17 +248,8 @@ fn verify_executable(pid: i32, process: &Process, expected: &str) -> io::Result<
         }
         digest.update(&buffer[..read]);
     }
-    if expected != hex(digest.finish()) {
+    if expected != encode_hex(digest.finish().as_ref()) {
         return Err(proof_refused());
     }
     Ok(())
-}
-
-fn hex(digest: ring::digest::Digest) -> String {
-    use std::fmt::Write;
-    let mut encoded = String::with_capacity(64);
-    for byte in digest.as_ref() {
-        write!(&mut encoded, "{byte:02x}").expect("format into a string");
-    }
-    encoded
 }
