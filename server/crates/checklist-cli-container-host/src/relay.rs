@@ -30,19 +30,19 @@ impl MachineSource for IssuerMachine {
 }
 
 /// Start one hint consumer for each configured issuer.
-pub(crate) fn start(issuers: &Arc<Issuers>, names: &[&str], registry: &Registry) {
+pub(crate) fn start(issuers: &Arc<Issuers>, names: &[&str], registry: &Registry, uid: u32) {
     for &issuer in names {
         let source = IssuerMachine {
             issuers: Arc::clone(issuers),
             issuer: issuer.to_owned(),
         };
-        if let Err(error) = spawn(issuer, source, registry.clone(), HostProc) {
+        if let Err(error) = spawn(issuer, source, registry.clone(), HostProc(uid)) {
             eprintln!("checklist-container-host: issuer {issuer}: no hint consumer: {error}");
         }
     }
 }
 
-struct HostProc;
+struct HostProc(u32);
 
 impl ProcessProbe for HostProc {
     fn thread_id(&self, serving: &Serving) -> io::Result<Option<String>> {
@@ -50,16 +50,20 @@ impl ProcessProbe for HostProc {
             return Ok(None);
         }
         let process = Process::new(Path::new("/proc"), serving.provider_pid);
-        check_process(&process, serving)?;
+        check_process(&process, serving, self.0)?;
         let thread = process.environment("T3CODE_THREAD_ID")?;
-        check_process(&process, serving)?;
+        check_process(&process, serving, self.0)?;
         Ok(thread.filter(|thread| !thread.is_empty()))
+    }
+
+    fn container_uid(&self) -> u32 {
+        self.0
     }
 }
 
-fn check_process(process: &Process, serving: &Serving) -> io::Result<()> {
+fn check_process(process: &Process, serving: &Serving, uid: u32) -> io::Result<()> {
     if process.stat()?.start != serving.provider_start
-        || process.uid()? != 1000
+        || process.uid()? != uid
         || docker_id(&process.cgroup()?) != Some(serving.container_id.as_str())
     {
         return Err(io::Error::other("provider process changed"));
@@ -90,7 +94,7 @@ mod tests {
         )
         .unwrap();
         let process = Process::new(&root, 41);
-        let mut serving = Serving {
+        let mut s = Serving {
             shim_pid: 42,
             provider_pid: 41,
             provider_start: 777,
@@ -99,32 +103,39 @@ mod tests {
             provider: Provider::Claude,
             generation: 1,
         };
-        let matched = check_process(&process, &serving);
-        serving.container_id = "b".repeat(64);
-        let different = check_process(&process, &serving);
+        let matched = check_process(&process, &s, 1000);
+        let wrong_uid = check_process(&process, &s, 2042);
+        s.container_id = "b".repeat(64);
+        let different = check_process(&process, &s, 1000);
         fs::remove_dir_all(&root).unwrap();
         assert!(matched.is_ok());
+        assert_eq!(
+            wrong_uid.unwrap_err().to_string(),
+            "provider process changed"
+        );
         assert_eq!(
             different.unwrap_err().to_string(),
             "provider process changed"
         );
+        assert_eq!(HostProc(2042).container_uid(), 2042);
     }
 
     #[test]
     fn a_reused_pid_is_refused_and_other_containers_do_not_read_the_process() {
         let pid = std::process::id().cast_signed();
-        let process = Process::new(Path::new("/proc"), pid);
-        let mut serving = Serving {
+        let start = Process::new(Path::new("/proc"), pid).stat().unwrap().start + 1;
+        let mut s = Serving {
             shim_pid: pid,
             provider_pid: pid,
-            provider_start: process.stat().unwrap().start + 1,
+            provider_start: start,
             container_id: "a".repeat(64),
             t3_container: true,
             provider: Provider::Claude,
             generation: 1,
         };
-        assert!(HostProc.thread_id(&serving).is_err());
-        serving.t3_container = false;
-        assert_eq!(HostProc.thread_id(&serving).unwrap(), None);
+        let probe = HostProc(1000);
+        assert!(probe.thread_id(&s).is_err());
+        s.t3_container = false;
+        assert_eq!(probe.thread_id(&s).unwrap(), None);
     }
 }

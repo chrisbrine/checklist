@@ -54,10 +54,10 @@ impl Stores {
     /// stays in diagnostics mode until its pairing writes it; no restart is needed. A
     /// file that is not private or does not parse is logged; the other issuers serve,
     /// and that issuer's connections refuse until the file is right.
-    pub fn open<'a>(root: &Path, issuers: impl Iterator<Item = &'a str>) -> Self {
+    pub fn open<'a>(root: &Path, issuers: impl Iterator<Item = &'a str>, uid: u32) -> Self {
         let (stores, registry) = (Arc::new(Issuers::new(root)), Registry::default());
         let names: Vec<&str> = issuers.collect();
-        relay::start(&stores, &names, &registry);
+        relay::start(&stores, &names, &registry, uid);
         let mut unpaired = Vec::new();
         for &issuer in &names {
             match stores.get(issuer) {

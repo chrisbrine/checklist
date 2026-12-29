@@ -7,6 +7,8 @@ mod metadata;
 mod missing;
 mod project_icon;
 mod reissue;
+#[cfg(test)]
+mod same_tx_auth_tests;
 pub use failure::AttachmentCommandFailure;
 type Failure = AttachmentCommandFailure;
 pub use command::{Admitted, AttachmentCommand, admit_commit};
@@ -170,9 +172,20 @@ impl ObjectCommands {
     async fn authorize(
         &self, db: &mut sqlx::PgConnection, caller: &Caller<'_>, issuer: &Issuer<'_>, project: &str,
     ) -> Result<(), Failure> {
-        issuer.lock(db, project).await?;
-        // 5A credential verification runs under live generation locks; no stale token crosses revocation.
-        self.identity.authenticate(caller.access, caller.subject.audience()).await?;
+        let authority = issuer.lock(db, project).await?;
+        // 5A credential verification runs under live generation locks on the same
+        // transaction so concurrent requests cannot starve the shared PgPool.
+        let subject = self
+            .identity
+            .authenticate_on(db, caller.access, caller.subject.audience())
+            .await?;
+        if subject.issuer_id() != caller.subject.issuer_id()
+            || subject.principal() != authority.principal
+            || subject.generation() != authority.issuer_generation
+            || subject.authority_epoch() != authority.epoch
+        {
+            return Err(AuthError::Unauthenticated.into());
+        }
         Ok(())
     }
 }

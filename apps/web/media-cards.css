@@ -10,7 +10,7 @@
 .card > header { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem .85rem; min-height: 2rem; margin-bottom: .55rem; }
 .card > header :is(h2, h3) { margin: 0; font-size: 1.0667rem; line-height: 1.35; font-weight: 620; }
 .quick-title.link { padding: 0; min-height: 1.65rem; font: inherit; color: inherit; text-align: left; overflow-wrap: anywhere; }
-.pop.media-summary { inset: clamp(1rem, var(--top), 50dvh) auto auto max(.75rem, min(var(--side), 100vw - 27rem)); max-height: calc(50dvh - 1rem); padding: .85rem; overflow-wrap: anywhere; }
+.pop.media-summary { inset: clamp(1rem, var(--top), 50dvh) auto auto max(.75rem, min(var(--side), 100vw - 27rem)); max-height: calc(50dvh - 1rem); padding: .85rem; overflow-wrap: anywhere; overscroll-behavior: contain; }
 .media-summary .links { margin-top: .6rem; }
 .media-summary .ticket-link { white-space: normal; }
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1rem; margin-left: auto; }
@@ -51,6 +51,7 @@
 .notes { display: grid; gap: .5rem; align-content: start; margin-top: .45rem; font-size: .8667rem; line-height: 1.45; }
 .card.take .notes { margin: 0; gap: .85rem; }
 .notes p { margin: 0; }
+.notes > .in-strip { display: contents; visibility: hidden; }
 .notes > .link, .notes div > .link { justify-self: start; }
 .suggestion { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 .5rem; align-items: start; font-size: .8667rem; line-height: 1.45; }
 .suggestion p { margin: 0; }

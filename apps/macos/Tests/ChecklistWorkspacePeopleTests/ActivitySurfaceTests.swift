@@ -33,7 +33,6 @@ final class ActivitySurfaceTests: XCTestCase {
         _ = try await reads.read("/v1/workspace/activity?limit=50", validator: "")
 
         let badPayloads = [
-            #"{"schema_version":1,"workspace_version":1,"surface":"activity","project_id":null,"rows":[{"id":"e1","project_id":"proj-alpha","kind":"ok","created_at":"2026-12-26T17:15:00Z","data":{"secret":"no"}}],"total":"1","has_more":false,"next_cursor":null,"previous_cursor":null}"#,
             #"{"schema_version":1,"workspace_version":2,"surface":"activity","project_id":null,"rows":[],"total":"0","has_more":false,"next_cursor":null,"previous_cursor":null}"#,
             #"{"schema_version":1,"workspace_version":1,"surface":"overview","project_id":null,"rows":[],"total":"0","has_more":false,"next_cursor":null,"previous_cursor":null}"#,
             #"{"schema_version":1,"workspace_version":1,"surface":"activity","project_id":null,"rows":[{"id":"e1","project_id":"proj-alpha","kind":"\#(String(repeating: "k", count: 129))","created_at":"2026-12-26T17:15:00Z","data":{}}],"total":"1","has_more":false,"next_cursor":null,"previous_cursor":null}"#,
@@ -44,6 +43,14 @@ final class ActivitySurfaceTests: XCTestCase {
             await source.setJSON(bad)
             do { _ = try await reads.read("/v1/workspace/activity?limit=50", validator: ""); XCTFail("Accepted bad activity") } catch {}
         }
+        // A name that is not one of this kind of row stays in the app, also when the page or its data has it. The rest arrives.
+        await source.setJSON(PeopleHarness.activityJSON().replacingOccurrences(of: #""id":"evt-1""#, with: #""id":"evt-1","unlisted":{"path":"/private"},"surface":"private","reason":"private""#)
+            .replacingOccurrences(of: #""data":{"#, with: #""data":{"kind":"private","#))
+        let reply = try await reads.read("/v1/workspace/activity?limit=50", validator: "")
+        let body = try XCTUnwrap(reply["body"] as? String)
+        XCTAssertTrue(body.contains("evt-1"))
+        XCTAssertTrue(body.contains("Passed review"))
+        XCTAssertFalse(body.contains("unlisted") || body.contains("private"))
     }
 
     func testBidirectionalCursorsAndCrossedCursorRefusal() async throws {

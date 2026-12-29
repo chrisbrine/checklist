@@ -109,16 +109,21 @@ pub fn is_broker_attachment(root: &File, path: &str) -> io::Result<bool> {
     Ok(&buffer[..count] == provenance_value(id, &meta).as_bytes())
 }
 
-/// Insert every non-broker path into `out` as an untracked entry.
-pub(crate) fn insert_untracked(
+/// Record every non-broker path as an untracked entry and in the exact untracked snapshot.
+pub(crate) fn record_untracked(
     root: &File,
-    out: &mut std::collections::BTreeMap<String, bool>,
+    mut out: Option<&mut std::collections::BTreeMap<String, bool>>,
+    snapshot: &mut std::collections::BTreeSet<String>,
     paths: impl Iterator<Item = String>,
 ) -> io::Result<()> {
     for path in paths {
-        if !is_broker_attachment(root, &path)? {
-            out.insert(path, false);
+        if is_broker_attachment(root, &path)? {
+            continue;
         }
+        if let Some(map) = out.as_deref_mut() {
+            map.insert(path.clone(), false);
+        }
+        snapshot.insert(path);
     }
     Ok(())
 }

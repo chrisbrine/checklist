@@ -37,6 +37,6 @@ pub use fetcher::{
 pub use persist::{commit_prepared_atomic, commit_prepared_in_tx};
 pub use service::IntegrationIntakeService;
 pub use types::{
-    IntakeTxCommit, PreparedDownloadTarget, PreparedIntakeItem, SkippedAttachment,
-    StagedAttachment, StagedObjectRef,
+    DownloadedAttachmentBytes, IntakeTxCommit, PreparedDownloadTarget, PreparedIntakeItem,
+    SkippedAttachment, StagedAttachment, StagedObjectRef,
 };

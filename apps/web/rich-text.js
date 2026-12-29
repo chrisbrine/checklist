@@ -284,13 +284,19 @@ export function parseRichText(text, {contentJson = null} = {}) {
     if (envelope.valid) return {mode: "rich", blocks: envelope.blocks, raw, contentJson};
   }
   const lines = raw.replace(/\r\n/g, "\n").split("\n"), blocks = [];
+  let start = 0, fence = null;
+  const flush = end => {
+    if (end > start) blocks.push(...parseMarkdownBlocks(lines.slice(start, end).join("\n")).map(mapMermaidBlock));
+  };
   for (let i = 0; i < lines.length;) {
+    const trimmed = lines[i].trim();
+    if (fence) { if (isCloseFence(trimmed, fence.mark)) fence = null; i += 1; continue; }
+    const opening = openFence(trimmed);
+    if (opening) { fence = opening; i += 1; continue; }
     const table = tryReadGfmTable(lines, i);
-    if (table) { blocks.push(table.block); i = table.nextIndex; continue; }
-    let end = i + 1;
-    while (end < lines.length && !tryReadGfmTable(lines, end)) end += 1;
-    blocks.push(...parseMarkdownBlocks(lines.slice(i, end).join("\n")).map(mapMermaidBlock));
-    i = end;
+    if (table) { flush(i); blocks.push(table.block); i = start = table.nextIndex; continue; }
+    i += 1;
   }
+  flush(lines.length);
   return {mode: "markdown", blocks, raw, contentJson, unavailable: hasContent};
 }

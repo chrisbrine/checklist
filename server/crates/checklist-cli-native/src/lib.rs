@@ -14,6 +14,12 @@ mod desktop_providers {
 }
 #[cfg(target_os = "macos")]
 pub mod mac_supervisor;
+#[cfg(any(target_os = "macos", test))]
+#[path = "mac_supervisor/wake_loop.rs"]
+mod mac_wake_loop;
+#[cfg(any(target_os = "macos", test))]
+#[path = "mac_supervisor/worker_pool.rs"]
+mod mac_worker_pool;
 mod machine_host;
 #[path = "providers/codex_cli/mod.rs"]
 mod providers;

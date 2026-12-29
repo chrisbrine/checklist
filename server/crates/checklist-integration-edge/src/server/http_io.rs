@@ -5,22 +5,23 @@ use std::time::{Duration, Instant};
 
 use axum::{
     body::{Body, Bytes},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use checklist_domain::json_input::JsonSyntax;
-use checklist_integration_core::IntegrationProviderManifest;
+use checklist_integration_core::{DownloadedAttachment, IntegrationProviderManifest};
 use reqwest::Client;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use time::OffsetDateTime;
 
 use crate::auth::{EDGE_SIGNATURE_HEADER, EDGE_TIMESTAMP_HEADER, SignedRequestParts};
 use crate::client::{base_http_client_builder, parse_ca_pem_bundle};
 use crate::error::EdgeError;
 use crate::logging::{EdgeAuditRecord, EdgeOperationLabel, EdgeRouteLabel, emit_audit_log};
-use crate::protocol::{EdgeErrorBody, EdgeErrorEnvelope};
-use crate::server::EdgeService;
+use crate::protocol::{
+    ATTACHMENT_MEDIA_TYPE_HEADER, ATTACHMENT_SHA256_HEADER, EdgeErrorBody, EdgeErrorEnvelope,
+};
+use crate::server::{EdgeService, dispatch::ExecuteHttpReply};
 
 const MAX_BRIDGE_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 const INTERNAL_UPLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,6 +58,30 @@ pub(super) trait BridgePostRequest: DeserializeOwned {
     fn audit_fields(&self) -> (EdgeOperationLabel, &str, &str);
 }
 
+pub(super) trait IntoBridgeReply {
+    fn into_bridge_response(self, meta: AuditMeta<'_>) -> Response;
+}
+
+impl<T: Serialize> IntoBridgeReply for T {
+    fn into_bridge_response(self, meta: AuditMeta<'_>) -> Response {
+        let (resp, bytes) = serialize_json_response(StatusCode::OK, &self, None);
+        emit_audit(meta, 200, bytes, "ok");
+        resp
+    }
+}
+
+impl IntoBridgeReply for ExecuteHttpReply {
+    fn into_bridge_response(self, meta: AuditMeta<'_>) -> Response {
+        match self {
+            Self::Json(reply) => reply.into_bridge_response(meta),
+            Self::Binary(dl, payload) => {
+                emit_audit(meta, 200, dl.bytes_written, "ok");
+                serialize_binary_attachment_response(&dl, payload)
+            }
+        }
+    }
+}
+
 pub(super) async fn handle_authenticated_post<Req, Resp, ExecFn, Fut>(
     service: &EdgeService,
     spec: PostRouteSpec<'_>,
@@ -64,7 +89,7 @@ pub(super) async fn handle_authenticated_post<Req, Resp, ExecFn, Fut>(
 ) -> Response
 where
     Req: BridgePostRequest,
-    Resp: Serialize,
+    Resp: IntoBridgeReply,
     ExecFn: FnOnce(Req) -> Fut,
     Fut: Future<Output = Result<Resp, EdgeError>>,
 {
@@ -83,13 +108,35 @@ where
         started,
     };
     match execute(req).await {
-        Ok(reply) => {
-            let (resp, bytes) = serialize_json_response(StatusCode::OK, &reply, None);
-            emit_audit(meta, 200, bytes, "ok");
-            resp
-        }
+        Ok(reply) => reply.into_bridge_response(meta),
         Err(err) => audit_error_response(meta, err),
     }
+}
+
+fn build_no_store_response(
+    status: StatusCode,
+    body: Vec<u8>,
+    content_type: &'static str,
+) -> Response {
+    let mut response = (status, Body::from(body)).into_response();
+    let h = response.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn serialize_binary_attachment_response(dl: &DownloadedAttachment, payload: Vec<u8>) -> Response {
+    let mut response = build_no_store_response(StatusCode::OK, payload, "application/octet-stream");
+    let h = response.headers_mut();
+    for (name, opt) in [
+        (ATTACHMENT_SHA256_HEADER, dl.sha256_hex.as_deref()),
+        (ATTACHMENT_MEDIA_TYPE_HEADER, dl.media_type.as_deref()),
+    ] {
+        if let Some(val) = opt.and_then(|s| HeaderValue::from_str(s).ok()) {
+            h.insert(HeaderName::from_static(name), val);
+        }
+    }
+    response
 }
 
 fn authenticate_and_decode<T: DeserializeOwned>(
@@ -173,17 +220,9 @@ pub(super) fn serialize_json_response<T: Serialize>(
 ) -> (Response, u64) {
     let encoded = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
     let len = encoded.len() as u64;
-    let mut response = (status, Body::from(encoded)).into_response();
-    let h = response.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if let Some(secs) = retry_after_secs
-        && let Ok(val) = HeaderValue::from_str(&secs.to_string())
-    {
-        h.insert(header::RETRY_AFTER, val);
+    let mut response = build_no_store_response(status, encoded, "application/json");
+    if let Some(val) = retry_after_secs.and_then(|s| HeaderValue::from_str(&s.to_string()).ok()) {
+        response.headers_mut().insert(header::RETRY_AFTER, val);
     }
     (response, len)
 }
@@ -199,9 +238,7 @@ pub(super) fn resolve_stage_host(
         .ok_or(EdgeError::BadRequest("provider host is required"))?
         .to_ascii_lowercase();
     if !manifest.host_allowed(&chosen, Some(&chosen)) {
-        return Err(EdgeError::BadRequest(
-            "supplied host is not allowlisted for provider",
-        ));
+        return Err(EdgeError::BadRequest("host not allowlisted for provider"));
     }
     Ok(chosen)
 }
@@ -210,10 +247,9 @@ pub(super) fn build_internal_upload_client(ca_pem: Option<&[u8]>) -> Result<Clie
     let mut b =
         base_http_client_builder(INTERNAL_UPLOAD_CONNECT_TIMEOUT).timeout(INTERNAL_UPLOAD_TIMEOUT);
     if let Some(pem) = ca_pem {
-        let certs = parse_ca_pem_bundle(pem)
-            .map_err(|()| EdgeError::Internal("invalid internal CA bundle"))?;
+        let certs = parse_ca_pem_bundle(pem).map_err(|()| EdgeError::Internal("bad CA bundle"))?;
         b = b.tls_certs_only(certs);
     }
     b.build()
-        .map_err(|_| EdgeError::Internal("failed to build internal upload client"))
+        .map_err(|_| EdgeError::Internal("upload client build failed"))
 }

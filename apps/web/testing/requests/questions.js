@@ -4,7 +4,7 @@
 export const about = {
   queryIn: "routes.js",
   modules: ["routes.js", "ticket-routes.js", "media-routes.js", "needs-you-reads.js", "needs-you-place.js", "needs-you-files.js", "workspace-agents-reads.js",
-    "workspace-overview-reads.js", "workspace-overview-model.js", "workspace-pages.js", "workspace-activity.js", "ticket-filter.js", "ticket-panels.js", "integrations-model.js",
+    "workspace-overview-reads.js", "workspace-overview-model.js", "workspace-pages.js", "workspace-info.js", "workspace-activity.js", "ticket-filter.js", "ticket-panels.js", "integrations-model.js",
     "detail-view.js", "detail-segments.js", "group-pane.js", "host.js", "read.js", "events.js", "take-canvas.js"],
   builders: {"routes.js": ["paths", "mediaPaths"], "ticket-routes.js": ["ticketReads"], "media-routes.js": ["mediaReads"]},
   /** A call of a builder, and code that puts an address together. */
@@ -34,6 +34,9 @@ export const about = {
     {call: ".listRounds", takes: "a state", files: {"round-menus.js": 1, "round-reads.js": 1}},
     {call: "mediaReads.round", takes: "the name of a long list", files: {"round-reads.js": 2}},
     {call: ".readHeader", takes: "the name of a long list", files: {"round-details.js": 1, "round-reads.js": 2}},
+    // A builder by a name from elsewhere. `info` asks for each part in the table of that script, and `groups` for each segment.
+    {call: "paths[", takes: "the name of a builder", files: {"workspace-info.js": 1}},
+    {call: "triagePaths[", takes: "the name of a builder", files: {"group-pane.js": 1}},
   ],
 };
 
@@ -125,6 +128,18 @@ export const questions = {
     return [...found, ...rows("Overview: preview", await overview(read => requestRead(read, {project_id: project, id}, signal))),
       ...rows("Overview: start", paths.overview({surface: "overview"}), paths.overviewSummary({})), ...rows("Activity: start", paths.activity({})),
       ...rows("Info", paths.projectInfo(project), paths.project(project), paths.policy(project), paths.taxonomy(project))];
+  },
+
+  /** The parts of the project information are the ones in the table of its script, so a new part is asked for by itself. */
+  async info({app, inner, stopped}) {
+    const parts = inner("workspace-info.js", "table of the parts and their decoders", one => Object.values(one).every(name => name.startsWith("decode")) && Object.hasOwn(one, "policy"));
+    const found = [], reader = {json: path => { found.push(path); return Promise.reject(stopped()); }}, {signal} = new AbortController();
+    for (const name of Object.keys(parts)) for (const extended of [true, false]) {
+      const before = found.length;
+      try { await app["workspace-info.js"].readInfoPart(reader, project, name, signal, {extended}); } catch (error) { if (error?.name !== "AbortError") throw error; }
+      if (found.length === before) throw new Error(`the part "${name}" asks for nothing`);
+    }
+    return rows("Info", found);
   },
 
   agents({app, paths}) {

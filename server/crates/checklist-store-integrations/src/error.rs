@@ -6,7 +6,6 @@ use checklist_integration_core::IntegrationRefusalCode;
 use checklist_store_core::Error as StoreError;
 use checklist_store_projects::Fault;
 
-/// Typed error surface for `checklist-store-integrations`.
 #[derive(Debug)]
 pub enum IntegrationStoreError {
     Store(StoreError),
@@ -38,7 +37,6 @@ impl IntegrationStoreError {
         Self::Conflict(detail.into())
     }
 
-    /// Stable wire error code string.
     pub fn code(&self) -> &'static str {
         match self {
             Self::Store(err) => err.code(),
@@ -50,7 +48,6 @@ impl IntegrationStoreError {
         }
     }
 
-    /// Map into the core `StoreError` surface for runtime startup/recovery hooks.
     pub fn into_store_error(self) -> StoreError {
         match self {
             Self::Store(err) => err,
@@ -92,7 +89,12 @@ impl From<StoreError> for IntegrationStoreError {
 
 impl From<sqlx::Error> for IntegrationStoreError {
     fn from(err: sqlx::Error) -> Self {
-        Self::Store(StoreError::from(err))
+        match err {
+            sqlx::Error::ColumnDecode { index, source } => {
+                Self::Conflict(format!("invalid {index}: {source}"))
+            }
+            other => Self::Store(StoreError::from(other)),
+        }
     }
 }
 
@@ -109,7 +111,6 @@ impl From<Fault> for IntegrationStoreError {
     }
 }
 
-/// Extract PostgreSQL constraint name from a `sqlx::Error` unique violation (`23505`).
 pub(crate) fn unique_violation_constraint(err: &sqlx::Error) -> Option<&str> {
     let db_err = err.as_database_error()?;
     (db_err.code().as_deref() == Some("23505"))

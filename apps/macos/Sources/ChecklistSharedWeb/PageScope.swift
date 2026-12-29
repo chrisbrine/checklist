@@ -37,6 +37,11 @@ final class PageScope: @unchecked Sendable {
         }
     }
 
+    /// Too many of these to show, without those whose access ended.
+    func overflows(_ projects: [PageProject]) -> Bool {
+        lock.withLock { projects.count { !ended.contains($0.id.opaqueID) } > Self.limit }
+    }
+
     func end(_ id: String) -> Bool {
         lock.withLock {
             guard known[id.opaqueID] != nil else { return false }

@@ -6,8 +6,8 @@ use checklist_integration_core::{
 };
 use checklist_integration_edge::EdgeClientError;
 use checklist_store_integrations::{
-    ConnectionState, ExternalItemRecord, IntegrationActionRecord, IntegrationStore,
-    LinkHealthState, UpdateItemObservationInput,
+    ActionOutboxState, ConnectionState, ExternalItemRecord, IntegrationActionRecord,
+    IntegrationStore, LinkHealthState, UpdateItemObservationInput,
 };
 use time::OffsetDateTime;
 
@@ -156,10 +156,15 @@ async fn handle_transient_error(
         let receipt = failed_receipt(now, Some(reason_code), text);
         return record_terminal_receipt(store, lease_owner, action, &receipt, summary).await;
     }
-    let _ = store
+    let updated = store
         .record_action_retry(&action.id, lease_owner, reason_code, retry_after_secs)
         .await?;
-    summary.retried += 1;
+    match updated.state {
+        ActionOutboxState::Pending => summary.retried += 1,
+        ActionOutboxState::Failed => summary.failed += 1,
+        ActionOutboxState::CanceledDisconnect => summary.skipped += 1,
+        _ => {}
+    }
     Ok(())
 }
 

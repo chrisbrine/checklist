@@ -4,38 +4,12 @@ use checklist_integration_core::{
     IntegrationReasonCode, IntegrationRefusalCode, contains_raw_credential,
 };
 use serde_json::Value;
-use sqlx::FromRow;
-use time::OffsetDateTime;
+use sqlx::{FromRow, postgres::PgRow};
 
-use crate::codec::{enum_from_wire, require_non_empty, validate_provider_id};
+use crate::codec::{col_enum, col_json, col_opt_enum, require_non_empty, validate_provider_id};
 use crate::connections::CreateConnectionInput;
 use crate::error::IntegrationStoreError;
 use crate::types::{ConnectionRecord, ConnectionState, CredentialStorage};
-
-#[derive(FromRow)]
-pub(super) struct ConnectionRow {
-    id: String,
-    provider_id: String,
-    host: String,
-    account_display: String,
-    setup_method: String,
-    credential_kind: String,
-    has_ciphertext: bool,
-    credential_key_version: Option<i16>,
-    vault_secret_name: Option<String>,
-    granted_scopes: Value,
-    missing_permissions: Value,
-    permission_summary: String,
-    state: String,
-    reason_code: Option<String>,
-    expires_at: Option<OffsetDateTime>,
-    last_checked_at: Option<OffsetDateTime>,
-    revision: i64,
-    created_at: OffsetDateTime,
-    created_by: String,
-    updated_at: OffsetDateTime,
-    revoked_at: Option<OffsetDateTime>,
-}
 
 macro_rules! conn_columns {
     () => {
@@ -46,41 +20,54 @@ macro_rules! conn_columns {
          created_at, created_by, updated_at, revoked_at"
     };
 }
-pub(super) use conn_columns;
+pub(crate) use conn_columns;
 
-pub(super) fn decode_row(row: ConnectionRow) -> Result<ConnectionRecord, IntegrationStoreError> {
-    let reason_code = row
-        .reason_code
-        .as_deref()
-        .map(|code| enum_from_wire(code, "reason_code"))
-        .transpose()?;
-    let granted_scopes: Vec<String> = serde_json::from_value(row.granted_scopes)
-        .map_err(|_| IntegrationStoreError::conflict("invalid granted_scopes jsonb"))?;
-    let missing_permissions: Vec<String> = serde_json::from_value(row.missing_permissions)
-        .map_err(|_| IntegrationStoreError::conflict("invalid missing_permissions jsonb"))?;
-    Ok(ConnectionRecord {
-        id: row.id,
-        provider_id: row.provider_id,
-        host: row.host,
-        account_display: row.account_display,
-        setup_method: enum_from_wire(&row.setup_method, "setup_method")?,
-        credential_kind: enum_from_wire(&row.credential_kind, "credential_kind")?,
-        has_ciphertext: row.has_ciphertext,
-        credential_key_version: row.credential_key_version,
-        vault_secret_name: row.vault_secret_name,
-        granted_scopes,
-        missing_permissions,
-        permission_summary: row.permission_summary,
-        state: enum_from_wire(&row.state, "state")?,
-        reason_code,
-        expires_at: row.expires_at,
-        last_checked_at: row.last_checked_at,
-        revision: row.revision,
-        created_at: row.created_at,
-        created_by: row.created_by,
-        updated_at: row.updated_at,
-        revoked_at: row.revoked_at,
-    })
+#[derive(FromRow)]
+struct ConnCore {
+    id: String,
+    provider_id: String,
+    host: String,
+    account_display: String,
+    has_ciphertext: bool,
+    credential_key_version: Option<i16>,
+    vault_secret_name: Option<String>,
+    permission_summary: String,
+    expires_at: Option<time::OffsetDateTime>,
+    last_checked_at: Option<time::OffsetDateTime>,
+    revision: i64,
+    created_at: time::OffsetDateTime,
+    created_by: String,
+    updated_at: time::OffsetDateTime,
+    revoked_at: Option<time::OffsetDateTime>,
+}
+
+impl<'r> FromRow<'r, PgRow> for ConnectionRecord {
+    fn from_row(r: &'r PgRow) -> Result<Self, sqlx::Error> {
+        let c = ConnCore::from_row(r)?;
+        Ok(Self {
+            id: c.id,
+            provider_id: c.provider_id,
+            host: c.host,
+            account_display: c.account_display,
+            setup_method: col_enum(r, "setup_method")?,
+            credential_kind: col_enum(r, "credential_kind")?,
+            has_ciphertext: c.has_ciphertext,
+            credential_key_version: c.credential_key_version,
+            vault_secret_name: c.vault_secret_name,
+            granted_scopes: col_json(r, "granted_scopes")?,
+            missing_permissions: col_json(r, "missing_permissions")?,
+            permission_summary: c.permission_summary,
+            state: col_enum(r, "state")?,
+            reason_code: col_opt_enum(r, "reason_code")?,
+            expires_at: c.expires_at,
+            last_checked_at: c.last_checked_at,
+            revision: c.revision,
+            created_at: c.created_at,
+            created_by: c.created_by,
+            updated_at: c.updated_at,
+            revoked_at: c.revoked_at,
+        })
+    }
 }
 
 pub(super) struct CredentialColumns<'a> {
@@ -99,7 +86,7 @@ pub(super) fn validate_credential(
         } => {
             if ciphertext.is_empty() || *key_version <= 0 {
                 return Err(IntegrationStoreError::invalid(
-                    "encrypted credential requires non-empty ciphertext and positive key_version",
+                    "ciphertext and key_version > 0 required",
                 ));
             }
             Ok(CredentialColumns {
@@ -130,19 +117,16 @@ pub(super) fn validate_account_health(
     reason_code: Option<IntegrationReasonCode>,
 ) -> Result<(), IntegrationStoreError> {
     match state {
-        ConnectionState::Revoked => Err(IntegrationStoreError::invalid(
-            "use revoke_connection to revoke a connection",
-        )),
+        ConnectionState::Revoked => Err(IntegrationStoreError::invalid("use revoke_connection")),
         ConnectionState::Active if reason_code.is_some() => Err(IntegrationStoreError::invalid(
-            "active connection cannot retain an account reason_code",
+            "active connection cannot retain reason_code",
         )),
-        ConnectionState::NeedsAttention => match reason_code {
-            Some(code) if code.is_account_level() => Ok(()),
-            _ => Err(IntegrationStoreError::invalid(
-                "needs_attention connection requires an account-level reason_code",
-            )),
-        },
-        ConnectionState::Active => Ok(()),
+        ConnectionState::NeedsAttention if !reason_code.is_some_and(|c| c.is_account_level()) => {
+            Err(IntegrationStoreError::invalid(
+                "needs_attention requires account reason_code",
+            ))
+        }
+        ConnectionState::Active | ConnectionState::NeedsAttention => Ok(()),
     }
 }
 

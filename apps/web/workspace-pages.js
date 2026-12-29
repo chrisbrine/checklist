@@ -163,6 +163,12 @@ export class WorkspacePages {
     return mode === "passive" ? this.#agents.load(mode) : this.#agents.enter(null);
   }
 
+  #accessLost() {
+    const app = this.#app, message = "Checklist access is required. Use Refresh after signing in.";
+    if (app.loseAccess) app.loseAccess(message);
+    else { app.forgetNav?.(); app.wipe?.(message); }
+  }
+
   #mountOverview() {
     const app = this.#app, ports = this.#ports(), digest = desktopDigest(this.#host);
     const read = async (query, signal) => {
@@ -177,7 +183,7 @@ export class WorkspacePages {
     };
     this.#overview = workspaceOverview(ui.list, {
       read, openTicket: ports.openTicket, openProject: ports.openProject, openInbox: ports.openInbox,
-      onAccessLost: () => app.wipe("Checklist access is required. Use Refresh after signing in."),
+      onAccessLost: () => this.#accessLost(),
       // The window supplies the allowed list. Overview has its own All projects / project selection.
       digest, session: app.session, projects: app.state.projects,
     });
@@ -190,7 +196,7 @@ export class WorkspacePages {
     this.#infoProject = project;
     this.#info = workspaceInfo(ui.list, {
       project, reader: app.reader, desktop: desktopPorts, openProject: ports.openProject,
-      onAccessLost: () => app.wipe("Checklist access is required. Use Refresh after signing in."),
+      onAccessLost: () => this.#accessLost(), onMediaError: () => app.probeSession?.(),
     });
     return this.#info.ready;
   }
@@ -222,13 +228,15 @@ export class WorkspacePages {
   }
 
   async load(pane, current, mode) {
-    const {kind} = current, {state} = this.#app;
-    if (this.#active && this.#active !== kind) this.#teardownActive();
+    const {kind} = current, {state} = this.#app, switching = this.#active !== kind;
+    if (this.#active && switching) this.#teardownActive();
     this.#active = kind;
     if (kind === "info" && !this.useExtendedInfo) return this.#app.run(pane.lane, signal => loadInfo(pane, signal, mode));
-    pane.clear(placeOf(state));
-    setPager({hasMore: false});
-    setStatus("");
+    if (switching || mode !== "passive") {
+      pane.clear(placeOf(state));
+      setPager({hasMore: false});
+      setStatus("");
+    }
     if (kind === "agents") return this.#loadAgents(mode);
     if (kind === "activity") {
       if (this.#activity) return this.#activity.load(mode);

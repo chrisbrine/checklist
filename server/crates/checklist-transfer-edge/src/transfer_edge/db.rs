@@ -11,7 +11,6 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
 };
 use std::{net::IpAddr, str::FromStr, time::Duration};
-use time::OffsetDateTime;
 use tokio::{sync::Semaphore, time::Instant};
 use uuid::Uuid;
 
@@ -115,7 +114,10 @@ impl Authority {
                 .lock_upload(&mut tx, self.server_id, self.incarnation, admission.id)
                 .await?;
         } else {
-            self.lock_read(&mut tx, admission).await?;
+            admission
+                .grant
+                .lock_read(&mut tx, self.server_id, self.incarnation, admission.id)
+                .await?;
         }
         if Instant::now() >= admission.deadline {
             return Err(Error::Deadline);
@@ -124,30 +126,6 @@ impl Authority {
         // A commit error stops the transfer. It cannot release a pending capacity charge.
         tx.commit().await?;
         result
-    }
-
-    async fn lock_read(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        admission: &Admission,
-    ) -> Result<(), Error> {
-        let epoch = self.installation(tx).await?;
-        let current = lock_grant(tx, admission.grant.id, epoch, self.incarnation).await?;
-        if !current.same_transfer(&admission.grant) {
-            return Err(Error::Forbidden);
-        }
-        let deadline = sqlx::query_scalar::<_, OffsetDateTime>(
-            "SELECT deadline FROM checklist.transfer_admissions
-             WHERE id=$1 AND grant_id=$2 AND finished_at IS NULL
-               AND edge_ended_at IS NULL AND proxy_ended_at IS NULL AND deadline > clock_timestamp()
-             FOR SHARE",
-        )
-        .bind(admission.id)
-        .bind(admission.grant.id)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(Error::Forbidden)?;
-        current.check_reservation(tx, deadline).await
     }
 
     pub(super) async fn end(&self, admission: &Admission) -> Result<(), Error> {
@@ -184,8 +162,18 @@ async fn end_with_retry(authority: &Authority, admission: &Admission) -> Result<
 }
 
 fn retryable_end(err: &sqlx::Error) -> bool {
+    if matches!(
+        err,
+        sqlx::Error::PoolTimedOut | sqlx::Error::Io(_) | sqlx::Error::Protocol(_)
+    ) {
+        return true;
+    }
     let code = err.as_database_error().and_then(|e| e.code());
-    matches!(code.as_deref(), Some("55P03" | "40001" | "40P01" | "57014"))
+    match code.as_deref() {
+        Some("55P03" | "40001" | "40P01" | "57014" | "53300" | "57P01" | "57P02" | "57P03") => true,
+        Some(other) => other.starts_with("08"),
+        None => false,
+    }
 }
 
 #[cfg(test)]
@@ -197,5 +185,15 @@ mod tests {
         let options = connect_options("postgres://postgres@127.0.0.1:5432/checklist", None).unwrap();
         let debug = format!("{options:?}");
         assert!(debug.contains("statement_cache_capacity: 1024"), "unexpected edge connect options: {debug}");
+    }
+
+    #[test]
+    fn retryable_end_covers_pool_timeout_and_io_errors() {
+        assert!(retryable_end(&sqlx::Error::PoolTimedOut));
+        assert!(retryable_end(&sqlx::Error::Io(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset
+        ))));
+        assert!(retryable_end(&sqlx::Error::Protocol("reset".into())));
+        assert!(!retryable_end(&sqlx::Error::RowNotFound));
     }
 }

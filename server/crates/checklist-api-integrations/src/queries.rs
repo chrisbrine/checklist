@@ -6,7 +6,7 @@ use checklist_domain::identity::identifier_valid;
 use checklist_store_core::{Error as StoreError, Lane};
 use checklist_store_integrations::{
     CheckRunRecord, CheckRunScopeKind as Sk, CheckRunState as Cs, ConnectionRecord,
-    ConnectionState, IntegrationLinkRecord, LinkState,
+    IntegrationLinkRecord, LinkState,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -93,26 +93,11 @@ async fn load_visible_connections(
     links: &[IntegrationLinkRecord],
 ) -> ApiRes<Vec<Value>> {
     let store = svc.store.integrations();
-    let mut conns = store.list_connections(prov, None, 200).await?;
-    if !show {
-        let refs: BTreeSet<&str> = links.iter().map(|l| l.connection_id.as_str()).collect();
-        let (mut tx, _) = svc.store.primary().begin(Lane::Read).await?;
-        let rule_ok = !filter_rule_allowed_projects(&mut tx, pids).await.is_empty();
-        tx.commit().await.map_err(StoreError::from)?;
-        let foreign: BTreeSet<String> = if rule_ok {
-            let set: BTreeSet<&str> = pids.iter().map(String::as_str).collect();
-            store
-                .list_all_non_removed_links()
-                .await?
-                .into_iter()
-                .filter(|l| !set.contains(l.project_id.as_str()))
-                .map(|l| l.connection_id)
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-        conns.retain(|c| refs.contains(c.id.as_str()) || (rule_ok && !foreign.contains(&c.id)));
-    }
+    let conns = if show {
+        store.list_all_connections(prov, None).await?
+    } else {
+        load_non_privileged_connections(svc, prov, pids, links).await?
+    };
     let pending = load_pending_counts(svc, &conns).await?;
     Ok(conns
         .into_iter()
@@ -122,6 +107,43 @@ async fn load_visible_connections(
             connection_json(c, show_vault, n)
         })
         .collect())
+}
+
+async fn load_non_privileged_connections(
+    svc: &Svc,
+    prov: Option<&str>,
+    pids: &[String],
+    links: &[IntegrationLinkRecord],
+) -> ApiRes<Vec<ConnectionRecord>> {
+    let store = svc.store.integrations();
+    let (mut tx, _) = svc.store.primary().begin(Lane::Read).await?;
+    let rule_ok = !filter_rule_allowed_projects(&mut tx, pids).await.is_empty();
+    tx.commit().await.map_err(StoreError::from)?;
+    if !rule_ok {
+        let ref_ids: Vec<String> = links
+            .iter()
+            .map(|l| l.connection_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut conns = store.get_connections_by_ids(&ref_ids).await?;
+        if let Some(p) = prov {
+            conns.retain(|c| c.provider_id == p);
+        }
+        return Ok(conns);
+    }
+    let refs: BTreeSet<&str> = links.iter().map(|l| l.connection_id.as_str()).collect();
+    let set: BTreeSet<&str> = pids.iter().map(String::as_str).collect();
+    let foreign: BTreeSet<String> = store
+        .list_all_non_removed_links()
+        .await?
+        .into_iter()
+        .filter(|l| !set.contains(l.project_id.as_str()))
+        .map(|l| l.connection_id)
+        .collect();
+    let mut conns = store.list_all_connections(prov, None).await?;
+    conns.retain(|c| refs.contains(c.id.as_str()) || !foreign.contains(&c.id));
+    Ok(conns)
 }
 
 async fn integration_status(svc: &Svc, access: &str, args: &Value) -> ApiRes {
@@ -242,18 +264,7 @@ pub(crate) async fn compute_next_run_at(
     latest: Option<&CheckRunRecord>,
 ) -> ApiRes<Option<String>> {
     let Some(h) = hours else { return Ok(None) };
-    let store = svc.store.integrations();
-    let links = store.list_active_links().await?;
-    if links.is_empty() {
-        return Ok(None);
-    }
-    let active: BTreeSet<String> = store
-        .list_connections(None, Some(ConnectionState::Active), 200)
-        .await?
-        .into_iter()
-        .map(|c| c.id)
-        .collect();
-    if !links.iter().any(|l| active.contains(&l.connection_id)) {
+    if !svc.store.integrations().has_eligible_active_link().await? {
         return Ok(None);
     }
     let next = match latest {

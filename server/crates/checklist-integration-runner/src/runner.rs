@@ -1,5 +1,6 @@
 //! Sequential integration check runner (`docs/external-integrations.md` §3.2–§3.3).
 
+mod active;
 mod config;
 
 use std::sync::Arc;
@@ -13,10 +14,9 @@ use tokio::sync::Mutex;
 use crate::admission::{AdmissionWaitCtx, WriteAdmissionGate, wait_until_admission_open};
 use crate::error::RunnerError;
 use crate::health::is_active_run_state;
-use crate::link_exec::{
-    LinkExecState, LinkTallies, execute_single_link, finalize_link_success, link_result,
-};
+use crate::link_exec::{LinkExecState, finalize_link_success};
 use crate::processor::{CheckRunEvent, CheckRunEventSink, LinkItemProcessor, NoopEventSink};
+use active::{ActiveRunSlot, run_counted_link};
 
 pub use config::{
     DEFAULT_ADMISSION_POLL_INTERVAL, DEFAULT_MAX_PAGES_PER_LINK, DEFAULT_PAGE_LIMIT, EdgeExecutor,
@@ -40,6 +40,7 @@ pub struct IntegrationCheckRunner {
     events: Arc<dyn CheckRunEventSink>,
     config: RunnerConfig,
     run_lane: Arc<Mutex<()>>,
+    active_run: ActiveRunSlot,
 }
 
 impl IntegrationCheckRunner {
@@ -58,7 +59,21 @@ impl IntegrationCheckRunner {
             events: Arc::new(NoopEventSink),
             config: RunnerConfig::default(),
             run_lane: Arc::new(Mutex::new(())),
+            active_run: ActiveRunSlot::new(),
         }
+    }
+
+    /// Currently executing run ID in this runner process, if any.
+    pub(crate) fn active_run_id(&self) -> Option<String> {
+        self.active_run.current()
+    }
+
+    /// Try to acquire the single check-execution lane without blocking.
+    ///
+    /// While held, no `execute_run` task in this process can start or transition
+    /// a check run to `running`, making immediate orphaned-run reclaim race-free.
+    pub(crate) fn try_lock_run_lane(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        Arc::clone(&self.run_lane).try_lock_owned().ok()
     }
 
     /// Override runner paging and write-admission wait configuration.
@@ -95,6 +110,7 @@ impl IntegrationCheckRunner {
     /// operation is settled with its authorized scope projection (§3.2).
     pub async fn execute_run(&self, run_id: &str) -> Result<CheckRunRecord, RunnerError> {
         let _lane_guard = self.run_lane.lock().await;
+        let _active_guard = self.active_run.enter(run_id);
         let run = self.store.get_check_run(run_id).await?;
         if !is_active_run_state(run.state) {
             return Ok(run);
@@ -309,29 +325,4 @@ impl IntegrationCheckRunner {
         };
         wait_until_admission_open(&ctx).await
     }
-}
-
-async fn run_counted_link(
-    exec: &LinkExecState<'_>,
-    link: &IntegrationLinkRecord,
-    counts: &mut CheckRunCounts,
-    results: &mut Vec<CheckRunLinkResult>,
-) -> Result<Option<LinkTallies>, RunnerError> {
-    let mut tallies = LinkTallies::default();
-    let outcome = execute_single_link(exec, link, &mut tallies).await;
-    let (receipt, failure) = match outcome {
-        Ok(receipt) => (receipt, None),
-        Err(error) => {
-            let mut partial = link_result(link, &tallies, None);
-            partial.failed = 1;
-            (partial, Some(error))
-        }
-    };
-    let ready = (receipt.failed == 0).then_some(tallies);
-    counts.new += receipt.new;
-    counts.skipped += receipt.skipped;
-    counts.carried_over += receipt.carried_over;
-    counts.failed += receipt.failed;
-    results.push(receipt);
-    failure.map_or(Ok(ready), Err)
 }

@@ -1,5 +1,6 @@
+use super::checked_reads::{examples, kept, read, read_native};
 use super::fixtures::{Fixture, OTHER_PROJECT, PROJECT};
-use super::net::{Http, body};
+use super::net::Http;
 use super::reader::{self, Reader};
 use super::seed;
 use axum::http::{StatusCode, header};
@@ -13,30 +14,16 @@ pub(super) async fn check_seven_routes_parity_and_no_private_fields(
     reader: &Reader,
     sel: &str,
 ) {
-    let match_q = seed::b64_url(br#"["a,b"]"#);
-    let routes = [
-        format!("/v1/projects/{sel}/media/types"),
-        format!("/v1/projects/{sel}/media/rounds?state=live"),
-        format!("/v1/projects/{sel}/media/rounds/r-1"),
-        format!("/v1/projects/{sel}/media/rounds/r-1/items"),
-        format!("/v1/projects/{sel}/media/rounds/r-1/counts?item_id=i-1"),
-        format!("/v1/projects/{sel}/media/rounds/r-1/items/i-1"),
-        format!("/v1/projects/{sel}/media/rounds/r-1/items/i-1/examples?match={match_q}"),
-    ];
-    for path in routes {
-        let browser_val =
-            body(http.browser_request(&http.gateway, Method::GET, &path, reader)).await;
-        let owner_val = body(
-            http.native
-                .get(format!("{}/v1/owner/web{path}", http.url))
-                .bearer_auth(&f.owner.access_token),
-        )
-        .await;
+    for (path, _) in examples("browser_media_review", sel) {
+        let browser_val = read(http, reader, &path).await;
+        let owner_val = read_native(http, f, &path).await;
         assert_eq!(
             browser_val, owner_val,
             "browser vs owner-web parity on {path}"
         );
+        kept("browser_media_review", &path, sel, &owner_val);
         let raw = browser_val.to_string();
+        assert!(!raw.contains("\"rows\":[]"), "{path} is empty");
         for secret in [
             "host_path",
             "secret_token",
@@ -89,13 +76,8 @@ pub(super) async fn check_etags_and_cross_round_non_collision(
 }
 
 pub(super) async fn check_truncation_and_advice(http: &Http, reader: &Reader, sel: &str) {
-    let detail = body(http.browser_request(
-        &http.gateway,
-        Method::GET,
-        &format!("/v1/projects/{sel}/media/rounds/r-1/items/i-1"),
-        reader,
-    ))
-    .await;
+    let path = format!("/v1/projects/{sel}/media/rounds/r-1/items/i-1");
+    let detail = read(http, reader, &path).await;
     let item = &detail["data"]["item"];
     assert_eq!(
         item["summary"]["title"].as_str().unwrap().chars().count(),
@@ -111,13 +93,8 @@ pub(super) async fn check_truncation_and_advice(http: &Http, reader: &Reader, se
             .iter()
             .any(|a| a["suggestion"]["disposition"] == "excluded")
     );
-    let hdr = body(http.browser_request(
-        &http.gateway,
-        Method::GET,
-        &format!("/v1/projects/{sel}/media/rounds/r-1"),
-        reader,
-    ))
-    .await;
+    let path = format!("/v1/projects/{sel}/media/rounds/r-1");
+    let hdr = read(http, reader, &path).await;
     assert_eq!(
         hdr["data"]["item"]["slots"][0]["label"]
             .as_str()
@@ -136,13 +113,8 @@ pub(super) async fn check_filters_grouping_and_comma_match(
     let filter = seed::b64_url(
         br#"{"group_by":["character","direction"],"suggestions":"has","has_note":true}"#,
     );
-    let list = body(http.browser_request(
-        &http.gateway,
-        Method::GET,
-        &format!("/v1/projects/{sel}/media/rounds/r-1/items?filter={filter}"),
-        reader,
-    ))
-    .await;
+    let path = format!("/v1/projects/{sel}/media/rounds/r-1/items?filter={filter}");
+    let list = read(http, reader, &path).await;
     assert_eq!(list["data"]["rows"].as_array().unwrap().len(), 1);
     assert_eq!(
         list["data"]["rows"][0]["group_path"]
@@ -153,13 +125,8 @@ pub(super) async fn check_filters_grouping_and_comma_match(
     );
 
     let match_q = seed::b64_url(br#"["a,b"]"#);
-    let ex = body(http.browser_request(
-        &http.gateway,
-        Method::GET,
-        &format!("/v1/projects/{sel}/media/rounds/r-1/items/i-1/examples?match={match_q}"),
-        reader,
-    ))
-    .await;
+    let path = format!("/v1/projects/{sel}/media/rounds/r-1/items/i-1/examples?match={match_q}");
+    let ex = read(http, reader, &path).await;
     assert_eq!(ex["data"]["rows"].as_array().unwrap().len(), 1);
     assert_eq!(ex["data"]["rows"][0]["target_id"], "t-r2");
 }
@@ -176,13 +143,8 @@ pub(super) async fn check_longest_filter_and_oversized_refusal(
     assert_eq!(legal_json.len(), MEDIA_FILTER_BYTES);
     let legal = seed::b64_url(legal_json.as_bytes());
     let path = format!("/v1/projects/{sel}/media/rounds/r-1/items?filter={legal}&limit=50");
-    let br = body(http.browser_request(&http.gateway, Method::GET, &path, reader)).await;
-    let ow = body(
-        http.native
-            .get(format!("{}/v1/owner/web{path}", http.url))
-            .bearer_auth(&f.owner.access_token),
-    )
-    .await;
+    let br = read(http, reader, &path).await;
+    let ow = read_native(http, f, &path).await;
     assert_eq!(br, ow);
 
     let over_json = format!("{prefix}{pad} }}");

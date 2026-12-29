@@ -35,6 +35,15 @@ function surface(width, height) {
   return canvas;
 }
 
+/** Zero and drop the shared offscreen staging surface so protected pixels do not linger after auth wipe. */
+export function clearSharedSurface() {
+  if (!shared) return;
+  try { shared.getContext("2d")?.clearRect(0, 0, shared.width, shared.height); } catch {}
+  shared.width = shared.height = 0;
+  shared = undefined;
+}
+globalThis[Symbol.for("checklist.webcodecs.clear")] = clearSharedSurface;
+
 // Copy at source resolution before scaling. Release decoder surfaces immediately,
 // even on errors, so a small hardware decoder pool cannot stall flush(). Drawing
 // and taking the picture are one synchronous step, so clips never mix.
@@ -131,6 +140,7 @@ async function load(clip, hostFrameFallback) {
 }
 
 function clock(tiles, rate) {
+  const count = Math.max(...tiles.map(t => t.frames.length));
   let timer, start, position = 0, disposed = false;
   function draw() {
     for (const {ctx, frames} of tiles) {
@@ -164,7 +174,7 @@ function clock(tiles, rate) {
   }
   function seek(frame) {
     if (disposed) return;
-    if (!Number.isSafeInteger(frame) || frame < 0 || frame >= Math.max(...tiles.map(t => t.frames.length))) {
+    if (!Number.isSafeInteger(frame) || frame < 0) {
       throw new RangeError("Invalid frame index");
     }
     const playing = timer !== undefined;
@@ -184,7 +194,7 @@ function clock(tiles, rate) {
     tiles.length = 0;
   }
   draw();
-  return {play, pause, seek, reset, dispose};
+  return {play, pause, seek, reset, dispose, count};
 }
 
 /**

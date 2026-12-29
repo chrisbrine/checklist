@@ -159,7 +159,7 @@ export function workspaceOverview(root, options) {
   async function preview(row, key, passive = false, retrying = false) {
     if (!passive && selected?.key === key) return closePreview(true);
     previewRetry.cancel();
-    const selection = {key, row, item: passive ? selected.item : null};
+    const selection = {key, row, item: passive ? selected?.item ?? null : null};
     selected = selection;
     if (!passive) {
       render();
@@ -199,7 +199,8 @@ export function workspaceOverview(root, options) {
   }
 
   function render() {
-    const overview = result?.overview, focused = result?.group;
+    if (!result) return;
+    const overview = result.overview, focused = result.group;
     const complete = overview?.groups.completed_since && !clipped(overview.groups.completed_since, overview.completed);
     const visible = page.isConnected && !document.hidden && !result.failed;
     const end = group === "completed_since" && focused && canClear(trail, focused);

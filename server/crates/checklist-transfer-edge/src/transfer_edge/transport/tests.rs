@@ -1,8 +1,10 @@
+use super::sys::{TCP_CLOSE, TCP_CLOSE_WAIT};
 use super::*;
 use rustls::{
     ClientConfig, ClientConnection, Connection, RootCertStore,
     pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
 };
+use std::time::Duration;
 use tokio::{io::AsyncWriteExt, net::TcpListener, time::timeout};
 
 #[tokio::test]
@@ -109,6 +111,29 @@ fn peer_fin_stops_an_unacknowledged_close_alert_only() {
     assert_eq!(
         require_drain(TCP_CLOSE, Drain::CloseNotify),
         Err(Error::Closed)
+    );
+}
+
+#[test]
+fn output_poll_backoff_doubles_and_caps() {
+    let mut delay = OUTPUT_POLL_MIN;
+    let mut observed = Vec::new();
+    for _ in 0..8 {
+        observed.push(delay);
+        delay = next_output_poll(delay);
+    }
+    assert_eq!(
+        observed,
+        vec![
+            Duration::from_millis(2),
+            Duration::from_millis(4),
+            Duration::from_millis(8),
+            Duration::from_millis(16),
+            Duration::from_millis(32),
+            Duration::from_millis(64),
+            Duration::from_millis(64),
+            Duration::from_millis(64),
+        ]
     );
 }
 

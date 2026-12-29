@@ -159,3 +159,73 @@ fn inherited_files_accepts_matching_cross_workspace_proof_and_refuses_mismatches
         ));
     }
 }
+
+fn work_for(session: &str) -> Work<'static> {
+    Work {
+        project: "proj-1",
+        task: "task-1",
+        actor: crate::projects::Actor {
+            principal: session.into(),
+            issuer: session.into(),
+            generation: 1,
+            proof: None,
+            key_version: 0,
+            command_id: String::new(),
+        },
+        binding: None,
+        generation: super::super::StoreGeneration {
+            incarnation: uuid::Uuid::nil(),
+            epoch: 1,
+        },
+        ticket: json!({}),
+        assigned_owner: false,
+        settings: json!({}),
+        events: Vec::new(),
+    }
+}
+
+#[test]
+fn holders_filters_same_session_and_keeps_displaced() {
+    let root = source_attempt("ws-codex", 1);
+    let same_work = work_for("session-source");
+    assert!(holders(&same_work, std::slice::from_ref(&root)).is_empty());
+
+    let mut child = source_attempt("ws-codex", 1);
+    child.id = "att-child".into();
+    child.session = Some("session-child".into());
+    child.parent = Some(root.id.clone());
+    let child_recipients = holders(&same_work, &[child, root.clone()]);
+    assert_eq!(child_recipients.len(), 1);
+    assert_eq!(child_recipients[0].session_id, "session-child");
+
+    let displaced = holders(&work_for("session-target"), std::slice::from_ref(&root));
+    assert_eq!(displaced.len(), 1);
+    assert_eq!(displaced[0].session_id, "session-source");
+}
+
+#[test]
+fn takeover_bodies_split_stop_work_from_observer_wording() {
+    let (body, observer, recovery) =
+        takeover::bodies(("Worker", "implementation", "context loss"), true, false);
+    assert!(recovery && observer.is_none());
+    assert!(body.contains("recovered its own implementation claim"));
+    assert!(!body.contains("Your claim ended") && !body.contains("Stop changing its files"));
+
+    let (body, obs, recovery) =
+        takeover::bodies(("Worker", "implementation", "recover root"), true, true);
+    assert!(!recovery && body.contains("Your claim ended. Stop changing its files"));
+    let obs = obs.expect("child-displacement observer body");
+    assert!(obs.contains("displaced child holders were notified separately"));
+    assert!(!obs.contains("Your claim ended") && !obs.contains("Stop changing its files"));
+
+    let (body, obs, recovery) =
+        takeover::bodies(("Worker", "implementation", "reassigned"), false, true);
+    assert!(!recovery && body.contains("Your claim ended. Stop changing its files"));
+    let obs = obs.expect("cross-session observer body");
+    assert!(obs.contains("reassigned to a new holder session"));
+    assert!(!obs.contains("Your claim ended") && !obs.contains("Stop changing its files"));
+
+    let (body, obs, recovery) = takeover::bodies(("Worker", "review", "owner claim"), false, false);
+    assert!(!recovery && obs.is_none());
+    assert!(!body.contains("Your claim ended") && !body.contains("Stop changing its files"));
+}

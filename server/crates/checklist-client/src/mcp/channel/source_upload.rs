@@ -4,15 +4,14 @@ use super::{
 };
 use crate::commands::mcp::transfer_commit::{CommitRetry, IN_FLIGHT, in_flight};
 use crate::commands::{Admission, Digest, Error, Session};
-use checklist_client_transport::object;
+use checklist_client_transport::{object, source::failure::limit_exceeded};
+use checklist_domain::source_capture::{MAX_SOURCE_BYTES as SOURCE_LIMIT, SourceLimitDetails};
 use reqwest::{Method, RequestBuilder, Url, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io;
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
-
-const SOURCE_LIMIT: u64 = 1024 * 1024 * 1024; // The server's `source_capture` object limit.
 
 pub(super) struct StagedCapture {
     pub(super) size: u64,
@@ -23,10 +22,10 @@ pub(super) struct StagedCapture {
 
 impl StagedCapture {
     pub(super) fn from_file(file: StagedFile, details: Value) -> Result<Self, CaptureFailure> {
-        let size = details["bytes"]
-            .as_u64()
+        let raw_size = details["bytes"].as_u64();
+        let size = raw_size
             .filter(|size| (1..=SOURCE_LIMIT).contains(size))
-            .ok_or_else(|| refusal("SOURCE_LIMIT_EXCEEDED"))?;
+            .ok_or_else(|| limit_exceeded(SourceLimitDetails::archive_bytes(raw_size.unwrap_or(0), SOURCE_LIMIT)))?;
         if file.metadata().map_err(stage_failure)?.len() != size {
             return Err(refusal("SOURCE_CHANGED"));
         }

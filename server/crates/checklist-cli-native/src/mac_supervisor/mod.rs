@@ -8,11 +8,8 @@ use checklist_cli_host::shim::supervised::{
     CHECK_INTERVAL, CLI_PATH, UpdateOutcome, Updater, bind_supervisor, log_event,
     private_descriptors, signed_process,
 };
-use std::{io, path::Path, sync::Arc, time::Duration};
-use tokio::{
-    task::JoinSet,
-    time::{Instant, timeout, timeout_at},
-};
+use std::{io, ops::ControlFlow, path::Path, sync::Arc, time::Duration};
+use tokio::time::timeout;
 
 pub enum Mode {
     Listen,
@@ -50,61 +47,47 @@ pub async fn run(origin: &str, mode: Mode) -> io::Result<()> {
 pub fn stage_workspace() -> io::Result<()> {
     crate::machine_host::stage_workspace()
 }
-
 #[doc(hidden)]
 pub fn hash_workspace_entry() -> io::Result<()> {
     checklist_cli_file_proof::helper::run()
 }
-
 fn require_root(uid: u32, gid: u32) -> io::Result<()> {
-    if (uid, gid) == (0, 0) {
-        Ok(())
-    } else {
-        Err(io::Error::other("Mac supervisor requires root UID and GID"))
+    if (uid, gid) != (0, 0) {
+        return Err(io::Error::other("Mac supervisor requires root UID and GID"));
     }
+    Ok(())
 }
 
 async fn listen(store: provision::Store) -> io::Result<()> {
     log_event("supervisor", &"started");
     let mut updater = Updater::installed();
-    // No workload runs before serving starts, and no pairing exchange has started.
     update(&mut updater, true);
-    // The check only logs; the daemon continues whatever the result.
     tokio::spawn(store.check_server());
     store.await_pairing().await?;
     let (_socket, listener) = bind_supervisor()?;
     log_event("supervisor", &"serving workloads");
     let store = Arc::new(store);
     let _hints = wake::start(Arc::clone(&store));
-    let creds_store = Arc::clone(&store);
+    let creds = Arc::clone(&store);
     let _file_proofs = checklist_cli_file_proof::mac_socket::spawn_mac_file_proofs(
         store.origin().to_owned(),
         Arc::new(move || {
-            let s = Arc::clone(&creds_store);
+            let s = Arc::clone(&creds);
             Box::pin(async move { s.credentials().await })
         }),
     );
-    let mut workers = JoinSet::new();
-    let mut next_check = Instant::now() + CHECK_INTERVAL;
-    loop {
-        if workers.len() == 16 {
-            let _ = workers.join_next().await;
-        }
-        let Ok(accepted) = timeout_at(next_check, listener.accept()).await else {
-            update(&mut updater, idle(&mut workers));
-            next_check = Instant::now() + CHECK_INTERVAL;
-            continue;
-        };
-        if let Some(stream) = accepted_stream(accepted).await {
-            workers.spawn(serve(stream, Arc::clone(&store)));
-        }
-    }
-}
-
-/// Collect finished workloads, and report whether none is still live.
-fn idle(workers: &mut JoinSet<()>) -> bool {
-    while workers.try_join_next().is_some() {}
-    workers.is_empty()
+    crate::mac_worker_pool::run_supervisor_loop(
+        crate::mac_worker_pool::MAX_WORKERS,
+        CHECK_INTERVAL,
+        async move || ControlFlow::Continue(accepted_stream(listener.accept().await).await),
+        |stream| serve(stream, Arc::clone(&store)),
+        |is_idle| {
+            update(&mut updater, is_idle);
+            ControlFlow::Continue(())
+        },
+    )
+    .await;
+    Ok(())
 }
 
 /// A failed accept is transient: keep the socket, wait briefly and accept again.

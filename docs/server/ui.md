@@ -21,7 +21,11 @@ a fault. There is no page selector.
 The Mac loads only verified page files from the signed app bundle. If files
 are missing or damaged, startup times out, the handshake fails or the web
 process stops, the page stays closed. The app shows **Page unavailable**,
-explains why and offers **Retry**. Retry opens the same page and checks its
+explains why and offers **Retry**. **Access to this project changed** stands
+there only when the service refused the read or the project left the window.
+An answer that the app can’t use, such as one about another project, closes
+only a page that still starts, with that reason. In an open page it fails its
+own list, and the rest stays. Retry opens the same page and checks its
 files again. It cannot bypass verification or resend a command.
 
 A hidden Tickets or Epics window can wait for WebKit to resume before the
@@ -78,6 +82,32 @@ from native playback or opening the verified original in **Closer look**.
 A web preview by itself earns no credit. Use Play for a non-looping movie
 or when Reduce Motion is on. If the preview cannot show all the files,
 use **More decisions** to inspect them.
+
+The strip always decides the take that you look at (CL-1023). When a
+scroll rests, the take that shows the most of its pictures becomes the
+selected one, and card, ribbon and strip name it. Of several whole takes
+it is the one nearest to the middle of the window, at the start and the
+end of the page the first and the last. Rows of List and the cells of
+Directions follow the same rule. The page never scrolls because of it.
+A click on a take, its picture or any control of its card selects it, as
+do the keys, the ribbon and the step after a decision. That lasts until
+you scroll and another take shows more of itself. Among whole takes your
+own choice stays as long as it is whole.
+Nothing is selected for you while you hold a button, write a note, or
+have a menu, a dialog, **Details** or **Closer look** open. When you
+leave a menu, a dialog, **Closer look** or an empty note, the page looks
+again. A note that you began keeps its take until you scroll on or
+choose another one. **Quick details**, the small window of one take,
+closes as soon as you have scrolled on to another take. A scroll inside
+it moves only the window. While a decision is being
+sent, the page waits, and then goes on from where you are.
+
+The buttons and their keys work only while the selected take is on the
+screen, with a third of its pictures or more, or alone in **Details**.
+Otherwise the strip says **Not on the screen.** and **Show** brings the
+take back. While the page moves it says **Scrolling…**. A loop counts for
+the inspection only when its take was on the screen all the time. A small
+movement does not begin it again.
 
 **Keep** signs the suggestion on display. The strip shows its text and
 who gave it, so the selected card does not repeat them. **Details** still

@@ -213,14 +213,15 @@ fn range_lease() -> Lease {
     }
 }
 
-async fn http(bytes: &[u8]) -> reqwest::Response {
+async fn serve_http_raw(chunks: Vec<Vec<u8>>) -> reqwest::Response {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let bytes = bytes.to_vec();
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let _ = socket.read(&mut [0; 1024]).await.unwrap();
-        socket.write_all(&bytes).await.unwrap();
+        for piece in chunks {
+            socket.write_all(&piece).await.unwrap();
+        }
         socket.shutdown().await.unwrap();
     });
     reqwest::Client::builder()
@@ -231,6 +232,10 @@ async fn http(bytes: &[u8]) -> reqwest::Response {
         .send()
         .await
         .unwrap()
+}
+
+async fn http(bytes: &[u8]) -> reqwest::Response {
+    serve_http_raw(vec![bytes.to_vec()]).await
 }
 
 #[tokio::test]
@@ -253,10 +258,11 @@ async fn whole_reads_are_staged_before_use_and_spool_files_stay_unnamed() {
     assert!(verified.next().await.unwrap().is_none());
 }
 
-#[tokio::test]
-async fn abort_releases_the_hold_with_only_its_private_secret() {
-    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api = Arc::new(crate::upstream::fixture(socket.local_addr().unwrap()));
+fn install_fixture_guard(
+    addr: std::net::SocketAddr,
+    queue: &Arc<Semaphore>,
+) -> (uuid::Uuid, uuid::Uuid, super::control::Guard) {
+    let api = Arc::new(crate::upstream::fixture(addr));
     let (issuer, hold) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let lease = serde_json::json!({"hold_id":hold,"release_secret":"A".repeat(43)});
     let control = super::control::Control {
@@ -264,10 +270,17 @@ async fn abort_releases_the_hold_with_only_its_private_secret() {
         session: "fixture-session",
         token: "fixture-token",
     };
-    let queue = Arc::new(Semaphore::new(8));
     let guard =
-        super::control::Guard::install(&control, &queue, &issuer.to_string(), "p1_61", &lease)
+        super::control::Guard::install(&control, queue, &issuer.to_string(), "p1_61", &lease)
             .unwrap();
+    (issuer, hold, guard)
+}
+
+#[tokio::test]
+async fn abort_releases_the_hold_with_only_its_private_secret() {
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let queue = Arc::new(Semaphore::new(8));
+    let (issuer, hold, guard) = install_fixture_guard(socket.local_addr().unwrap(), &queue);
     let delivery = tokio::spawn(async move {
         let _hold = guard;
         std::future::pending::<()>().await;
@@ -302,4 +315,72 @@ async fn capture_release(socket: TcpListener) -> String {
         .await
         .unwrap();
     String::from_utf8(request).unwrap()
+}
+
+#[tokio::test]
+async fn buffered_spool_writes_preserve_multi_chunk_payload_and_digest() {
+    use ring::digest;
+    let payload: Vec<u8> = (0..200_000usize).map(|i| (i % 251) as u8).collect();
+    let hex_digest: String = digest::digest(&digest::SHA256, &payload)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut lease = range_lease();
+    lease.size = payload.len() as u64;
+    lease.length = payload.len() as u64;
+    lease.eof = true;
+    lease.chunk_sha256 = None;
+    lease.sha256 = hex_digest;
+
+    let response = chunked_http(&payload, 1024).await;
+    let scratch = std::path::PathBuf::from("/workspaces/.trash")
+        .join(format!("checklist-cl1000-spool-{}", uuid::Uuid::new_v4()));
+    let spool = stage::Spool::open(&scratch).unwrap();
+    let mut verified = stage::verify(response, &lease, None, &spool, permit())
+        .await
+        .unwrap();
+    let mut out = Vec::with_capacity(payload.len());
+    while let Some(chunk) = verified.next().await.unwrap() {
+        out.extend_from_slice(&chunk);
+    }
+    assert_eq!(out, payload);
+    assert_eq!(std::fs::read_dir(scratch).unwrap().count(), 0);
+}
+
+async fn chunked_http(payload: &[u8], chunk_size: usize) -> reqwest::Response {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    let mut chunks = vec![head.into_bytes()];
+    chunks.extend(payload.chunks(chunk_size).map(<[u8]>::to_vec));
+    serve_http_raw(chunks).await
+}
+
+#[tokio::test]
+async fn guard_drop_waits_for_busy_release_queue_instead_of_dropping_hold() {
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let queue = Arc::new(Semaphore::new(1));
+    let busy = queue.clone().acquire_owned().await.unwrap();
+    let (_issuer, hold, guard) = install_fixture_guard(socket.local_addr().unwrap(), &queue);
+    drop(guard);
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    drop(busy);
+    let request = tokio::time::timeout(std::time::Duration::from_secs(2), capture_release(socket))
+        .await
+        .unwrap();
+    assert!(request.starts_with("POST /v1/web/media/release HTTP/1.1\r\n"));
+    assert!(request.contains(&hold.to_string()));
+}
+
+#[test]
+fn response_bytes_extracts_content_length_for_media_receipts() {
+    let response = axum::http::Response::builder()
+        .header(header::CONTENT_LENGTH, "4096")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(super::response_bytes(&response), 4096);
+    let missing = axum::http::Response::new(Body::empty());
+    assert_eq!(super::response_bytes(&missing), 0);
 }

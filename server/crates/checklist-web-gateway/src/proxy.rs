@@ -180,17 +180,18 @@ impl Gateway {
         receipt: &mut Receipt,
     ) -> Result<Response, StatusCode> {
         let lease = Self::reserve(&self.streams, &session)?;
-        let expiry = receipt.started + stream::LIFE;
+        let rollover = receipt.started + stream::LIFE;
         let connect = async {
             let access = self.access(&session).await?;
-            let expires = expiry.min(session.expiry()).min(access.expires);
+            let auth_expires = session.expiry().min(access.expires);
+            let expires = rollover.min(auth_expires);
             let reply =
                 tokio::time::timeout_at(expires, self.send(&read, &session.upstream_id, &access))
                     .await
                     .map_err(|_| BAD_GATEWAY)??;
-            Ok::<_, StatusCode>((reply, expires))
+            Ok::<_, StatusCode>((reply, auth_expires))
         };
-        let (reply, expires) = tokio::select! {
+        let (reply, auth_expires) = tokio::select! {
             biased;
             _ = self.stopping.cancelled() => return Err(UNAVAILABLE),
             _ = session.revoked.cancelled() => return Err(StatusCode::UNAUTHORIZED),
@@ -203,7 +204,10 @@ impl Gateway {
             lease,
             self.stopping.clone(),
             session.revoked.clone(),
-            expires,
+            stream::StreamDeadlines {
+                rollover,
+                auth_expires,
+            },
             receipt.clone(),
         );
         Ok(typed_response("text/event-stream", body, true))

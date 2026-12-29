@@ -3,7 +3,7 @@
 
 use super::{
     Store, backup_schedule,
-    maintenance::{log_err, maintenance_turn},
+    maintenance::{WritebackSupervisor, log_err, maintenance_turn},
 };
 use checklist_store_core::Error;
 use checklist_store_runtime::{
@@ -114,6 +114,7 @@ async fn run_maintenance(
 ) {
     let mut turns = skip_missed(interval(Duration::from_secs(30)));
     let mut partitions = skip_missed(interval_at(Instant::now() + DAY, DAY));
+    let mut writeback = WritebackSupervisor::default();
     loop {
         let turn = matches!(
             select(pin!(turns.tick()), pin!(partitions.tick())).await,
@@ -123,7 +124,7 @@ async fn run_maintenance(
             return;
         }
         if turn {
-            maintenance_turn(guard.worker(), &mut schedule, notes).await;
+            maintenance_turn(guard.worker(), &mut schedule, &mut writeback, notes).await;
         } else {
             log_err(
                 guard.worker().prepare_event_window().await,

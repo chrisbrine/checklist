@@ -42,7 +42,17 @@ enum NeedsYouReads {
         "tickets_page", "units", "ticket", "counts", "scoped", "matched", "categories", "category", "count", "facets", "statuses", "tags",
         "epics", "triages", "ticket.key", "status_id", "status_name", "status_category", "readiness", "priority", "epic_id", "triage_id",
         "planned_assignee", "actual_assignee", "waiting_for_resource", "active_progress", "active_progress_truncated", "color", "archived",
-        "updated_at", "order",
+        "updated_at", "order", "retired", "sort_order",
+        // The server puts the Triage of a ticket before the ticket. The page draws none, but its decoder needs the whole record.
+        "triage", "triage.key", "status_state", "member_count", "orchestrator", "provider", "current",
+    ]
+
+    /// A media take shares the record of a request. Your tickets shows the key, the title and the state, and has no filter. The decoder of the
+    /// page reads an answer without any of these. A name that it needs belongs into `fields`, also when nothing of it is drawn.
+    static let unused: Set<String> = [
+        "originals", "review",
+        "source", "trashed", "status_reason", "waits_for", "waits_count", "waits_ids", "waits_more", "request_count", "file_count",
+        "entered_at", "planned_kind", "quiet_after", "matched_counts", "status_counts", "orchestration", "sources",
     ]
 
     private static let ticket = ["tickets", "needs_you"], note = ["history", "needs_you"], names = ["tickets", "taxonomy"]
@@ -119,7 +129,7 @@ struct NeedsYouShown {
             requests.insert(.init(project: project, id: id))
             if let ticket = row["task_id"].id { tickets.insert(.init(project: project, id: ticket)) }
         }
-        for unit in reply["tickets_page"]["units"].rows {
+        for unit in reply["tickets_page"]["units"].rows where unit["kind"].text != "triage" {
             guard let project = unit["ticket"]["project_id"].id, let id = unit["ticket"]["id"].id else { throw PageRefusal() }
             tickets.insert(.init(project: project, id: id))
         }

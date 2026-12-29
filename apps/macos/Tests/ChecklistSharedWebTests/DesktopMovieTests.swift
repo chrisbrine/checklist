@@ -1,6 +1,7 @@
 import AppKit
 import WebKit
 import AVFoundation
+import ChecklistTestViews
 import XCTest
 @testable import ChecklistSharedWeb
 
@@ -74,22 +75,5 @@ enum DesktopTestMovie {
     }
 }
 
-/// WebKit defers media I/O while detached. Let it draw into a window outside
-/// every screen without activating it or accepting input.
-@MainActor final class MovieWindow: NSWindow {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-    override var occlusionState: OcclusionState { [.visible] }
-
-    func host(_ page: NSView) throws {
-        setFrameOrigin(NSPoint(x: (NSScreen.screens.map { $0.frame.minX }.min() ?? 0) - 6000, y: -6000))
-        level = .init(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 10)
-        isReleasedWhenClosed = false
-        ignoresMouseEvents = true
-        collectionBehavior = [.ignoresCycle, .stationary]
-        guard !NSScreen.screens.contains(where: { frame.intersects($0.frame) }) else { throw CocoaError(.featureUnsupported) }
-        contentView = page
-        orderBack(nil)
-        XCTAssertFalse(isKeyWindow)
-    }
-}
+/// For every test of this module.
+typealias MovieWindow = ChecklistTestViews.MovieWindow

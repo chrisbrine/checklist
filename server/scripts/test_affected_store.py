@@ -228,7 +228,7 @@ class AffectedStoreTests(unittest.TestCase):
     def test_shared_gate_dependencies_and_cli_boundary(self):
         cases = {
             "checklist-web-gateway": BROWSER_READS,
-            "checklist-web-core": {"browser_workspace_overview", "browser_workspace_people", "workspace_routes"},
+            "checklist-web-core": SHARED_GATES - {"pass43_cl888"},
             "checklist-transfer-edge": {"browser_media_review"},
             "checklist-client": set(),
             "checklist-object-operations": SHARED_GATES,  # also a dependency of the registry
@@ -259,6 +259,9 @@ class AffectedStoreTests(unittest.TestCase):
             f"{shared}/change-families.json": {"browser_tickets"},
             f"{shared}/next-step.json": {"browser_tickets"},
             f"{shared}/live-classes.json": {"browser_requests"},
+            # Every suite whose answers a shared page of the Mac app reads (CL-993).
+            f"{shared}/page-names.json": SHARED_GATES - {"pass43_cl888", "workspace_routes"},
+            f"{shared}/page-answers.json": SHARED_GATES - {"pass43_cl888", "workspace_routes"},
         }
         for path, expected in cases.items():
             for mode in ("build", "test", "check"):

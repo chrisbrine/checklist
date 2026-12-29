@@ -44,13 +44,10 @@ fn denied(result: Result<Value, ReadError>) -> &'static str {
 fn approval(scope: &str) -> MachineApproval {
     let mut approval = machine_approval(Permission::Write);
     approval.workspaces[0].binding_scope = scope.into();
-    // Transfer notices reach only sessions that can read their inbox.
+    // Transfer notices reach sessions that can read and acknowledge their inbox.
     approval.workspaces[0]
         .capabilities
-        .insert("session_inbox".into());
-    approval.workspaces[0]
-        .capabilities
-        .insert("work_takeover".into());
+        .extend(["session_inbox", "message_ack", "work_takeover"].map(str::to_owned));
     if scope == "codex_container" {
         approval.workspaces[0]
             .capabilities
@@ -67,8 +64,9 @@ fn approval(scope: &str) -> MachineApproval {
 fn authority_binding(n: usize, installation: String, scope: &str) -> BrokerBinding {
     let mut binding = native_binding();
     binding.roles.insert("reviewer".into());
-    binding.capabilities.insert("session_inbox".into());
-    binding.capabilities.insert("work_takeover".into());
+    binding
+        .capabilities
+        .extend(["session_inbox", "message_ack", "work_takeover"].map(str::to_owned));
     binding.conversation = format!("authority-conversation-{n}");
     binding.native_installation = installation;
     binding.binding_scope = scope.into();
@@ -338,8 +336,14 @@ pub(crate) use transfer_and_recovery::{
     closure, recovery, recovery_without_action_or_reason, target_and_prerequisites, transfer,
 };
 
+#[path = "takeover_recovery_notices.rs"]
+mod takeover_recovery_notices;
 #[path = "transfer_notices.rs"]
 mod transfer_notices;
+pub(crate) use takeover_recovery_notices::{
+    same_holder_recovery_deduplicates_and_informs_orchestrator,
+    takeover_displacing_orchestrator_or_child_uses_exact_role_notices,
+};
 pub(crate) use transfer_notices::{
     child_offer_notifies_root_orchestrator, holder_note_reaches_live_triage_orchestrator,
     self_takeover_moves_to_holders_triage, transfer_notices,

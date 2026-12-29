@@ -384,3 +384,22 @@ fn diagnostics_projection_computes_schedule_counts_and_omits_secrets_or_urls() {
     assert!(!serialized.contains("https://"));
     assert!(!serialized.contains("http://"));
 }
+
+#[test]
+fn stale_running_check_run_does_not_wedge_automatic_schedule() {
+    let t0 = base_time();
+    let cfg = sample_settings(Some(24.0), 1);
+    let running = sample_run(CheckRunTrigger::Schedule, CheckRunState::Running, t0, None);
+    let eval =
+        |at| evaluate_global_schedule(cfg, Some(&running), true, WriteAdmissionStatus::Open, at);
+    assert_eq!(
+        eval(t0 + Duration::minutes(10)),
+        ScheduleEvaluation::Skip(ScheduleSkipReason::AlreadyActive)
+    );
+    let stale_now = t0 + Duration::hours(2);
+    assert_eq!(eval(stale_now), ScheduleEvaluation::DueNow);
+    assert_eq!(
+        compute_next_automatic_run_at(cfg, Some(&running), true, stale_now),
+        Some(stale_now)
+    );
+}

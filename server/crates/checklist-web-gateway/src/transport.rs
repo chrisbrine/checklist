@@ -12,7 +12,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     signal::unix::{SignalKind, signal},
-    time::{Sleep, sleep},
+    time::{Instant, Sleep, sleep_until},
 };
 
 use tokio_util::sync::CancellationToken;
@@ -83,7 +83,8 @@ impl Listener for Ingress {
             DeadlineSocket {
                 closed: Box::pin(close.clone().cancelled_owned()),
                 socket,
-                writing: None,
+                timer: None,
+                writing: false,
             },
             Peer { close },
         )
@@ -100,7 +101,8 @@ impl Listener for Ingress {
 struct DeadlineSocket {
     socket: TcpStream,
     closed: Pin<Box<dyn Future<Output = ()> + Send>>,
-    writing: Option<Pin<Box<Sleep>>>,
+    timer: Option<Pin<Box<Sleep>>>,
+    writing: bool,
 }
 
 impl DeadlineSocket {
@@ -110,13 +112,19 @@ impl DeadlineSocket {
         output: Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
         if output.is_ready() {
-            self.writing = None;
+            self.writing = false;
             return output;
         }
+        let deadline = Instant::now() + WRITE_TIME;
         let timer = self
-            .writing
-            .get_or_insert_with(|| Box::pin(sleep(WRITE_TIME)));
+            .timer
+            .get_or_insert_with(|| Box::pin(sleep_until(deadline)));
+        if !self.writing {
+            timer.as_mut().reset(deadline);
+        }
+        self.writing = true;
         if timer.as_mut().poll(cx).is_ready() {
+            self.writing = false;
             return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
         }
         Poll::Pending
@@ -159,5 +167,67 @@ impl AsyncWrite for DeadlineSocket {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.socket).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn loopback_socket() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, server) = tokio::join!(TcpStream::connect(address), listener.accept());
+        (client.unwrap(), server.unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn deadline_socket_reuses_single_timer_across_write_cycles_and_times_out() {
+        let (socket, _server) = loopback_socket().await;
+        let mut wrapped = DeadlineSocket {
+            socket,
+            closed: Box::pin(std::future::pending()),
+            timer: None,
+            writing: false,
+        };
+        let waker = futures_util::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+
+        assert!(matches!(
+            wrapped.write_deadline(&mut cx, Poll::<io::Result<usize>>::Pending),
+            Poll::Pending
+        ));
+        let first_ptr = wrapped.timer.as_ref().unwrap().as_ref().get_ref() as *const Sleep;
+        let first_deadline = wrapped.timer.as_ref().unwrap().deadline();
+        assert!(wrapped.writing);
+
+        assert!(matches!(
+            wrapped.write_deadline(&mut cx, Poll::Ready(Ok(1))),
+            Poll::Ready(Ok(1))
+        ));
+        assert!(!wrapped.writing);
+
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert!(matches!(
+            wrapped.write_deadline(&mut cx, Poll::<io::Result<usize>>::Pending),
+            Poll::Pending
+        ));
+        let second_ptr = wrapped.timer.as_ref().unwrap().as_ref().get_ref() as *const Sleep;
+        let second_deadline = wrapped.timer.as_ref().unwrap().deadline();
+        assert_eq!(first_ptr, second_ptr);
+        assert!(second_deadline > first_deadline);
+
+        wrapped
+            .timer
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .reset(Instant::now() - Duration::from_millis(1));
+        let expired = wrapped.write_deadline(&mut cx, Poll::<io::Result<usize>>::Pending);
+        assert!(matches!(
+            expired,
+            Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::TimedOut
+        ));
+        assert!(!wrapped.writing);
     }
 }

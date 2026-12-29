@@ -14,7 +14,6 @@ package enum TicketsReads {
         return [
             PageRoute("tickets", query: ticketList),
             PageRoute(project + "/tickets", query: ticketList),
-            PageRoute("projects", query: ["state": .words(["archived"]), "cursor": .cursor], required: ["state"]),
             PageRoute(project, query: ["more": .words(["1"])]),
             PageRoute(project + "/policy"),
             PageRoute(project + "/taxonomy"),
@@ -108,7 +107,7 @@ package enum TicketsReads {
         "schema_version", "project_id", "parent_id", "rows", "has_more", "next_cursor", "item",
         "tickets_page", "units", "counts", "facets", "triage",
         // Parent-qualified display keys only
-        "ticket.key", "summary.key", "triage.key", "rows.key", "item.key",
+        "ticket.key", "summary.key", "triage.key", "rows.key",
         "other.key", "canonical.key", "waits_for.key", "related.key",
         // Ticket summary and list facets
         "id", "title", "revision", "status_id", "status_name", "status_category", "kind", "readiness",

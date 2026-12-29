@@ -4,6 +4,8 @@
 mod support;
 
 mod check_runner {
+    mod cl997_regressions;
+    mod cl997_storage;
     mod composite_runtime;
     mod diagnostics;
     mod incremental_closed;

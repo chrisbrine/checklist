@@ -7,23 +7,24 @@
 mod classify;
 mod executor;
 mod outcome;
+mod precheck;
 
 use std::sync::Arc;
 
-use checklist_integration_core::{
-    ActionAppliedVia, ActionReceiptState, ExternalActionKind, ExternalActionReceipt,
-    IntegrationProviderRegistry, IntegrationReasonCode,
-};
+use checklist_integration_core::IntegrationProviderRegistry;
 use checklist_store_integrations::{
-    ConnectionRecord, ConnectionState, CredentialStorage, ExternalItemDisposition,
-    ExternalItemRecord, IntegrationActionRecord, IntegrationLinkRecord, IntegrationStore,
+    ActionContextBatch, IntegrationActionRecord, IntegrationStore, IntegrationStoreError,
 };
-use time::OffsetDateTime;
+use uuid::Uuid;
 
 use crate::error::WritebackError;
 use executor::build_edge_request;
 pub use executor::{EdgeActionExecutor, EdgeActionRequest, EdgeBridgeExecutor, ExecutorFuture};
 use outcome::{handle_edge_error, handle_receipt, record_terminal_receipt};
+use precheck::{LoadedContext, PrecheckDecision, precheck_action};
+
+const DEFAULT_LEASE_SECONDS: i64 = 120;
+const DEFAULT_BATCH_LIMIT: i64 = 5;
 
 /// Runtime settings for one `WritebackOutboxWorker` instance.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,8 +38,8 @@ impl WritebackWorkerConfig {
     pub fn new(lease_owner: impl Into<String>) -> Self {
         Self {
             lease_owner: lease_owner.into(),
-            lease_seconds: 60,
-            batch_limit: 25,
+            lease_seconds: DEFAULT_LEASE_SECONDS,
+            batch_limit: DEFAULT_BATCH_LIMIT,
         }
     }
 }
@@ -51,6 +52,7 @@ pub struct WritebackDrainSummary {
     pub skipped: usize,
     pub retried: usize,
     pub failed: usize,
+    pub errors: usize,
 }
 
 /// Outbox delivery worker dispatching leased write-back actions to `checklist-integration-edge`.
@@ -59,13 +61,6 @@ pub struct WritebackOutboxWorker<E: EdgeActionExecutor> {
     registry: Arc<IntegrationProviderRegistry>,
     executor: Arc<E>,
     config: WritebackWorkerConfig,
-}
-
-struct LoadedContext {
-    link: IntegrationLinkRecord,
-    connection: ConnectionRecord,
-    credential: Option<CredentialStorage>,
-    item: Option<ExternalItemRecord>,
 }
 
 impl<E: EdgeActionExecutor> WritebackOutboxWorker<E> {
@@ -83,12 +78,14 @@ impl<E: EdgeActionExecutor> WritebackOutboxWorker<E> {
         }
     }
 
-    /// Lease one batch of due pending actions and deliver each outside any DB transaction.
+    /// Lease one batch of due pending actions and deliver each outside any DB transaction,
+    /// isolating per-action errors so one failing row never strands the rest of the batch.
     pub async fn drain_once(&self) -> Result<WritebackDrainSummary, WritebackError> {
+        let attempt_owner = derive_attempt_lease_owner(&self.config.lease_owner);
         let leased = self
             .store
             .lease_due_actions(
-                &self.config.lease_owner,
+                &attempt_owner,
                 self.config.lease_seconds,
                 self.config.batch_limit,
             )
@@ -97,27 +94,62 @@ impl<E: EdgeActionExecutor> WritebackOutboxWorker<E> {
             leased: leased.len(),
             ..WritebackDrainSummary::default()
         };
-        for action in leased {
-            self.process_leased(&action, &mut summary).await?;
+        if leased.is_empty() {
+            return Ok(summary);
+        }
+        let batch_ctx = self.store.load_action_contexts(&leased).await?;
+        for idx in 0..leased.len() {
+            self.process_leased_isolated(&attempt_owner, &leased[idx..], &batch_ctx, &mut summary)
+                .await?;
         }
         Ok(summary)
     }
 
-    async fn process_leased(
+    async fn process_leased_isolated(
         &self,
-        action: &IntegrationActionRecord,
+        lease_owner: &str,
+        remaining: &[IntegrationActionRecord],
+        batch_ctx: &ActionContextBatch,
         summary: &mut WritebackDrainSummary,
     ) -> Result<(), WritebackError> {
-        let ctx = self.load_action_context(action).await?;
-        if let Some(early_receipt) = self.precheck_skip_or_fail(action, &ctx) {
-            record_terminal_receipt(
-                &self.store,
-                &self.config.lease_owner,
-                action,
-                &early_receipt,
-                summary,
-            )
-            .await?;
+        let Err(err) = self
+            .process_leased(lease_owner, remaining, batch_ctx, summary)
+            .await
+        else {
+            return Ok(());
+        };
+        summary.errors += 1;
+        if is_fatal_store_error(&err) {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn process_leased(
+        &self,
+        lease_owner: &str,
+        remaining: &[IntegrationActionRecord],
+        batch_ctx: &ActionContextBatch,
+        summary: &mut WritebackDrainSummary,
+    ) -> Result<(), WritebackError> {
+        let action = &remaining[0];
+        let ctx = resolve_action_context(action, batch_ctx)?;
+        match precheck_action(&self.registry, action, &ctx) {
+            PrecheckDecision::SkipSilent => return Ok(()),
+            PrecheckDecision::RecordReceipt(early_receipt) => {
+                return record_terminal_receipt(
+                    &self.store,
+                    lease_owner,
+                    action,
+                    &early_receipt,
+                    summary,
+                )
+                .await;
+            }
+            PrecheckDecision::Execute => {}
+        }
+        if !self.verify_and_renew_batch(remaining, lease_owner).await? {
+            summary.errors += 1;
             return Ok(());
         }
         let item = ctx
@@ -134,115 +166,83 @@ impl<E: EdgeActionExecutor> WritebackOutboxWorker<E> {
                 handle_receipt(
                     &self.store,
                     &self.registry,
-                    &self.config.lease_owner,
+                    lease_owner,
                     (action, item, &receipt),
                     summary,
                 )
                 .await
             }
             Err(err) => {
-                handle_edge_error(
-                    &self.store,
-                    &self.config.lease_owner,
-                    (action, item, &err),
-                    summary,
-                )
-                .await
+                handle_edge_error(&self.store, lease_owner, (action, item, &err), summary).await
             }
         }
     }
 
-    async fn load_action_context(
+    async fn verify_and_renew_batch(
         &self,
-        action: &IntegrationActionRecord,
-    ) -> Result<LoadedContext, WritebackError> {
-        let link = self.store.get_link(&action.link_id).await?;
-        let connection = self.store.get_connection(&action.connection_id).await?;
-        let credential = self
+        remaining: &[IntegrationActionRecord],
+        lease_owner: &str,
+    ) -> Result<bool, WritebackError> {
+        let ids: Vec<String> = remaining.iter().map(|a| a.id.clone()).collect();
+        let renewed = self
             .store
-            .load_connection_credential(&action.connection_id)
+            .renew_action_leases(&ids, lease_owner, self.config.lease_seconds)
             .await?;
-        let items = self
-            .store
-            .list_ticket_external_items(&action.project_id, &action.task_id)
-            .await?;
-        let item = items
-            .into_iter()
-            .find(|candidate| candidate.id == action.external_item_id);
-        Ok(LoadedContext {
-            link,
-            connection,
-            credential,
-            item,
-        })
-    }
-
-    fn precheck_skip_or_fail(
-        &self,
-        action: &IntegrationActionRecord,
-        ctx: &LoadedContext,
-    ) -> Option<ExternalActionReceipt> {
-        let now = OffsetDateTime::now_utc();
-        let Some(item) = &ctx.item else {
-            return Some(skipped_receipt(
-                now,
-                ActionAppliedVia::ItemGone,
-                "Skipped: linked external item is no longer attached to this ticket.",
-            ));
-        };
-        if !matches!(
-            item.disposition,
-            ExternalItemDisposition::Imported | ExternalItemDisposition::Linked
-        ) {
-            return Some(skipped_receipt(
-                now,
-                ActionAppliedVia::ItemGone,
-                "Skipped: external item is unlinked or purged.",
-            ));
-        }
-        if matches!(
-            action.action_kind,
-            ExternalActionKind::Reopen | ExternalActionKind::Unresolve
-        ) && item.checklist_closed_by_action_id.is_none()
-        {
-            return Some(skipped_receipt(
-                now,
-                ActionAppliedVia::AlreadyInState,
-                "Skipped reopen: Checklist did not close or resolve this external item.",
-            ));
-        }
-        if self
-            .registry
-            .require_enabled(&ctx.link.provider_id)
-            .is_err()
-        {
-            return Some(skipped_receipt(
-                now,
-                ActionAppliedVia::AlreadyInState,
-                "Skipped: integration provider is disabled.",
-            ));
-        }
-        if ctx.connection.state != ConnectionState::Active || ctx.credential.is_none() {
-            return Some(ExternalActionReceipt {
-                state: ActionReceiptState::Failed,
-                applied_via: None,
-                text: "Connection credential is unavailable or revoked.".to_owned(),
-                at: now,
-                external_action_id: None,
-                reason_code: Some(IntegrationReasonCode::CredentialRejected),
-            });
-        }
-        None
+        Ok(renewed.iter().any(|id| id == &remaining[0].id))
     }
 }
 
-fn skipped_receipt(at: OffsetDateTime, via: ActionAppliedVia, text: &str) -> ExternalActionReceipt {
-    ExternalActionReceipt {
-        state: ActionReceiptState::Skipped,
-        applied_via: Some(via),
-        text: text.to_owned(),
-        at,
-        external_action_id: None,
-        reason_code: None,
-    }
+fn derive_attempt_lease_owner(prefix: &str) -> String {
+    let suffix = Uuid::new_v4();
+    let max_prefix = 256 - 37;
+    let trimmed = prefix.trim();
+    let base = if trimmed.is_empty() {
+        "writeback"
+    } else if trimmed.len() > max_prefix {
+        &trimmed[..trimmed.floor_char_boundary(max_prefix)]
+    } else {
+        trimmed
+    };
+    format!("{base}:{suffix}")
+}
+
+fn resolve_action_context(
+    action: &IntegrationActionRecord,
+    batch: &ActionContextBatch,
+) -> Result<LoadedContext, WritebackError> {
+    let link = batch
+        .links
+        .get(&action.link_id)
+        .cloned()
+        .ok_or(WritebackError::Store(IntegrationStoreError::NotFound))?;
+    let (connection, credential) = batch
+        .connections
+        .get(&action.connection_id)
+        .cloned()
+        .ok_or(WritebackError::Store(IntegrationStoreError::NotFound))?;
+    let item = batch
+        .items
+        .get(&action.external_item_id)
+        .filter(|i| {
+            i.project_id == action.project_id
+                && i.task_id.as_deref() == Some(action.task_id.as_str())
+        })
+        .cloned();
+    Ok(LoadedContext {
+        link,
+        connection,
+        credential,
+        item,
+    })
+}
+
+fn is_fatal_store_error(err: &WritebackError) -> bool {
+    matches!(
+        err,
+        WritebackError::Store(IntegrationStoreError::Store(store_err))
+            if matches!(
+                store_err.code(),
+                "STORE_UNAVAILABLE" | "FENCED" | "READ_ONLY"
+            )
+    )
 }

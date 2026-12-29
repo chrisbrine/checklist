@@ -170,7 +170,8 @@ impl IdentityService {
         (method, args, mutation): (&str, &Value, Mutation<'_>), (owner, grant_generation): (bool, i64),
     ) -> Result<bool, AuthError> {
         let Some((cmd_id, digest, attempt)) = parse_stalled_intent(project, (method, args, mutation), owner) else { return Ok(false); };
-        let cred = credential_identity(&self.authenticate(access, if owner { Audience::Owner } else { Audience::Agent }).await?);
+        let audience = if owner { Audience::Owner } else { Audience::Agent };
+        let cred = credential_identity(&self.authenticate_on(db, access, audience).await?);
         let existing = self.reconcilable_command_row(db, (&cred.principal, &cmd_id.to_string()), (method, project, digest.bytes())).await?;
         if existing == Some(false) { return Ok(false); }
         let check_proof = existing.is_none() || method != "attachment_add" || mutation.admission.is_some();

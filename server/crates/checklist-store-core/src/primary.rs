@@ -187,18 +187,29 @@ impl Primary {
         self.admit(tx, Lane::Write).await
     }
 
-    async fn admit(
+    /// Verify the process-local primary latch and database installation identity
+    /// on an already-open connection without acquiring a second pool connection.
+    pub async fn check_identity(
         &self,
-        mut tx: Transaction<'static, Postgres>,
+        db: &mut sqlx::PgConnection,
         lane: Lane,
-    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+    ) -> Result<Installation, Error> {
         self.require_primary()?;
-        let installation = check_identity(&mut tx, self.identity, Some(lane)).await;
+        let installation = check_identity(db, self.identity, Some(lane)).await;
         if matches!(installation, Err(Error::ContinuityUnproved)) {
             self.block();
         }
         let installation = installation?;
         self.require_primary()?;
+        Ok(installation)
+    }
+
+    async fn admit(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        lane: Lane,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        let installation = self.check_identity(&mut tx, lane).await?;
         Ok((tx, installation))
     }
 

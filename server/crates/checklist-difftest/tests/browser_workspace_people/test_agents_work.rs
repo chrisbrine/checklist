@@ -8,6 +8,7 @@ use crate::{
     },
     net::Http,
     seed_people::{MACHINE_REPORTED, MACHINE_REVOKED, MACHINE_VERIFIED},
+    shared_pages,
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -22,6 +23,8 @@ async fn agents_work_view_parity_boundaries_unknown_computer_and_ticket_gate() {
     check_unknown_computer_expansion(&f, &http, &full).await;
     check_agents_without_tickets_read(&http, &agents_only).await;
     check_non_cacheable_and_refusals(&f, &http, &full).await;
+    let (owner, sel) = (&f.owner.access_token, selector(PROJECT));
+    shared_pages::read_examples("browser_workspace_people", &http, owner, &sel).await;
 }
 
 async fn check_parity_and_boundaries(f: &Fixture, http: &Http, full: &crate::reader::Reader) {

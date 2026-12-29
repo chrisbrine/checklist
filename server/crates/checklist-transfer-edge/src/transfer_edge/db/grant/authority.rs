@@ -65,6 +65,30 @@ impl Grant {
         Ok(())
     }
 
+    pub(super) fn bind_managed_authority<'a>(
+        &'a self,
+        query: sqlx::query::QueryScalar<'a, Postgres, String, sqlx::postgres::PgArguments>,
+        project: &'a str,
+        owner: bool,
+        (role, capability): (&'a str, &'a str),
+        (server_id, incarnation): (Uuid, Uuid),
+    ) -> sqlx::query::QueryScalar<'a, Postgres, String, sqlx::postgres::PgArguments> {
+        query
+            .bind(&self.issuer)
+            .bind(project)
+            .bind(owner)
+            .bind(role)
+            .bind(capability)
+            .bind(server_id)
+            .bind(&self.principal)
+            .bind(self.issuer_generation)
+            .bind(self.generation)
+            .bind(self.binding.authority_epoch)
+            .bind(incarnation)
+            .bind(self.id)
+            .bind(&self.binding_record)
+    }
+
     pub(super) fn managed_role(
         &self,
         kind: IssuerKind,

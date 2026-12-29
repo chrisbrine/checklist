@@ -1,3 +1,4 @@
+import ChecklistTestViews
 import AppKit
 import WebKit
 import XCTest
@@ -46,16 +47,7 @@ actor Fixture {
 
 final class WebPageTests: XCTestCase {
     func builtPage() throws -> WebBundle {
-        if let path = ProcessInfo.processInfo.environment["CHECKLIST_WEB_APP_DIR"] {
-            return WebBundle(root: URL(fileURLWithPath: path, isDirectory: true))
-        }
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<3 { root.deleteLastPathComponent() }
-        let release = root.appendingPathComponent("WebApp")
-        guard FileManager.default.fileExists(atPath: release.path) else {
-            throw XCTSkip("Stage the shared page with apps/web/build.sh and set CHECKLIST_WEB_APP_DIR")
-        }
-        return WebBundle(root: release)
+        try WebBundle(root: packagedPage())
     }
 
     func testEveryBuiltScriptHasTheJavaScriptType() throws {

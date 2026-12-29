@@ -1,8 +1,12 @@
 use super::{
     git::Git,
     paths::{Leaf, Observation, refused, relative},
-    provenance::{insert_untracked, is_broker_attachment},
+    provenance::{is_broker_attachment, record_untracked},
     workspace::{BoundWorkspace, unnamed_stage},
+};
+use checklist_domain::source_capture::{
+    MAX_SOURCE_BYTES as MAX_BYTES, MAX_SOURCE_FILES as MAX_FILES, SourceLimitDetails,
+    SourceRelevance, check_source_selection_limits, limit_error,
 };
 use ring::digest::{Context, SHA256, digest};
 use serde::{Deserialize, Serialize};
@@ -11,31 +15,39 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read, Seek, Write},
+    time::SystemTime,
 };
 
+mod boundary;
 mod instructions;
 mod scan;
-use instructions::instructions;
-use scan::{scan, scan_with_untracked};
+mod scope;
+mod verify;
+use boundary::git_boundary;
+use scan::{build_plan, write_plan};
+use verify::verify_unchanged;
 
-// Owner limits for the source capture (8 Dec 2026). The client upload limit
-// and the server `source_capture` object limit must accept MAX_BYTES too.
-use checklist_client::transport::MAX_SOURCE_FILES as MAX_FILES;
-const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_LINKS: usize = 32;
 const MAGIC: &[u8] = b"checklist-source/1\n";
+
+/// Caller-supplied path selection for whole-workspace or bounded scoped capture.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaptureSelection<'a> {
+    pub include_paths: &'a [String],
+    pub additional_paths: &'a [String],
+}
 
 /// Capture into an unnamed file that is released when its last descriptor closes.
 /// The upload starts at offset zero and uses the returned length and digest.
 pub fn stage(
     workspace: &BoundWorkspace,
-    additional_paths: &[String],
+    selection: CaptureSelection<'_>,
     verify_conversation: impl Fn() -> io::Result<()>,
 ) -> io::Result<(File, CapturedSource)> {
     let mut archive = unnamed_stage()?;
     let metadata = capture(
         workspace,
-        additional_paths,
+        selection,
         &mut archive,
         verify_conversation,
         Git::select,
@@ -45,20 +57,28 @@ pub fn stage(
 }
 
 /// Capture with the trusted host Git into the helper's empty output. The caller
-/// rewinds it and discards it on error. The report gives the length and digest.
+/// rewinds it and discards it on error. On any refusal, `output` is truncated to
+/// zero bytes so no partial archive remains.
 pub fn stage_into(
     workspace: &BoundWorkspace,
-    additional_paths: &[String],
+    selection: CaptureSelection<'_>,
     output: &mut File,
     verify_conversation: impl Fn() -> io::Result<()>,
 ) -> io::Result<CapturedSource> {
-    capture(
+    match capture(
         workspace,
-        additional_paths,
-        output,
+        selection,
+        &mut *output,
         verify_conversation,
         Git::host,
-    )
+    ) {
+        Ok(captured) => Ok(captured),
+        Err(error) => {
+            let _ = output.set_len(0);
+            let _ = output.rewind();
+            Err(error)
+        }
+    }
 }
 
 /// Object proof and signed metadata. The upload must use this exact length and
@@ -74,6 +94,8 @@ pub struct CapturedSource {
     git_path: String,
     git_version: String,
     instruction_refs: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relevance: Option<SourceRelevance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     warnings: Vec<Value>,
 }
@@ -83,6 +105,8 @@ struct Catalog {
     base_revision: Option<String>,
     index_sha256: String,
     additional_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<SourceRelevance>,
     files: BTreeMap<String, Entry>,
 }
 
@@ -107,36 +131,31 @@ enum Entry {
 /// before any file is opened and again before the broker uses the result.
 fn capture(
     workspace: &BoundWorkspace,
-    additional_paths: &[String],
+    selection: CaptureSelection<'_>,
     destination: impl Write,
     verify_conversation: impl Fn() -> io::Result<()>,
     select_git: impl FnOnce() -> io::Result<Git>,
 ) -> io::Result<CapturedSource> {
-    if additional_paths.len() > MAX_FILES {
-        return Err(refused("SOURCE_LIMIT_EXCEEDED"));
-    }
-    for path in additional_paths {
-        relative(path)?;
-    }
+    validate_selection(selection)?;
     verify_conversation()?;
     workspace.verify()?;
     let git = select_git()?;
     let root = &workspace.descriptor;
-    let version = git.run(root, &["--version"])?;
-    let git_version = std::str::from_utf8(&version).ok().map(str::trim_end)
-        .filter(|v| v.starts_with("git version ") && v.len() <= 120)
-        .ok_or_else(|| refused("SOURCE_GIT_FAILED"))?.to_owned();
-    let mut archive = ArchiveWriter { destination, hash: Some(Context::new(&SHA256)), bytes: 0, limit: MAX_BYTES };
-    archive.write_all(MAGIC)?;
-    let (catalog, untracked) = scan_with_untracked(root, &git, additional_paths, &mut archive)?;
-    let instruction_refs = instructions(&catalog.files)?;
+    let git_version = read_git_version(root, &git)?;
+    let pass_start = SystemTime::now();
+    let plan = build_plan(root, &git, selection)?;
+    let mut archive = ArchiveWriter {
+        destination,
+        hash: Some(Context::new(&SHA256)),
+        bytes: 0,
+        limit: MAX_BYTES,
+    };
+    let (catalog, instruction_refs) = write_plan(root, &plan, &mut archive)?;
     let encoded = serde_jcs::to_vec(&catalog).map_err(io::Error::other)?;
     archive.write_all(&encoded)?;
     archive.write_all(&(encoded.len() as u64).to_be_bytes())?;
     archive.flush()?;
-    if scan(root, &git, additional_paths, &mut replay_writer(MAX_BYTES))? != catalog {
-        return Err(refused("SOURCE_CHANGED"));
-    }
+    verify_unchanged(root, &git, &plan, &catalog, pass_start)?;
     workspace.verify()?;
     verify_conversation()?;
     Ok(CapturedSource {
@@ -145,85 +164,52 @@ fn capture(
         sha256: sha(&encoded),
         base_revision: catalog.base_revision,
         index_sha256: catalog.index_sha256,
-        git_path: git.path().to_str().ok_or_else(|| refused("SOURCE_GIT_UNTRUSTED"))?.to_owned(),
+        git_path: git
+            .path()
+            .to_str()
+            .ok_or_else(|| refused("SOURCE_GIT_UNTRUSTED"))?
+            .to_owned(),
         git_version,
         instruction_refs,
-        warnings: capture_warnings(&untracked),
+        relevance: plan.relevance,
+        warnings: capture_warnings(&plan.untracked_snapshot),
     })
 }
 
-fn capture_warnings(untracked: &[String]) -> Vec<Value> {
+fn validate_selection(selection: CaptureSelection<'_>) -> io::Result<()> {
+    check_source_selection_limits(selection.include_paths, selection.additional_paths).map(|_| ())
+}
+
+fn read_git_version(root: &File, git: &Git) -> io::Result<String> {
+    let version = git.run(root, &["--version"])?;
+    std::str::from_utf8(&version)
+        .ok()
+        .map(str::trim_end)
+        .filter(|v| v.starts_with("git version ") && v.len() <= 120)
+        .map(str::to_owned)
+        .ok_or_else(|| refused("SOURCE_GIT_FAILED"))
+}
+
+fn capture_warnings(untracked: &BTreeSet<String>) -> Vec<Value> {
     let paths: Vec<&str> = untracked.iter().map(String::as_str).collect();
     crate::evidence_workspace::detect_accidental_ticket_outputs(&paths)
 }
 
-fn git_boundary(root: &File, git: &Git) -> io::Result<String> {
-    // Explicit .git directory only. Reject indirections before any inventory.
-    for forbidden in [
-        ".git/commondir",
-        ".git/objects/info/alternates",
-        ".git/objects/info/http-alternates",
-    ] {
-        match Leaf::at(root, forbidden).and_then(|leaf| leaf.stat()) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE")),
-        }
-    }
-    for metadata in [".git/HEAD", ".git/config", ".git/info/exclude"] {
-        match Leaf::at(root, metadata).and_then(|leaf| leaf.stat()) {
-            Ok(stat) if stat.kind() == libc::S_IFREG && stat.links == 1 => {}
-            Err(error)
-                if metadata == ".git/info/exclude" && error.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE")),
-        }
-    }
-    let configs = git.run(
-        root,
-        &[
-            "config",
-            "--local",
-            "--no-includes",
-            "--null",
-            "--name-only",
-            "--list",
-        ],
-    )?;
-    if configs.split(|byte| *byte == 0).any(|key| {
-        key.starts_with(b"include.")
-            || key.starts_with(b"includeif.")
-            || (key.starts_with(b"remote.")
-                && (key.ends_with(b".promisor") || key.ends_with(b".partialclonefilter")))
-            || matches!(
-                key,
-                b"core.worktree"
-                    | b"core.excludesfile"
-                    | b"core.attributesfile"
-                    | b"core.splitindex"
-            )
-    }) {
-        return Err(refused("SOURCE_GIT_CONFIGURATION_OUTSIDE_SCOPE"));
-    }
-    let index = Leaf::at(root, ".git/index")?;
-    match index.stat() {
-        Ok(stat) if stat.kind() == libc::S_IFREG && stat.links == 1 => {
-            if stat.size > 24 * 1024 * 1024 {
-                return Err(refused("SOURCE_LIMIT_EXCEEDED"));
-            }
-            hash_file(&index, &stat, io::sink())
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(sha(&[])),
-        _ => Err(refused("SOURCE_PATH_OUTSIDE_SCOPE")),
-    }
-}
-
-fn records(output: &[u8]) -> io::Result<impl Iterator<Item = String>> {
+fn records_with_dim(
+    output: &[u8],
+    dimension: &'static str,
+) -> io::Result<impl Iterator<Item = String>> {
     if !output.is_empty() && output.last() != Some(&0) {
         return Err(refused("SOURCE_GIT_FAILED"));
     }
     let value = std::str::from_utf8(output).map_err(|_| refused("SOURCE_PATH_OUTSIDE_SCOPE"))?;
     let parts = value.split_terminator('\0').collect::<Vec<_>>();
     if parts.len() > MAX_FILES {
-        return Err(refused("SOURCE_LIMIT_EXCEEDED"));
+        return Err(limit_error(SourceLimitDetails::file_count(
+            dimension,
+            parts.len() as u64,
+            MAX_FILES as u64,
+        )));
     }
     Ok(parts.into_iter().map(str::to_owned))
 }
@@ -231,7 +217,7 @@ fn records(output: &[u8]) -> io::Result<impl Iterator<Item = String>> {
 type Paths = BTreeMap<String, bool>;
 
 fn tracked(root: &File, out: &mut Paths, raw: &[u8], stage: bool) -> io::Result<()> {
-    for entry in records(raw)? {
+    for entry in records_with_dim(raw, "tracked_files_count")? {
         let (meta, path) = entry
             .split_once('\t')
             .ok_or_else(|| refused("SOURCE_GIT_FAILED"))?;
@@ -248,56 +234,6 @@ fn tracked(root: &File, out: &mut Paths, raw: &[u8], stage: bool) -> io::Result<
         }
     }
     Ok(())
-}
-
-fn capture_entry(
-    root: &File,
-    path: &str,
-    may_be_deleted: bool,
-    destination: &mut ArchiveWriter<impl Write>,
-) -> io::Result<Entry> {
-    relative(path)?;
-    let leaf = Leaf::at(root, path).and_then(|leaf| Ok((leaf.stat()?, leaf)));
-    let (stat, leaf) = match leaf {
-        Ok(value) => value,
-        Err(error) if may_be_deleted && error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Entry::Deleted);
-        }
-        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
-            if may_be_deleted && under_regular_file(root, path)? {
-                return Ok(Entry::Deleted);
-            }
-            return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE"));
-        }
-        Err(error) => return Err(error),
-    };
-    match stat.kind() {
-        libc::S_IFREG if stat.links == 1 => {
-            let offset = destination.bytes;
-            if stat.size > destination.limit - offset {
-                return Err(refused("SOURCE_LIMIT_EXCEEDED"));
-            }
-            let sha256 = hash_file(&leaf, &stat, destination)?;
-            Ok(Entry::File {
-                offset,
-                size: stat.size,
-                executable: stat.mode & 0o111 != 0,
-                sha256,
-            })
-        }
-        libc::S_IFLNK if stat.links == 1 => {
-            let target = leaf.read_link(&stat)?;
-            if leaf.stat()? != stat {
-                return Err(refused("SOURCE_CHANGED"));
-            }
-            Ok(Entry::Symlink {
-                sha256: sha(target.as_bytes()),
-                target,
-            })
-        }
-        libc::S_IFDIR if may_be_deleted => Ok(Entry::Deleted),
-        _ => Err(refused("SOURCE_UNSUPPORTED_ENTRY")),
-    }
 }
 
 fn under_regular_file(root: &File, path: &str) -> io::Result<bool> {
@@ -343,19 +279,13 @@ struct ArchiveWriter<W> {
     limit: u64,
 }
 
-fn replay_writer(limit: u64) -> ArchiveWriter<io::Sink> {
-    ArchiveWriter {
-        destination: io::sink(),
-        hash: None,
-        bytes: MAGIC.len() as u64,
-        limit,
-    }
-}
-
 impl<W: Write> Write for ArchiveWriter<W> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         if buffer.len() as u64 > self.limit - self.bytes {
-            return Err(refused("SOURCE_LIMIT_EXCEEDED"));
+            return Err(limit_error(SourceLimitDetails::archive_bytes(
+                self.bytes.saturating_add(buffer.len() as u64),
+                self.limit,
+            )));
         }
         let count = self.destination.write(buffer)?;
         if let Some(hash) = &mut self.hash {

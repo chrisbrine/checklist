@@ -1,5 +1,5 @@
 use super::*;
-mod form;
+use checklist_domain::communication::designation_form as form;
 mod phases;
 mod view;
 use checklist_domain::identity::Audience;

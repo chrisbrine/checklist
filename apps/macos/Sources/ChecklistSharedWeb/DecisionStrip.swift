@@ -6,17 +6,23 @@ import SwiftUI
 
 struct DecisionStrip: View {
     let session: StripSession
+    @State private var height: CGFloat = 0
     private func problem(_ card: StripCard) -> some View {
         HStack {
-            Text(card.state.problems.first ?? (card.state.isReading ? "Checking the selected item…" : "The selected take changed. Refresh to inspect it."))
+            Text(card.state.problems.first ?? (card.state.isReading ? StripSession.checking : "The selected take changed. Refresh to inspect it."))
             Button("Refresh") { card.desk.follow(); session.refresh() }
         }.padding(10)
     }
 
     var body: some View {
+        strip.frame(minHeight: session.isChecking ? height : nil, alignment: .topLeading)
+    }
+
+    @ViewBuilder private var strip: some View {
         if let card = session.card {
             if let review = card.review, let snapshot = card.snapshot {
                 StripContents(card: card, review: review, displayed: snapshot)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                     .id(ObjectIdentifier(card))
             } else {
                 problem(card)
@@ -57,7 +63,7 @@ struct StripContents: View {
     var loop: Bool { schema["layout"]["loop"].bool == true }
     var pictures: [MediaOriginal] { review.stripPictures }
     private var inspected: Bool { review.inspection != nil && Set(review.evidence).isSubset(of: displayed.seen) }
-    var eligible: Bool { !displayed.busy && card.state.outdated == nil && !review.hasContextAttention }
+    var eligible: Bool { !displayed.busy && card.state.outdated == nil && !review.hasContextAttention && card.onScreen }
     var ready: Bool { inspected && eligible }
     private var needsPlay: Bool { (!loop || reduced) && pictures.contains { TakeKind(name: $0.name) == .movie } }
     var compact: Bool { shortWindow && noteWidth < 660 }
@@ -85,7 +91,8 @@ struct StripContents: View {
             .onChange(of: displayed, initial: true, update)
             .onChange(of: card.state.changes, syncSession)
             .onChange(of: card.editing) { writing = card.editing }
-            .onChange(of: writing) { card.editing = writing; card.gate.reset() }
+            .onChange(of: writing) { card.editing = writing; card.gate.reset(); card.session?.released(card) }
+            .onChange(of: card.inspecting) { card.session?.released(card) }
             .onChange(of: [fullNote, card.verifying, overflow]) { card.gate.reset() }
             .onChange(of: fieldWidth) { if let window = card.gate.surface?.window { fit(window) } }
             .onChange(of: card.feedback) { card.gate.reset() }
@@ -170,9 +177,16 @@ extension StripContents {
     private var statusRow: some View {
         HStack(spacing: 8) {
             if let status {
-                Text(status).foregroundStyle(Color(nsColor: card.failed ? ink.warning : ink.detail)).font(.callout)
+                Text(status).foregroundStyle(Color(nsColor: card.failed && card.onScreen ? ink.warning : ink.detail)).font(.callout)
             }
-            if card.failed {
+            if card.isAway {
+                Button("Show") { card.session?.show() }
+                    .buttonStyle(.link)
+                    .foregroundStyle(Color(nsColor: ink.link))
+                    .font(.callout.weight(.medium))
+                    .accessibilityLabel("Show \(title)")
+                    .accessibilityHint("Brings this take back onto the screen.")
+            } else if card.failed {
                 Button("Retry", action: retryPreview)
                     .buttonStyle(.link)
                     .foregroundStyle(Color(nsColor: ink.link))
@@ -197,6 +211,8 @@ extension StripContents {
     private var status: String? {
         if card.state.isSending { return "Sending…" }
         if review.hasContextAttention { return "The round’s context changed. An agent must update it first." }
+        if card.isAway { return "Not on the screen." }
+        if card.isMoving { return "Scrolling…" }
         if card.failed { return "Preview unavailable. Inspect in Closer look." }
         if inspected || decided { return nil }
         if needsPlay && !card.play { return "Press Play to watch the verified preview." }
@@ -240,7 +256,8 @@ extension StripContents {
 
     private func thumbnail(_ file: MediaOriginal) -> some View {
         VerifiedThumbnail(file: file, client: card.client, rate: MediaTakeLabel.rate(review.metadata, schema),
-                          play: !needsPlay || card.play) { ok in
+                          play: !needsPlay || card.play, onScreen: { [weak card] in card?.isInView == true },
+                          isSettled: { [weak card] in card?.canPress == true }) { ok in
             if ok { card.seen.insert(file) } else { card.failed = true }
         }.id(card.play).id(previewID)
     }

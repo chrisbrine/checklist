@@ -220,6 +220,8 @@ The list has two numbers of its own: `review_count`, the rounds with an open ite
 
 **The web edge must know every query name.** The edge (Fleet `stacks/checklist/web-active.caddy.tmpl`, matcher `@api`) answers an unknown path or query name with 404 by itself. The gateway and the server never log such a read. Media review never worked on the live site until CL-877, because the edge did not know `owner_inbox_kind`. `apps/web/testing/edge.js` has a copy of the rules. `edge.test.js` checks every read of the page against it, and the test server refuses what the edge refuses. Change the edge and the copy together, and release the edge rule before a page that needs it.
 
+**Every request of the app is on a list (CL-992).** `apps/web/testing/requests/` asks the app's own address builders for each request that it can send, and `requests.test.js` fails when the list is not complete or when the copy of the edge refuses a request. A Fleet deploy runs the same program with the packed app against the real edge rules, before it closes the web, and stops the release for the same reasons. A new address builder, query name, section or state needs its question in `questions.js` in the same commit. The list does not see every form: a word in a variable of a page that the questions already know, a builder under another name, or a kept address with something added. Of the browser tests only those with `testing/take-server.js` or `testing/ticket-server.js` refuse what the edge refuses. Media review has them, and many ticket pages do not. So call the builders in the plain form, and test a new read behind one of these servers.
+
 Still pictures follow the Mac app's page for them (CL-876, [ui.md](ui.md)):
 
 - All candidates and the approved picture stand in one row while each is at least 180 px wide, else in two columns. The page never scrolls sideways.
@@ -293,7 +295,8 @@ A desktop app sets `window.__checklistHost` before the page starts: `{version: 1
 | `round_sheets` | `round_sheet` with the name of the action. Options lists those that the service accepts in the state of the round. A closed round never offers Send. |
 | `closer_look` | `closer_look` with the IDs of the item and, after a press on a picture, of the file. |
 | `frames` | `frames` for a clip that only the app can decode. The answer has straight RGBA8 pictures of one size. The page also shows a GIF then, from its own address without a request here. |
-| `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. Its strip shows the advice for a waiting item, so the page leaves the text out of that one card. |
+| `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. Its strip shows the advice for a waiting item, so the page leaves the text out of that one card. Its place stays empty, so no picture changes its size when another item becomes the current one. |
+| `sight` | `sight` with the round, the item, the target and one of `shown`, `away`, `moving` and `leaving` (it moves, and the item has left the screen), whenever that changes. `next` names the item that the owner scrolled to. The app answers `follow` with `yes`, `no` or `later`. `heard` repeats the last number that the app sent. |
 | `chrome` | None. The app draws the rail and the tabs. |
 | `place` | `place` with a note of at most 8,000 bytes after each drawing and each scroll that rests, when it says something new. A new page finds the last note in `place` of the host. |
 
@@ -308,6 +311,27 @@ The Mac app closes the page while its connection is down. The next page has a ne
 - **A long round is looked through in parts,** because a round has no greatest size. One part has at most 30 pages and takes at most half of the 15 second deadline. A second later the next one goes on at the cursor. A change of the round starts the look again from the top. Only the end of the last page says that a group is gone. The same holds for an item or a place that is further down than one part. Until then the page says "Looking for the place that you had open…". It proposes nothing and tells no place, so the app keeps the note. When the owner chooses something else, the search ends.
 - **The scroll position** is held while pictures give their cards the final height and the strip appears. The owner's first scroll, key or press ends that.
 - **The strip starts anew.** The item is proposed like any other. A press, a settle time or an inspection from before the drop counts for nothing. Unsent notes stay on the native desk.
+
+#### The take on the screen
+
+The strip of the app stands outside the page and decides the current item. Two layers keep both on the same take (CL-1023). Neither needs the other.
+
+- **The page follows the owner** (`sight.js`, `sight-rule.js`). A scroll rests after 150 ms without a step. Then the item that shows the most of its pictures, sounds and texts counts. One that is taller than the window counts by how much of the window it fills. Nine tenths are whole, so a nudge changes nothing. Of several whole ones the nearest to a line counts: the middle of the window, and near both ends of the page the end itself, because the first and the last item can never reach the middle. There the current one stays until another one is clearly nearer (8 percent of the window). Two that differ by 2 percent or less count as equal, and the current one stays. Else a tiny scroll at half and half would change them, and the loop would begin again.
+- **Why not simply the middle:** in a window with room for one card and a half, the middle can fall on a cut card while a whole one stands beside it.
+- **Only a scroll of the owner chooses.** The page knows where it stopped by itself: after a landing, a return, a drawing or a change of heights. A change of the window's height never chooses, because the strip changes it itself and that could go round in circles. What the owner looks at stays at its place then, also in an engine without scroll anchoring.
+- **An own choice is over when the owner has scrolled on.** After each scroll only what is on the screen now counts. The item that shows the most of itself wins, also against one that the owner chose. The page keeps no memory of how much of it was in view before, because a long jump can pass an item without a step on it. An own choice decides only among whole items: there it stays as long as it is whole. So a press on an item that is partly in view counts until the next scroll, and then again as soon as it shows the most. A way back chooses like any other scroll.
+- **What stops the choosing:** menus, dialogs, Details and a held button. The app says `no` while the owner writes a note or inspects an original, and `later` while a decision is on its way. The page asks again after `later`. After `no`, a menu or a dialog it looks again when that ends, and only then: a menu that closes is no word about a note. The app says the end of its own with `again`, but not while the owner has begun a note of their own.
+- **Quick details do not stop it.** The small window belongs to one item. When a scroll rests and another item counts, the page closes the window and then chooses as usual. A window that was opened by keyboard would give the focus back to the title of its item, where Space or Return would bring that item back. So the focus goes along to the heading of the item that counts now, or to nothing when no item is on the screen. A click with the mouse gives a title no focus on the Mac, so there is none to move. A focus elsewhere stays, and nothing scrolls. When the owner closes the window with Escape, the focus goes back to the title. While its item counts, the window stays open. A scroll inside it moves neither the page nor the choice (`overscroll-behavior`), and the keys of the page rest behind it.
+- **The app trusts only the newest word of the page** (`StripSight.swift`). Each wheel step, press and key in the page raises a number. 200 ms after the last one the app asks with the event `checklistSight` and `{ask: "look", number}`, and the page repeats that number in each word. A word with another number was formed before the input, so it changes what the strip says but opens nothing. Without a newest `shown` for exactly the round, item and target of the strip, nothing can be pressed, and the 400 ms of the strip's guard start again. `show` brings the current item back, out of Details or of a view that does not have it.
+- **The loop goes on** while the last word is `shown` or `moving`, so a small movement does not begin it again. When it is over, it counts only after a newest `shown`.
+
+A browser has neither capability. Its page selects as before, and a press on a control of a card stays only that.
+
+`sight.test.js` checks the rule by numbers. `sight-scroll-browser.test.js`, `sight-choice-browser.test.js`, `sight-window-browser.test.js`, `sight-still-browser.test.js` and `sight-away-browser.test.js` use real wheel steps, and `sight-random-browser.test.js` mixes everything in a random order beside a strip with the rule of the app. `StripSightTests.swift` checks the app's side.
+
+The app reads a file of the page or of the strip once more when its permit had ended or the transfer was cut (`SecondRead.swift`). The second try asks for a new permit, so the service decides on the access again. A refusal is never tried again, nor is a second failure. Project icons keep the tries of their own reader.
+
+When the small preview of the strip stays empty, the log of the app gets one line for each kind of error in a run (`PreviewLog.swift`): the step (`reading`, `checking` or `playing`) and the name or number of the error. It holds no name, address, identity or text. To read it on the Mac: `log show --last 1d --predicate 'category == "StripPreview"'`.
 
 The page sets `window.__checklistPage` with `refresh`, `move`, `select`, `playAll` and `setTextScale` (0.8 to 1.8). None of them decides anything. Another version of the app counts as none.
 
@@ -408,8 +432,36 @@ unknown or repeated parameters, mixed directions and tickets cursors,
 foreign projects and unlisted routes. Filters and example matches use
 canonical unpadded base64url with decoded limits of 8,192 and 2,048 bytes.
 
-The host filters response fields, scopes cursors and validators to the view
-and supports conditional reads. The app’s existing event stream supplies
+The host filters response fields: a name that the page does not list is left
+out with all below it, so a newer server cannot close a page. Overview,
+Agents, Activity and project info list the names by their place, because
+their decoders refuse a known name in a new place. The app’s log notes an
+unlisted name once in a run and never its value, unless the page names it as
+unused. It also notes a read that the page may not ask, without its IDs. The
+host scopes cursors and validators to the view and supports conditional reads.
+
+An answer that the app cannot use, such as one with a row of another project,
+fails that read alone in an open page, as when the decoder refuses one. Only
+a refusal by the service ends access. A page that still starts follows live
+changes only after all its first lists, so one unreadable list keeps it from
+opening. The app then names the reason, except when the decoder refused the
+answer: that ends in “took too long to open”.
+
+[`page-names.json`](../../apps/macos/Tests/Shared/page-names.json) holds what
+each shared page reads, shows and leaves out on purpose. `PageNamesTests`
+keeps it equal to the app. The six browser suites of the server compare every
+answer with it and read each address once
+([`pages`](../../server/crates/checklist-difftest/src/pages/mod.rs)).
+They also send each answer through the list and then through the decoder of the
+page, whose table is
+[`page_names.rs`](../../server/crates/checklist-difftest/tests/browser_support/page_names.rs).
+A new field or a new read therefore fails a test on either side until
+somebody shows it or leaves it out on purpose, and a list cannot drop a name
+that the page needs. [`page-answers.json`](../../apps/macos/Tests/Shared/page-answers.json)
+keeps one real answer for each address. The suites compare its shape with the
+answer of today and print the new line when it differs. `RealAnswerTests`
+sends each one through the app’s own checks, which can refuse an answer too,
+and opens every packaged page on them. The app’s existing event stream supplies
 reconciled changes for `needs_you` and `media`, plus heartbeats. File
 requests must match displayed metadata. The host checks the exact target
 and original again for decided items and model sheets. Historical winners
@@ -425,6 +477,7 @@ The version 1 `strip` capability lets the page report the selected row
 through `selection` with project, round, item, target and decimal item
 revision. The adapter verifies the project and sends only `round`, `item`,
 `target` and `revision` in a `proposal`. Losing the row sends `deselect`.
+With `sight` the page says [whether that row is on the screen](#the-take-on-the-screen).
 The Mac derives every choice from its own read. Even the note field is
 outside WebKit. In a browser there is no strip capability, media write
 grant or decision button. WebView2 decisions remain disabled.

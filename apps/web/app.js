@@ -20,6 +20,7 @@ import {
 import {changedLocation, initialState, mediaPlace} from "./navigation.js";
 import {Rounds} from "./rounds.js";
 import {TakeDeck} from "./take-deck.js";
+import {clearBrowserRowMenu} from "./ticket-row.js";
 import {WorkspacePages} from "./workspace-pages.js";
 import {OwnerWrites} from "./write-view.js";
 
@@ -56,6 +57,8 @@ export class App {
     this.onFailed = () => {};
     /** Runs when a long background read ended before its last page. */
     this.onOlder = () => {};
+    this.onAccessLost = null;
+    this.onViewChanged = () => {};
   }
 
   status(text, stale = false) { setStatus(text, stale); }
@@ -73,6 +76,7 @@ export class App {
 
   persistNav() { writeStoredNav(extractNav(this.state)); }
   forgetNav() { clearStoredNav(); }
+  loseAccess(message) { this.forgetNav(); if (this.onAccessLost) this.onAccessLost(message); else this.wipe(message); }
 
   syncFromHash() {
     const next = changedLocation(this.state, globalThis.window?.location?.hash ?? "");
@@ -92,6 +96,7 @@ export class App {
     clearOpenExternalCards();
     this.state = initialState();
     for (const part of [this.detail, this.main, this.rounds, this.reviewPage, this.pages]) part.clear();
+    this.main.rail?.clear(); clearBrowserRowMenu();
     releaseMedia(ui.shell);
     ui.shell.dataset.view = "list";
     ui.mainHeading.textContent = "Checklist";
@@ -138,9 +143,10 @@ export class App {
     const missing = state.surface === "project" && !projects.some(project => project.id === state.project);
     const previous = new Map(state.projects.map(p => [p.id, p.name]));
     state.projects = projects;
-    state.icons.clear();
+    state.icons.clear(); this.reader?.clear();
     if (missing) return this.go({surface: "all"});
     this.paintRail();
+    if (state.surface === "project" && state.project) void this.loadIcon(state.project);
     this.#refreshProjectNames(previous);
     void this.pages.applyGrants(projects);
     return this.main.needsYou ? this.main.needsYou.applyGrants() : true;
@@ -243,6 +249,7 @@ export class App {
   }
 
   open(view, trigger) {
+    this.onViewChanged?.();
     if (view.kind === "request" && this.main.needsYou) {
       return this.main.needsYou.openRow({...view.row, id: view.id, project_id: view.project}, true);
     }
@@ -289,6 +296,7 @@ export class App {
     this.paintRail();
     setHeadingIcon(state.surface === "project" ? this.icon("heading", state.project) : null);
     if (state.surface === "project") this.#learnProject(state.project);
+    this.onViewChanged?.();
     focusMain();
     return this.reread("enter");
   }
@@ -309,12 +317,14 @@ export class App {
     if (this.state.surface === "all" && facet) return this.go({surface: "project", project: facet[0], filters});
     this.state.filters = filters;
     this.persistNav();
+    this.onViewChanged?.();
     return this.reread("filter");
   }
 
   filterInbox(filters) {
     this.state.inbox = filters;
     this.persistNav();
+    this.onViewChanged?.();
     return this.main.needsYou ? this.main.needsYou.setFilter(filters) : this.reread("filter");
   }
 

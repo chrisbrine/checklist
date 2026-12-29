@@ -37,16 +37,15 @@ final class DesktopBoundaryTests: XCTestCase {
         return try XCTUnwrap(URL(string: "\(base)\(route)?object_version=1&sha256=\(bytes.sha256)"))
     }
 
-    func testNoPrivateFieldsInNestedProjectionsEvenOnRefusal() async {
+    func testNoPrivateFieldsInNestedProjections() async throws {
         for key in ["key", "admission", "signature", "pairing_code", "authorization", "secret", "bearer", "cookie",
                     "challenge", "observed_context_token", "transfer", "signed_url", "unrecognized"] {
             let service = DesktopReads(project: project, view: "one") { [secret] _ in
                 (Data(#"{"data":{"rows":[{"project_id":"p","review":{"\#(key)":"\#(secret)"}}]}}"#.utf8), nil)
             }
-            do {
-                _ = try await service.read(path, validator: "")
-                XCTFail("Sent \(key)")
-            } catch { XCTAssertFalse(String(describing: error).contains(secret)) }
+            let reply = try await service.read(path, validator: "")
+            let sent = try JSONDecoder().decode(WatchValue.self, from: Data(XCTUnwrap(reply["body"] as? String).utf8))
+            XCTAssertEqual(sent["data"]["rows"], .array([.object(["project_id": .string("p"), "review": .object([:])])]), "Sent \(key)")
         }
     }
 

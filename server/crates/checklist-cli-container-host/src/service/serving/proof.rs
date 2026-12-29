@@ -264,7 +264,7 @@ pub(super) fn register_live(
                 provider_pid: ch.parent.0,
                 provider_start: ch.parent.1.start,
                 container_id: ch.container.id.clone(),
-                t3_container: ch.container.name == "t3code",
+                t3_container: ch.t3_container,
                 provider,
                 generation: r.generation,
             },

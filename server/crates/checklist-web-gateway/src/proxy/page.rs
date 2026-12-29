@@ -26,8 +26,23 @@ impl Gateway {
         {
             return Err(UNAVAILABLE);
         }
+        upstream::drain_body(reply, read.byte_limit)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
         Ok(())
     }
+}
+
+fn strong_etag(reply: &reqwest::Response) -> Option<HeaderValue> {
+    reply
+        .headers()
+        .get(header::ETAG)
+        .filter(|value| {
+            value
+                .to_str()
+                .is_ok_and(crate::browser_protocol::strong_etag)
+        })
+        .cloned()
 }
 
 pub(super) async fn response(
@@ -37,15 +52,7 @@ pub(super) async fn response(
     reply: reqwest::Response,
 ) -> Result<Response, StatusCode> {
     let status = reply.status();
-    let tag = reply
-        .headers()
-        .get(header::ETAG)
-        .filter(|value| {
-            value
-                .to_str()
-                .is_ok_and(crate::browser_protocol::strong_etag)
-        })
-        .cloned();
+    let tag = strong_etag(&reply);
     if status == StatusCode::NOT_MODIFIED {
         let tag = tag
             .filter(|value| Some(value.as_bytes()) == read.validator.map(str::as_bytes))
@@ -55,6 +62,7 @@ pub(super) async fn response(
         return Ok(response);
     }
     if let Some(refused) = admit_status(read.route, session, status)? {
+        receipt.bytes = CAPABILITY_FORBIDDEN_BYTES;
         return Ok(refused);
     }
     let mime = if read.received_text && status == StatusCode::OK {
@@ -77,14 +85,17 @@ pub(super) async fn response(
     };
     let mut response = typed_response(content_type, Body::from(body), false);
     *response.status_mut() = status;
-    if let Some(tag) = tag {
+    if let Some(tag) = tag.filter(|_| status == StatusCode::OK) {
         response.headers_mut().insert(header::ETAG, tag);
     }
     Ok(response)
 }
 
+const CAPABILITY_FORBIDDEN_BODY: &str = r#"{"error":{"code":"CAPABILITY_FORBIDDEN"}}"#;
+pub(super) const CAPABILITY_FORBIDDEN_BYTES: usize = CAPABILITY_FORBIDDEN_BODY.len();
+
 pub(super) fn capability_forbidden() -> Response {
-    let body = Body::from(r#"{"error":{"code":"CAPABILITY_FORBIDDEN"}}"#);
+    let body = Body::from(CAPABILITY_FORBIDDEN_BODY);
     let mut response = typed_response("application/json", body, false);
     *response.status_mut() = StatusCode::FORBIDDEN;
     response

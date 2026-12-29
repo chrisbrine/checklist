@@ -50,9 +50,12 @@ final class PeopleBorderTests: XCTestCase {
         }
     }
 
+    /// The name without the kind of row that may have it.
+    private func bare(_ field: String) -> String { String(field.split(separator: ".").last ?? "") }
+
     func testReplyFieldAllowlistsExcludeSecretsAndBareKey() {
-        XCTAssertTrue(PeopleReads.agentsFields.isDisjoint(with: forbiddenWireFields))
-        XCTAssertTrue(PeopleReads.activityFields.isDisjoint(with: forbiddenWireFields))
+        XCTAssertTrue(PeopleReads.agentsFields.filter { $0 != "work.key" }.allSatisfy { !forbiddenWireFields.contains(bare($0)) })
+        XCTAssertTrue(PeopleReads.activityFields.allSatisfy { !forbiddenWireFields.contains(bare($0)) })
         XCTAssertTrue(PeopleReads.agentsFields.contains("work.key"))
         XCTAssertTrue(PeopleReads.activityFields.contains("data.reason"))
         XCTAssertFalse(PeopleReads.activityFields.contains("reason"))

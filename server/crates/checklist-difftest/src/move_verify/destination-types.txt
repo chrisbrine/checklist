@@ -81,4 +81,4 @@ triage_orchestrations authorization_generation=revision_number details=small_jso
 triages details=small_json id=entity_id key=text name=text project_id=entity_id revision=revision_number storage_order=bigint
 worker_jobs attempt_count=integer dedupe_key=entity_id expected_target_generation=revision_number kind=text last_error_code=text lease_epoch=bigint machine_id=entity_id project_id=entity_id state=text target_id=entity_id
 workflow_records actor=entity_id details=small_json family=text id=entity_id parent_id=entity_id project_id=entity_id revision=revision_number state=text task_id=entity_id
-workspace_grants binding_scope=entity_id folder_key=entity_id folder_path=entity_id id=entity_id machine_id=entity_id permission=text project_id=entity_id revision=revision_number root_ref=entity_id
+workspace_grants binding_scope=entity_id id=entity_id machine_id=entity_id permission=text project_id=entity_id revision=revision_number root_ref=entity_id

@@ -1,5 +1,7 @@
-import {readEvents} from "./events.js";
+import {Backoff, readEvents} from "./events.js";
 import {host} from "./host.js";
+import {pause} from "./live-refresh.js";
+import {AccessRequired} from "./read.js";
 import {adminBridge} from "./workspace-admin-bridge.js";
 
 // No URL, project link or browser capability selects this registry.
@@ -91,10 +93,27 @@ function session(area, transport, desktop) {
     const reload = Object.assign(document.createElement("button"), {id: "refresh", hidden: true});
     reload.addEventListener("click", refresh);
     window.__checklistPage = Object.freeze({version: 1, refresh});
-    void readEvents("view_0", signal, frame => {
-      if (frame.type === "change" || frame.type === "reset") void refresh();
-      return !signal.aborted;
-    }).then(fail, fail);
+    async function follow() {
+      const backoff = new Backoff();
+      let cursor = "view_0";
+      while (!signal.aborted) {
+        const started = performance.now();
+        try {
+          await readEvents(cursor, signal, frame => {
+            if (frame.type === "reset") { cursor = "view_0"; void refresh(); }
+            else { if (frame.cursor) cursor = frame.cursor; if (frame.type === "change") void refresh(); }
+            return !signal.aborted;
+          });
+        } catch (error) {
+          if (signal.aborted) return;
+          if (error instanceof AccessRequired) return fail();
+        }
+        if (signal.aborted) return;
+        if (performance.now() - started >= 15000) backoff.reset();
+        await pause(backoff.next(), signal);
+      }
+    }
+    void follow();
     return refresh();
   }
   return {start, fail, signal};
