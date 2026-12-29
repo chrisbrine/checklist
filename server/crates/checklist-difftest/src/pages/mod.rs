@@ -3,13 +3,14 @@
 //! to the app. Each suite sends its answers through `check`, so a new field fails until somebody has decided about it.
 
 use decoders::Asked;
-pub use decoders::Decoder;
+pub use decoders::{Decoder, Read};
 use reqwest::Url;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 mod answers;
 mod decoders;
+mod recorded;
 
 /// The suites that read their `examples`.
 const SUITES: [&str; 6] = [
@@ -26,7 +27,7 @@ const SUITES: [&str; 6] = [
 pub struct Pages {
     pages: BTreeMap<String, Value>,
     answers: BTreeMap<String, Value>,
-    decoders: &'static [(&'static str, Decoder)],
+    decoders: &'static [Read],
 }
 
 fn lists(names: &Value, name: &str) -> bool {
@@ -84,7 +85,7 @@ fn undecided(page: &Value, reads: &[&Value], place: &str, value: &Value) -> Vec<
 
 impl Pages {
     /// `names` and `answers`: `page-names.json` and `page-answers.json`. `decoders`: the one that the page takes for each read.
-    pub fn new(names: &str, answers: &str, decoders: &'static [(&'static str, Decoder)]) -> Self {
+    pub fn new(names: &str, answers: &str, decoders: &'static [Read]) -> Self {
         let part = |file: &str, name: &str| {
             let mut file: Value = serde_json::from_str(file).unwrap();
             serde_json::from_value(file[name].take()).unwrap()
@@ -128,7 +129,14 @@ impl Pages {
         let path = url.path().trim_start_matches("/v1/owner/web");
         let path = path.trim_start_matches("/v1/");
         let query = url.query_pairs().into_owned().collect();
-        for name in self.pages.keys().filter(|_| body["data"].is_object()) {
+        if !body["data"].is_object() {
+            return;
+        }
+        let own = url
+            .query()
+            .map_or_else(|| path.to_owned(), |query| format!("{path}?{query}"));
+        recorded::write(self.decoders, (path, &query), &own, body);
+        for name in self.pages.keys() {
             self.check_page(name, (path, &query), &body["data"]);
         }
     }

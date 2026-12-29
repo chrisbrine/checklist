@@ -461,7 +461,23 @@ that the page needs. [`page-answers.json`](../../apps/macos/Tests/Shared/page-an
 keeps one real answer for each address. The suites compare its shape with the
 answer of today and print the new line when it differs. `RealAnswerTests`
 sends each one through the app’s own checks, which can refuse an answer too,
-and opens every packaged page on them. The app’s existing event stream supplies
+and opens every packaged page on them.
+
+**The apps in use read the answers of a new server before it goes live
+(CL-1028).** The suites above know only the page of their own commit. So they
+also write down each answer (`CHECKLIST_PAGE_ANSWERS`), and the target
+`page-answers` of [`server/Dockerfile`](../../server/Dockerfile) runs them in
+the image build. `checklist-deploy --prepare` and every deploy then send the
+answers through the field lists of the app on the Mac, the decoder of its page
+and the decoder of the open web page
+([`testing/answers`](../../apps/web/testing/answers/read.js)), before anything
+closes. An answer that the app on the Mac cannot read stops the deploy. The
+message names page and field, and the order: install the new app first. A web
+page that is open now is replaced by the deploy, so what it cannot read is only
+a note: open tabs need a reload. The check does not see what the app’s own
+Swift readers refuse.
+
+The app’s existing event stream supplies
 reconciled changes for `needs_you` and `media`, plus heartbeats. File
 requests must match displayed metadata. The host checks the exact target
 and original again for decided items and model sheets. Historical winners
