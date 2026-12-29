@@ -279,17 +279,11 @@ fn attachment_ref(filename: &str, path: &str) -> ExternalAttachmentRef {
 #[tokio::test]
 async fn attachment_redirects_and_custom_client_enforce_host_allowlist() {
     let server = spawn_mock_gitea().await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("client");
-    let source = GiteaIssueSource::with_client(
-        GiteaClientConfig {
-            base_url_override: Some(server.origin.clone()),
-            ..GiteaClientConfig::default()
-        },
-        client,
-    );
+    let source = GiteaIssueSource::with_config(GiteaClientConfig {
+        base_url_override: Some(server.origin.clone()),
+        ..GiteaClientConfig::default()
+    })
+    .expect("gitea source");
     let ok_ref = attachment_ref("small.png", "/attachments/redirect-ok");
     let mut sink = BoundedMemorySink::new("small.png", 512);
     let dl = source

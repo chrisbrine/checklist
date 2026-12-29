@@ -3,15 +3,17 @@
 mod discovery;
 mod installations;
 
+use std::sync::Arc;
+
 use checklist_integration_core::source::ScopeDiscovery;
 use checklist_integration_core::{
     AttachmentDownloadRequest, AttachmentSink, ChangedItemsPage, ChangedItemsRequest,
     CredentialKind, DownloadedAttachment, EdgeRequestContext, ExternalAction,
     ExternalActionReceipt, ExternalItem, ExternalScope, IntegrationProviderManifest, IssueSource,
-    LinkMappingConfig, MappedDraftFields, ResolvedCredential, ScopePage, SourceError, SourceFuture,
-    ValidatedAccount,
+    LinkMappingConfig, MappedDraftFields, OutboundHttp, ResolvedCredential, ScopePage, SourceError,
+    SourceFuture, ValidatedAccount,
 };
-use reqwest::{Client, Method};
+use reqwest::Method;
 
 use crate::actions::apply_github_action;
 use crate::app_manifest::convert_app_manifest_code;
@@ -74,10 +76,9 @@ impl GitHubIssueSource {
         })
     }
 
-    /// Construct a `GitHubIssueSource` backed by a caller-supplied `reqwest::Client`
-    /// (e.g. the edge's SSRF-guarded public CA client).
-    pub fn with_client(config: GitHubClientConfig, client: Client) -> Self {
-        let http = GitHubHttpClient::with_client(config, client, github_manifest());
+    /// Construct a `GitHubIssueSource` backed by the edge's hardened `OutboundHttp` executor.
+    pub fn with_outbound(config: GitHubClientConfig, outbound: Arc<dyn OutboundHttp>) -> Self {
+        let http = GitHubHttpClient::with_outbound(config, outbound, github_manifest());
         Self {
             http,
             token_cache: TokenCache::default(),
@@ -254,7 +255,7 @@ impl IssueSource for GitHubIssueSource {
     ) -> SourceFuture<'a, Result<DownloadedAttachment, SourceError>> {
         Box::pin(async move {
             let auth = installations::for_scope(self, ctx, credential, request.scope).await?;
-            let res = download_attachment(&self.http, &auth.bearer_token, request, sink).await;
+            let res = download_attachment(&self.http, ctx, &auth.bearer_token, request, sink).await;
             self.token_cache
                 .evict_on_auth_error(auth.app_cache_key, &res)
                 .await;
@@ -300,12 +301,13 @@ impl IssueSource for GitHubIssueSource {
 fn build_app_validated_account(auth: ResolvedAuth, ctx: &EdgeRequestContext) -> ValidatedAccount {
     let granted_scopes = auth
         .permissions
-        .into_iter()
+        .iter()
         .map(|(name, level)| format!("{name}:{level}"))
         .collect();
     ValidatedAccount {
         account_display: auth
             .account_display
+            .clone()
             .unwrap_or_else(|| "Checklist GitHub App".to_owned()),
         host: ctx.host.clone(),
         resolved_api_host: Some(ctx.host.clone()),

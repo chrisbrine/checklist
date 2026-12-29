@@ -29,14 +29,18 @@ pub(crate) async fn fetch_gitea_item_full(
     let issue_path = format!("/repos/{owner}/{repo}/issues/{index}");
     let (issue, raw_issue) =
         fetch_checked_issue(transport, ctx, credential, scope, &issue_path, external_id).await?;
-    let (comments, raw_comments) = fetch_paged_collection::<GiteaComment>(
-        transport,
-        ctx,
-        credential,
-        &format!("{issue_path}/comments"),
-        false,
-    )
-    .await?;
+    let (comments, raw_comments) = if issue.comments == Some(0) {
+        (Vec::new(), Vec::new())
+    } else {
+        fetch_paged_collection::<GiteaComment>(
+            transport,
+            ctx,
+            credential,
+            &format!("{issue_path}/comments"),
+            false,
+        )
+        .await?
+    };
     let (timeline, raw_timeline) = fetch_paged_collection::<GiteaTimelineEvent>(
         transport,
         ctx,
@@ -86,8 +90,7 @@ async fn fetch_checked_issue(
             ),
         )
         .await?;
-    let raw: Value = GiteaTransport::decode_json(&resp.body)?;
-    let issue: GiteaIssue = GiteaTransport::decode_json(&resp.body)?;
+    let (issue, raw): (GiteaIssue, Value) = GiteaTransport::decode_json_with_raw(&resp.body)?;
     if is_gitea_pull_request(&issue) || !issue_matches_scope(scope, &issue) {
         return Err(core::SourceError::ItemDeletedOrTransferred {
             external_id: external_id.to_owned(),
@@ -126,8 +129,8 @@ async fn fetch_paged_collection<T: DeserializeOwned>(
         if optional && !resp.status.is_success() {
             break;
         }
-        let raw_batch: Vec<Value> = GiteaTransport::decode_json_list(&resp.body)?;
-        let parsed_batch: Vec<T> = GiteaTransport::decode_json_list(&resp.body)?;
+        let (parsed_batch, raw_batch): (Vec<T>, Vec<Value>) =
+            GiteaTransport::decode_json_list_with_raw(&resp.body)?;
         let count = parsed_batch.len();
         raw_items.extend(raw_batch);
         parsed_items.extend(parsed_batch);
@@ -156,7 +159,7 @@ async fn fetch_optional_assets(
     if !resp.status.is_success() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let raw: Vec<Value> = GiteaTransport::decode_json_list(&resp.body)?;
-    let parsed: Vec<GiteaAsset> = GiteaTransport::decode_json_list(&resp.body)?;
+    let (parsed, raw): (Vec<GiteaAsset>, Vec<Value>) =
+        GiteaTransport::decode_json_list_with_raw(&resp.body)?;
     Ok((parsed, raw))
 }

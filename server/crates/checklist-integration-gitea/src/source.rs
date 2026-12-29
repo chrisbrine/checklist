@@ -2,14 +2,15 @@
 
 mod discovery;
 
+use std::sync::Arc;
+
 use checklist_integration_core::source::ScopeDiscovery;
 use checklist_integration_core::{
     AttachmentDownloadRequest, AttachmentSink, ChangedItemsPage, ChangedItemsRequest,
     DownloadedAttachment, EdgeRequestContext, ExternalAction, ExternalActionReceipt, ExternalItem,
-    ExternalScope, IntegrationProviderManifest, IssueSource, ResolvedCredential, ScopePage,
-    SourceError, SourceFuture, ValidatedAccount, WebhookHeaders, WebhookNudge,
+    ExternalScope, IntegrationProviderManifest, IssueSource, OutboundHttp, ResolvedCredential,
+    ScopePage, SourceError, SourceFuture, ValidatedAccount, WebhookHeaders, WebhookNudge,
 };
-use reqwest::Client;
 
 use crate::actions::execute_gitea_action;
 use crate::attachments::stream_gitea_attachment;
@@ -35,13 +36,13 @@ impl GiteaIssueSource {
     /// Construct a `GiteaIssueSource` with custom timeouts, optional Fleet CA PEM, or mock origin.
     pub fn with_config(config: GiteaClientConfig) -> Result<Self, SourceError> {
         let client = GiteaTransport::build_client(&config)?;
-        Ok(Self::with_client(config, client))
+        let transport = GiteaTransport::new(config, client, gitea_manifest());
+        Ok(Self { transport })
     }
 
-    /// Construct a `GiteaIssueSource` backed by a caller-supplied `reqwest::Client` (e.g.
-    /// the edge's pinned-IP Fleet CA client).
-    pub fn with_client(config: GiteaClientConfig, client: Client) -> Self {
-        let transport = GiteaTransport::new(config, client, gitea_manifest());
+    /// Construct a `GiteaIssueSource` backed by the edge's hardened `OutboundHttp` executor.
+    pub fn with_outbound(config: GiteaClientConfig, outbound: Arc<dyn OutboundHttp>) -> Self {
+        let transport = GiteaTransport::with_outbound(config, outbound, gitea_manifest());
         Self { transport }
     }
 }
@@ -125,8 +126,15 @@ impl IssueSource for GiteaIssueSource {
     ) -> SourceFuture<'a, Result<DownloadedAttachment, SourceError>> {
         Box::pin(async move {
             let host = self.transport.resolve_host(ctx, credential)?;
-            stream_gitea_attachment(&self.transport, &host, credential.secret(), request, sink)
-                .await
+            stream_gitea_attachment(
+                &self.transport,
+                ctx,
+                &host,
+                credential.secret(),
+                request,
+                sink,
+            )
+            .await
         })
     }
 

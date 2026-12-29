@@ -16,6 +16,7 @@ pub mod registry;
 pub mod source;
 pub mod text;
 mod time_serde;
+pub mod transport;
 
 pub use error::{
     IntegrationReasonCode, IntegrationRefusalCode, ReasonScope, RegistryValidationError,
@@ -59,3 +60,4 @@ pub use text::{
     render_import_header, truncate_activity_note_16k, truncate_brief_64k, truncate_utf8_bytes,
     validate_public_safe_comment,
 };
+pub use transport::{OutboundHttp, OutboundHttpRequest, OutboundHttpResponse};

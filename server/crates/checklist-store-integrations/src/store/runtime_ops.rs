@@ -8,7 +8,9 @@ use uuid::Uuid;
 use crate::actions::{self, ActionContextBatch, EnqueueActionInput};
 use crate::error::IntegrationStoreError;
 use crate::restore::{self, IncarnationReconcileOutcome, RestorePauseOutcome};
-use crate::runs::{self, StartCheckRunInput, StartCheckRunOutcome};
+use crate::runs::{
+    self, MaintenanceSnapshot, ScheduleSnapshot, StartCheckRunInput, StartCheckRunOutcome,
+};
 use crate::store::{IntegrationStore, delegate_tx, tx_op};
 use crate::types::{
     CheckRunCounts, CheckRunLinkResult, CheckRunObserverRecord, CheckRunRecord, CheckRunScopeKind,
@@ -27,6 +29,7 @@ impl IntegrationStore {
         pub async fn list_ticket_actions(&self, project_id: &str, task_id: &str, limit: i64) -> Vec<IntegrationActionRecord> => Lane::Read, actions::list_ticket_actions;
         pub async fn start_or_join_check_run(&self, input: &StartCheckRunInput) -> StartCheckRunOutcome => Lane::Write, runs::start_or_join_check_run;
         pub async fn list_active_check_runs(&self) -> Vec<CheckRunRecord> => Lane::Read, runs::list_active_check_runs;
+        pub async fn load_schedule_snapshot(&self) -> ScheduleSnapshot => Lane::Read, runs::load_schedule_snapshot;
         pub async fn reclaim_orphaned_running_runs(&self, active_run_ids: &[String], stale_before: Option<OffsetDateTime>) -> Vec<CheckRunRecord> => Lane::Write, runs::reclaim_orphaned_running_runs;
         pub async fn mark_check_run_running(&self, run_id: &str, links_total: i32) -> CheckRunRecord => Lane::Write, runs::mark_check_run_running;
         pub async fn mark_check_run_waiting(&self, run_id: &str, wait_reason: CheckRunWaitReason) -> CheckRunRecord => Lane::Write, runs::mark_check_run_waiting;
@@ -40,6 +43,15 @@ impl IntegrationStore {
         pub async fn get_installation_settings(&self) -> InstallationIntegrationSettings => Lane::Read, runs::get_installation_settings;
         pub async fn save_installation_settings(&self, check_interval_hours: Option<f64>, expected_revision: i64) -> InstallationIntegrationSettings => Lane::Write, runs::save_installation_settings;
         pub async fn resume_paused_links(&self, link_id: Option<&str>) -> Vec<IntegrationLinkRecord> => Lane::Write, restore::resume_paused_links;
+    }
+
+    pub async fn run_maintenance_snapshot(
+        &self,
+        active_run_ids: &[String],
+        stale_before: Option<OffsetDateTime>,
+    ) -> Result<MaintenanceSnapshot, IntegrationStoreError> {
+        let incarnation = self.primary.identity().incarnation;
+        tx_op!(self, Lane::Write, tx => runs::run_maintenance_snapshot(&mut tx, incarnation, active_run_ids, stale_before))
     }
 
     pub async fn reconcile_unattached_check_observers(

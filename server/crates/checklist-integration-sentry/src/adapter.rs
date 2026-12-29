@@ -6,55 +6,61 @@ mod attachments;
 mod fetch;
 mod intake;
 mod organizations;
+mod region_cache;
 mod resolve;
 mod scopes;
 mod validate;
+
+use std::sync::Arc;
 
 use checklist_integration_core::source::ScopeDiscovery;
 use checklist_integration_core::{
     AttachmentDownloadRequest, AttachmentSink, ChangedItemsPage, ChangedItemsRequest,
     DownloadedAttachment, EdgeRequestContext, ExternalAction, ExternalActionReceipt, ExternalItem,
     ExternalScope, IntegrationProviderManifest, IssueSource, LinkMappingConfig, MappedDraftFields,
-    NormalizedExternalState, ResolvedCredential, ScopePage, SourceError, SourceFuture,
-    ValidatedAccount,
+    NormalizedExternalState, OutboundHttp, ResolvedCredential, ScopePage, SourceError,
+    SourceFuture, ValidatedAccount,
 };
-use reqwest::Client;
 
 use crate::config::SentryConfig;
 use crate::http::SentryHttp;
 use crate::manifest::sentry_manifest;
 use crate::mapping::map_sentry_item_to_draft;
+use region_cache::RegionHostCache;
 
 /// Sentry (`sentry.io`) API v0 adapter implementing `IssueSource` (`CL-753`).
 pub struct SentryIssueSource {
     manifest: IntegrationProviderManifest,
     http: SentryHttp,
-}
-
-impl Default for SentryIssueSource {
-    fn default() -> Self {
-        Self::new()
-    }
+    region_cache: RegionHostCache,
 }
 
 impl SentryIssueSource {
     /// Construct a production `SentryIssueSource` targeting `sentry.io` and regional `*.sentry.io` hosts.
-    pub fn new() -> Self {
+    pub fn new() -> Result<Self, SourceError> {
         Self::with_config(SentryConfig::default())
     }
 
     /// Construct a `SentryIssueSource` with explicit transport configuration (timeouts or mock base URLs).
-    pub fn with_config(config: SentryConfig) -> Self {
+    pub fn with_config(config: SentryConfig) -> Result<Self, SourceError> {
         let manifest = sentry_manifest();
-        let http = SentryHttp::new(config, manifest.clone());
-        Self { manifest, http }
+        let http = SentryHttp::new(config, manifest.clone())?;
+        Ok(Self {
+            manifest,
+            http,
+            region_cache: RegionHostCache::default(),
+        })
     }
 
-    /// Use the edge's host-checked HTTP client.
-    pub fn with_client(config: SentryConfig, client: Client) -> Self {
+    /// Use the edge's hardened `OutboundHttp` executor (`EgressHttpClient`).
+    pub fn with_outbound(config: SentryConfig, outbound: Arc<dyn OutboundHttp>) -> Self {
         let manifest = sentry_manifest();
-        let http = SentryHttp::with_client(config, client, manifest.clone());
-        Self { manifest, http }
+        let http = SentryHttp::with_outbound(config, outbound, manifest.clone());
+        Self {
+            manifest,
+            http,
+            region_cache: RegionHostCache::default(),
+        }
     }
 
     pub(crate) async fn resolve_region_host(
@@ -64,10 +70,25 @@ impl SentryIssueSource {
         _scope_host: Option<&str>,
         org_slug: &str,
     ) -> Result<String, SourceError> {
-        // Old connections can hold an unrelated regional host. Re-resolve for this grant.
-        Ok(organizations::find(self, ctx, credential, org_slug)
+        if let Some(cached) = self.region_cache.get(credential.secret(), org_slug) {
+            return Ok(cached);
+        }
+        let host = organizations::find(self, ctx, credential, org_slug)
             .await?
-            .host)
+            .host;
+        self.region_cache
+            .insert(credential.secret(), org_slug, host.clone());
+        Ok(host)
+    }
+
+    pub(crate) fn evict_region_on_error<T>(
+        &self,
+        credential: &ResolvedCredential,
+        org_slug: &str,
+        res: &Result<T, SourceError>,
+    ) {
+        self.region_cache
+            .evict_on_error(credential.secret(), org_slug, res);
     }
 }
 

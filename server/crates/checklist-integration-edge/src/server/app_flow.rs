@@ -1,5 +1,4 @@
 //! Edge-side app-flow / manifest code exchange abstractions (§7.1).
-
 use std::{future::Future, pin::Pin};
 
 use checklist_integration_core::{CredentialKind, IntegrationProviderManifest};
@@ -14,9 +13,7 @@ use crate::{credentials::SecretString, error::EdgeError, rate_limit::RateLimitSc
 const UA: &str = concat!("checklist-integration-edge/", env!("CARGO_PKG_VERSION"));
 const GH_ACCEPT: &str = "application/vnd.github+json";
 const SECRET_KEYS: [&str; 4] = ["pem", "secret", "client_secret", "webhook_secret"];
-
 pub type AppFlowFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
 pub struct AppFlowExchangeContext<'a> {
     pub manifest: &'a IntegrationProviderManifest,
     pub code: &'a str,
@@ -25,7 +22,6 @@ pub struct AppFlowExchangeContext<'a> {
     pub egress: &'a EgressHttpClient,
     pub rate_limiter: &'a RateLimitScheduler,
 }
-
 pub struct AppFlowExchangeResult {
     pub secret: SecretString,
     pub credential_kind: CredentialKind,
@@ -34,27 +30,23 @@ pub struct AppFlowExchangeResult {
     pub install_url: Option<String>,
     pub expires_at: Option<OffsetDateTime>,
 }
-
 pub trait AppFlowExchanger: Send + Sync {
     fn exchange<'a>(
         &'a self,
         ctx: &'a AppFlowExchangeContext<'a>,
     ) -> AppFlowFuture<'a, Result<AppFlowExchangeResult, EdgeError>>;
 }
-
 pub struct JsonAppFlowExchanger {
     url_template: String,
     credential_kind: CredentialKind,
     default_host: String,
 }
-
 struct ZeroizingJson(serde_json::Value);
 impl Drop for ZeroizingJson {
     fn drop(&mut self) {
         scrub_json_secrets(&mut self.0);
     }
 }
-
 fn scrub_json_secrets(val: &mut serde_json::Value) {
     let Some(map) = val.as_object_mut() else {
         return;
@@ -66,7 +58,6 @@ fn scrub_json_secrets(val: &mut serde_json::Value) {
         }
     }
 }
-
 impl JsonAppFlowExchanger {
     pub fn new(url: impl Into<String>, kind: CredentialKind, host: impl Into<String>) -> Self {
         Self {
@@ -75,7 +66,6 @@ impl JsonAppFlowExchanger {
             default_host: host.into(),
         }
     }
-
     async fn exchange_app_flow(
         &self,
         ctx: &AppFlowExchangeContext<'_>,
@@ -112,7 +102,6 @@ impl JsonAppFlowExchanger {
         })
     }
 }
-
 impl AppFlowExchanger for JsonAppFlowExchanger {
     fn exchange<'a>(
         &'a self,
@@ -121,11 +110,9 @@ impl AppFlowExchanger for JsonAppFlowExchanger {
         Box::pin(self.exchange_app_flow(ctx))
     }
 }
-
 fn build_req(template: &str, ctx: &AppFlowExchangeContext<'_>) -> EgressRequest {
     let mut req = EgressRequest::get(template.replace("{code}", ctx.code), ctx.correlation_id);
-    req.method = Method::POST;
-    req.configured_host = ctx.configured_host.map(str::to_owned);
+    (req.method, req.configured_host) = (Method::POST, ctx.configured_host.map(str::to_owned));
     let h = &mut req.headers;
     h.insert(ACCEPT, HeaderValue::from_static(GH_ACCEPT));
     h.insert(USER_AGENT, HeaderValue::from_static(UA));
@@ -138,7 +125,6 @@ fn build_req(template: &str, ctx: &AppFlowExchangeContext<'_>) -> EgressRequest 
     }
     req
 }
-
 fn extract_fields(
     kind: CredentialKind,
     body: &mut serde_json::Value,
@@ -162,7 +148,6 @@ fn extract_fields(
         raw_url,
     ))
 }
-
 fn validate_app_flow_code(c: &str) -> Result<(), EdgeError> {
     let ok = !c.is_empty() && c.len() <= 256 && c != "." && !c.contains("..");
     let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
@@ -170,7 +155,6 @@ fn validate_app_flow_code(c: &str) -> Result<(), EdgeError> {
         .then_some(())
         .ok_or(EdgeError::BadRequest("invalid app-flow exchange code"))
 }
-
 fn check_url(
     m: &IntegrationProviderManifest,
     u: Option<&str>,
@@ -181,7 +165,6 @@ fn check_url(
     }
     Ok(())
 }
-
 fn take_json_secret(payload: &mut serde_json::Value) -> Option<String> {
     let map = payload.as_object_mut()?;
     ["secret", "pem"]
@@ -191,7 +174,6 @@ fn take_json_secret(payload: &mut serde_json::Value) -> Option<String> {
             _ => None,
         })
 }
-
 fn json_str_any(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
     keys.iter()
         .find_map(|k| payload.get(*k).and_then(serde_json::Value::as_str))

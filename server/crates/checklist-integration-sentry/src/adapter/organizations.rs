@@ -38,11 +38,16 @@ pub(super) async fn page(
     if next_cursor.is_some() && next_cursor.as_deref() == cursor {
         return Err(invalid_cursor());
     }
-    let scopes = response
+    let scopes: Vec<ExternalScope> = response
         .value
         .into_iter()
         .map(|org| scope(source, org))
         .collect::<Result<_, _>>()?;
+    for org in &scopes {
+        source
+            .region_cache
+            .insert(credential.secret(), &org.canonical_id, org.host.clone());
+    }
     Ok(ScopePage {
         scopes,
         has_more: next_cursor.is_some(),

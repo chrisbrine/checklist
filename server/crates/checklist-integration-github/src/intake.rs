@@ -118,8 +118,11 @@ pub(crate) async fn fetch_item_full(
     let number = parse_issue_number(external_id)?;
     let base_path = format!("/repos/{owner}/{repo}/issues/{number}");
     let (issue, raw_issue) = fetch_verified_issue(ic, scope, external_id, &base_path).await?;
-    let (comments, raw_comments) =
-        fetch_paged_list::<GhComment>(ic, &format!("{base_path}/comments"), false).await?;
+    let (comments, raw_comments) = if issue.comments == Some(0) {
+        (Vec::new(), Vec::new())
+    } else {
+        fetch_paged_list::<GhComment>(ic, &format!("{base_path}/comments"), false).await?
+    };
     let (timeline, raw_timeline) =
         fetch_paged_list::<GhTimelineEvent>(ic, &format!("{base_path}/timeline"), true).await?;
     let (sub_issues, raw_sub_issues) =
@@ -160,8 +163,7 @@ async fn fetch_verified_issue(
             not_found: NotFoundKind::Item(external_id.to_owned()),
         })
         .await?;
-    let raw_issue: Value = GitHubHttpClient::parse_json(&resp.body)?;
-    let issue: GhIssue = GitHubHttpClient::parse_json(&resp.body)?;
+    let (issue, raw_issue): (GhIssue, Value) = GitHubHttpClient::parse_json_with_raw(&resp.body)?;
     if is_pull_request(&issue) || !issue_belongs_to_scope(scope, &issue) {
         return Err(SourceError::ItemDeletedOrTransferred {
             external_id: external_id.to_owned(),
@@ -198,8 +200,8 @@ async fn fetch_paged_list<T: DeserializeOwned>(
         if optional && !resp.status.is_success() {
             break;
         }
-        let raw_page: Vec<Value> = GitHubHttpClient::parse_json(&resp.body)?;
-        let parsed_page: Vec<T> = GitHubHttpClient::parse_json(&resp.body)?;
+        let (parsed_page, raw_page): (Vec<T>, Vec<Value>) =
+            GitHubHttpClient::parse_json_list_with_raw(&resp.body)?;
         raw_all.extend(raw_page);
         parsed_all.extend(parsed_page);
         let Some(next) = parse_link_next_page(&resp.headers) else {

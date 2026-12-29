@@ -2,10 +2,10 @@
 
 use checklist_integration_core as core;
 use futures_util::StreamExt as _;
-use reqwest::{Response, StatusCode, header};
+use reqwest::{Response, StatusCode, Url, header};
 use ring::digest;
 
-use crate::http::{GiteaTransport, parse_url_host, read_header};
+use crate::http::{GiteaTransport, outbound::stream_attachment_outbound, read_header};
 
 const MAX_REDIRECTS: usize = 3;
 const DOWNLOAD_USER_AGENT: &str =
@@ -14,6 +14,7 @@ const DOWNLOAD_USER_AGENT: &str =
 /// Stream one allowlisted Gitea attachment into `sink` under strict host and byte caps.
 pub(crate) async fn stream_gitea_attachment(
     transport: &GiteaTransport,
+    ctx: &core::EdgeRequestContext,
     configured_host: &str,
     token: &str,
     request: core::AttachmentDownloadRequest<'_>,
@@ -28,6 +29,17 @@ pub(crate) async fn stream_gitea_attachment(
             max_bytes: request.max_bytes,
             observed_bytes: Some(declared),
         });
+    }
+    if let Some(outbound) = transport.outbound() {
+        return stream_attachment_outbound(
+            &transport.manifest,
+            outbound,
+            ctx,
+            (configured_host, token),
+            (request.attachment, request.max_bytes),
+            sink,
+        )
+        .await;
     }
     let response = fetch_attachment_following_allowlisted_redirects(
         transport,
@@ -45,53 +57,84 @@ async fn fetch_attachment_following_allowlisted_redirects(
     token: &str,
     attachment: &core::ExternalAttachmentRef,
 ) -> Result<Response, core::SourceError> {
-    let mut current_url = attachment.download_url.clone();
+    let client =
+        transport
+            .direct_client()
+            .ok_or_else(|| core::SourceError::ProviderUnreachable {
+                status: None,
+                message: "Gitea direct HTTP client unavailable".to_owned(),
+            })?;
+    let mut current_url = Url::parse(&attachment.download_url).map_err(|_| {
+        core::SourceError::AttachmentHostDisallowed {
+            filename: attachment.filename.clone(),
+            host: String::new(),
+        }
+    })?;
     let mut attach_token = attachment.requires_provider_auth;
-    let mut last_host: Option<String> = None;
+    let mut last_origin: Option<(String, u16)> = None;
     for _ in 0..=MAX_REDIRECTS {
-        let (wired_url, host) = transport.resolve_attachment_url(
+        let (wired, host, port) = transport.resolve_attachment_url(
             configured_host,
             &current_url,
             &attachment.filename,
         )?;
-        if last_host.as_deref().is_some_and(|prev| prev != host) {
+        if last_origin
+            .as_ref()
+            .is_some_and(|(h, p)| !h.eq_ignore_ascii_case(&host) || *p != port)
+        {
             attach_token = false;
         }
-        let mut req = transport
-            .client()
-            .get(&wired_url)
-            .header(header::USER_AGENT, DOWNLOAD_USER_AGENT);
-        if attach_token {
-            req = req.header(header::AUTHORIZATION, format!("token {token}"));
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|err| core::SourceError::ProviderUnreachable {
-                status: None,
-                message: format!(
-                    "Gitea attachment request failed for {}: {err}",
-                    attachment.filename
-                ),
-            })?;
-        if let Some(next_url) = extract_redirect_target(&resp) {
-            last_host = Some(host);
-            current_url = next_url;
-            continue;
-        }
-        return verify_attachment_status(resp, &attachment.filename);
+        let resp = send_attachment_hop(
+            client,
+            &wired,
+            attach_token.then_some(token),
+            &attachment.filename,
+        )
+        .await?;
+        let Some(next_loc) = extract_redirect_target(&resp) else {
+            return verify_attachment_status(resp, &attachment.filename);
+        };
+        current_url = current_url.join(&next_loc).map_err(|_| {
+            core::SourceError::AttachmentHostDisallowed {
+                filename: attachment.filename.clone(),
+                host: host.clone(),
+            }
+        })?;
+        last_origin = Some((host, port));
     }
     Err(core::SourceError::AttachmentHostDisallowed {
         filename: attachment.filename.clone(),
-        host: parse_url_host(&current_url).unwrap_or_default(),
+        host: current_url.host_str().unwrap_or_default().to_owned(),
     })
+}
+
+async fn send_attachment_hop(
+    client: &reqwest::Client,
+    wired_url: &str,
+    token: Option<&str>,
+    filename: &str,
+) -> Result<Response, core::SourceError> {
+    let mut req = client
+        .get(wired_url)
+        .header(header::USER_AGENT, DOWNLOAD_USER_AGENT);
+    if let Some(tok) = token {
+        req = req.header(header::AUTHORIZATION, format!("token {tok}"));
+    }
+    req.send()
+        .await
+        .map_err(|err| core::SourceError::ProviderUnreachable {
+            status: None,
+            message: format!("Gitea attachment request failed for {filename}: {err}"),
+        })
 }
 
 fn extract_redirect_target(resp: &Response) -> Option<String> {
     if !resp.status().is_redirection() {
         return None;
     }
-    read_header(resp.headers(), header::LOCATION.as_str()).map(ToOwned::to_owned)
+    read_header(resp.headers(), header::LOCATION.as_str())
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(|c| c.is_control() || c.is_whitespace()))
+        .map(ToOwned::to_owned)
 }
 
 fn verify_attachment_status(resp: Response, filename: &str) -> Result<Response, core::SourceError> {

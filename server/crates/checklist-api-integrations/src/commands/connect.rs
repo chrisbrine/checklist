@@ -1,5 +1,4 @@
 //! `integration_connect` command handler (§7.1–§7.3).
-
 use checklist_integration_core::{
     CredentialKind as Ck, HostMode, IntegrationProviderManifest as Manifest,
     IntegrationReasonCode as Rc, IntegrationRefusalCode as R, SetupMethodKind as Sm,
@@ -21,10 +20,11 @@ use crate::auth::require_integration_setup_authority;
 use crate::commands::edge_validate::{
     ConsumedMaterial, EdgeValidationOutcome as Evo, consume_staged_handle, validate_via_edge,
 };
+use crate::commands::helpers::{HandleCommandPrecheck, precheck_handle_command};
 use crate::commands::{
     CommandInput, connection_event_reply, create_connection_with_id, submit_event,
 };
-use crate::error::{ApiError, ApiRes, bad};
+use crate::error::{ApiError, ApiRes, bad, bad_req};
 use crate::queries::parse_args;
 
 #[derive(Deserialize)]
@@ -37,7 +37,6 @@ struct ConnectArgs {
     host: Option<String>,
     account_display: Option<String>,
 }
-
 pub(crate) async fn integration_connect(svc: &Svc, input: CommandInput<'_>) -> ApiRes<Receipt> {
     let args: ConnectArgs = parse_args(input.args)?;
     let caller =
@@ -45,11 +44,18 @@ pub(crate) async fn integration_connect(svc: &Svc, input: CommandInput<'_>) -> A
             .await?
             .caller;
     let m = svc.registry.require_enabled(&args.provider_id)?;
+    let principal = caller.subject.principal();
+    let pre = precheck_handle_command(svc, &input, "integration_connect", principal).await?;
     let cid = new_id();
-    let res = match resolve_connect(svc, m, &args, caller.subject.principal(), &cid).await {
-        Ok(c) => Ok(c),
-        Err(e) if e.code == R::IntegrationCredentialHandleInvalid.as_str() => Err(e),
-        Err(e) => return Err(e),
+    let res = match pre {
+        HandleCommandPrecheck::SkipHandleAndSubmit => Err(bad_req("command admission required")),
+        HandleCommandPrecheck::Proceed => {
+            match resolve_connect(svc, m, &args, principal, &cid).await {
+                Ok(c) => Ok(c),
+                Err(e) if e.code == R::IntegrationCredentialHandleInvalid.as_str() => Err(e),
+                Err(e) => return Err(e),
+            }
+        }
     };
     submit_event(svc, input, "integration_connect", None, move |db, a, p| {
         let (id, r) = (cid.clone(), res.clone());
@@ -57,7 +63,6 @@ pub(crate) async fn integration_connect(svc: &Svc, input: CommandInput<'_>) -> A
     })
     .await
 }
-
 async fn apply_connect(
     db: &mut PgConnection,
     cid: &str,
@@ -75,7 +80,6 @@ async fn apply_connect(
         proof,
     ))
 }
-
 async fn resolve_connect(
     svc: &Svc,
     m: &Manifest,
@@ -84,48 +88,16 @@ async fn resolve_connect(
     cid: &str,
 ) -> ApiRes<CreateConnectionInput> {
     if !m.setup_methods.iter().any(|s| s.kind == a.setup_method) {
+        let d = json!({ "provider_id": m.id });
         return Err(ApiError::refusal(
             R::IntegrationActionUnsupported,
             "unsupported setup_method",
-            json!({ "provider_id": m.id }),
+            d,
         ));
     }
     let mat = match a.setup_method {
-        Sm::VaultReference => {
-            if a.credential_handle.is_some() {
-                return Err(bad("credential_handle", "forbidden"));
-            }
-            let n = a
-                .vault_secret_name
-                .as_deref()
-                .ok_or_else(|| bad("vault_secret_name", "required"))?;
-            validate_vault_secret_name(n).map_err(|_| bad("vault_secret_name", "invalid"))?;
-            let (vault, host) = (n.trim().to_owned(), resolve_host(m, a.host.as_deref())?);
-            ConsumedMaterial {
-                storage: CredentialStorage::VaultSecret {
-                    vault_secret_name: vault.clone(),
-                },
-                edge_cred: Eci::VaultReference {
-                    vault_secret_name: vault,
-                    host: host.clone(),
-                    account_hint: a.account_display.clone(),
-                },
-                kind: Ck::VaultReference,
-                host,
-                expires_at: None,
-            }
-        }
-        Sm::Token | Sm::AppFlow => {
-            if a.vault_secret_name.is_some() {
-                return Err(bad("vault_secret_name", "forbidden"));
-            }
-            let h = a
-                .credential_handle
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| bad("credential_handle", "required"))?;
-            consume_staged_handle(svc, &m.id, cid, h, principal).await?
-        }
+        Sm::VaultReference => resolve_vault_material(m, a)?,
+        Sm::Token | Sm::AppFlow => resolve_handle_material(svc, m, a, principal, cid).await?,
     };
     match validate_via_edge(svc, &m.id, mat.edge_cred.clone()).await {
         Ok(acct) => build_input(m, a, mat, Some(acct)),
@@ -133,7 +105,50 @@ async fn resolve_connect(
         Err(Evo::Fatal(err)) => Err(err),
     }
 }
-
+fn resolve_vault_material(m: &Manifest, a: &ConnectArgs) -> ApiRes<ConsumedMaterial> {
+    if a.credential_handle.is_some() {
+        return Err(bad("credential_handle", "forbidden"));
+    }
+    let n = a
+        .vault_secret_name
+        .as_deref()
+        .ok_or_else(|| bad("vault_secret_name", "required"))?;
+    validate_vault_secret_name(n).map_err(|_| bad("vault_secret_name", "invalid"))?;
+    let (vault, host) = (n.trim().to_owned(), resolve_host(m, a.host.as_deref())?);
+    Ok(ConsumedMaterial {
+        storage: CredentialStorage::VaultSecret {
+            vault_secret_name: vault.clone(),
+        },
+        edge_cred: Eci::VaultReference {
+            vault_secret_name: vault,
+            host: host.clone(),
+            account_hint: a.account_display.clone(),
+        },
+        kind: Ck::VaultReference,
+        host,
+        expires_at: None,
+    })
+}
+async fn resolve_handle_material(
+    svc: &Svc,
+    m: &Manifest,
+    a: &ConnectArgs,
+    principal: &str,
+    cid: &str,
+) -> ApiRes<ConsumedMaterial> {
+    if a.vault_secret_name.is_some() {
+        return Err(bad("vault_secret_name", "forbidden"));
+    }
+    if let Some(explicit) = a.host.as_deref() {
+        let _ = resolve_host(m, Some(explicit))?;
+    }
+    let h = a
+        .credential_handle
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| bad("credential_handle", "required"))?;
+    consume_staged_handle(svc, &m.id, cid, h, principal).await
+}
 fn resolve_host(m: &Manifest, explicit: Option<&str>) -> ApiRes<String> {
     let clean = explicit
         .map(|h| h.trim().to_ascii_lowercase())
@@ -149,7 +164,6 @@ fn resolve_host(m: &Manifest, explicit: Option<&str>) -> ApiRes<String> {
     }
     Ok(chosen)
 }
-
 fn build_input(
     m: &Manifest,
     a: &ConnectArgs,

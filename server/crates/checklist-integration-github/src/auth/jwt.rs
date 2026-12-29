@@ -69,15 +69,19 @@ pub fn mint_app_jwt(
 
 fn parse_rsa_key_pair(pem: &str) -> Result<RsaKeyPair, SourceError> {
     let trimmed = pem.trim();
-    if let Some(der) = decode_pem_block(trimmed, "RSA PRIVATE KEY") {
-        return RsaKeyPair::from_der(&der).map_err(|_| SourceError::CredentialRejected {
+    if let Some(mut der) = decode_pem_block(trimmed, "RSA PRIVATE KEY") {
+        let res = RsaKeyPair::from_der(&der).map_err(|_| SourceError::CredentialRejected {
             message: "invalid PKCS#1 RSA private key for GitHub App".to_owned(),
         });
+        crate::auth::zeroize_bytes(&mut der);
+        return res;
     }
-    if let Some(der) = decode_pem_block(trimmed, "PRIVATE KEY") {
-        return RsaKeyPair::from_pkcs8(&der).map_err(|_| SourceError::CredentialRejected {
+    if let Some(mut der) = decode_pem_block(trimmed, "PRIVATE KEY") {
+        let res = RsaKeyPair::from_pkcs8(&der).map_err(|_| SourceError::CredentialRejected {
             message: "invalid PKCS#8 RSA private key for GitHub App".to_owned(),
         });
+        crate::auth::zeroize_bytes(&mut der);
+        return res;
     }
     Err(SourceError::CredentialRejected {
         message: "GitHub App private key must be PKCS#1 or PKCS#8 PEM".to_owned(),
@@ -89,8 +93,10 @@ fn decode_pem_block(pem: &str, label: &str) -> Option<Vec<u8>> {
     let end = format!("-----END {label}-----");
     let (_, after_begin) = pem.split_once(&begin)?;
     let (body, _) = after_begin.split_once(&end)?;
-    let compact: String = body.chars().filter(|ch| !ch.is_whitespace()).collect();
-    STANDARD.decode(compact.as_bytes()).ok()
+    let mut compact: String = body.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let decoded = STANDARD.decode(compact.as_bytes()).ok();
+    crate::auth::zeroize_string(&mut compact);
+    decoded
 }
 
 pub(super) async fn resolve_installation(

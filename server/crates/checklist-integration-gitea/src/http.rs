@@ -1,22 +1,24 @@
 //! Bounded Gitea REST `/api/v1` HTTP transport, error mapping and pagination helpers.
 
+mod direct;
+pub(crate) mod outbound;
 mod parse;
 
+use std::sync::Arc;
+
 use checklist_integration_core::{
-    EdgeRequestContext, IntegrationProviderManifest, ResolvedCredential, SourceError,
+    EdgeRequestContext, IntegrationProviderManifest, OutboundHttp, ResolvedCredential, SourceError,
 };
-use futures_util::StreamExt;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, USER_AGENT};
-use reqwest::{Certificate, Client, Method, Response, StatusCode};
+use reqwest::header::HeaderMap;
+use reqwest::{Client, Method, StatusCode, Url};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::config::GiteaClientConfig;
 use crate::manifest::GITEA_API_VERSION_PIN;
 
 use parse::classify_status_error;
 pub(crate) use parse::{build_query, compute_next_page, parse_url_host, read_header};
-
-const AGENT_HEADER: &str = concat!("checklist-integration-gitea/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Debug)]
 pub(crate) enum MissingPolicy {
@@ -28,6 +30,7 @@ pub(crate) enum MissingPolicy {
 pub(crate) struct GiteaRequest {
     pub(crate) method: Method,
     pub(crate) api_path: String,
+    pub(crate) if_none_match: Option<String>,
     pub(crate) json_body: Option<Vec<u8>>,
     pub(crate) missing: MissingPolicy,
 }
@@ -37,6 +40,21 @@ impl GiteaRequest {
         Self {
             method: Method::GET,
             api_path,
+            if_none_match: None,
+            json_body: None,
+            missing,
+        }
+    }
+
+    pub(crate) fn get_conditional(
+        api_path: String,
+        if_none_match: Option<String>,
+        missing: MissingPolicy,
+    ) -> Self {
+        Self {
+            method: Method::GET,
+            api_path,
+            if_none_match,
             json_body: None,
             missing,
         }
@@ -51,6 +69,7 @@ impl GiteaRequest {
         Self {
             method,
             api_path,
+            if_none_match: None,
             json_body: Some(body),
             missing,
         }
@@ -63,8 +82,13 @@ pub(crate) struct GiteaResponse {
     pub(crate) body: Vec<u8>,
 }
 
+enum GiteaBackend {
+    Direct(Client),
+    Outbound(Arc<dyn OutboundHttp>),
+}
+
 pub(crate) struct GiteaTransport {
-    client: Client,
+    backend: GiteaBackend,
     config: GiteaClientConfig,
     pub(crate) manifest: IntegrationProviderManifest,
 }
@@ -76,18 +100,40 @@ impl GiteaTransport {
         manifest: IntegrationProviderManifest,
     ) -> Self {
         Self {
-            client,
+            backend: GiteaBackend::Direct(client),
+            config,
+            manifest,
+        }
+    }
+
+    pub(crate) fn with_outbound(
+        config: GiteaClientConfig,
+        outbound: Arc<dyn OutboundHttp>,
+        manifest: IntegrationProviderManifest,
+    ) -> Self {
+        Self {
+            backend: GiteaBackend::Outbound(outbound),
             config,
             manifest,
         }
     }
 
     pub(crate) fn build_client(config: &GiteaClientConfig) -> Result<Client, SourceError> {
-        build_http_client(config)
+        direct::build_http_client(config)
     }
 
-    pub(crate) fn client(&self) -> &Client {
-        &self.client
+    pub(crate) fn direct_client(&self) -> Option<&Client> {
+        match &self.backend {
+            GiteaBackend::Direct(client) => Some(client),
+            GiteaBackend::Outbound(_) => None,
+        }
+    }
+
+    pub(crate) fn outbound(&self) -> Option<&Arc<dyn OutboundHttp>> {
+        match &self.backend {
+            GiteaBackend::Outbound(outbound) => Some(outbound),
+            GiteaBackend::Direct(_) => None,
+        }
     }
 
     pub(crate) fn resolve_host(
@@ -113,25 +159,27 @@ impl GiteaTransport {
     pub(crate) fn resolve_attachment_url(
         &self,
         configured_host: &str,
-        logical_url: &str,
+        logical_url: &Url,
         filename: &str,
-    ) -> Result<(String, String), SourceError> {
-        let candidate_host = parse_url_host(logical_url).unwrap_or_default();
-        if !self
-            .manifest
-            .url_allowed(logical_url, Some(configured_host))
-        {
-            return Err(SourceError::AttachmentHostDisallowed {
-                filename: filename.to_owned(),
-                host: candidate_host,
-            });
-        }
-        let Some(override_origin) = &self.config.base_url_override else {
-            return Ok((logical_url.to_owned(), candidate_host));
+    ) -> Result<(String, String, u16), SourceError> {
+        let host = checklist_integration_core::transport::check_attachment_url_allowed(
+            &self.manifest,
+            logical_url.as_str(),
+            logical_url.host_str(),
+            Some(configured_host),
+            filename,
+        )?;
+        let port = logical_url.port_or_known_default().unwrap_or(443);
+        let wired = match &self.config.base_url_override {
+            Some(origin) => checklist_integration_core::transport::rewrite_override_url(
+                origin,
+                None,
+                logical_url.path(),
+                logical_url.query(),
+            ),
+            None => logical_url.to_string(),
         };
-        let rest = logical_url.strip_prefix("https://").unwrap_or_default();
-        let path_query = rest.find(['/', '?', '#']).map_or("", |pos| &rest[pos..]);
-        Ok((format!("{override_origin}{path_query}"), candidate_host))
+        Ok((wired, host, port))
     }
 
     pub(crate) async fn send(
@@ -147,65 +195,16 @@ impl GiteaTransport {
             .clone()
             .unwrap_or_else(|| format!("https://{host}"));
         let url = format!("{origin}{GITEA_API_VERSION_PIN}{}", req.api_path);
-        let mut builder = self
-            .client
-            .request(req.method, &url)
-            .header(ACCEPT, "application/json")
-            .header(USER_AGENT, AGENT_HEADER)
-            .header(AUTHORIZATION, format!("token {}", credential.secret()));
-        if let Some(payload) = req.json_body {
-            builder = builder
-                .header(CONTENT_TYPE, "application/json")
-                .body(payload);
-        }
-        let resp = builder
-            .send()
-            .await
-            .map_err(|err| SourceError::ProviderUnreachable {
-                status: None,
-                message: format!("Gitea API request failed: {err}"),
-            })?;
-        self.collect_response(ctx, resp, &req.missing).await
-    }
-
-    async fn collect_response(
-        &self,
-        ctx: &EdgeRequestContext,
-        resp: Response,
-        missing: &MissingPolicy,
-    ) -> Result<GiteaResponse, SourceError> {
-        let status = resp.status();
-        let headers = resp.headers().clone();
-        let body = stream_capped_body(resp, ctx.max_response_bytes).await?;
-        if status.is_success() {
-            return Ok(GiteaResponse {
-                status,
-                headers,
-                body,
-            });
-        }
-        if matches!(missing, MissingPolicy::Optional)
-            && matches!(
-                status,
-                StatusCode::NOT_FOUND
-                    | StatusCode::GONE
-                    | StatusCode::METHOD_NOT_ALLOWED
-                    | StatusCode::NOT_IMPLEMENTED
-            )
-        {
-            return Ok(GiteaResponse {
-                status,
-                headers,
-                body,
-            });
-        }
-        Err(classify_status_error(
-            status,
-            &headers,
-            &body,
-            ctx.observed_at,
-            missing,
-        ))
+        let (status, headers, body) = match &self.backend {
+            GiteaBackend::Direct(client) => {
+                direct::send_direct(client, ctx, credential.secret(), &url, &req).await?
+            }
+            GiteaBackend::Outbound(outbound) => {
+                outbound::send_outbound(outbound, ctx, &host, credential.secret(), url, &req)
+                    .await?
+            }
+        };
+        classify_response(ctx, status, headers, body, &req.missing)
     }
 
     pub(crate) fn decode_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, SourceError> {
@@ -215,75 +214,69 @@ impl GiteaTransport {
         })
     }
 
+    pub(crate) fn decode_json_with_raw<T: DeserializeOwned>(
+        body: &[u8],
+    ) -> Result<(T, Value), SourceError> {
+        let raw: Value = Self::decode_json(body)?;
+        let parsed = T::deserialize(&raw).map_err(|err| SourceError::ProviderUnreachable {
+            status: None,
+            message: format!("failed to parse Gitea JSON response: {err}"),
+        })?;
+        Ok((parsed, raw))
+    }
+
     /// Decode a Gitea JSON array endpoint, treating Go's serialized nil-slice `null` as empty.
     pub(crate) fn decode_json_list<T: DeserializeOwned>(
         body: &[u8],
     ) -> Result<Vec<T>, SourceError> {
         Ok(Self::decode_json::<Option<Vec<T>>>(body)?.unwrap_or_default())
     }
-}
 
-fn build_http_client(config: &GiteaClientConfig) -> Result<Client, SourceError> {
-    let mut builder = Client::builder()
-        .no_proxy()
-        .https_only(config.base_url_override.is_none())
-        .connect_timeout(
-            config
-                .connect_timeout
-                .max(std::time::Duration::from_secs(1)),
+    pub(crate) fn decode_json_list_with_raw<T: DeserializeOwned>(
+        body: &[u8],
+    ) -> Result<(Vec<T>, Vec<Value>), SourceError> {
+        let raw_list = Self::decode_json::<Option<Vec<Value>>>(body)?.unwrap_or_default();
+        checklist_integration_core::transport::deserialize_json_list_with_raw(
+            raw_list,
+            "failed to parse Gitea JSON response",
         )
-        .timeout(
-            config
-                .request_timeout
-                .max(std::time::Duration::from_secs(1)),
-        )
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(pem) = &config.fleet_ca_pem {
-        let certs = Certificate::from_pem_bundle(pem).map_err(|err| SourceError::InvalidInput {
-            field: "fleet_ca_pem",
-            message: format!("invalid Fleet CA PEM bundle: {err}"),
-        })?;
-        if certs.is_empty() {
-            return Err(SourceError::InvalidInput {
-                field: "fleet_ca_pem",
-                message: "Fleet CA PEM bundle contains no certificates".to_owned(),
-            });
-        }
-        builder = builder.tls_certs_only(certs);
     }
-    builder
-        .build()
-        .map_err(|err| SourceError::ProviderUnreachable {
-            status: None,
-            message: format!("could not initialize Gitea HTTP client: {err}"),
-        })
 }
 
-async fn stream_capped_body(resp: Response, limit: u64) -> Result<Vec<u8>, SourceError> {
-    let status_num = resp.status().as_u16();
-    if let Some(declared) = resp.content_length()
-        && declared > limit
-    {
-        return Err(SourceError::ProviderUnreachable {
-            status: Some(status_num),
-            message: format!("Gitea response length {declared} exceeds {limit} bytes"),
+fn classify_response(
+    ctx: &EdgeRequestContext,
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+    missing: &MissingPolicy,
+) -> Result<GiteaResponse, SourceError> {
+    if status == StatusCode::NOT_MODIFIED || status.is_success() {
+        return Ok(GiteaResponse {
+            status,
+            headers,
+            body,
         });
     }
-    let mut chunks = resp.bytes_stream();
-    let mut buf = Vec::new();
-    while let Some(next) = chunks.next().await {
-        let piece = next.map_err(|err| SourceError::ProviderUnreachable {
-            status: Some(status_num),
-            message: format!("Gitea response stream interrupted: {err}"),
-        })?;
-        let total = (buf.len() as u64).saturating_add(piece.len() as u64);
-        if total > limit {
-            return Err(SourceError::ProviderUnreachable {
-                status: Some(status_num),
-                message: format!("Gitea response stream exceeded {limit} bytes"),
-            });
-        }
-        buf.extend_from_slice(&piece);
+    if matches!(missing, MissingPolicy::Optional)
+        && matches!(
+            status,
+            StatusCode::NOT_FOUND
+                | StatusCode::GONE
+                | StatusCode::METHOD_NOT_ALLOWED
+                | StatusCode::NOT_IMPLEMENTED
+        )
+    {
+        return Ok(GiteaResponse {
+            status,
+            headers,
+            body,
+        });
     }
-    Ok(buf)
+    Err(classify_status_error(
+        status,
+        &headers,
+        &body,
+        ctx.observed_at,
+        missing,
+    ))
 }

@@ -1,22 +1,17 @@
 //! IP-range SSRF guard and host allowlist validation (§8.2).
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use checklist_integration_core::IntegrationProviderManifest;
 use reqwest::Url;
 
-use crate::config::PinnedGiteaTarget;
-use crate::error::EgressError;
+use crate::{config::PinnedGiteaTarget, error::EgressError};
 
-/// True when `ip` falls in any non-public, loopback, private, link-local, CGNAT, ULA,
-/// multicast, unspecified, documentation, benchmark, broadcast or IPv4-mapped IPv6 range (§8.2).
 pub fn is_disallowed_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_disallowed_ipv4(v4),
         IpAddr::V6(v6) => is_disallowed_ipv6(v6),
     }
 }
-
 const DISALLOWED_V4_CIDRS: &[([u8; 4], u8)] = &[
     ([0, 0, 0, 0], 8),
     ([10, 0, 0, 0], 8),
@@ -34,10 +29,10 @@ const DISALLOWED_V4_CIDRS: &[([u8; 4], u8)] = &[
     ([224, 0, 0, 0], 4),
     ([240, 0, 0, 0], 4),
 ];
-
 const DISALLOWED_V6_CIDRS: &[([u16; 8], u8)] = &[
     ([0, 0, 0, 0, 0, 0, 0, 0], 96),
     ([0, 0, 0, 0, 0, 0xffff, 0, 0], 96),
+    ([0, 0, 0, 0, 0xffff, 0, 0, 0], 96),
     ([0x0064, 0xff9b, 0, 0, 0, 0, 0, 0], 96),
     ([0x0064, 0xff9b, 1, 0, 0, 0, 0, 0], 48),
     ([0x0100, 0, 0, 0, 0, 0, 0, 0], 64),
@@ -47,27 +42,24 @@ const DISALLOWED_V6_CIDRS: &[([u16; 8], u8)] = &[
     ([0x2001, 0x0020, 0, 0, 0, 0, 0, 0], 28),
     ([0x2001, 0x0db8, 0, 0, 0, 0, 0, 0], 32),
     ([0x2002, 0, 0, 0, 0, 0, 0, 0], 16),
+    ([0x3fff, 0, 0, 0, 0, 0, 0, 0], 20),
     ([0xfc00, 0, 0, 0, 0, 0, 0, 0], 7),
     ([0xfe80, 0, 0, 0, 0, 0, 0, 0], 10),
     ([0xfec0, 0, 0, 0, 0, 0, 0, 0], 10),
     ([0xff00, 0, 0, 0, 0, 0, 0, 0], 8),
 ];
-
 fn is_disallowed_ipv4(v4: Ipv4Addr) -> bool {
     let bits = u32::from(v4);
     DISALLOWED_V4_CIDRS
         .iter()
         .any(|&(oct, p)| (bits & (!0u32 << (32 - p))) == u32::from_be_bytes(oct))
 }
-
 fn is_disallowed_ipv6(v6: Ipv6Addr) -> bool {
     let bits = u128::from(v6);
     DISALLOWED_V6_CIDRS
         .iter()
         .any(|&(seg, p)| (bits & (!0u128 << (128 - p))) == u128::from(Ipv6Addr::from(seg)))
 }
-
-/// True only when calling `gitea` targeting the exact operator-pinned Fleet Gitea host and port.
 pub(super) fn is_pinned_gitea_target(
     pid: &str,
     host: &str,
@@ -76,8 +68,6 @@ pub(super) fn is_pinned_gitea_target(
 ) -> bool {
     pid == "gitea" && pinned.is_some_and(|p| host.eq_ignore_ascii_case(&p.host) && port == p.port)
 }
-
-/// Validate a resolved IP address against the SSRF policy and optional pinned Fleet Gitea exception.
 pub fn validate_resolved_ip(
     pid: &str,
     host: &str,
@@ -92,9 +82,6 @@ pub fn validate_resolved_ip(
         .then_some(())
         .ok_or(EgressError::SsrfBlocked)
 }
-
-/// Validate an outbound HTTPS URL against scheme rules, IP-literal SSRF checks and the active
-/// provider's `host_allowlist_templates`. Returns lowercase `(host, port)`.
 pub fn validate_target_url(
     url: &Url,
     manifest: &IntegrationProviderManifest,
@@ -107,7 +94,6 @@ pub fn validate_target_url(
     validate_provider_host(&host, port, manifest, configured_host, pinned_gitea)?;
     Ok((host, port))
 }
-
 fn validate_url_syntax(url: &Url) -> Result<(&str, u16), EgressError> {
     if url.scheme() != "https" {
         return Err(EgressError::NonHttpsScheme);
@@ -127,7 +113,6 @@ fn validate_url_syntax(url: &Url) -> Result<(&str, u16), EgressError> {
         .then_some((raw_host, port))
         .ok_or(EgressError::InvalidUrl)
 }
-
 fn reject_ip_literal(raw_host: &str) -> Result<(), EgressError> {
     let Ok(ip) = raw_host.trim_matches(['[', ']']).parse::<IpAddr>() else {
         return Ok(());
@@ -138,7 +123,6 @@ fn reject_ip_literal(raw_host: &str) -> Result<(), EgressError> {
         EgressError::HostDisallowed
     })
 }
-
 fn validate_provider_host(
     host: &str,
     port: u16,

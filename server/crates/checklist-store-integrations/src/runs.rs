@@ -1,13 +1,13 @@
 //! Check run lifecycle, join-in-flight coordination and installation interval settings (§2.1 #5–#6, §3).
-
 mod observers;
 mod recovery;
 mod settings;
 
 pub use observers::{get_observer_by_operation, list_run_observers};
 pub use recovery::{
-    ORPHAN_RUNNING_STALE_SECONDS, list_active_check_runs, reclaim_orphaned_running_runs,
-    reconcile_unattached_check_observers,
+    MaintenanceSnapshot, ORPHAN_RUNNING_STALE_SECONDS, ScheduleSnapshot, list_active_check_runs,
+    load_schedule_snapshot, reclaim_orphaned_running_runs, reconcile_unattached_check_observers,
+    run_maintenance_snapshot,
 };
 pub use settings::{
     get_check_run, get_installation_settings, latest_check_run, latest_finished_check_run,
@@ -26,11 +26,8 @@ use crate::types::{
     CheckRunCounts, CheckRunLinkResult, CheckRunObserverRecord, CheckRunRecord, CheckRunScopeKind,
     CheckRunState, CheckRunTrigger, CheckRunWaitReason,
 };
-
-/// Dedicated xact advisory lock serializing check-run start/join admission (§3.2).
 pub(super) const CHECK_RUN_ADMISSION_LOCK: i64 = 0x434c_494e_5443_484b;
-
-/// Input for starting a new check run or joining an active one (§3.2).
+type StoreRes<T> = Result<T, IntegrationStoreError>;
 #[derive(Clone, Debug)]
 pub struct StartCheckRunInput {
     pub scope_kind: CheckRunScopeKind,
@@ -39,44 +36,39 @@ pub struct StartCheckRunInput {
     pub triggered_by: String,
     pub observer_operation_id: Option<Uuid>,
 }
-
-/// Outcome of `start_or_join_check_run`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StartCheckRunOutcome {
     pub run: CheckRunRecord,
     pub joined: bool,
     pub observer: Option<CheckRunObserverRecord>,
 }
-
-/// Start a new check run or atomically join an eligible active check run under `FOR UPDATE` (§3.2).
-/// Idempotent when `observer_operation_id` is already bound, and reclaims stale orphaned `running` runs.
 pub async fn start_or_join_check_run(
     db: &mut PgConnection,
     input: &StartCheckRunInput,
-) -> Result<StartCheckRunOutcome, IntegrationStoreError> {
+) -> StoreRes<StartCheckRunOutcome> {
     validate_scope(input.scope_kind, input.project_id.as_deref())?;
     require_non_empty(&input.triggered_by, "triggered_by", 512)?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(CHECK_RUN_ADMISSION_LOCK)
         .execute(&mut *db)
         .await?;
-    let stale_before = OffsetDateTime::now_utc() - Duration::seconds(ORPHAN_RUNNING_STALE_SECONDS);
-    let _ = recovery::reclaim_orphaned_running_locked(db, &[], Some(stale_before)).await?;
+    let stale = OffsetDateTime::now_utc() - Duration::seconds(ORPHAN_RUNNING_STALE_SECONDS);
+    let _ = recovery::reclaim_orphaned_running_locked(db, &[], Some(stale)).await?;
     start_or_join_check_run_locked(db, input).await
 }
-
 pub(super) async fn start_or_join_check_run_locked(
     db: &mut PgConnection,
     input: &StartCheckRunInput,
-) -> Result<StartCheckRunOutcome, IntegrationStoreError> {
+) -> StoreRes<StartCheckRunOutcome> {
     if let Some(op_id) = input.observer_operation_id
-        && let Some(existing_obs) = observers::get_observer_by_operation(db, op_id).await?
+        && let Some(obs) = observers::get_observer_by_operation(db, op_id).await?
     {
-        let run = get_check_run(db, &existing_obs.run_id).await?;
+        let run = get_check_run(db, &obs.run_id).await?;
+        let joined = obs.joined;
         return Ok(StartCheckRunOutcome {
             run,
-            joined: existing_obs.joined,
-            observer: Some(existing_obs),
+            joined,
+            observer: Some(obs),
         });
     }
     let joinable = find_joinable_run(db, input.scope_kind, input.project_id.as_deref()).await?;
@@ -85,20 +77,17 @@ pub(super) async fn start_or_join_check_run_locked(
         None => (insert_queued_run(db, input).await?, false),
     };
     let observer = match input.observer_operation_id {
-        Some(op_id) => Some(
-            observers::attach_observer(
-                db,
-                observers::AttachObserver {
-                    run_id: &run.id,
-                    operation_id: op_id,
-                    scope_kind: input.scope_kind,
-                    project_id: input.project_id.as_deref(),
-                    joined,
-                    run_already_running: run.state == CheckRunState::Running,
-                },
-            )
-            .await?,
-        ),
+        Some(op_id) => {
+            let att = observers::AttachObserver {
+                run_id: &run.id,
+                operation_id: op_id,
+                scope_kind: input.scope_kind,
+                project_id: input.project_id.as_deref(),
+                joined,
+                run_already_running: run.state == CheckRunState::Running,
+            };
+            Some(observers::attach_observer(db, att).await?)
+        }
         None => None,
     };
     Ok(StartCheckRunOutcome {
@@ -107,12 +96,11 @@ pub(super) async fn start_or_join_check_run_locked(
         observer,
     })
 }
-
 async fn find_joinable_run(
     db: &mut PgConnection,
     scope_kind: CheckRunScopeKind,
     project_id: Option<&str>,
-) -> Result<Option<CheckRunRecord>, IntegrationStoreError> {
+) -> StoreRes<Option<CheckRunRecord>> {
     let active_rows = sqlx::query_as::<_, CheckRunRecord>(concat!(
         "SELECT ",
         run_columns!(),
@@ -123,18 +111,17 @@ async fn find_joinable_run(
     ))
     .fetch_all(db)
     .await?;
-    Ok(active_rows.into_iter().find(|run| match scope_kind {
-        CheckRunScopeKind::Global => run.scope_kind == CheckRunScopeKind::Global,
+    Ok(active_rows.into_iter().find(|r| match scope_kind {
+        CheckRunScopeKind::Global => r.scope_kind == CheckRunScopeKind::Global,
         CheckRunScopeKind::Project => {
-            run.scope_kind == CheckRunScopeKind::Global || run.project_id.as_deref() == project_id
+            r.scope_kind == CheckRunScopeKind::Global || r.project_id.as_deref() == project_id
         }
     }))
 }
-
 async fn insert_queued_run(
     db: &mut PgConnection,
     input: &StartCheckRunInput,
-) -> Result<CheckRunRecord, IntegrationStoreError> {
+) -> StoreRes<CheckRunRecord> {
     let id = new_id();
     Ok(sqlx::query_as::<_, CheckRunRecord>(concat!(
         "INSERT INTO checklist.integration_check_runs (
@@ -151,12 +138,11 @@ async fn insert_queued_run(
     .fetch_one(db)
     .await?)
 }
-
 pub async fn mark_check_run_running(
     db: &mut PgConnection,
     run_id: &str,
     links_total: i32,
-) -> Result<CheckRunRecord, IntegrationStoreError> {
+) -> StoreRes<CheckRunRecord> {
     if links_total < 0 {
         return Err(IntegrationStoreError::invalid("links_total must be >= 0"));
     }
@@ -175,12 +161,11 @@ pub async fn mark_check_run_running(
     let _ = observers::start_run_observers(db, run_id).await?;
     Ok(rec)
 }
-
 pub async fn mark_check_run_waiting(
     db: &mut PgConnection,
     run_id: &str,
     wait_reason: CheckRunWaitReason,
-) -> Result<CheckRunRecord, IntegrationStoreError> {
+) -> StoreRes<CheckRunRecord> {
     sqlx::query_as::<_, CheckRunRecord>(concat!(
         "UPDATE checklist.integration_check_runs SET state = 'waiting', wait_reason = $2
          WHERE id = $1 AND state IN ('queued', 'running', 'waiting') RETURNING ",
@@ -192,7 +177,6 @@ pub async fn mark_check_run_waiting(
     .await?
     .ok_or(IntegrationStoreError::NotFound)
 }
-
 pub async fn update_check_run_progress(
     db: &mut PgConnection,
     run_id: &str,
@@ -200,7 +184,7 @@ pub async fn update_check_run_progress(
     current_scope: Option<&str>,
     counts: CheckRunCounts,
     per_link_results: &[CheckRunLinkResult],
-) -> Result<CheckRunRecord, IntegrationStoreError> {
+) -> StoreRes<CheckRunRecord> {
     let (counts_json, results_json) = serialize_run_payload(counts, per_link_results)?;
     sqlx::query_as::<_, CheckRunRecord>(concat!(
         "UPDATE checklist.integration_check_runs
@@ -217,14 +201,13 @@ pub async fn update_check_run_progress(
     .await?
     .ok_or(IntegrationStoreError::NotFound)
 }
-
 pub async fn finish_check_run(
     db: &mut PgConnection,
     run_id: &str,
     succeeded: bool,
     counts: CheckRunCounts,
     per_link_results: &[CheckRunLinkResult],
-) -> Result<(CheckRunRecord, u64), IntegrationStoreError> {
+) -> StoreRes<(CheckRunRecord, u64)> {
     let state = if succeeded { "succeeded" } else { "failed" };
     let (counts_json, results_json) = serialize_run_payload(counts, per_link_results)?;
     let rec = sqlx::query_as::<_, CheckRunRecord>(concat!(

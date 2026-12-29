@@ -1,15 +1,15 @@
 //! Bounded streaming download for allowlisted GitHub attachments with redirect checks.
 
 use checklist_integration_core::{
-    AttachmentDownloadRequest, AttachmentSink, DownloadedAttachment, ExternalAttachmentRef,
-    SourceError,
+    AttachmentDownloadRequest, AttachmentSink, DownloadedAttachment, EdgeRequestContext,
+    ExternalAttachmentRef, SourceError,
 };
 use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION, USER_AGENT};
-use reqwest::{Response, StatusCode};
+use reqwest::{Response, StatusCode, Url};
 use ring::digest::{Context, SHA256};
 
-use crate::http::{GitHubHttpClient, extract_https_host, header_str};
+use crate::http::{GitHubHttpClient, header_str, outbound::stream_attachment_outbound};
 
 const MAX_REDIRECT_HOPS: usize = 3;
 const USER_AGENT_VALUE: &str = concat!("checklist-integration-github/", env!("CARGO_PKG_VERSION"));
@@ -17,6 +17,7 @@ const USER_AGENT_VALUE: &str = concat!("checklist-integration-github/", env!("CA
 /// Stream an allowlisted GitHub attachment into `sink` with redirect allowlist and byte cap checks.
 pub(crate) async fn download_attachment(
     http: &GitHubHttpClient,
+    ctx: &EdgeRequestContext,
     bearer_token: &str,
     request: AttachmentDownloadRequest<'_>,
     sink: &mut dyn AttachmentSink,
@@ -30,6 +31,17 @@ pub(crate) async fn download_attachment(
             max_bytes: request.max_bytes,
             observed_bytes: Some(declared),
         });
+    }
+    if let Some(outbound) = http.outbound() {
+        return stream_attachment_outbound(
+            &http.manifest,
+            outbound,
+            ctx,
+            bearer_token,
+            (request.attachment, request.max_bytes),
+            sink,
+        )
+        .await;
     }
     let response = fetch_with_checked_redirects(
         http,
@@ -49,20 +61,30 @@ async fn fetch_with_checked_redirects(
     filename: &str,
     initial_auth: bool,
 ) -> Result<Response, SourceError> {
-    let mut logical_url = initial_url.to_owned();
+    let client = http
+        .direct_client()
+        .ok_or_else(|| SourceError::ProviderUnreachable {
+            status: None,
+            message: "GitHub direct HTTP client unavailable".to_owned(),
+        })?;
+    let mut logical_url =
+        Url::parse(initial_url).map_err(|_| SourceError::AttachmentHostDisallowed {
+            filename: filename.to_owned(),
+            host: String::new(),
+        })?;
     let mut send_auth = initial_auth;
-    let mut prev_host: Option<String> = None;
+    let mut prev_origin: Option<(String, u16)> = None;
     for _hop in 0..=MAX_REDIRECT_HOPS {
-        let (target_url, host) = http
+        let (target_url, host, port) = http
             .resolve_attachment_target(&logical_url)
             .map_err(|err| replace_disallowed_filename(err, filename))?;
-        if prev_host.as_deref().is_some_and(|prev| prev != host) {
+        if prev_origin
+            .as_ref()
+            .is_some_and(|(prev_h, prev_p)| !prev_h.eq_ignore_ascii_case(&host) || *prev_p != port)
+        {
             send_auth = false;
         }
-        let mut req = http
-            .client
-            .get(&target_url)
-            .header(USER_AGENT, USER_AGENT_VALUE);
+        let mut req = client.get(&target_url).header(USER_AGENT, USER_AGENT_VALUE);
         if send_auth {
             req = req.header(AUTHORIZATION, format!("Bearer {bearer_token}"));
         }
@@ -74,15 +96,22 @@ async fn fetch_with_checked_redirects(
                 message: format!("attachment download failed for {filename}: {err}"),
             })?;
         if let Some(next_loc) = redirect_location(&resp) {
-            prev_host = Some(host);
-            logical_url = next_loc;
+            let next_url =
+                logical_url
+                    .join(&next_loc)
+                    .map_err(|_| SourceError::AttachmentHostDisallowed {
+                        filename: filename.to_owned(),
+                        host: host.clone(),
+                    })?;
+            prev_origin = Some((host, port));
+            logical_url = next_url;
             continue;
         }
         return check_download_status(resp, filename);
     }
     Err(SourceError::AttachmentHostDisallowed {
         filename: filename.to_owned(),
-        host: extract_https_host(&logical_url).unwrap_or_default(),
+        host: logical_url.host_str().unwrap_or_default().to_owned(),
     })
 }
 
@@ -90,7 +119,9 @@ fn redirect_location(resp: &Response) -> Option<String> {
     if !resp.status().is_redirection() {
         return None;
     }
-    header_str(resp.headers(), LOCATION.as_str()).map(ToOwned::to_owned)
+    header_str(resp.headers(), LOCATION.as_str())
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(|c| c.is_control() || c.is_whitespace()))
+        .map(ToOwned::to_owned)
 }
 
 fn check_download_status(resp: Response, filename: &str) -> Result<Response, SourceError> {

@@ -1,4 +1,5 @@
 //! Lookup queries and shared insert builder for `checklist.external_items`.
+use std::collections::BTreeMap;
 
 use checklist_integration_core::{ExternalItemCounts, ExternalVisibility, NormalizedExternalState};
 use checklist_store_projects::new_id;
@@ -12,80 +13,87 @@ use crate::items::row::{
     bind_observation_fields, encode_observation, encode_optional_counts, item_columns,
 };
 use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRecord};
-
-/// Look up an exact external item generation using the unique identity index.
+type StoreRes<T> = Result<T, IntegrationStoreError>;
 pub async fn lookup_external_item(
     db: &mut PgConnection,
-    identity: &ExternalItemIdentity,
-) -> Result<Option<ExternalItemRecord>, IntegrationStoreError> {
-    fetch_external_item_by_identity(
-        db,
-        (
-            &identity.provider_id,
-            &identity.host,
-            &identity.external_scope,
-            &identity.external_id,
-        ),
-        Some(identity.regression_generation),
-    )
-    .await
+    id: &ExternalItemIdentity,
+) -> StoreRes<Option<ExternalItemRecord>> {
+    let key = (
+        id.provider_id.as_str(),
+        id.host.as_str(),
+        id.external_scope.as_str(),
+        id.external_id.as_str(),
+    );
+    fetch_external_item_by_identity(db, key, Some(id.regression_generation)).await
 }
-
-/// Look up the latest regression generation of an external item by `(provider, host, scope, id)`.
 pub async fn lookup_latest_external_item(
     db: &mut PgConnection,
-    provider_id: &str,
+    pid: &str,
     host: &str,
-    external_scope: &str,
-    external_id: &str,
-) -> Result<Option<ExternalItemRecord>, IntegrationStoreError> {
-    fetch_external_item_by_identity(db, (provider_id, host, external_scope, external_id), None)
-        .await
+    scope: &str,
+    eid: &str,
+) -> StoreRes<Option<ExternalItemRecord>> {
+    fetch_external_item_by_identity(db, (pid, host, scope, eid), None).await
 }
-
+pub async fn lookup_latest_external_items(
+    db: &mut PgConnection,
+    pid: &str,
+    host: &str,
+    scope: &str,
+    eids: &[String],
+) -> StoreRes<BTreeMap<String, ExternalItemRecord>> {
+    if eids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = sqlx::query_as::<_, ExternalItemRecord>(concat!(
+        "SELECT DISTINCT ON (external_id) ",
+        item_columns!(),
+        " FROM checklist.external_items WHERE provider_id = $1 AND host = $2 AND external_scope = $3 AND external_id = ANY($4) ORDER BY external_id, regression_generation DESC"
+    ))
+    .bind(pid)
+    .bind(normalize_host(host))
+    .bind(scope)
+    .bind(eids)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.identity.external_id.clone(), r))
+        .collect())
+}
 async fn fetch_external_item_by_identity(
     db: &mut PgConnection,
-    coords: (&str, &str, &str, &str),
+    c: (&str, &str, &str, &str),
     generation: Option<i32>,
-) -> Result<Option<ExternalItemRecord>, IntegrationStoreError> {
-    let (provider_id, host, external_scope, external_id) = coords;
+) -> StoreRes<Option<ExternalItemRecord>> {
     Ok(sqlx::query_as::<_, ExternalItemRecord>(concat!(
         "SELECT ",
         item_columns!(),
-        " FROM checklist.external_items
-          WHERE provider_id = $1 AND host = $2 AND external_scope = $3 AND external_id = $4
-            AND ($5::integer IS NULL OR regression_generation = $5)
-          ORDER BY regression_generation DESC LIMIT 1"
+        " FROM checklist.external_items WHERE provider_id = $1 AND host = $2 AND external_scope = $3 AND external_id = $4 AND ($5::integer IS NULL OR regression_generation = $5) ORDER BY regression_generation DESC LIMIT 1"
     ))
-    .bind(provider_id)
-    .bind(normalize_host(host))
-    .bind(external_scope)
-    .bind(external_id)
+    .bind(c.0)
+    .bind(normalize_host(c.1))
+    .bind(c.2)
+    .bind(c.3)
     .bind(generation)
     .fetch_optional(db)
     .await?)
 }
-
-/// List external items associated with one ticket (`external_items_project_task_idx`).
 pub async fn list_ticket_external_items(
     db: &mut PgConnection,
     project_id: &str,
     task_id: &str,
-) -> Result<Vec<ExternalItemRecord>, IntegrationStoreError> {
+) -> StoreRes<Vec<ExternalItemRecord>> {
     Ok(sqlx::query_as::<_, ExternalItemRecord>(concat!(
         "SELECT ",
         item_columns!(),
-        " FROM checklist.external_items
-          WHERE project_id = $1 AND task_id = $2
-          ORDER BY id"
+        " FROM checklist.external_items WHERE project_id = $1 AND task_id = $2 ORDER BY id"
     ))
     .bind(project_id)
     .bind(task_id)
     .fetch_all(db)
     .await?)
 }
-
-/// Shared insert parameters for `insert_external_item` (used by intake, skipped, and manual link).
 pub(crate) struct InsertExternalItem<'a> {
     pub identity: &'a ExternalItemIdentity,
     pub external_key: &'a str,
@@ -105,7 +113,6 @@ pub(crate) struct InsertExternalItem<'a> {
     pub content_sha256: &'a [u8; 32],
     pub snapshot_attachment_id: Option<&'a str>,
 }
-
 macro_rules! build_insert_item {
     ($input:expr, $identity:expr, $place:expr) => {{
         let (project_id, link_id, task_id, relation_kind, disposition, snapshot_attachment_id) =
@@ -132,13 +139,11 @@ macro_rules! build_insert_item {
     }};
 }
 pub(crate) use build_insert_item;
-
 pub(crate) async fn insert_external_item(
     db: &mut PgConnection,
-    params: &InsertExternalItem<'_>,
-) -> Result<Result<ExternalItemRecord, sqlx::Error>, IntegrationStoreError> {
-    let id = new_id();
-    let counts = encode_optional_counts(params.counts)?;
+    p: &InsertExternalItem<'_>,
+) -> StoreRes<Result<ExternalItemRecord, sqlx::Error>> {
+    let (id, counts) = (new_id(), encode_optional_counts(p.counts)?);
     let res = sqlx::query_as::<_, ExternalItemRecord>(concat!(
         "INSERT INTO checklist.external_items (
              id, provider_id, host, external_scope, external_id, regression_generation,
@@ -154,38 +159,37 @@ pub(crate) async fn insert_external_item(
         item_columns!()
     ))
     .bind(&id)
-    .bind(&params.identity.provider_id)
-    .bind(normalize_host(&params.identity.host))
-    .bind(&params.identity.external_scope)
-    .bind(&params.identity.external_id)
-    .bind(params.identity.regression_generation)
-    .bind(params.external_key)
-    .bind(params.short_ref)
-    .bind(params.url)
-    .bind(params.project_id)
-    .bind(params.link_id)
-    .bind(params.task_id)
-    .bind(params.relation_kind)
-    .bind(enum_to_wire(&params.disposition)?)
-    .bind(enum_to_wire(&params.normalized_state)?)
-    .bind(params.state_label)
-    .bind(enum_to_wire(&params.visibility)?)
+    .bind(&p.identity.provider_id)
+    .bind(normalize_host(&p.identity.host))
+    .bind(&p.identity.external_scope)
+    .bind(&p.identity.external_id)
+    .bind(p.identity.regression_generation)
+    .bind(p.external_key)
+    .bind(p.short_ref)
+    .bind(p.url)
+    .bind(p.project_id)
+    .bind(p.link_id)
+    .bind(p.task_id)
+    .bind(p.relation_kind)
+    .bind(enum_to_wire(&p.disposition)?)
+    .bind(enum_to_wire(&p.normalized_state)?)
+    .bind(p.state_label)
+    .bind(enum_to_wire(&p.visibility)?)
     .bind(counts)
-    .bind(params.observed_at)
-    .bind(params.last_external_updated_at)
-    .bind(params.content_sha256.as_slice())
-    .bind(params.snapshot_attachment_id)
+    .bind(p.observed_at)
+    .bind(p.last_external_updated_at)
+    .bind(p.content_sha256.as_slice())
+    .bind(p.snapshot_attachment_id)
     .fetch_one(db)
     .await;
     Ok(res)
 }
-
 pub(crate) async fn reattach_external_item(
     db: &mut PgConnection,
     item_id: &str,
     input: &LinkExistingTicketInput,
-) -> Result<Result<Option<ExternalItemRecord>, sqlx::Error>, IntegrationStoreError> {
-    let query = sqlx::query_as::<_, ExternalItemRecord>(concat!(
+) -> StoreRes<Result<Option<ExternalItemRecord>, sqlx::Error>> {
+    let q = sqlx::query_as::<_, ExternalItemRecord>(concat!(
         "UPDATE checklist.external_items
          SET project_id = $2, link_id = COALESCE($3, link_id), task_id = $4,
              relation_kind = 'linked', disposition = 'linked', external_key = $5,
@@ -205,8 +209,7 @@ pub(crate) async fn reattach_external_item(
     .bind(&input.external_key)
     .bind(&input.short_ref)
     .bind(&input.url);
-    let res = bind_observation_fields(query, encode_observation!(input))
+    Ok(bind_observation_fields(q, encode_observation!(input))
         .fetch_optional(db)
-        .await;
-    Ok(res)
+        .await)
 }

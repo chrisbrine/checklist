@@ -15,12 +15,15 @@ use checklist_store_core::Primary;
 use checklist_store_integrations::{CheckRunState, IntegrationStore, ORPHAN_RUNNING_STALE_SECONDS};
 use time::{Duration, OffsetDateTime};
 
-use crate::admission::PrimaryWriteAdmissionGate;
+use crate::admission::{PrimaryWriteAdmissionGate, WriteAdmissionStatus};
 use crate::composite::CompositeLinkProcessor;
 use crate::error::RunnerError;
 use crate::event_sink::PgIntegrationEventSink;
 use crate::runner::IntegrationCheckRunner;
-use crate::schedule::{ScheduledCheckOutcome, maybe_enqueue_scheduled_global_check};
+use crate::schedule::{
+    ScheduleEvaluation, ScheduledCheckOutcome, evaluate_global_schedule,
+    maybe_enqueue_scheduled_global_check,
+};
 use crate::snapshot_store::{DynSnapshotStore, RuntimeHooks, load_runtime_hooks};
 use cache::resolve_stores;
 use config::{IntegrationRuntimeConfig, build_edge_client};
@@ -175,23 +178,70 @@ impl IntegrationRuntime {
         true
     }
 
-    /// Execute one non-blocking 30-second maintenance turn: pick up any queued on-demand
-    /// runs, enqueue an automatic global check when due, and spawn sequential execution
-    /// asynchronously (§3.1–§3.2).
+    /// Execute one non-blocking 30-second maintenance turn: reclaim/reconcile, pick up any
+    /// queued on-demand runs, and enqueue an automatic global check when due in one batched
+    /// database snapshot (§3.1–§3.2).
     pub async fn maintenance_tick(&self) {
-        self.drain_queued_runs().await;
-        let outcome = maybe_enqueue_scheduled_global_check(
-            &self.store,
-            self.admission.as_ref(),
-            OffsetDateTime::now_utc(),
-        )
-        .await;
-        match outcome {
+        let snapshot = match self.run_maintenance_snapshot().await {
+            Ok(snap) => snap,
+            Err(err) => {
+                warn_refusal("integration check maintenance snapshot", err.code());
+                return;
+            }
+        };
+        if snapshot.reclaimed_count > 0 {
+            tracing::warn!(
+                count = snapshot.reclaimed_count,
+                "reclaimed orphaned running integration check runs"
+            );
+        }
+        for run in snapshot
+            .active_runs
+            .into_iter()
+            .filter(|r| matches!(r.state, CheckRunState::Queued | CheckRunState::Waiting))
+        {
+            self.spawn_check_run(run.id);
+        }
+        let now = OffsetDateTime::now_utc();
+        let sched = snapshot.schedule;
+        if evaluate_global_schedule(
+            sched.settings,
+            sched.latest_global.as_ref(),
+            sched.has_eligible_link,
+            WriteAdmissionStatus::Open,
+            now,
+        ) != ScheduleEvaluation::DueNow
+        {
+            return;
+        }
+        match maybe_enqueue_scheduled_global_check(&self.store, self.admission.as_ref(), now).await
+        {
             Ok(ScheduledCheckOutcome::Enqueued(run)) => {
                 self.spawn_check_run(run.id);
             }
             Ok(ScheduledCheckOutcome::Skipped(_)) => {}
             Err(err) => log_schedule_refusal(&err),
+        }
+    }
+
+    async fn run_maintenance_snapshot(
+        &self,
+    ) -> Result<
+        checklist_store_integrations::MaintenanceSnapshot,
+        checklist_store_integrations::IntegrationStoreError,
+    > {
+        // Gate immediate (stale_before = None) reclaim on `runner.run_lane` so no concurrent
+        // `execute_run` can transition a live run to `running` while reclaim waits on
+        // `CHECK_RUN_ADMISSION_LOCK`.
+        if let Some(_lane_guard) = self.runner.try_lock_run_lane() {
+            self.store.run_maintenance_snapshot(&[], None).await
+        } else {
+            let active_ids = self.active_in_process_run_ids();
+            let stale_before =
+                OffsetDateTime::now_utc() - Duration::seconds(ORPHAN_RUNNING_STALE_SECONDS);
+            self.store
+                .run_maintenance_snapshot(&active_ids, Some(stale_before))
+                .await
         }
     }
 
@@ -205,61 +255,6 @@ impl IntegrationRuntime {
             ids.insert(active);
         }
         ids.into_iter().collect()
-    }
-
-    async fn drain_queued_runs(&self) {
-        self.reconcile_and_reclaim_runs().await;
-        let active = match self.store.list_active_check_runs().await {
-            Ok(runs) => runs,
-            Err(err) => {
-                warn_refusal("active integration check scan", err.code());
-                return;
-            }
-        };
-        for run in active
-            .into_iter()
-            .filter(|r| matches!(r.state, CheckRunState::Queued | CheckRunState::Waiting))
-        {
-            self.spawn_check_run(run.id);
-        }
-    }
-
-    async fn reconcile_and_reclaim_runs(&self) {
-        // Reclaim orphaned Running runs FIRST so unattached observers never join a dead run.
-        self.reclaim_orphaned_runs().await;
-        if let Err(err) = self.store.reconcile_unattached_check_observers().await {
-            warn_refusal(
-                "unattached integration check observer reconciliation",
-                err.code(),
-            );
-        }
-    }
-
-    async fn reclaim_orphaned_runs(&self) {
-        // Gate immediate (stale_before = None) reclaim on `runner.run_lane` so no concurrent
-        // `execute_run` can transition a live run to `running` while reclaim waits on
-        // `CHECK_RUN_ADMISSION_LOCK`. When the lane is busy, only reclaim runs older than
-        // `ORPHAN_RUNNING_STALE_SECONDS` excluding active in-process runs.
-        let res = if let Some(_lane_guard) = self.runner.try_lock_run_lane() {
-            self.store.reclaim_orphaned_running_runs(&[], None).await
-        } else {
-            let active_ids = self.active_in_process_run_ids();
-            let stale_before =
-                OffsetDateTime::now_utc() - Duration::seconds(ORPHAN_RUNNING_STALE_SECONDS);
-            self.store
-                .reclaim_orphaned_running_runs(&active_ids, Some(stale_before))
-                .await
-        };
-        match res {
-            Ok(reclaimed) if !reclaimed.is_empty() => {
-                tracing::warn!(
-                    count = reclaimed.len(),
-                    "reclaimed orphaned running integration check runs"
-                );
-            }
-            Ok(_) => {}
-            Err(err) => warn_refusal("orphaned running integration check reclaim", err.code()),
-        }
     }
 }
 

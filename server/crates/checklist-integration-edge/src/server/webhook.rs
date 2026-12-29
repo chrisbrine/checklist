@@ -1,5 +1,4 @@
 //! Per-link webhook secret provisioning and HMAC verification on `EdgeService` (`CL-754`).
-
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use checklist_integration_core::{IntegrationRefusalCode, SourceError};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -26,26 +25,21 @@ impl EdgeService {
         let secret = SecretString::new(format!("whsec_{}", URL_SAFE_NO_PAD.encode(entropy)));
         zeroize_bytes(&mut entropy);
         let dom = format!("webhook:{}", req.link_id);
-        let enc = self.key_ring.encrypt(
-            &self.webhook_aad(&dom, &req.provider_id),
-            secret.expose().as_bytes(),
-        )?;
+        let aad = self.webhook_aad(&dom, &req.provider_id);
+        let enc = self.key_ring.encrypt(&aad, secret.expose().as_bytes())?;
         Ok(ProvisionWebhookSecretResponse {
             webhook_secret: secret.expose().to_owned(),
             webhook_secret_ciphertext_b64: encode_ciphertext_b64(&enc.ciphertext),
             key_version: enc.key_version,
         })
     }
-
     pub fn verify_webhook_nudge(
         &self,
         req: VerifyWebhookNudgeRequest,
     ) -> Result<VerifyWebhookNudgeResponse, EdgeError> {
         self.require_webhook_provider(&req.provider_id, &req.link_id)?;
-        let (ct, body) = (
-            decode_ciphertext_b64(&req.webhook_secret_ciphertext_b64)?,
-            decode_ciphertext_b64(&req.raw_body_b64)?,
-        );
+        let ct = decode_ciphertext_b64(&req.webhook_secret_ciphertext_b64)?;
+        let body = decode_ciphertext_b64(&req.raw_body_b64)?;
         let dom = format!("webhook:{}", req.link_id);
         let secret = self
             .key_ring
@@ -61,7 +55,6 @@ impl EdgeService {
             delivery_id: nudge.delivery_id,
         })
     }
-
     fn require_webhook_provider(&self, provider_id: &str, link_id: &str) -> Result<(), EdgeError> {
         if !self
             .registry
@@ -81,7 +74,6 @@ impl EdgeService {
         ok.then_some(())
             .ok_or(EdgeError::BadRequest("invalid webhook link_id"))
     }
-
     fn webhook_aad<'a>(&self, connection_id: &'a str, provider_id: &'a str) -> CredentialAad<'a> {
         CredentialAad {
             server_id: self.server_id,

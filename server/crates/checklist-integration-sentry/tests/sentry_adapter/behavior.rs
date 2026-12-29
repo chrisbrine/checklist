@@ -69,7 +69,7 @@ pub(crate) async fn spawn_split_region_adapter(
         .regional_base_urls
         .insert(region_host.to_owned(), regional_url);
     (
-        SentryIssueSource::with_config(config),
+        SentryIssueSource::with_config(config).expect("sentry source"),
         control_state,
         regional_state,
     )
@@ -124,7 +124,7 @@ fn manifest_setup_methods_and_registry_registration() {
         .expect("settings page");
     assert!(manifest.setup_methods[0].inputs.is_empty());
     assert_eq!(page.url_template, "https://sentry.io/settings/");
-    let source = Arc::new(SentryIssueSource::new());
+    let source = Arc::new(SentryIssueSource::new().expect("sentry source"));
     let registry = IntegrationProviderRegistry::builder()
         .register_source(source)
         .expect("register sentry")
@@ -162,7 +162,8 @@ async fn rejects_unallowlisted_regional_api_url() {
     let source = SentryIssueSource::with_config(SentryConfig {
         api_base_url: Some(base_url),
         ..SentryConfig::default()
-    });
+    })
+    .expect("sentry source");
     let err = source
         .validate_credential(&base_ctx("sentry.io"), &valid_cred())
         .await
@@ -240,7 +241,7 @@ async fn intake_include_closed_omits_unresolved_and_returns_resolved_issues() {
 }
 
 #[tokio::test]
-async fn intake_stops_at_retrieved_items_and_flags_regressions() {
+async fn intake_skips_retrieved_items_without_dropping_subsequent_issues_and_flags_regressions() {
     let (source, _, _) = spawn_split_region_adapter("us.sentry.io").await;
     let mut filters = LinkFilterConfig::default();
     filters
@@ -249,16 +250,12 @@ async fn intake_stops_at_retrieved_items_and_flags_regressions() {
     filters
         .extra
         .insert("checklist_resolved_ids".to_owned(), json!(["3001"]));
-    let stopped = list_primary_issues(&source, &filters).await;
-    let ids: Vec<&str> = stopped
-        .items
-        .iter()
-        .map(|i| i.external_id.as_str())
-        .collect();
-    assert_eq!(ids, vec!["3001", "1001"]);
-    assert!(stopped.items[0].regression_of_resolved);
-    assert!(!stopped.items[1].regression_of_resolved);
-    assert!(!stopped.has_more);
+    let page = list_primary_issues(&source, &filters).await;
+    let ids: Vec<&str> = page.items.iter().map(|i| i.external_id.as_str()).collect();
+    assert_eq!(ids, vec!["3001", "1001", "1002"]);
+    assert!(page.items[0].regression_of_resolved);
+    assert!(!page.items[1].regression_of_resolved);
+    assert!(!page.has_more);
 }
 
 #[tokio::test]

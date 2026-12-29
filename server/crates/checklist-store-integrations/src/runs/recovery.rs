@@ -1,19 +1,63 @@
 //! Orphaned `running` check-run reclamation and unattached observer reconciliation (`CL-997`).
-
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::connections::has_eligible_active_link;
 use crate::error::IntegrationStoreError;
 use crate::runs::{
     CHECK_RUN_ADMISSION_LOCK, StartCheckRunInput, finish_check_run, observers, settings,
     start_or_join_check_run_locked,
 };
-use crate::types::{CheckRunRecord, CheckRunScopeKind, CheckRunTrigger};
+use crate::types::{
+    CheckRunRecord, CheckRunScopeKind, CheckRunTrigger, InstallationIntegrationSettings,
+};
 
 pub const ORPHAN_RUNNING_STALE_SECONDS: i64 = 3_600;
-
+type StoreRes<T> = Result<T, IntegrationStoreError>;
+#[derive(Clone, Debug)]
+pub struct ScheduleSnapshot {
+    pub settings: InstallationIntegrationSettings,
+    pub has_eligible_link: bool,
+    pub latest_global: Option<CheckRunRecord>,
+}
+#[derive(Clone, Debug)]
+pub struct MaintenanceSnapshot {
+    pub reclaimed_count: usize,
+    pub active_runs: Vec<CheckRunRecord>,
+    pub schedule: ScheduleSnapshot,
+}
+pub async fn load_schedule_snapshot(db: &mut PgConnection) -> StoreRes<ScheduleSnapshot> {
+    let settings = settings::get_installation_settings(&mut *db).await?;
+    let has_eligible_link = has_eligible_active_link(&mut *db).await?;
+    let latest_global = settings::latest_check_run(db, CheckRunScopeKind::Global, None).await?;
+    Ok(ScheduleSnapshot {
+        settings,
+        has_eligible_link,
+        latest_global,
+    })
+}
+pub async fn run_maintenance_snapshot(
+    db: &mut PgConnection,
+    incarnation: Uuid,
+    active_run_ids: &[String],
+    stale_before: Option<OffsetDateTime>,
+) -> StoreRes<MaintenanceSnapshot> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(CHECK_RUN_ADMISSION_LOCK)
+        .execute(&mut *db)
+        .await?;
+    let reclaimed = reclaim_orphaned_running_locked(db, active_run_ids, stale_before).await?;
+    let _ = reconcile_unattached_check_observers_locked(db, incarnation).await?;
+    let active_runs = list_active_check_runs(&mut *db).await?;
+    let schedule = load_schedule_snapshot(db).await?;
+    Ok(MaintenanceSnapshot {
+        reclaimed_count: reclaimed.len(),
+        active_runs,
+        schedule,
+    })
+}
 #[derive(FromRow)]
 struct UnattachedOp {
     id: Uuid,
@@ -21,10 +65,7 @@ struct UnattachedOp {
     project_id: Option<String>,
     intent: Option<Value>,
 }
-
-pub async fn list_active_check_runs(
-    db: &mut PgConnection,
-) -> Result<Vec<CheckRunRecord>, IntegrationStoreError> {
+pub async fn list_active_check_runs(db: &mut PgConnection) -> StoreRes<Vec<CheckRunRecord>> {
     Ok(sqlx::query_as::<_, CheckRunRecord>(concat!(
         "SELECT ",
         settings::run_columns!(),
@@ -35,24 +76,22 @@ pub async fn list_active_check_runs(
     .fetch_all(db)
     .await?)
 }
-
 pub async fn reclaim_orphaned_running_runs(
     db: &mut PgConnection,
     active_run_ids: &[String],
     stale_before: Option<OffsetDateTime>,
-) -> Result<Vec<CheckRunRecord>, IntegrationStoreError> {
+) -> StoreRes<Vec<CheckRunRecord>> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(CHECK_RUN_ADMISSION_LOCK)
         .execute(&mut *db)
         .await?;
     reclaim_orphaned_running_locked(db, active_run_ids, stale_before).await
 }
-
 pub(super) async fn reclaim_orphaned_running_locked(
     db: &mut PgConnection,
     active_run_ids: &[String],
     stale_before: Option<OffsetDateTime>,
-) -> Result<Vec<CheckRunRecord>, IntegrationStoreError> {
+) -> StoreRes<Vec<CheckRunRecord>> {
     let runs = sqlx::query_as::<_, CheckRunRecord>(concat!(
         "SELECT ",
         settings::run_columns!(),
@@ -66,23 +105,25 @@ pub(super) async fn reclaim_orphaned_running_locked(
     .await?;
     let mut reclaimed = Vec::with_capacity(runs.len());
     for run in runs {
-        reclaimed.push(
-            finish_check_run(db, &run.id, false, run.counts, &run.per_link_results)
-                .await?
-                .0,
-        );
+        let done = finish_check_run(db, &run.id, false, run.counts, &run.per_link_results).await?;
+        reclaimed.push(done.0);
     }
     Ok(reclaimed)
 }
-
 pub async fn reconcile_unattached_check_observers(
     db: &mut PgConnection,
     incarnation: Uuid,
-) -> Result<Vec<CheckRunRecord>, IntegrationStoreError> {
+) -> StoreRes<Vec<CheckRunRecord>> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(CHECK_RUN_ADMISSION_LOCK)
         .execute(&mut *db)
         .await?;
+    reconcile_unattached_check_observers_locked(db, incarnation).await
+}
+async fn reconcile_unattached_check_observers_locked(
+    db: &mut PgConnection,
+    incarnation: Uuid,
+) -> StoreRes<Vec<CheckRunRecord>> {
     let rows = sqlx::query_as::<_, UnattachedOp>(
         "SELECT op.id, op.principal::text, op.project_id::text, op.intent
          FROM checklist.operations op
@@ -105,7 +146,6 @@ pub async fn reconcile_unattached_check_observers(
     }
     Ok(runs)
 }
-
 fn parse_unattached_op(op: UnattachedOp) -> Option<StartCheckRunInput> {
     let intent = op.intent.as_ref();
     let scope_kind = match intent.and_then(|v| v.get("scope")).and_then(Value::as_str) {
@@ -119,8 +159,8 @@ fn parse_unattached_op(op: UnattachedOp) -> Option<StartCheckRunInput> {
         CheckRunScopeKind::Global => None,
         CheckRunScopeKind::Project => Some(op.project_id.or_else(|| {
             intent
-                .and_then(|v| v.get("project_id"))
-                .and_then(Value::as_str)
+                .and_then(|v| v.get("project_id"))?
+                .as_str()
                 .map(str::to_owned)
         })?),
     };
@@ -132,7 +172,6 @@ fn parse_unattached_op(op: UnattachedOp) -> Option<StartCheckRunInput> {
         observer_operation_id: Some(op.id),
     })
 }
-
 fn parse_trigger(intent: Option<&Value>, principal: &str) -> CheckRunTrigger {
     match intent
         .and_then(|v| v.get("trigger"))

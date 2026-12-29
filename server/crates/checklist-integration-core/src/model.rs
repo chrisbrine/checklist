@@ -1,5 +1,4 @@
 //! Normalized provider-neutral data models (`docs/external-integrations.md` §1.5).
-
 mod config;
 mod projection;
 
@@ -9,9 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::error::IntegrationReasonCode;
-use crate::time_serde;
-
+use crate::{error::IntegrationReasonCode, time_serde};
 pub use config::{
     BugStarterFields, CURSOR_OVERLAP_SECONDS, LinkCursorState, LinkFilterConfig, LinkMappingConfig,
     MappedDraftFields, StartMode, TicketKind, TicketPriority,
@@ -20,8 +17,6 @@ pub use projection::{
     ExternalItemLastReceipt, ExternalItemPlannedActions, ExternalItemRef, ExternalItemRefContext,
     ExternalItemRelation, ProjectedExternalState,
 };
-
-/// Canonical normalized state of an external item (§1.5).
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NormalizedExternalState {
@@ -31,9 +26,7 @@ pub enum NormalizedExternalState {
     Ignored,
     Unknown,
 }
-
 impl NormalizedExternalState {
-    /// All five canonical normalized states.
     pub const ALL: [Self; 5] = [
         Self::Open,
         Self::Closed,
@@ -41,9 +34,6 @@ impl NormalizedExternalState {
         Self::Ignored,
         Self::Unknown,
     ];
-
-    /// Project stored state to the three-value ticket ref and filter state (§1.5, §7.3).
-    /// `Resolved` and `Ignored` both project to `Closed` while `state_label` keeps provider wording.
     pub const fn project_ref_state(self) -> ProjectedExternalState {
         match self {
             Self::Open => ProjectedExternalState::Open,
@@ -51,8 +41,6 @@ impl NormalizedExternalState {
             Self::Unknown => ProjectedExternalState::Unknown,
         }
     }
-
-    /// Plain-English default label when a manifest does not override wording.
     pub const fn default_label(self) -> &'static str {
         match self {
             Self::Open => "Open",
@@ -63,8 +51,6 @@ impl NormalizedExternalState {
         }
     }
 }
-
-/// Visibility of an external repository, project or item (§1.5, §7.6).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalVisibility {
@@ -72,8 +58,6 @@ pub enum ExternalVisibility {
     Private,
     Unknown,
 }
-
-/// External repository, Sentry project or tracker container (§1.4, §2.1).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalScope {
     pub canonical_id: String,
@@ -93,8 +77,6 @@ pub struct ExternalActor {
     #[serde(default)]
     pub is_bot: bool,
 }
-
-/// Optional frequency/activity counts (e.g. Sentry events/users or issue comment counts, §1.5).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalItemCounts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,8 +94,6 @@ pub struct ExternalItemCounts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactions: Option<u64>,
 }
-
-/// Comment or note fetched from an external item (§1.5).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalComment {
     pub external_comment_id: String,
@@ -130,8 +110,6 @@ pub struct ExternalComment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checklist_marker: Option<String>,
 }
-
-/// Cross-reference or timeline entry on an external item (§1.5).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalTimelineRef {
     pub kind: String,
@@ -148,8 +126,6 @@ pub struct ExternalTimelineRef {
     )]
     pub at: Option<OffsetDateTime>,
 }
-
-/// Attachment reference discovered on an external item (§1.5).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalAttachmentRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,8 +140,6 @@ pub struct ExternalAttachmentRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<IntegrationReasonCode>,
 }
-
-/// Summary returned after streaming attachment bytes to an `AttachmentSink` (§1.4).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DownloadedAttachment {
     pub filename: String,
@@ -175,8 +149,6 @@ pub struct DownloadedAttachment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256_hex: Option<String>,
 }
-
-/// Lightweight summary returned in paged incremental listing (`list_changed_items`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalItemSummary {
     pub external_id: String,

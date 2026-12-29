@@ -95,30 +95,33 @@ fn parse_retry_after(raw: &str, observed_at: OffsetDateTime) -> Option<OffsetDat
     OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc2822).ok()
 }
 
-/// Extract hostname (without port) from an `http://` or `https://` URL.
-pub(crate) fn extract_url_host(url: &str) -> Option<&str> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || authority.contains('@') {
+/// Extract lowercase hostname (without port) from an `http://` or `https://` URL using `reqwest::Url`.
+pub(crate) fn extract_url_host(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "https" | "http")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
         return None;
     }
-    Some(authority.split(':').next().unwrap_or(authority))
+    parsed.host_str().map(str::to_ascii_lowercase)
 }
 
-/// Extract `/path?query` from an absolute URL (defaulting to `/`).
-pub(crate) fn extract_url_path_and_query(url: &str) -> &str {
-    let Some(rest) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-    else {
-        return "/";
-    };
-    match rest.find('/') {
-        Some(idx) => &rest[idx..],
-        None => "/",
+/// Extract `(lowercase_host, effective_port)` and `/path?query` using `reqwest::Url`.
+pub(crate) fn parse_url_origin_and_path(url: &reqwest::Url) -> Option<(String, u16, String)> {
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
     }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let port = url.port_or_known_default()?;
+    let path_and_query = match url.query() {
+        Some(q) => format!("{}?{q}", url.path()),
+        None => url.path().to_owned(),
+    };
+    Some((host, port, path_and_query))
 }
 
 /// Encode a query parameter value using RFC 3986 percent-encoding.

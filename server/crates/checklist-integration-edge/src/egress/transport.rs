@@ -1,5 +1,4 @@
 //! Egress redirect loop, HTTP client construction, error classification and audit logging.
-
 use std::{sync::Arc, time::Instant};
 
 use checklist_integration_core::{IntegrationProviderManifest, SourceError};
@@ -7,8 +6,8 @@ use reqwest::{Client, Response, StatusCode, Url};
 use time::OffsetDateTime;
 
 use super::{
-    CONNECT_TIMEOUT, EgressHttpClient, EgressRequest, MAX_REDIRECT_HOPS, READ_TIMEOUT, redirect,
-    validate_target_url,
+    CONNECT_TIMEOUT, EgressHttpClient, EgressRequest, MAX_REDIRECT_HOPS, READ_TIMEOUT,
+    REQUEST_TIMEOUT, redirect, validate_target_url,
 };
 use crate::client::{base_http_client_builder, parse_ca_pem_bundle};
 use crate::logging::{EdgeAuditRecord, EdgeOperationLabel, EdgeRouteLabel, emit_audit_log};
@@ -43,6 +42,9 @@ pub(super) async fn run_redirect_chain(
         if req.reject_redirects {
             return Err(EgressError::InvalidRedirect);
         }
+        if req.pass_through_redirects {
+            return Ok((resp, host, hops));
+        }
         let cur = redirect::HostPort { host: &host, port };
         (url, host, port) = advance_redirect(
             client,
@@ -55,7 +57,6 @@ pub(super) async fn run_redirect_chain(
         hops += 1;
     }
 }
-
 async fn send_single_hop(
     client: &EgressHttpClient,
     pid: &str,
@@ -72,7 +73,6 @@ async fn send_single_hop(
     }
     b.send().await.map_err(classify_send_error)
 }
-
 fn advance_redirect(
     client: &EgressHttpClient,
     manifest: &IntegrationProviderManifest,
@@ -86,15 +86,10 @@ fn advance_redirect(
     }
     let next_url = redirect::resolve_redirect_url(cur.0, reply.0.headers())?;
     let (host, port) = validate_target_url(&next_url, manifest, cfg_host, client.pinned_gitea())?;
-    redirect::apply_redirect_hop(
-        cur.1,
-        redirect::HostPort { host: &host, port },
-        reply.0.status(),
-        hop,
-    );
+    let next = redirect::HostPort { host: &host, port };
+    redirect::apply_redirect_hop(cur.1, next, reply.0.status(), hop);
     Ok((next_url, host, port))
 }
-
 fn record_hop_rate_limit(
     m: &IntegrationProviderManifest,
     req: &EgressRequest,
@@ -106,14 +101,9 @@ fn record_hop_rate_limit(
         headers: resp.headers(),
         reset_header_hint: m.rate_limit_hints.reset_header.as_deref(),
     };
-    rl.record_response_headers(
-        &m.id,
-        req.scope_key.as_deref(),
-        &meta,
-        OffsetDateTime::now_utc(),
-    )
+    let now = OffsetDateTime::now_utc();
+    rl.record_response_headers(&m.id, req.scope_key.as_deref(), &meta, now)
 }
-
 pub(super) fn build_client<R: reqwest::dns::Resolve + 'static>(
     resolver: R,
     ca_pem: Option<&[u8]>,
@@ -121,14 +111,14 @@ pub(super) fn build_client<R: reqwest::dns::Resolve + 'static>(
     let mut b = base_http_client_builder(CONNECT_TIMEOUT)
         .dns_resolver(Arc::new(resolver))
         .https_only(true)
-        .read_timeout(READ_TIMEOUT);
+        .read_timeout(READ_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT);
     if let Some(pem) = ca_pem {
         let certs = parse_ca_pem_bundle(pem).map_err(|()| EgressError::TlsConfigInvalid)?;
         b = b.tls_certs_only(certs);
     }
     b.build().map_err(|_| EgressError::TlsConfigInvalid)
 }
-
 fn classify_send_error(err: reqwest::Error) -> EgressError {
     if let Some(inner) = find_egress_cause(&err) {
         return inner;
@@ -139,7 +129,6 @@ fn classify_send_error(err: reqwest::Error) -> EgressError {
         EgressError::TransportFailed
     }
 }
-
 fn find_egress_cause(err: &(dyn std::error::Error + 'static)) -> Option<EgressError> {
     let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(src) = cur {
@@ -150,7 +139,6 @@ fn find_egress_cause(err: &(dyn std::error::Error + 'static)) -> Option<EgressEr
     }
     None
 }
-
 pub(super) fn check_attachment_status(
     status: StatusCode,
     filename: &str,
@@ -169,7 +157,6 @@ pub(super) fn check_attachment_status(
     }
     Ok(())
 }
-
 pub(super) fn emit_egress_ok(
     op: EdgeOperationLabel,
     pid: &str,
@@ -183,7 +170,6 @@ pub(super) fn emit_egress_ok(
     };
     emit_egress_record(op, pid, (outcome.0, outcome.1, reason), timing);
 }
-
 pub(super) fn log_egress_err(
     m: &IntegrationProviderManifest,
     cid: &str,
@@ -197,10 +183,13 @@ pub(super) fn log_egress_err(
         EgressError::Timeout => 504,
         _ => 502,
     };
-    let rec = (st, 0, err.log_reason());
-    emit_egress_record(EdgeOperationLabel::OutboundHttp, &m.id, rec, (started, cid));
+    emit_egress_record(
+        EdgeOperationLabel::OutboundHttp,
+        &m.id,
+        (st, 0, err.log_reason()),
+        (started, cid),
+    );
 }
-
 fn emit_egress_record(
     operation: EdgeOperationLabel,
     provider_id: &str,

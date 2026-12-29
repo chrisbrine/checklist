@@ -1,24 +1,36 @@
 //! Private HTTP/TLS server and core service coordinator for `checklist-integration-edge`.
-
 mod app_flow;
 mod attachment;
 mod dispatch;
 mod handlers;
+#[cfg(test)]
+mod hardening_tests;
 mod http_io;
 mod oauth;
 mod staging;
-mod webhook;
-
 #[cfg(test)]
 mod tests;
+mod webhook;
 
-use std::collections::BTreeMap;
-use std::net::{SocketAddr, TcpListener};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use crate::{
+    auth::BridgeSecret,
+    config::{TlsPaths, read_private_file, read_public_pem_file},
+    credentials::{ConsumeHandleInput, CredentialHandleStore, HandleBinding, IntegrationKeyRing},
+    egress::EgressHttpClient,
+    error::{EdgeError, KeyFileError},
+    protocol::{
+        ConsumeHandleRequest, ConsumeHandleResponse, EdgeExecuteRequest, EdgeExecuteResponse,
+        EdgeHealthResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_HEALTH_LIVE,
+        ROUTE_HEALTH_READY, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,
+        ROUTE_WEBHOOK_VERIFY, encode_ciphertext_b64,
+    },
+    rate_limit::RateLimitScheduler,
+    vault::VaultSecretResolver,
 };
-
+pub use app_flow::{
+    AppFlowExchangeContext, AppFlowExchangeResult, AppFlowExchanger, AppFlowFuture,
+    JsonAppFlowExchanger,
+};
 use axum::{
     Router,
     extract::DefaultBodyLimit,
@@ -27,31 +39,20 @@ use axum::{
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use checklist_integration_core::IntegrationProviderRegistry;
 use reqwest::Client;
+use std::{
+    collections::BTreeMap,
+    net::{SocketAddr, TcpListener},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use time::OffsetDateTime;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::auth::BridgeSecret;
-use crate::config::{TlsPaths, read_private_file, read_public_pem_file};
-use crate::credentials::{
-    ConsumeHandleInput, CredentialHandleStore, HandleBinding, IntegrationKeyRing,
-};
-use crate::egress::EgressHttpClient;
-use crate::error::{EdgeError, KeyFileError};
-use crate::protocol::{
-    ConsumeHandleRequest, ConsumeHandleResponse, EdgeExecuteRequest, EdgeExecuteResponse,
-    EdgeHealthResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_HEALTH_LIVE,
-    ROUTE_HEALTH_READY, ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION,
-    ROUTE_WEBHOOK_VERIFY, encode_ciphertext_b64,
-};
-use crate::rate_limit::RateLimitScheduler;
-use crate::vault::VaultSecretResolver;
-pub use app_flow::{
-    AppFlowExchangeContext, AppFlowExchangeResult, AppFlowExchanger, AppFlowFuture,
-    JsonAppFlowExchanger,
-};
-
 const MAX_BODY_LIMIT: usize = 2 * 1024 * 1024;
-
+const ATTACHMENT_BUFFER_BUDGET_MIB: usize = 64;
 pub struct EdgeServiceParts {
     pub server_id: Uuid,
     pub store_incarnation: Uuid,
@@ -64,7 +65,6 @@ pub struct EdgeServiceParts {
     pub app_flow_exchangers: BTreeMap<String, Arc<dyn AppFlowExchanger>>,
     pub internal_ca_pem: Option<Vec<u8>>,
 }
-
 pub struct EdgeService {
     pub(crate) server_id: Uuid,
     pub(crate) store_incarnation: Uuid,
@@ -77,10 +77,10 @@ pub struct EdgeService {
     pub(crate) vault: Option<Arc<dyn VaultSecretResolver>>,
     pub(crate) app_flow_exchangers: BTreeMap<String, Arc<dyn AppFlowExchanger>>,
     pub(crate) internal_upload_client: Client,
+    pub(crate) attachment_buffer_budget: Arc<Semaphore>,
     oauth: oauth::DeviceFlows,
     ready: AtomicBool,
 }
-
 impl EdgeService {
     pub fn new(p: EdgeServiceParts) -> Result<Self, EdgeError> {
         let internal_upload_client =
@@ -97,19 +97,17 @@ impl EdgeService {
             vault: p.vault,
             app_flow_exchangers: p.app_flow_exchangers,
             internal_upload_client,
+            attachment_buffer_budget: Arc::new(Semaphore::new(ATTACHMENT_BUFFER_BUDGET_MIB)),
             oauth: oauth::DeviceFlows::from_env(),
             ready: AtomicBool::new(true),
         })
     }
-
     pub fn is_ready(&self) -> bool {
         self.ready.load(Ordering::Acquire)
     }
-
     pub fn start_draining(&self) {
         self.ready.store(false, Ordering::Release);
     }
-
     pub fn router(service: Arc<Self>) -> Router {
         use handlers as h;
         Router::new()
@@ -128,7 +126,6 @@ impl EdgeService {
             .layer(DefaultBodyLimit::max(MAX_BODY_LIMIT))
             .with_state(service)
     }
-
     pub fn health(&self) -> EdgeHealthResponse {
         let ready = self.is_ready();
         let providers = self
@@ -146,7 +143,6 @@ impl EdgeService {
             ready,
         }
     }
-
     pub fn consume_handle(
         &self,
         req: ConsumeHandleRequest,
@@ -169,11 +165,9 @@ impl EdgeService {
             expires_at: c.expires_at,
         })
     }
-
     pub async fn execute(&self, req: EdgeExecuteRequest) -> Result<EdgeExecuteResponse, EdgeError> {
         dispatch::execute_operation(self, req).await
     }
-
     fn binding(&self, caller_principal: String, provider_id: String) -> HandleBinding {
         HandleBinding {
             server_id: self.server_id,
@@ -183,8 +177,6 @@ impl EdgeService {
         }
     }
 }
-
-/// Load TLS server certificate and mode-0600 private key into an `axum_server::tls_rustls::RustlsConfig`.
 pub async fn load_tls_config(paths: &TlsPaths) -> Result<RustlsConfig, KeyFileError> {
     let cert_pem = read_public_pem_file(&paths.cert_file)?;
     let key_pem = read_private_file(&paths.key_file, crate::config::MAX_PEM_FILE_BYTES)?;
@@ -192,8 +184,6 @@ pub async fn load_tls_config(paths: &TlsPaths) -> Result<RustlsConfig, KeyFileEr
         .await
         .map_err(|_| KeyFileError::InvalidFormat)
 }
-
-/// Run the private integration-edge server on a pre-bound TCP listener with optional TLS.
 pub async fn serve_edge(
     listener: TcpListener,
     tls: Option<RustlsConfig>,

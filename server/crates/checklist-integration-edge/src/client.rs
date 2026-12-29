@@ -1,7 +1,5 @@
 //! Typed private internal bridge client for `checklist-server` -> `checklist-integration-edge` (§7.2).
-
-use std::net::IpAddr;
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
 use checklist_domain::identity::Digest;
 use checklist_integration_core::{ATTACHMENT_MAX_BYTES, DownloadedAttachment};
@@ -27,7 +25,6 @@ use crate::protocol::{
 
 const MAX_BRIDGE_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_BRIDGE_ERROR_BYTES: u64 = 256 * 1024;
-
 #[derive(Clone, Debug)]
 pub struct EdgeClientConfig {
     pub base_url: String,
@@ -36,7 +33,6 @@ pub struct EdgeClientConfig {
     pub connect_timeout: Duration,
     pub request_timeout: Duration,
 }
-
 impl EdgeClientConfig {
     pub fn new(base_url: impl Into<String>, bridge_secret: BridgeSecret) -> Self {
         Self {
@@ -48,7 +44,6 @@ impl EdgeClientConfig {
         }
     }
 }
-
 macro_rules! bridge_post_methods {
     ($(pub async fn $name:ident(&self, req: &$req:ty) -> $resp:ty => $route:expr;)*) => {$(
         pub async fn $name(&self, req: &$req) -> Result<$resp, EdgeClientError> {
@@ -56,15 +51,12 @@ macro_rules! bridge_post_methods {
         }
     )*};
 }
-
-/// Authenticated HTTP client calling `checklist-integration-edge` over the private bridge.
 #[derive(Clone)]
 pub struct IntegrationEdgeClient {
     base_url: Url,
     bridge_secret: BridgeSecret,
     client: Client,
 }
-
 impl IntegrationEdgeClient {
     pub fn new(config: EdgeClientConfig) -> Result<Self, EdgeClientError> {
         let base_url = parse_internal_url(&config.base_url, false).map_err(|()| {
@@ -87,12 +79,10 @@ impl IntegrationEdgeClient {
             client,
         })
     }
-
     pub async fn health(&self) -> Result<EdgeHealthResponse, EdgeClientError> {
         self.send_signed::<(), _>(Method::GET, ROUTE_HEALTH, None)
             .await
     }
-
     bridge_post_methods! {
         pub async fn stage_credential(&self, req: &StageCredentialRequest) -> StageCredentialResponse => ROUTE_STAGE_CREDENTIAL;
         pub async fn consume_handle(&self, req: &ConsumeHandleRequest) -> ConsumeHandleResponse => ROUTE_CONSUME_HANDLE;
@@ -100,7 +90,6 @@ impl IntegrationEdgeClient {
         pub async fn provision_webhook_secret(&self, req: &ProvisionWebhookSecretRequest) -> ProvisionWebhookSecretResponse => ROUTE_WEBHOOK_SECRET_PROVISION;
         pub async fn verify_webhook_nudge(&self, req: &VerifyWebhookNudgeRequest) -> VerifyWebhookNudgeResponse => ROUTE_WEBHOOK_VERIFY;
     }
-
     pub async fn download_attachment_bytes(
         &self,
         req: &EdgeExecuteRequest,
@@ -145,7 +134,6 @@ impl IntegrationEdgeClient {
         };
         Ok((meta, bytes))
     }
-
     async fn send_signed_raw<Req: Serialize>(
         &self,
         method: Method,
@@ -175,7 +163,6 @@ impl IntegrationEdgeClient {
             .await
             .map_err(|_| EdgeClientError::TransportUnavailable)
     }
-
     async fn send_signed<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         method: Method,
@@ -191,14 +178,12 @@ impl IntegrationEdgeClient {
         serde_json::from_slice(&bytes).map_err(|_| EdgeClientError::InvalidResponse)
     }
 }
-
 async fn read_bridge_bytes(resp: reqwest::Response, max: u64) -> Result<Vec<u8>, EdgeClientError> {
     read_bounded_bytes(resp, max).await.map_err(|e| match e {
         EgressError::ResponseTooLarge { .. } => EdgeClientError::ResponseTooLarge,
         _ => EdgeClientError::TransportUnavailable,
     })
 }
-
 pub(crate) fn parse_internal_url(raw: &str, allow_query: bool) -> Result<Url, ()> {
     let url = Url::parse(raw).map_err(|_| ())?;
     let loopback = url.host_str().is_some_and(|h| {
@@ -218,12 +203,10 @@ pub(crate) fn parse_internal_url(raw: &str, allow_query: bool) -> Result<Url, ()
     }
     Ok(url)
 }
-
 pub(crate) fn parse_ca_pem_bundle(pem: &[u8]) -> Result<Vec<Certificate>, ()> {
     let certs = Certificate::from_pem_bundle(pem).map_err(|_| ())?;
     (!certs.is_empty()).then_some(certs).ok_or(())
 }
-
 pub(crate) fn base_http_client_builder(connect_timeout: Duration) -> ClientBuilder {
     Client::builder()
         .no_proxy()
@@ -235,7 +218,6 @@ pub(crate) fn base_http_client_builder(connect_timeout: Duration) -> ClientBuild
         .no_zstd()
         .connect_timeout(connect_timeout)
 }
-
 pub(crate) fn simple_edge_error(code: &str, msg: &str, cid: &str) -> EdgeErrorBody {
     EdgeErrorBody {
         code: code.to_owned(),
@@ -246,7 +228,6 @@ pub(crate) fn simple_edge_error(code: &str, msg: &str, cid: &str) -> EdgeErrorBo
         correlation_id: cid.to_owned(),
     }
 }
-
 fn parse_edge_refusal(status: u16, bytes: &[u8]) -> EdgeClientError {
     let err = serde_json::from_slice::<EdgeErrorEnvelope>(bytes)
         .map(|env| env.error)

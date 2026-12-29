@@ -82,7 +82,7 @@ async fn fetch_one_event_attachments(
     );
     match source
         .http
-        .get_json::<Vec<SentryAttachment>>(
+        .get_json_with_raw::<Vec<SentryAttachment>>(
             ctx,
             credential,
             target.region_host,
@@ -183,9 +183,7 @@ fn skip_reason_to_error(
         },
         IntegrationReasonCode::AttachmentHostDisallowed => SourceError::AttachmentHostDisallowed {
             filename,
-            host: extract_url_host(download_url)
-                .unwrap_or("unknown")
-                .to_ascii_lowercase(),
+            host: extract_url_host(download_url).unwrap_or_else(|| "unknown".to_owned()),
         },
         _ => SourceError::ProviderUnreachable {
             status: None,

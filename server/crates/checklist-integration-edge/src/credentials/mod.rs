@@ -1,6 +1,4 @@
-//! Edge-exclusive credential custody: mode-0600 `integration_key_file`,
-//! AES-256-GCM AEAD encryption/decryption and single-use credential handle staging (§7.1, §8.2).
-
+//! Edge-exclusive credential custody: AES-256-GCM AEAD and single-use handles (§7.1, §8.2).
 mod aead;
 mod handles;
 
@@ -12,31 +10,25 @@ pub use handles::{
     ConsumeHandleInput, ConsumedCredential, CredentialHandleStore, HANDLE_TTL_SECONDS,
     HandleBinding, StagedHandleReceipt, StagedSecretInput,
 };
-
-/// UTF-8 secret held strictly in edge memory, zeroized on drop and redacted in `Debug`.
 #[derive(Clone, Eq, PartialEq)]
 pub struct SecretString {
     bytes: Vec<u8>,
 }
-
 impl SecretString {
     pub fn new(value: String) -> Self {
         Self {
             bytes: value.into_bytes(),
         }
     }
-
     pub fn expose(&self) -> &str {
         std::str::from_utf8(&self.bytes).expect("SecretString always holds valid UTF-8")
     }
 }
-
 impl Drop for SecretString {
     fn drop(&mut self) {
         zeroize_bytes(&mut self.bytes);
     }
 }
-
 impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretString([REDACTED])")

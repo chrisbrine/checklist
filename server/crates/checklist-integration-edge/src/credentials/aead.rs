@@ -1,8 +1,5 @@
 //! AES-256-GCM AEAD credential encryption and versioned `integration_key_file` loader (§8.2).
-
-use std::collections::BTreeMap;
-use std::fmt;
-use std::path::Path;
+use std::{collections::BTreeMap, fmt, path::Path};
 
 use base64::{
     Engine,
@@ -25,7 +22,6 @@ const TAG_LEN: usize = 16;
 const MIN_WIRE_LEN: usize = 1 + NONCE_LEN + TAG_LEN;
 const AAD_DOMAIN: &[u8] = b"checklist-integration-cred-v1";
 
-/// Associated data cryptographically bound to every stored `credential_ciphertext` (§8.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CredentialAad<'a> {
     pub server_id: Uuid,
@@ -33,14 +29,11 @@ pub struct CredentialAad<'a> {
     pub connection_id: &'a str,
     pub provider_id: &'a str,
 }
-
-/// Encrypted credential blob and key version returned to `checklist-server` for PostgreSQL storage.
 #[derive(Clone, Eq, PartialEq)]
 pub struct EncryptedCredential {
     pub ciphertext: Vec<u8>,
     pub key_version: i16,
 }
-
 impl fmt::Debug for EncryptedCredential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -51,46 +44,37 @@ impl fmt::Debug for EncryptedCredential {
         )
     }
 }
-
 struct ZeroizingKey {
     bytes: [u8; KEY_LEN],
 }
-
 impl Drop for ZeroizingKey {
     fn drop(&mut self) {
         zeroize_bytes(&mut self.bytes);
     }
 }
-
-/// Versioned AES-256-GCM key ring loaded exclusively from `integration_key_file` inside the edge.
 pub struct IntegrationKeyRing {
     keys: BTreeMap<u8, ZeroizingKey>,
     active_version: u8,
 }
-
 impl IntegrationKeyRing {
     pub fn from_single_key(version: u8, key: [u8; KEY_LEN]) -> Result<Self, KeyFileError> {
         if version == 0 {
             return Err(KeyFileError::InvalidFormat);
         }
-        let keys = BTreeMap::from([(version, ZeroizingKey { bytes: key })]);
         Ok(Self {
-            keys,
+            keys: BTreeMap::from([(version, ZeroizingKey { bytes: key })]),
             active_version: version,
         })
     }
-
     pub fn load_file(path: &Path) -> Result<Self, KeyFileError> {
         let mut raw = read_private_file(path, MAX_SECRET_FILE_BYTES)?;
         let parsed = parse_key_material(&raw);
         zeroize_bytes(&mut raw);
         parsed
     }
-
     pub fn active_version(&self) -> i16 {
         i16::from(self.active_version)
     }
-
     pub fn encrypt(
         &self,
         aad: &CredentialAad<'_>,
@@ -127,7 +111,6 @@ impl IntegrationKeyRing {
             key_version: i16::from(self.active_version),
         })
     }
-
     pub fn decrypt(&self, aad: &CredentialAad<'_>, ct: &[u8]) -> Result<SecretString, EdgeError> {
         if ct.len() < MIN_WIRE_LEN {
             return Err(EdgeError::CredentialDecryptFailed);
@@ -156,13 +139,11 @@ impl IntegrationKeyRing {
         Ok(SecretString::new(utf8?))
     }
 }
-
 fn open_cipher(key_bytes: &[u8; KEY_LEN], err: EdgeError) -> Result<aead::LessSafeKey, EdgeError> {
     aead::UnboundKey::new(&aead::AES_256_GCM, key_bytes)
         .map(aead::LessSafeKey::new)
         .map_err(|_| err)
 }
-
 impl fmt::Debug for IntegrationKeyRing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -173,7 +154,6 @@ impl fmt::Debug for IntegrationKeyRing {
         )
     }
 }
-
 fn parse_key_material(raw: &[u8]) -> Result<IntegrationKeyRing, KeyFileError> {
     if raw.len() == KEY_LEN {
         let mut key = [0u8; KEY_LEN];
@@ -198,25 +178,20 @@ fn parse_key_material(raw: &[u8]) -> Result<IntegrationKeyRing, KeyFileError> {
         active_version,
     })
 }
-
 fn parse_key_line(line: &str) -> Result<(u8, [u8; KEY_LEN]), KeyFileError> {
     let (version, encoded) = match line.split_once(':') {
         Some((ver_str, value)) => (parse_version(ver_str)?, value.trim()),
         None => (1, line),
     };
-    let key = decode_32_byte_key(encoded)?;
-    Ok((version, key))
+    Ok((version, decode_32_byte_key(encoded)?))
 }
-
 fn parse_version(raw: &str) -> Result<u8, KeyFileError> {
     let digits = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
     let version: u8 = digits.parse().map_err(|_| KeyFileError::InvalidFormat)?;
-    if version == 0 {
-        return Err(KeyFileError::InvalidFormat);
-    }
-    Ok(version)
+    (version != 0)
+        .then_some(version)
+        .ok_or(KeyFileError::InvalidFormat)
 }
-
 fn decode_32_byte_key(encoded: &str) -> Result<[u8; KEY_LEN], KeyFileError> {
     let mut decoded = URL_SAFE_NO_PAD
         .decode(encoded)
@@ -231,7 +206,6 @@ fn decode_32_byte_key(encoded: &str) -> Result<[u8; KEY_LEN], KeyFileError> {
     zeroize_bytes(&mut decoded);
     Ok(out)
 }
-
 fn encode_aad(version: u8, aad: &CredentialAad<'_>) -> Vec<u8> {
     let (server, inc) = (aad.server_id.to_string(), aad.store_incarnation.to_string());
     let mut out = Vec::with_capacity(AAD_DOMAIN.len() + 96);

@@ -17,7 +17,7 @@ use axum::http::{Extensions, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::{Extension, Json, Router, routing::post};
 use checklist_api::base::framing::FrameBudget;
-use checklist_api_integrations::registry::{edge_client_from_env, shared_provider_registry};
+use checklist_api_integrations::registry::{shared_edge_client, shared_provider_registry};
 use checklist_api_registry_core::{RegistryCore, no_store};
 use checklist_domain::identity::identifier_valid;
 use checklist_integration_core::{IntegrationProviderRegistry, IntegrationRefusalCode};
@@ -32,7 +32,7 @@ use checklist_store_integrations::{
     CheckRunTrigger, IntegrationLinkRecord, IntegrationStore, IntegrationStoreError, LinkState,
 };
 use serde_json::{Value, json};
-use verify::{DirSecretResolver, verify_nudge_signature};
+use verify::{DeliveryReplayCache, DirSecretResolver, verify_nudge_signature};
 
 /// Deployment route template for Gitea webhook nudges (§7.2, §8.3).
 pub(crate) const ROUTE_PATH: &str = "/v1/integrations/webhooks/gitea/{link_id}";
@@ -57,6 +57,7 @@ struct WebhookState {
     store: IntegrationStore,
     resolver: Arc<dyn WebhookSecretResolver>,
     edge: Option<Arc<IntegrationEdgeClient>>,
+    replay_cache: Arc<DeliveryReplayCache>,
 }
 
 /// Build the Gitea webhook nudge router wired to `RegistryCore`'s bounded `IntegrationStore`.
@@ -66,7 +67,7 @@ pub(crate) fn router(core: RegistryCore) -> Router {
     router_with_edge(
         cfg.store.integrations().clone(),
         Arc::new(DirSecretResolver::from_env()),
-        Some(Arc::new(edge_client_from_env())),
+        Some(shared_edge_client()),
     )
     .layer(Extension(spawn))
     .layer(Extension(core))
@@ -84,6 +85,7 @@ pub(crate) fn router_with_edge(
             store,
             resolver,
             edge,
+            replay_cache: Arc::new(DeliveryReplayCache::default()),
         })
 }
 
@@ -103,16 +105,33 @@ async fn handle_gitea_nudge(
         Ok(link) => link,
         Err(resp) => return resp,
     };
-    if let Err(resp) = verify_nudge_signature(&state, ext, &link, &parts.headers, &raw_body).await {
-        return resp;
-    }
+    let delivery_id =
+        match verify_nudge_signature(&state, ext, &link, &parts.headers, &raw_body).await {
+            Ok(id) => id,
+            Err(resp) => return resp,
+        };
     // Discard the raw body immediately; webhook payloads are never parsed, trusted, or stored.
     drop(raw_body);
     if link.state == LinkState::PausedRestore {
         let code = IntegrationRefusalCode::IntegrationLinkPausedRestore.as_str();
         return error_response(ext, StatusCode::CONFLICT, code, json!({}));
     }
-    enqueue_or_join_project_check(&state, ext, spawn, &link.project_id).await
+    if let Some(ref delivery) = delivery_id
+        && !state.replay_cache.record_if_new(&link.id, delivery)
+    {
+        return encode_json(
+            ext,
+            StatusCode::ACCEPTED,
+            json!({ "ok": true, "replayed": true, "joined": false }),
+        );
+    }
+    let resp = enqueue_or_join_project_check(&state, ext, spawn, &link.project_id).await;
+    if resp.status().is_server_error()
+        && let Some(ref delivery) = delivery_id
+    {
+        state.replay_cache.remove(&link.id, delivery);
+    }
+    resp
 }
 
 async fn read_bounded_body(ext: &Extensions, body: Body) -> Result<Bytes, Response> {

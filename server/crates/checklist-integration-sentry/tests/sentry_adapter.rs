@@ -12,6 +12,8 @@ mod discovery;
 mod events;
 #[path = "sentry_adapter/fixtures.rs"]
 mod fixtures;
+#[path = "sentry_adapter/hardening.rs"]
+mod hardening;
 #[path = "sentry_adapter/server.rs"]
 mod server;
 #[path = "sentry_adapter/server_handlers.rs"]

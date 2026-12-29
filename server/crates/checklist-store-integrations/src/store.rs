@@ -3,6 +3,7 @@
 
 mod runtime_ops;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use checklist_integration_core::{IntegrationReasonCode, LinkCursorState};
@@ -91,6 +92,7 @@ impl IntegrationStore {
         pub async fn create_link(&self, input: &CreateLinkInput) -> IntegrationLinkRecord => Lane::Write, links::create_link;
         pub async fn get_link(&self, id: &str) -> IntegrationLinkRecord => Lane::Read, links::get_link;
         pub async fn list_links_for_project(&self, project_id: &str) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_links_for_project;
+        pub async fn list_links_for_projects(&self, project_ids: &[String], provider_id: Option<&str>) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_links_for_projects;
         pub async fn list_active_links(&self) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_active_links;
         pub async fn list_all_non_removed_links(&self) -> Vec<IntegrationLinkRecord> => Lane::Read, links::list_all_non_removed_links;
         pub async fn edit_link(&self, input: &EditLinkInput) -> IntegrationLinkRecord => Lane::Write, links::edit_link;
@@ -101,6 +103,7 @@ impl IntegrationStore {
         pub async fn remove_link(&self, id: &str, expected_revision: i64) -> RemoveLinkOutcome => Lane::Write, links::remove_link;
         pub async fn lookup_external_item(&self, identity: &ExternalItemIdentity) -> Option<ExternalItemRecord> => Lane::Read, items::lookup_external_item;
         pub async fn lookup_latest_external_item(&self, provider_id: &str, host: &str, external_scope: &str, external_id: &str) -> Option<ExternalItemRecord> => Lane::Read, items::lookup_latest_external_item;
+        pub async fn lookup_latest_external_items(&self, provider_id: &str, host: &str, external_scope: &str, external_ids: &[String]) -> BTreeMap<String, ExternalItemRecord> => Lane::Read, items::lookup_latest_external_items;
         pub async fn list_ticket_external_items(&self, project_id: &str, task_id: &str) -> Vec<ExternalItemRecord> => Lane::Read, items::list_ticket_external_items;
         pub async fn record_skipped_item(&self, input: &RecordSkippedItemInput) -> ExternalItemRecord => Lane::Write, items::record_skipped_item;
         pub async fn link_existing_ticket(&self, input: &LinkExistingTicketInput) -> ExternalItemRecord => Lane::Write, items::link_existing_ticket;

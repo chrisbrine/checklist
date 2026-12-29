@@ -1,26 +1,25 @@
 //! Bounded HTTP client wrapper and GitHub REST request execution.
 
+mod direct;
 mod errors;
+pub(crate) mod outbound;
 
-use std::time::Duration as StdDuration;
+use std::sync::Arc;
 
-use checklist_integration_core::{EdgeRequestContext, IntegrationProviderManifest, SourceError};
-use futures_util::StreamExt;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, USER_AGENT};
-use reqwest::{Client, Method, Response, StatusCode};
+use checklist_integration_core::{
+    EdgeRequestContext, IntegrationProviderManifest, OutboundHttp, SourceError,
+};
+use reqwest::header::HeaderMap;
+use reqwest::{Client, Method, StatusCode};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
-use crate::manifest::GITHUB_API_VERSION;
 use crate::source::GitHubClientConfig;
 
 pub(crate) use errors::{
     encode_query_string, extract_https_host, header_str, parse_github_expiration_header,
     parse_link_next_page,
 };
-
-const USER_AGENT_VALUE: &str = concat!("checklist-integration-github/", env!("CARGO_PKG_VERSION"));
-const ACCEPT_GITHUB_JSON: &str = "application/vnd.github+json";
-const API_VERSION_HEADER: &str = "X-GitHub-Api-Version";
 
 #[derive(Clone, Debug)]
 pub(crate) enum NotFoundKind {
@@ -45,8 +44,13 @@ pub(crate) struct ApiResponse {
     pub(crate) body: Vec<u8>,
 }
 
+enum GitHubTransport {
+    Direct(Client),
+    Outbound(Arc<dyn OutboundHttp>),
+}
+
 pub(crate) struct GitHubHttpClient {
-    pub(crate) client: Client,
+    transport: GitHubTransport,
     pub(crate) api_base_url: String,
     pub(crate) attachment_base_url: Option<String>,
     pub(crate) manifest: IntegrationProviderManifest,
@@ -57,36 +61,48 @@ impl GitHubHttpClient {
         config: GitHubClientConfig,
         manifest: IntegrationProviderManifest,
     ) -> Result<Self, SourceError> {
-        let mut builder = Client::builder()
-            .no_proxy()
-            .https_only(config.api_base_url.starts_with("https://"))
-            .connect_timeout(StdDuration::from_secs(config.connect_timeout_secs.max(1)))
-            .timeout(StdDuration::from_secs(config.request_timeout_secs.max(1)))
-            .redirect(reqwest::redirect::Policy::none());
-        if let Some(pem) = &config.public_ca_pem {
-            builder = builder.tls_certs_only(parse_github_ca_pem(pem)?);
-        }
-        let client = builder
-            .build()
-            .map_err(|err| SourceError::ProviderUnreachable {
-                status: None,
-                message: format!("failed to build GitHub HTTP client: {err}"),
-            })?;
-        Ok(Self::with_client(config, client, manifest))
+        let client = direct::build_direct_client(&config)?;
+        Ok(Self::from_transport(
+            config,
+            GitHubTransport::Direct(client),
+            manifest,
+        ))
     }
 
-    pub(crate) fn with_client(
+    pub(crate) fn with_outbound(
         config: GitHubClientConfig,
-        client: Client,
+        outbound: Arc<dyn OutboundHttp>,
+        manifest: IntegrationProviderManifest,
+    ) -> Self {
+        Self::from_transport(config, GitHubTransport::Outbound(outbound), manifest)
+    }
+
+    fn from_transport(
+        config: GitHubClientConfig,
+        transport: GitHubTransport,
         manifest: IntegrationProviderManifest,
     ) -> Self {
         Self {
-            client,
+            transport,
             api_base_url: config.api_base_url.trim_end_matches('/').to_owned(),
             attachment_base_url: config
                 .attachment_base_url
                 .map(|url| url.trim_end_matches('/').to_owned()),
             manifest,
+        }
+    }
+
+    pub(crate) fn direct_client(&self) -> Option<&Client> {
+        match &self.transport {
+            GitHubTransport::Direct(client) => Some(client),
+            GitHubTransport::Outbound(_) => None,
+        }
+    }
+
+    pub(crate) fn outbound(&self) -> Option<&Arc<dyn OutboundHttp>> {
+        match &self.transport {
+            GitHubTransport::Outbound(outbound) => Some(outbound),
+            GitHubTransport::Direct(_) => None,
         }
     }
 
@@ -96,74 +112,15 @@ impl GitHubHttpClient {
         req: ApiRequest<'_>,
     ) -> Result<ApiResponse, SourceError> {
         let url = format!("{}{}", self.api_base_url, req.path_and_query);
-        let mut builder = self
-            .client
-            .request(req.method, &url)
-            .header(ACCEPT, ACCEPT_GITHUB_JSON)
-            .header(API_VERSION_HEADER, GITHUB_API_VERSION)
-            .header(USER_AGENT, USER_AGENT_VALUE);
-        if let Some(token) = req.bearer_token {
-            builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
-        }
-        if let Some(etag) = req.if_none_match {
-            builder = builder.header("If-None-Match", etag);
-        }
-        if let Some(body) = req.json_body {
-            builder = builder.header(CONTENT_TYPE, "application/json").body(body);
-        }
-        let response = builder
-            .send()
-            .await
-            .map_err(|err| SourceError::ProviderUnreachable {
-                status: None,
-                message: format!("GitHub request failed: {err}"),
-            })?;
-        self.finish_api_response(ctx, response, &req.not_found)
-            .await
-    }
-
-    async fn finish_api_response(
-        &self,
-        ctx: &EdgeRequestContext,
-        response: Response,
-        not_found: &NotFoundKind,
-    ) -> Result<ApiResponse, SourceError> {
-        let status = response.status();
-        let headers = response.headers().clone();
-        if status == StatusCode::NOT_MODIFIED {
-            return Ok(ApiResponse {
-                status,
-                headers,
-                body: Vec::new(),
-            });
-        }
-        let body = read_bounded_bytes(response, ctx.max_response_bytes).await?;
-        if status.is_success() {
-            return Ok(ApiResponse {
-                status,
-                headers,
-                body,
-            });
-        }
-        if matches!(not_found, NotFoundKind::OptionalResource)
-            && matches!(
-                status,
-                StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::UNPROCESSABLE_ENTITY
-            )
-        {
-            return Ok(ApiResponse {
-                status,
-                headers,
-                body,
-            });
-        }
-        Err(errors::map_http_error(
-            status,
-            &headers,
-            &body,
-            ctx.observed_at,
-            not_found,
-        ))
+        let (status, headers, body) = match &self.transport {
+            GitHubTransport::Direct(client) => {
+                direct::send_direct_api(client, ctx, &url, &req).await?
+            }
+            GitHubTransport::Outbound(outbound) => {
+                outbound::send_outbound_api(outbound, ctx, url, &req).await?
+            }
+        };
+        classify_api_response(ctx, status, headers, body, &req.not_found)
     }
 
     pub(crate) fn parse_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, SourceError> {
@@ -173,65 +130,85 @@ impl GitHubHttpClient {
         })
     }
 
+    pub(crate) fn parse_json_with_raw<T: DeserializeOwned>(
+        body: &[u8],
+    ) -> Result<(T, Value), SourceError> {
+        let raw: Value = Self::parse_json(body)?;
+        let value = T::deserialize(&raw).map_err(|err| SourceError::ProviderUnreachable {
+            status: None,
+            message: format!("invalid GitHub JSON payload: {err}"),
+        })?;
+        Ok((value, raw))
+    }
+
+    pub(crate) fn parse_json_list_with_raw<T: DeserializeOwned>(
+        body: &[u8],
+    ) -> Result<(Vec<T>, Vec<Value>), SourceError> {
+        let raw_list: Vec<Value> = Self::parse_json(body)?;
+        checklist_integration_core::transport::deserialize_json_list_with_raw(
+            raw_list,
+            "invalid GitHub JSON payload",
+        )
+    }
+
     pub(crate) fn resolve_attachment_target(
         &self,
-        logical_url: &str,
-    ) -> Result<(String, String), SourceError> {
-        let host = extract_https_host(logical_url).unwrap_or_default();
-        if !self.manifest.url_allowed(logical_url, None) {
-            return Err(SourceError::AttachmentHostDisallowed {
-                filename: logical_url.to_owned(),
-                host,
-            });
-        }
-        let Some(override_base) = &self.attachment_base_url else {
-            return Ok((logical_url.to_owned(), host));
-        };
-        let rest = logical_url.strip_prefix("https://").unwrap_or_default();
-        let path_part = rest.find(['/', '?', '#']).map_or("", |idx| &rest[idx..]);
-        Ok((format!("{override_base}/{host}{path_part}"), host))
+        logical_url: &reqwest::Url,
+    ) -> Result<(String, String, u16), SourceError> {
+        let host = checklist_integration_core::transport::check_attachment_url_allowed(
+            &self.manifest,
+            logical_url.as_str(),
+            logical_url.host_str(),
+            None,
+            logical_url.as_str(),
+        )?;
+        let port = logical_url.port_or_known_default().unwrap_or(443);
+        let target = self.attachment_base_url.as_deref().map_or_else(
+            || logical_url.to_string(),
+            |base| {
+                checklist_integration_core::transport::rewrite_override_url(
+                    base,
+                    Some(&host),
+                    logical_url.path(),
+                    logical_url.query(),
+                )
+            },
+        );
+        Ok((target, host, port))
     }
 }
 
-fn parse_github_ca_pem(pem: &[u8]) -> Result<Vec<reqwest::Certificate>, SourceError> {
-    let certs =
-        reqwest::Certificate::from_pem_bundle(pem).map_err(|err| SourceError::InvalidInput {
-            field: "public_ca_pem",
-            message: format!("invalid GitHub public CA bundle: {err}"),
-        })?;
-    if certs.is_empty() {
-        return Err(SourceError::InvalidInput {
-            field: "public_ca_pem",
-            message: "GitHub public CA bundle has no certificates".to_owned(),
+fn classify_api_response(
+    ctx: &EdgeRequestContext,
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+    not_found: &NotFoundKind,
+) -> Result<ApiResponse, SourceError> {
+    if status == StatusCode::NOT_MODIFIED || status.is_success() {
+        return Ok(ApiResponse {
+            status,
+            headers,
+            body,
         });
     }
-    Ok(certs)
-}
-
-async fn read_bounded_bytes(response: Response, max_bytes: u64) -> Result<Vec<u8>, SourceError> {
-    if let Some(len) = response.content_length()
-        && len > max_bytes
+    if matches!(not_found, NotFoundKind::OptionalResource)
+        && matches!(
+            status,
+            StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::UNPROCESSABLE_ENTITY
+        )
     {
-        return Err(SourceError::ProviderUnreachable {
-            status: Some(response.status().as_u16()),
-            message: format!("GitHub response {len} bytes exceeds {max_bytes} byte cap"),
+        return Ok(ApiResponse {
+            status,
+            headers,
+            body,
         });
     }
-    let mut stream = response.bytes_stream();
-    let mut out = Vec::new();
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|err| SourceError::ProviderUnreachable {
-            status: None,
-            message: format!("failed reading GitHub response stream: {err}"),
-        })?;
-        let next_len = (out.len() as u64).saturating_add(chunk.len() as u64);
-        if next_len > max_bytes {
-            return Err(SourceError::ProviderUnreachable {
-                status: None,
-                message: format!("GitHub response exceeded {max_bytes} byte cap"),
-            });
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+    Err(errors::map_http_error(
+        status,
+        &headers,
+        &body,
+        ctx.observed_at,
+        not_found,
+    ))
 }

@@ -1,7 +1,5 @@
 //! Single-use, 5-minute TTL credential staging handles bound to caller and provider (§7.1).
-
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::{collections::HashMap, sync::Mutex};
 
 use checklist_domain::identity::encode_secret;
 use checklist_integration_core::CredentialKind;
@@ -23,7 +21,6 @@ pub struct HandleBinding {
     pub caller_principal: String,
     pub provider_id: String,
 }
-
 pub struct StagedSecretInput {
     pub credential_kind: CredentialKind,
     pub secret: SecretString,
@@ -31,19 +28,16 @@ pub struct StagedSecretInput {
     pub account_hint: Option<String>,
     pub expires_at: Option<OffsetDateTime>,
 }
-
 #[derive(Clone, Eq, PartialEq)]
 pub struct StagedHandleReceipt {
     pub handle: String,
     pub expires_at: OffsetDateTime,
 }
-
 pub struct ConsumeHandleInput<'a> {
     pub binding: HandleBinding,
     pub connection_id: &'a str,
     pub handle: &'a str,
 }
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConsumedCredential {
     pub encrypted: EncryptedCredential,
@@ -52,7 +46,6 @@ pub struct ConsumedCredential {
     pub account_hint: Option<String>,
     pub expires_at: Option<OffsetDateTime>,
 }
-
 struct StagedRecord {
     binding: HandleBinding,
     sealed_staging: EncryptedCredential,
@@ -62,18 +55,14 @@ struct StagedRecord {
     credential_expires_at: Option<OffsetDateTime>,
     handle_expires_at: OffsetDateTime,
 }
-
-/// In-memory store of single-use credential handles (encrypted at rest in RAM, swept on expiry).
 #[derive(Default)]
 pub struct CredentialHandleStore {
     entries: Mutex<HashMap<String, StagedRecord>>,
 }
-
 impl CredentialHandleStore {
     pub fn new() -> Self {
         Self::default()
     }
-
     pub fn stage(
         &self,
         keys: &IntegrationKeyRing,
@@ -112,7 +101,6 @@ impl CredentialHandleStore {
         guard.insert(handle.clone(), rec);
         Ok(StagedHandleReceipt { handle, expires_at })
     }
-
     pub fn consume(
         &self,
         keys: &IntegrationKeyRing,
@@ -139,7 +127,6 @@ impl CredentialHandleStore {
             expires_at: rec.credential_expires_at,
         })
     }
-
     fn lock_entries(
         &self,
         now: OffsetDateTime,
@@ -151,7 +138,6 @@ impl CredentialHandleStore {
         g.retain(|_, r| now <= r.handle_expires_at);
         Ok(g)
     }
-
     fn take_verified_record(
         &self,
         binding: &HandleBinding,
@@ -165,7 +151,6 @@ impl CredentialHandleStore {
         g.remove(handle).ok_or(EdgeError::CredentialHandleInvalid)
     }
 }
-
 fn binding_aad<'a>(b: &'a HandleBinding, connection_id: &'a str) -> CredentialAad<'a> {
     CredentialAad {
         server_id: b.server_id,
@@ -174,7 +159,6 @@ fn binding_aad<'a>(b: &'a HandleBinding, connection_id: &'a str) -> CredentialAa
         provider_id: &b.provider_id,
     }
 }
-
 fn generate_handle() -> Result<String, EdgeError> {
     let mut entropy = [0u8; 32];
     SystemRandom::new()

@@ -1,7 +1,8 @@
 //! Bridge request authentication, strict JSON admission, response serialization and §8.4 auditing.
-
-use std::future::Future;
-use std::time::{Duration, Instant};
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
 
 use axum::{
     body::{Body, Bytes},
@@ -35,7 +36,6 @@ pub(super) struct AuditMeta<'a> {
     pub(super) correlation_id: &'a str,
     pub(super) started: Instant,
 }
-
 pub(super) fn unparsed_meta(route: EdgeRouteLabel, started: Instant) -> AuditMeta<'static> {
     AuditMeta {
         route,
@@ -45,7 +45,6 @@ pub(super) fn unparsed_meta(route: EdgeRouteLabel, started: Instant) -> AuditMet
         started,
     }
 }
-
 pub(super) struct PostRouteSpec<'a> {
     pub(super) route: EdgeRouteLabel,
     pub(super) expected_path: &'static str,
@@ -53,15 +52,12 @@ pub(super) struct PostRouteSpec<'a> {
     pub(super) headers: &'a HeaderMap,
     pub(super) body: &'a Bytes,
 }
-
 pub(super) trait BridgePostRequest: DeserializeOwned {
     fn audit_fields(&self) -> (EdgeOperationLabel, &str, &str);
 }
-
 pub(super) trait IntoBridgeReply {
     fn into_bridge_response(self, meta: AuditMeta<'_>) -> Response;
 }
-
 impl<T: Serialize> IntoBridgeReply for T {
     fn into_bridge_response(self, meta: AuditMeta<'_>) -> Response {
         let (resp, bytes) = serialize_json_response(StatusCode::OK, &self, None);
@@ -69,7 +65,6 @@ impl<T: Serialize> IntoBridgeReply for T {
         resp
     }
 }
-
 impl IntoBridgeReply for ExecuteHttpReply {
     fn into_bridge_response(self, meta: AuditMeta<'_>) -> Response {
         match self {
@@ -81,7 +76,6 @@ impl IntoBridgeReply for ExecuteHttpReply {
         }
     }
 }
-
 pub(super) async fn handle_authenticated_post<Req, Resp, ExecFn, Fut>(
     service: &EdgeService,
     spec: PostRouteSpec<'_>,
@@ -112,7 +106,6 @@ where
         Err(err) => audit_error_response(meta, err),
     }
 }
-
 fn build_no_store_response(
     status: StatusCode,
     body: Vec<u8>,
@@ -124,7 +117,6 @@ fn build_no_store_response(
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
-
 fn serialize_binary_attachment_response(dl: &DownloadedAttachment, payload: Vec<u8>) -> Response {
     let mut response = build_no_store_response(StatusCode::OK, payload, "application/octet-stream");
     let h = response.headers_mut();
@@ -138,7 +130,6 @@ fn serialize_binary_attachment_response(dl: &DownloadedAttachment, payload: Vec<
     }
     response
 }
-
 fn authenticate_and_decode<T: DeserializeOwned>(
     svc: &EdgeService,
     spec: &PostRouteSpec<'_>,
@@ -153,7 +144,6 @@ fn authenticate_and_decode<T: DeserializeOwned>(
     serde_json::from_slice::<T>(spec.body)
         .map_err(|_| EdgeError::BadRequest("invalid edge request payload"))
 }
-
 pub(super) fn verify_exact_bridge_request(
     svc: &EdgeService,
     method: &Method,
@@ -176,7 +166,6 @@ pub(super) fn verify_exact_bridge_request(
     svc.bridge_secret
         .verify_request(&parts, OffsetDateTime::now_utc())
 }
-
 pub(super) fn audit_error_response(meta: AuditMeta<'_>, err: EdgeError) -> Response {
     let info = crate::error_mapping::edge_meta(&err);
     let status = StatusCode::from_u16(info.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -199,7 +188,6 @@ pub(super) fn audit_error_response(meta: AuditMeta<'_>, err: EdgeError) -> Respo
     emit_audit(meta, info.status, bytes, info.log_reason);
     resp
 }
-
 pub(super) fn emit_audit(meta: AuditMeta<'_>, status: u16, bytes: u64, reason_code: &'static str) {
     emit_audit_log(&EdgeAuditRecord {
         route: meta.route,
@@ -212,7 +200,6 @@ pub(super) fn emit_audit(meta: AuditMeta<'_>, status: u16, bytes: u64, reason_co
         correlation_id: meta.correlation_id.to_owned(),
     });
 }
-
 pub(super) fn serialize_json_response<T: Serialize>(
     status: StatusCode,
     payload: &T,
@@ -226,7 +213,6 @@ pub(super) fn serialize_json_response<T: Serialize>(
     }
     (response, len)
 }
-
 pub(super) fn resolve_stage_host(
     manifest: &IntegrationProviderManifest,
     supplied: Option<&str>,
@@ -242,7 +228,6 @@ pub(super) fn resolve_stage_host(
     }
     Ok(chosen)
 }
-
 pub(super) fn build_internal_upload_client(ca_pem: Option<&[u8]>) -> Result<Client, EdgeError> {
     let mut b =
         base_http_client_builder(INTERNAL_UPLOAD_CONNECT_TIMEOUT).timeout(INTERNAL_UPLOAD_TIMEOUT);

@@ -1,6 +1,4 @@
-//! Separate `checklist-integration-edge` process holding external integration
-//! credentials and making all outbound external HTTP calls (`docs/external-integrations.md` §7–§8).
-
+//! Separate `checklist-integration-edge` process holding external integration credentials (§7–§8).
 pub mod auth;
 pub mod catalog;
 pub mod client;
@@ -13,7 +11,6 @@ pub mod logging;
 pub mod rate_limit;
 pub mod server;
 pub mod vault;
-
 pub use auth::{BridgeSecret, EDGE_SIGNATURE_HEADER, EDGE_TIMESTAMP_HEADER, SignedRequestParts};
 pub use client::{EdgeClientConfig, IntegrationEdgeClient};
 pub use config::{

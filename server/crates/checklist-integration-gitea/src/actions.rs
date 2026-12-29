@@ -65,8 +65,19 @@ async fn apply_to_loaded_issue(
     issue: &GiteaIssue,
     action: &ExternalAction,
 ) -> Result<ExternalActionReceipt, SourceError> {
-    let existing = load_issue_comments(transport, ctx, credential, route).await?;
-    if let Some(matched_id) = find_existing_marker(&existing, &action.idempotency_marker) {
+    let existing_id = if issue.comments == Some(0) {
+        None
+    } else {
+        find_existing_marker_comment(
+            transport,
+            ctx,
+            credential,
+            route,
+            &action.idempotency_marker,
+        )
+        .await?
+    };
+    if let Some(matched_id) = existing_id {
         let _ = sync_issue_state(transport, ctx, credential, route, issue, action.kind).await?;
         return Ok(build_applied_receipt(
             ctx,
@@ -143,14 +154,14 @@ async fn load_target_issue(
     }
 }
 
-async fn load_issue_comments(
+async fn find_existing_marker_comment(
     transport: &GiteaTransport,
     ctx: &EdgeRequestContext,
     credential: &ResolvedCredential,
     route: &GiteaIssueRoute<'_>,
-) -> Result<Vec<GiteaComment>, SourceError> {
+    marker: &str,
+) -> Result<Option<String>, SourceError> {
     let mut page = 1u32;
-    let mut comments = Vec::new();
     for _ in 0..COMMENT_SCAN_MAX_PAGES {
         let resp = transport
             .send(
@@ -167,20 +178,18 @@ async fn load_issue_comments(
             .await?;
         let batch: Vec<GiteaComment> = GiteaTransport::decode_json_list(&resp.body)?;
         let count = batch.len();
-        comments.extend(batch);
+        if let Some(matched) = batch.iter().find_map(|entry| {
+            let body = entry.body.as_deref()?;
+            has_idempotency_marker(body, marker).then(|| entry.id.to_string())
+        }) {
+            return Ok(Some(matched));
+        }
         let Some(next) = compute_next_page(&resp.headers, page, COMMENT_SCAN_LIMIT, count) else {
             break;
         };
         page = next;
     }
-    Ok(comments)
-}
-
-fn find_existing_marker(comments: &[GiteaComment], marker: &str) -> Option<String> {
-    comments.iter().find_map(|entry| {
-        let body = entry.body.as_deref()?;
-        has_idempotency_marker(body, marker).then(|| entry.id.to_string())
-    })
+    Ok(None)
 }
 
 async fn post_marked_comment(

@@ -3,6 +3,7 @@
 mod gitea_adapter {
     mod discovery;
     pub(crate) mod fixtures;
+    mod hardening;
     pub(crate) mod intake_and_actions;
     pub(crate) mod mock_issues;
     pub(crate) mod mock_server;

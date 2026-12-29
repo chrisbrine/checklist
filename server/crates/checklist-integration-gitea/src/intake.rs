@@ -29,27 +29,17 @@ pub(crate) async fn validate_gitea_credential(
         });
     }
     let host = transport.resolve_host(ctx, credential)?;
-    let user_resp = transport
-        .send(
-            ctx,
-            credential,
-            GiteaRequest::get("/user".to_owned(), MissingPolicy::Scope("user".to_owned())),
-        )
-        .await?;
+    let user_req = GiteaRequest::get("/user".to_owned(), MissingPolicy::Scope("user".to_owned()));
+    let user_resp = transport.send(ctx, credential, user_req).await?;
     let user_scopes = read_header(&user_resp.headers, "x-oauth-scopes")
         .map(validate_oauth_scope_list)
         .transpose()?;
     let user: GiteaUser = GiteaTransport::decode_json(&user_resp.body)?;
-    let repo_probe = transport
-        .send(
-            ctx,
-            credential,
-            GiteaRequest::get(
-                "/user/repos?limit=1&page=1".to_owned(),
-                MissingPolicy::Scope("repositories".to_owned()),
-            ),
-        )
-        .await?;
+    let repo_req = GiteaRequest::get(
+        "/user/repos?limit=1&page=1".to_owned(),
+        MissingPolicy::Scope("repositories".to_owned()),
+    );
+    let repo_probe = transport.send(ctx, credential, repo_req).await?;
     let (granted_scopes, permission_summary) = match user_scopes {
         Some(granted) => (
             granted,
@@ -218,24 +208,46 @@ pub(crate) async fn list_gitea_changed_items(
     let page = parse_page_number(request.cursor.opaque_cursor.as_deref())?;
     let per_page = request.limit.clamp(1, 50);
     let query = build_issue_list_query(request, page, per_page);
-    let resp = transport
-        .send(
-            ctx,
-            credential,
-            GiteaRequest::get(
-                format!("/repos/{owner}/{repo}/issues?{query}"),
-                MissingPolicy::Scope(request.scope.canonical_id.clone()),
-            ),
-        )
-        .await?;
+    let if_none_match = request
+        .cursor
+        .opaque_cursor
+        .is_none()
+        .then(|| request.cursor.etag.clone())
+        .flatten();
+    let req = GiteaRequest::get_conditional(
+        format!("/repos/{owner}/{repo}/issues?{query}"),
+        if_none_match,
+        MissingPolicy::Scope(request.scope.canonical_id.clone()),
+    );
+    let resp = transport.send(ctx, credential, req).await?;
+    let etag = read_header(&resp.headers, "etag")
+        .map(ToOwned::to_owned)
+        .or_else(|| request.cursor.etag.clone());
+    if resp.status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(core::ChangedItemsPage {
+            items: Vec::new(),
+            has_more: false,
+            next_cursor: None,
+            not_modified: true,
+            etag,
+            high_water_updated_at: request.cursor.since_timestamp,
+        });
+    }
+    decode_changed_issues_page(transport, request, &resp, (page, per_page), etag)
+}
+
+fn decode_changed_issues_page(
+    transport: &GiteaTransport,
+    request: core::ChangedItemsRequest<'_>,
+    resp: &crate::http::GiteaResponse,
+    (page, per_page): (u32, u32),
+    etag: Option<String>,
+) -> Result<core::ChangedItemsPage, core::SourceError> {
     let raw_issues: Vec<GiteaIssue> = GiteaTransport::decode_json_list(&resp.body)?;
     let raw_len = raw_issues.len();
     let mut items = Vec::with_capacity(raw_len);
     let mut high_water = request.cursor.since_timestamp;
-    for issue in raw_issues {
-        if is_gitea_pull_request(&issue) {
-            continue;
-        }
+    for issue in raw_issues.into_iter().filter(|i| !is_gitea_pull_request(i)) {
         let summary = map_issue_summary(request.scope, &issue, &transport.manifest)?;
         if high_water.is_none_or(|prev| summary.updated_at > prev) {
             high_water = Some(summary.updated_at);
@@ -248,7 +260,7 @@ pub(crate) async fn list_gitea_changed_items(
         has_more: next_page.is_some(),
         next_cursor: next_page.map(|n| n.to_string()),
         not_modified: false,
-        etag: None,
+        etag,
         high_water_updated_at: high_water,
     })
 }
@@ -258,25 +270,23 @@ fn build_issue_list_query(
     page: u32,
     per_page: u32,
 ) -> String {
-    let mut pairs: Vec<(&str, String)> = Vec::with_capacity(6);
-    pairs.push((
-        "state",
-        if request.filters.include_closed {
-            "all"
-        } else {
-            "open"
-        }
-        .to_owned(),
-    ));
-    pairs.push(("type", "issues".to_owned()));
-    pairs.push(("limit", per_page.to_string()));
-    pairs.push(("page", page.to_string()));
-    if let Some(since_ts) = request
+    let state = if request.filters.include_closed {
+        "all"
+    } else {
+        "open"
+    };
+    let mut pairs = vec![
+        ("state", state.to_owned()),
+        ("type", "issues".to_owned()),
+        ("limit", per_page.to_string()),
+        ("page", page.to_string()),
+    ];
+    if let Some(ts) = request
         .cursor
         .effective_since()
-        .and_then(|ts| ts.format(&Rfc3339).ok())
+        .and_then(|t| t.format(&Rfc3339).ok())
     {
-        pairs.push(("since", since_ts));
+        pairs.push(("since", ts));
     }
     if !request.filters.labels.is_empty() {
         pairs.push(("labels", request.filters.labels.join(",")));

@@ -14,6 +14,9 @@ use crate::adapter::{SentryIssueSource, is_safe_slug, parse_scope_slugs};
 use crate::api::issue::SentryComment;
 use crate::http::ApiCall;
 use crate::http::errors::ErrorContext;
+use crate::http::headers::{parse_next_cursor, percent_encode};
+
+const MAX_COMMENT_PAGES: usize = 10;
 
 pub(super) struct ActionTarget<'a> {
     pub(super) region_host: &'a str,
@@ -41,45 +44,70 @@ pub(super) async fn apply_action(
         project: &project,
         external_id,
     };
-    let existing = match find_existing_marker_comment(
-        source,
-        ctx,
-        credential,
-        &target,
-        &action.idempotency_marker,
-    )
-    .await
-    {
-        Ok(found) => found,
-        Err(SourceError::ItemDeletedOrTransferred { message, .. }) => {
-            return Ok(item_gone_receipt(ctx, message));
-        }
-        Err(err) => return Err(err),
-    };
+    let existing =
+        match lookup_marker_or_gone(source, ctx, credential, &target, &action.idempotency_marker)
+            .await?
+        {
+            Ok(found) => found,
+            Err(gone_receipt) => return Ok(gone_receipt),
+        };
     let status_note = apply_status_transition(source, ctx, credential, &target, action).await?;
     if let Some(comment_id) = existing {
-        return Ok(ExternalActionReceipt {
-            state: ActionReceiptState::Applied,
-            applied_via: Some(ActionAppliedVia::AlreadyAppliedMarker),
-            text: status_note.unwrap_or_else(|| "Note already posted on Sentry issue.".to_owned()),
-            at: ctx.observed_at,
-            external_action_id: Some(comment_id),
-            reason_code: None,
-        });
+        let text = status_note.unwrap_or_else(|| "Note already posted on Sentry issue.".to_owned());
+        return Ok(applied_receipt(
+            ctx,
+            ActionAppliedVia::AlreadyAppliedMarker,
+            text,
+            comment_id,
+        ));
     }
     let posted_id = post_marked_comment(source, ctx, credential, &target, action).await?;
     let text = match status_note {
         Some(prefix) => format!("{prefix} Added note."),
         None => "Added note to Sentry issue.".to_owned(),
     };
-    Ok(ExternalActionReceipt {
+    Ok(applied_receipt(
+        ctx,
+        ActionAppliedVia::Executed,
+        text,
+        posted_id,
+    ))
+}
+
+async fn lookup_marker_or_gone(
+    source: &SentryIssueSource,
+    ctx: &EdgeRequestContext,
+    credential: &ResolvedCredential,
+    target: &ActionTarget<'_>,
+    marker: &str,
+) -> Result<Result<Option<String>, ExternalActionReceipt>, SourceError> {
+    match find_existing_marker_comment(source, ctx, credential, target, marker).await {
+        Ok(found) => Ok(Ok(found)),
+        Err(SourceError::ItemDeletedOrTransferred { message, .. }) => {
+            Ok(Err(item_gone_receipt(ctx, message)))
+        }
+        Err(err) => {
+            let res: Result<Result<Option<String>, ExternalActionReceipt>, SourceError> = Err(err);
+            source.evict_region_on_error(credential, target.org, &res);
+            res
+        }
+    }
+}
+
+fn applied_receipt(
+    ctx: &EdgeRequestContext,
+    applied_via: ActionAppliedVia,
+    text: String,
+    external_action_id: String,
+) -> ExternalActionReceipt {
+    ExternalActionReceipt {
         state: ActionReceiptState::Applied,
-        applied_via: Some(ActionAppliedVia::Executed),
+        applied_via: Some(applied_via),
         text,
         at: ctx.observed_at,
-        external_action_id: Some(posted_id),
+        external_action_id: Some(external_action_id),
         reason_code: None,
-    })
+    }
 }
 
 fn validate_action_request(
@@ -119,27 +147,42 @@ async fn find_existing_marker_comment(
     target: &ActionTarget<'_>,
     marker: &str,
 ) -> Result<Option<String>, SourceError> {
-    let path = format!(
+    let base = format!(
         "/api/0/organizations/{}/issues/{}/comments/",
         target.org, target.external_id
     );
-    let resp = source
-        .http
-        .get_json::<Vec<SentryComment>>(
-            ctx,
-            credential,
-            target.region_host,
-            &path,
-            ErrorContext::Item {
-                external_id: target.external_id,
-            },
-        )
-        .await?;
-    Ok(resp
-        .value
-        .into_iter()
-        .find(|comment| has_idempotency_marker(comment.body_text(), marker))
-        .map(|comment| comment.id))
+    let mut cursor: Option<String> = None;
+    for _ in 0..MAX_COMMENT_PAGES {
+        let path = match cursor.as_deref() {
+            Some(c) => format!("{base}?cursor={}", percent_encode(c)),
+            None => base.clone(),
+        };
+        let resp = source
+            .http
+            .get_json::<Vec<SentryComment>>(
+                ctx,
+                credential,
+                target.region_host,
+                &path,
+                ErrorContext::Item {
+                    external_id: target.external_id,
+                },
+            )
+            .await?;
+        if let Some(comment) = resp
+            .value
+            .into_iter()
+            .find(|comment| has_idempotency_marker(comment.body_text(), marker))
+        {
+            return Ok(Some(comment.id));
+        }
+        let next = parse_next_cursor(&resp.headers);
+        if next.is_none() || next == cursor {
+            break;
+        }
+        cursor = next;
+    }
+    Ok(None)
 }
 
 async fn apply_status_transition(

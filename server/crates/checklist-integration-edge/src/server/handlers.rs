@@ -1,7 +1,5 @@
 //! Authenticated axum route handlers for the private server<->edge bridge (§7.2).
-
-use std::sync::Arc;
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use axum::{
     body::Bytes,
@@ -35,7 +33,6 @@ macro_rules! bridge_req {
         }
     )+};
 }
-
 bridge_req!(
     StageCredentialRequest => |s| match s.method_kind {
         StageMethodKind::Token | StageMethodKind::OauthStart | StageMethodKind::OauthPoll => EdgeOperationLabel::StageToken,
@@ -46,11 +43,9 @@ bridge_req!(
     ProvisionWebhookSecretRequest => |_s| EdgeOperationLabel::ProvisionWebhookSecret,
     VerifyWebhookNudgeRequest => |_s| EdgeOperationLabel::VerifyWebhookNudge,
 );
-
 pub(crate) async fn handle_health_live() -> Response {
     serialize_json_response(StatusCode::OK, &serde_json::json!({"status": "live"}), None).0
 }
-
 pub(crate) async fn handle_health_ready(State(svc): State<Arc<EdgeService>>) -> Response {
     let (st, lbl) = if svc.is_ready() {
         (StatusCode::OK, "ready")
@@ -59,7 +54,6 @@ pub(crate) async fn handle_health_ready(State(svc): State<Arc<EdgeService>>) -> 
     };
     serialize_json_response(st, &serde_json::json!({"status": lbl}), None).0
 }
-
 pub(crate) async fn handle_internal_health(
     State(svc): State<Arc<EdgeService>>,
     OriginalUri(uri): OriginalUri,
@@ -82,7 +76,6 @@ pub(crate) async fn handle_internal_health(
     emit_audit(meta, st.as_u16(), bytes, "ok");
     resp
 }
-
 macro_rules! post_handler {
     ($($fn_name:ident, $lbl:expr, $route:expr, |$svc:ident, $q:ident| $call:expr;)+) => {$(
         pub(crate) async fn $fn_name(
@@ -102,7 +95,6 @@ macro_rules! post_handler {
         }
     )+};
 }
-
 post_handler!(
     handle_stage_credential, EdgeRouteLabel::StageCredential, ROUTE_STAGE_CREDENTIAL,
         |svc, q| svc.stage_credential(q);
@@ -115,11 +107,9 @@ post_handler!(
     handle_webhook_verify, EdgeRouteLabel::WebhookVerify, ROUTE_WEBHOOK_VERIFY,
         |svc, q| std::future::ready(svc.verify_webhook_nudge(q));
 );
-
 fn request_target(uri: &Uri) -> &str {
     uri.path_and_query().map_or(uri.path(), |pq| pq.as_str())
 }
-
 pub(crate) async fn handle_not_found() -> Response {
     emit_audit(
         unparsed_meta(EdgeRouteLabel::Unknown, Instant::now()),
@@ -127,8 +117,8 @@ pub(crate) async fn handle_not_found() -> Response {
         0,
         "route_not_found",
     );
-    let envelope = EdgeErrorEnvelope {
+    let env = EdgeErrorEnvelope {
         error: simple_edge_error("NOT_FOUND", "unknown integration edge route", "none"),
     };
-    serialize_json_response(StatusCode::NOT_FOUND, &envelope, None).0
+    serialize_json_response(StatusCode::NOT_FOUND, &env, None).0
 }

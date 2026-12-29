@@ -29,7 +29,7 @@ async fn sentry_adapter_passes_full_conformance_suite() {
     config
         .regional_base_urls
         .insert("us.sentry.io".to_owned(), base_url);
-    let source = Arc::new(SentryIssueSource::with_config(config));
+    let source = Arc::new(SentryIssueSource::with_config(config).expect("sentry source"));
     let report = ConformanceSuite::new(source)
         .run(&build_conformance_scenario())
         .await

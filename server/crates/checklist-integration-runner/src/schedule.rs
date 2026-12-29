@@ -6,9 +6,9 @@
 use std::collections::HashSet;
 
 use checklist_store_integrations::{
-    CheckRunRecord, CheckRunScopeKind, CheckRunState, CheckRunTrigger, CheckRunWaitReason,
-    ConnectionRecord, ConnectionState, InstallationIntegrationSettings, IntegrationLinkRecord,
-    IntegrationStore, LinkState, ORPHAN_RUNNING_STALE_SECONDS,
+    CheckRunRecord, CheckRunState, CheckRunTrigger, CheckRunWaitReason, ConnectionRecord,
+    ConnectionState, InstallationIntegrationSettings, IntegrationLinkRecord, IntegrationStore,
+    LinkState, ORPHAN_RUNNING_STALE_SECONDS,
 };
 use time::{Duration, OffsetDateTime};
 
@@ -156,21 +156,23 @@ pub async fn maybe_enqueue_scheduled_global_check(
     admission: &dyn WriteAdmissionGate,
     now: OffsetDateTime,
 ) -> Result<ScheduledCheckOutcome, RunnerError> {
-    let settings = store.get_installation_settings().await?;
-    if settings.check_interval_hours.is_none() {
-        return Ok(ScheduledCheckOutcome::Skipped(ScheduleSkipReason::Disabled));
+    let snapshot = store.load_schedule_snapshot().await?;
+    if let ScheduleEvaluation::Skip(reason) = evaluate_global_schedule(
+        snapshot.settings,
+        snapshot.latest_global.as_ref(),
+        snapshot.has_eligible_link,
+        WriteAdmissionStatus::Open,
+        now,
+    ) {
+        return Ok(ScheduledCheckOutcome::Skipped(reason));
     }
-    let admission_status = admission.check_admission().await;
-    if let WriteAdmissionStatus::Closed(reason) = admission_status {
+    if let WriteAdmissionStatus::Closed(reason) = admission.check_admission().await {
         return Ok(ScheduledCheckOutcome::Skipped(
             ScheduleSkipReason::AdmissionClosed(reason),
         ));
     }
-    let eligible = has_eligible_active_link(store).await?;
-    let latest_global = store
-        .latest_check_run(CheckRunScopeKind::Global, None)
-        .await?;
-    if latest_global
+    if snapshot
+        .latest_global
         .as_ref()
         .is_some_and(|run| is_stale_running_run(run, now))
     {
@@ -179,20 +181,7 @@ pub async fn maybe_enqueue_scheduled_global_check(
             .reclaim_orphaned_running_runs(&[], Some(stale_before))
             .await?;
     }
-    match evaluate_global_schedule(
-        settings,
-        latest_global.as_ref(),
-        eligible,
-        admission_status,
-        now,
-    ) {
-        ScheduleEvaluation::Skip(reason) => Ok(ScheduledCheckOutcome::Skipped(reason)),
-        ScheduleEvaluation::DueNow => enqueue_automatic_global(store).await,
-    }
-}
-
-async fn has_eligible_active_link(store: &IntegrationStore) -> Result<bool, RunnerError> {
-    Ok(store.has_eligible_active_link().await?)
+    enqueue_automatic_global(store).await
 }
 
 async fn enqueue_automatic_global(

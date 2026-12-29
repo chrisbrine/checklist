@@ -16,7 +16,10 @@ use crate::types::{ExternalItemDisposition, ExternalItemIdentity, ExternalItemRe
 pub(crate) use queries::{
     InsertExternalItem, build_insert_item, insert_external_item, reattach_external_item,
 };
-pub use queries::{list_ticket_external_items, lookup_external_item, lookup_latest_external_item};
+pub use queries::{
+    list_ticket_external_items, lookup_external_item, lookup_latest_external_item,
+    lookup_latest_external_items,
+};
 use row::validate_item_error_code;
 pub(crate) use row::{
     EncodedObservation, bind_observation_fields, encode_observation, encode_optional_counts,

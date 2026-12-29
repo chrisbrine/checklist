@@ -68,50 +68,16 @@ fn reject_expired_or_malformed_grants() {
     ));
 }
 
-use crate::egress::test_fixtures::{StaticDns, TestCa, spawn_tls};
-use crate::{
-    BridgeSecret, ConsumeHandleRequest, EdgeServiceParts, EgressConfig, EgressHttpClient,
-    IntegrationKeyRing, RateLimitScheduler,
-};
+use crate::ConsumeHandleRequest;
 use axum::{Json, Router, http::StatusCode, routing::post};
-use checklist_integration_core::IntegrationProviderRegistry;
-use std::{collections::BTreeMap, sync::Arc};
 
 async fn offline_service(router: Router) -> EdgeService {
-    let hosts = ["github.com", "sentry.io"];
-    let ca = TestCa::new("OAuth offline");
-    let addr = spawn_tls(router, ca.server_tls_sans(&hosts).await).await;
-    let mut config = EgressConfig {
-        public_ca_pem: Some(ca.ca_pem),
-        ..Default::default()
-    };
-    let ips = vec!["140.82.121.6".parse().unwrap()];
-    config.dns_lookup = Some(Arc::new(StaticDns(HashMap::from(
-        hosts.map(|h| (h.into(), ips.clone())),
-    ))));
-    let remap = Arc::new(HashMap::from(hosts.map(|h| (h.into(), addr))));
-    let egress = EgressHttpClient::new_with_test_dial_remap(config, remap).unwrap();
-    let registry = Arc::new(
-        IntegrationProviderRegistry::builder()
-            .register_manifest(checklist_integration_github::github_manifest())
-            .unwrap()
-            .register_manifest(checklist_integration_sentry::sentry_manifest())
-            .unwrap()
-            .build(),
-    );
-    let mut service = EdgeService::new(EdgeServiceParts {
-        server_id: Uuid::new_v4(),
-        store_incarnation: Uuid::new_v4(),
-        key_ring: IntegrationKeyRing::from_single_key(1, [0x77; 32]).unwrap(),
-        bridge_secret: BridgeSecret::from_bytes(vec![0x99; 32]).unwrap(),
-        rate_limiter: Arc::new(RateLimitScheduler::from_registry(&registry)),
-        registry,
-        egress: Arc::new(egress),
-        vault: None,
-        app_flow_exchangers: BTreeMap::new(),
-        internal_ca_pem: None,
-    })
-    .unwrap();
+    let mut service = super::super::hardening_tests::build_edge_with_hosts(
+        &["github.com", "sentry.io"],
+        router,
+        false,
+    )
+    .await;
     service.oauth.clients =
         HashMap::from([("github", "test-gh".into()), ("sentry", "test-se".into())]);
     service

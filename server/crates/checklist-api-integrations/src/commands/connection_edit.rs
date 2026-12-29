@@ -1,5 +1,4 @@
 //! `integration_connection_edit` command handler (rotate credential, `validate_only`, metadata).
-
 use checklist_domain::identity::identifier_valid;
 use checklist_integration_core::{CredentialKind, IntegrationRefusalCode as R, ValidatedAccount};
 use checklist_integration_edge::{EdgeCredentialInput as Eci, validate_vault_secret_name};
@@ -21,6 +20,7 @@ use crate::auth::{
 use crate::commands::edge_validate::{
     consume_staged_handle, load_usable_connection_credential, require_valid_account,
 };
+use crate::commands::helpers::{HandleCommandPrecheck, precheck_handle_command};
 use crate::commands::{CommandInput, connection_event_reply, submit_event};
 use crate::error::{ApiError, ApiRes, bad, bad_req, conflict};
 use crate::queries::parse_args;
@@ -36,7 +36,6 @@ struct EditArgs {
     validate_only: bool,
     account_display: Option<String>,
 }
-
 pub(crate) async fn integration_connection_edit(
     svc: &Svc,
     input: CommandInput<'_>,
@@ -50,12 +49,8 @@ pub(crate) async fn integration_connection_edit(
             "give at most one of credential_handle or vault_secret_name",
         ));
     }
-    let auth = require_integration_setup_authority(
-        &svc.identity,
-        input.access,
-        &["integration_connection_edit"],
-    )
-    .await?;
+    let m = "integration_connection_edit";
+    let auth = require_integration_setup_authority(&svc.identity, input.access, &[m]).await?;
     let cur = svc
         .store
         .integrations()
@@ -63,20 +58,17 @@ pub(crate) async fn integration_connection_edit(
         .await?;
     precheck_connection_manage(svc, &auth, &cur).await?;
     let _ = svc.registry.require_enabled(&cur.provider_id)?;
-    let prep = resolve_edit(svc, &cur, &a, auth.caller.subject.principal()).await?;
-    submit_event(
-        svc,
-        input,
-        "integration_connection_edit",
-        None,
-        move |db, a, p| {
-            let (prep, auth) = (prep.clone(), auth.clone());
-            Box::pin(async move { apply_edit(db, &auth, prep, &a, p).await })
-        },
-    )
+    let principal = auth.caller.subject.principal();
+    let prep = match precheck_handle_command(svc, &input, m, principal).await? {
+        HandleCommandPrecheck::SkipHandleAndSubmit => Err(bad_req("command admission required")),
+        HandleCommandPrecheck::Proceed => resolve_edit(svc, &cur, &a, principal).await?,
+    };
+    submit_event(svc, input, m, None, move |db, a, p| {
+        let (prep, auth) = (prep.clone(), auth.clone());
+        Box::pin(async move { apply_edit(db, &auth, prep, &a, p).await })
+    })
     .await
 }
-
 async fn apply_edit(
     db: &mut PgConnection,
     auth: &SetupAuthority,
@@ -98,7 +90,6 @@ async fn apply_edit(
         proof,
     ))
 }
-
 async fn resolve_edit(
     svc: &Svc,
     cur: &ConnectionRecord,
@@ -117,7 +108,6 @@ async fn resolve_edit(
         Err(e) => Err(e),
     }
 }
-
 async fn prepare_edit(
     svc: &Svc,
     cur: &ConnectionRecord,
@@ -127,22 +117,29 @@ async fn prepare_edit(
     if let Some(h) = a.credential_handle.as_deref() {
         let mat = consume_staged_handle(svc, &cur.provider_id, &cur.id, h, principal).await?;
         let acct = require_valid_account(svc, &cur.provider_id, mat.edge_cred).await?;
-        let rotation = Some((mat.kind, mat.storage));
-        let account = Some((acct, mat.expires_at));
-        return Ok((build_edit(a, rotation, account), true));
+        return Ok((
+            build_edit(
+                a,
+                Some((mat.kind, mat.storage)),
+                Some((acct, mat.expires_at)),
+            ),
+            true,
+        ));
     }
     if let Some(v) = a.vault_secret_name.as_deref() {
         validate_vault_secret_name(v).map_err(|_| bad("vault_secret_name", "invalid"))?;
-        let vault_secret_name = v.trim().to_owned();
+        let name = v.trim().to_owned();
         let cred = Eci::VaultReference {
-            vault_secret_name: vault_secret_name.clone(),
+            vault_secret_name: name.clone(),
             host: cur.host.clone(),
             account_hint: a.account_display.clone(),
         };
         let acct = require_valid_account(svc, &cur.provider_id, cred).await?;
         let storage = (
             CredentialKind::VaultReference,
-            CredentialStorage::VaultSecret { vault_secret_name },
+            CredentialStorage::VaultSecret {
+                vault_secret_name: name,
+            },
         );
         return Ok((build_edit(a, Some(storage), Some((acct, None))), true));
     }
@@ -153,7 +150,6 @@ async fn prepare_edit(
     }
     Ok((build_edit(a, None, None), false))
 }
-
 fn build_edit(
     a: &EditArgs,
     credential: Option<(CredentialKind, CredentialStorage)>,

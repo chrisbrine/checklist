@@ -25,29 +25,26 @@ impl EdgeService {
         let (staged, acct, install_url) = self.prepare_staged_secret(manifest, req).await?;
         self.save_staged(binding, staged, acct, install_url)
     }
-
     pub(super) fn save_staged(
         &self,
         binding: HandleBinding,
         staged: StagedSecretInput,
-        acct: Option<String>,
+        account_display: Option<String>,
         install_url: Option<String>,
     ) -> Result<StageCredentialResponse, EdgeError> {
         let host = staged.host.clone();
-        let now = OffsetDateTime::now_utc();
-        let r = self
-            .handle_store
-            .stage(&self.key_ring, binding, staged, now)?;
+        let r =
+            self.handle_store
+                .stage(&self.key_ring, binding, staged, OffsetDateTime::now_utc())?;
         Ok(StageCredentialResponse {
             oauth: None,
             credential_handle: r.handle,
             expires_at: r.expires_at,
             host,
-            account_display: acct,
+            account_display,
             install_url,
         })
     }
-
     async fn prepare_staged_secret(
         &self,
         manifest: &IntegrationProviderManifest,
@@ -96,7 +93,6 @@ impl EdgeService {
         }
     }
 }
-
 fn validate_token_stage_kind(
     manifest: &IntegrationProviderManifest,
     kind: CredentialKind,

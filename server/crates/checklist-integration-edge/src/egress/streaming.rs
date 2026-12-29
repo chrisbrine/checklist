@@ -1,5 +1,4 @@
 //! Bounded chunk-by-chunk response (8 MiB) and attachment (25 MiB) streaming (§8.2).
-
 use checklist_domain::identity::Digest;
 use checklist_integration_core::{
     ATTACHMENT_MAX_BYTES, AttachmentSink, DEFAULT_MAX_RESPONSE_BYTES, DownloadedAttachment,
@@ -17,7 +16,6 @@ pub(crate) async fn read_bounded_body(
 ) -> Result<Vec<u8>, EgressError> {
     read_bounded_bytes(resp, max.min(DEFAULT_MAX_RESPONSE_BYTES)).await
 }
-
 pub(crate) async fn read_bounded_bytes(
     resp: reqwest::Response,
     cap: u64,
@@ -35,7 +33,6 @@ pub(crate) async fn read_bounded_bytes(
     }
     Ok(out)
 }
-
 pub(crate) async fn stream_attachment_response(
     resp: reqwest::Response,
     filename: &str,
@@ -81,7 +78,6 @@ pub(crate) async fn stream_attachment_response(
         sha256_hex: Some(sha.to_string()),
     })
 }
-
 fn stream_err(e: &reqwest::Error) -> EgressError {
     if e.is_timeout() {
         EgressError::Timeout
@@ -89,7 +85,6 @@ fn stream_err(e: &reqwest::Error) -> EgressError {
         EgressError::TransportFailed
     }
 }
-
 fn too_large(filename: &str, max_bytes: u64, observed: u64) -> SourceError {
     SourceError::AttachmentTooLarge {
         filename: filename.to_owned(),

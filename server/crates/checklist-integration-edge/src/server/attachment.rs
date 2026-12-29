@@ -1,6 +1,5 @@
 //! Bounded streaming attachment sink and managed-object upload path (`checklist-object-operations`).
-
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use checklist_domain::identity::Digest;
 use checklist_integration_core::{
@@ -13,14 +12,17 @@ use reqwest::{
     header::{AUTHORIZATION, CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue},
 };
 use ring::digest;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::client::parse_internal_url;
-use crate::egress::EgressRequest;
-use crate::error::EdgeError;
-use crate::protocol::ManagedAttachmentTarget;
-use crate::server::dispatch::DispatchCtx;
+use crate::{
+    client::parse_internal_url, egress::EgressRequest, error::EdgeError,
+    protocol::ManagedAttachmentTarget, server::dispatch::DispatchCtx,
+};
 
-/// Streaming `AttachmentSink` enforcing the 25 MiB cap on every chunk while computing SHA-256.
+const BUDGET_UNIT_BYTES: usize = 1024 * 1024;
+const BUDGET_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+type Permits = Vec<OwnedSemaphorePermit>;
+
 pub(crate) struct ManagedAttachmentSink {
     filename: String,
     max_bytes: u64,
@@ -29,10 +31,17 @@ pub(crate) struct ManagedAttachmentSink {
     bytes_written: u64,
     hasher: digest::Context,
     finished: bool,
+    budget: Option<Arc<Semaphore>>,
+    reserved_units: usize,
+    held_permits: Permits,
 }
-
 impl ManagedAttachmentSink {
-    pub(crate) fn new(filename: impl Into<String>, max_bytes: u64, retain_bytes: bool) -> Self {
+    pub(crate) fn new(
+        filename: impl Into<String>,
+        max_bytes: u64,
+        retain_bytes: bool,
+        budget: Option<Arc<Semaphore>>,
+    ) -> Self {
         Self {
             filename: filename.into(),
             max_bytes: max_bytes.min(ATTACHMENT_MAX_BYTES),
@@ -41,47 +50,79 @@ impl ManagedAttachmentSink {
             bytes_written: 0,
             hasher: digest::Context::new(&digest::SHA256),
             finished: false,
+            budget,
+            reserved_units: 0,
+            held_permits: Vec::new(),
         }
     }
-
-    fn push_chunk(&mut self, chunk: &[u8]) -> Result<(), SourceError> {
-        let next_total = self.bytes_written.saturating_add(chunk.len() as u64);
-        if next_total > self.max_bytes {
+    #[cfg(test)]
+    pub(crate) fn buffer_capacity(&self) -> usize {
+        self.buffer.capacity()
+    }
+    async fn push_chunk(&mut self, chunk: &[u8]) -> Result<(), SourceError> {
+        let next = self.bytes_written.saturating_add(chunk.len() as u64);
+        if next > self.max_bytes {
             return Err(SourceError::AttachmentTooLarge {
                 filename: self.filename.clone(),
                 max_bytes: self.max_bytes,
-                observed_bytes: Some(next_total),
+                observed_bytes: Some(next),
             });
         }
-        self.hasher.update(chunk);
-        if self.retain_bytes {
+        if self.retain_bytes && !chunk.is_empty() {
+            self.reserve_budget_and_capacity(next as usize).await?;
             self.buffer.extend_from_slice(chunk);
         }
-        self.bytes_written = next_total;
+        self.hasher.update(chunk);
+        self.bytes_written = next;
         Ok(())
     }
-
-    fn finalize_digest(self) -> Result<([u8; 32], u64, Vec<u8>), EdgeError> {
+    async fn reserve_budget_and_capacity(&mut self, next_len: usize) -> Result<(), SourceError> {
+        let needed = next_len.div_ceil(BUDGET_UNIT_BYTES);
+        let unavail = |m: &str| SourceError::ProviderUnreachable {
+            status: None,
+            message: m.into(),
+        };
+        if needed > self.reserved_units
+            && let Some(sem) = &self.budget
+        {
+            let delta = u32::try_from(needed - self.reserved_units).unwrap_or(u32::MAX);
+            let fut = Arc::clone(sem).acquire_many_owned(delta);
+            let p = tokio::time::timeout(BUDGET_WAIT_TIMEOUT, fut)
+                .await
+                .map_err(|_| unavail("attachment buffer memory budget busy"))?
+                .map_err(|_| unavail("attachment buffer memory budget closed"))?;
+            self.held_permits.push(p);
+            self.reserved_units = needed;
+        }
+        if self.buffer.capacity() < next_len {
+            let cap = self.buffer.capacity().max(8192).saturating_mul(2);
+            let target = cap.max(next_len).min(self.max_bytes as usize);
+            let extra = target.saturating_sub(self.buffer.len());
+            self.buffer
+                .try_reserve_exact(extra)
+                .map_err(|_| unavail("attachment buffer memory exhausted"))?;
+        }
+        Ok(())
+    }
+    fn finalize_digest(self) -> Result<([u8; 32], u64, Vec<u8>, Permits), EdgeError> {
         if !self.finished {
             return Err(EdgeError::AttachmentUploadFailed(
                 "attachment stream did not finish cleanly",
             ));
         }
-        let finished = self.hasher.finish();
-        let sha: [u8; 32] = finished
+        let sha: [u8; 32] = self
+            .hasher
+            .finish()
             .as_ref()
             .try_into()
             .map_err(|_| EdgeError::Internal("SHA-256 digest length mismatch"))?;
-        Ok((sha, self.bytes_written, self.buffer))
+        Ok((sha, self.bytes_written, self.buffer, self.held_permits))
     }
 }
-
 impl AttachmentSink for ManagedAttachmentSink {
     fn write_chunk<'a>(&'a mut self, chunk: &'a [u8]) -> SourceFuture<'a, Result<(), SourceError>> {
-        let result = self.push_chunk(chunk);
-        Box::pin(async move { result })
+        Box::pin(self.push_chunk(chunk))
     }
-
     fn finish(&mut self) -> SourceFuture<'_, Result<(), SourceError>> {
         Box::pin(async move {
             self.finished = true;
@@ -89,7 +130,6 @@ impl AttachmentSink for ManagedAttachmentSink {
         })
     }
 }
-
 pub(crate) async fn execute_attachment_download(
     d: &DispatchCtx<'_>,
     target: (&ExternalScope, &ExternalAttachmentRef),
@@ -97,7 +137,7 @@ pub(crate) async fn execute_attachment_download(
 ) -> Result<(DownloadedAttachment, Vec<u8>), EdgeError> {
     let (cap, dest, use_egress) = (opts.0.min(ATTACHMENT_MAX_BYTES), opts.1, opts.2);
     let retain = !matches!(dest, ManagedAttachmentTarget::BoundedDigestOnly);
-    let (dl, sha, payload) =
+    let (dl, sha, payload, _permits) =
         download_attachment_payload(d, target, (cap, use_egress, retain)).await?;
     if let ManagedAttachmentTarget::PresignedUpload {
         upload_url,
@@ -107,19 +147,25 @@ pub(crate) async fn execute_attachment_download(
     } = dest
     {
         let loc = (bucket.as_deref(), key.as_deref());
-        let client = &d.service.internal_upload_client;
-        upload_to_managed_target(client, upload_url, headers, loc, (&sha, payload)).await?;
+        upload_to_managed_target(
+            &d.service.internal_upload_client,
+            upload_url,
+            headers,
+            loc,
+            (&sha, payload),
+        )
+        .await?;
         return Ok((dl, Vec::new()));
     }
     Ok((dl, payload))
 }
-
 async fn download_attachment_payload(
     d: &DispatchCtx<'_>,
     (scope, att): (&ExternalScope, &ExternalAttachmentRef),
     (cap, use_egress, retain): (u64, bool, bool),
-) -> Result<(DownloadedAttachment, [u8; 32], Vec<u8>), EdgeError> {
-    let mut sink = ManagedAttachmentSink::new(att.filename.clone(), cap, retain);
+) -> Result<(DownloadedAttachment, [u8; 32], Vec<u8>, Permits), EdgeError> {
+    let budget = retain.then(|| Arc::clone(&d.service.attachment_buffer_budget));
+    let mut sink = ManagedAttachmentSink::new(att.filename.clone(), cap, retain, budget);
     let mut dl = if use_egress {
         download_via_egress(d, scope, att, cap, &mut sink).await?
     } else {
@@ -132,14 +178,13 @@ async fn download_attachment_payload(
             .download_attachment(d.req_ctx, d.cred, req, &mut sink)
             .await?
     };
-    let (sha, bytes_written, payload) = sink.finalize_digest()?;
+    let (sha, bytes_written, payload, permits) = sink.finalize_digest()?;
     let sha_hex = Digest::from_slice(&sha)
         .map_err(|_| EdgeError::Internal("invalid SHA-256"))?
         .to_string();
     (dl.bytes_written, dl.sha256_hex) = (bytes_written, Some(sha_hex));
-    Ok((dl, sha, payload))
+    Ok((dl, sha, payload, permits))
 }
-
 async fn download_via_egress(
     d: &DispatchCtx<'_>,
     scope: &ExternalScope,
@@ -148,34 +193,40 @@ async fn download_via_egress(
     sink: &mut ManagedAttachmentSink,
 ) -> Result<DownloadedAttachment, EdgeError> {
     let mut req = EgressRequest::get(att.download_url.clone(), d.req_ctx.correlation_id.clone());
-    req.max_response_bytes = cap;
-    req.configured_host = Some(d.req_ctx.host.clone());
-    req.scope_key = Some(scope.canonical_id.clone());
+    (req.max_response_bytes, req.configured_host, req.scope_key) = (
+        cap,
+        Some(d.req_ctx.host.clone()),
+        Some(scope.canonical_id.clone()),
+    );
     if att.requires_provider_auth {
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", d.cred.secret()))
             .map_err(|_| EdgeError::BadRequest("invalid provider credential header"))?;
         auth.set_sensitive(true);
         req.headers.insert(AUTHORIZATION, auth);
     }
-    let svc = d.service;
-    svc.egress
-        .stream_attachment(d.manifest, req, &att.filename, sink, &svc.rate_limiter)
+    d.service
+        .egress
+        .stream_attachment(
+            d.manifest,
+            req,
+            &att.filename,
+            sink,
+            &d.service.rate_limiter,
+        )
         .await
         .map_err(EdgeError::from)
 }
-
 async fn upload_to_managed_target(
     client: &Client,
     upload_url: &str,
-    extra_headers: &BTreeMap<String, String>,
-    locator_parts: (Option<&str>, Option<&str>),
-    verified_payload: (&[u8; 32], Vec<u8>),
+    extra: &BTreeMap<String, String>,
+    loc: (Option<&str>, Option<&str>),
+    (sha_bytes, payload): (&[u8; 32], Vec<u8>),
 ) -> Result<(), EdgeError> {
-    let (sha_bytes, payload) = verified_payload;
     let url = parse_internal_url(upload_url, true)
         .map_err(|()| EdgeError::BadRequest("managed upload URL must use https"))?;
-    match locator_parts {
-        (Some(bucket), Some(key)) => validate_staging_locator(bucket, key, url.path())?,
+    match loc {
+        (Some(b), Some(k)) => validate_staging_locator(b, k, url.path())?,
         (None, None) => {}
         _ => {
             return Err(EdgeError::BadRequest(
@@ -183,8 +234,7 @@ async fn upload_to_managed_target(
             ));
         }
     }
-    let checksum_b64 = checksum(sha_bytes);
-    let headers = build_managed_upload_headers(extra_headers, payload.len() as u64, &checksum_b64)?;
+    let headers = build_managed_upload_headers(extra, payload.len() as u64, &checksum(sha_bytes))?;
     let resp = client
         .put(url)
         .headers(headers)
@@ -192,46 +242,42 @@ async fn upload_to_managed_target(
         .send()
         .await
         .map_err(|_| EdgeError::AttachmentUploadFailed("managed object upload transport failed"))?;
-    if !resp.status().is_success() {
-        return Err(EdgeError::AttachmentUploadFailed(
+    resp.status()
+        .is_success()
+        .then_some(())
+        .ok_or(EdgeError::AttachmentUploadFailed(
             "managed object upload was refused",
-        ));
-    }
-    Ok(())
+        ))
 }
-
 fn validate_staging_locator(bucket: &str, key: &str, url_path: &str) -> Result<(), EdgeError> {
     let loc = Locator::new(bucket, key).map_err(|_| EdgeError::BadRequest("bad locator"))?;
-    if loc.staging_upload().is_none() || !loc.route_matches(url_path) {
-        return Err(EdgeError::BadRequest("upload URL mismatches locator"));
-    }
-    Ok(())
+    (loc.staging_upload().is_some() && loc.route_matches(url_path))
+        .then_some(())
+        .ok_or(EdgeError::BadRequest("upload URL mismatches locator"))
 }
-
 fn build_managed_upload_headers(
-    extra_headers: &BTreeMap<String, String>,
+    extra: &BTreeMap<String, String>,
     byte_len: u64,
-    checksum_b64: &str,
+    sum: &str,
 ) -> Result<HeaderMap, EdgeError> {
-    let mut headers = HeaderMap::new();
-    for (k, v) in extra_headers {
+    let mut h = HeaderMap::new();
+    for (k, v) in extra {
         let name = HeaderName::from_bytes(k.as_bytes())
             .map_err(|_| EdgeError::BadRequest("invalid managed upload header name"))?;
-        let mut value = HeaderValue::from_str(v)
+        let mut val = HeaderValue::from_str(v)
             .map_err(|_| EdgeError::BadRequest("invalid managed upload header value"))?;
-        if name.as_str().eq_ignore_ascii_case(CHECKSUM_HEADER) && v != checksum_b64 {
+        if name.as_str().eq_ignore_ascii_case(CHECKSUM_HEADER) && v != sum {
             return Err(EdgeError::AttachmentUploadFailed("digest mismatch"));
         }
         if name.as_str().eq_ignore_ascii_case(GRANT_HEADER) {
-            value.set_sensitive(true);
+            val.set_sensitive(true);
         }
-        headers.insert(name, value);
+        h.insert(name, val);
     }
-    let len_val = HeaderValue::from_str(&byte_len.to_string())
+    let cl = HeaderValue::from_str(&byte_len.to_string())
         .map_err(|_| EdgeError::Internal("invalid content length"))?;
-    let sum_val =
-        HeaderValue::from_str(checksum_b64).map_err(|_| EdgeError::Internal("invalid checksum"))?;
-    headers.insert(CONTENT_LENGTH, len_val);
-    headers.insert(HeaderName::from_static(CHECKSUM_HEADER), sum_val);
-    Ok(headers)
+    let ck = HeaderValue::from_str(sum).map_err(|_| EdgeError::Internal("invalid checksum"))?;
+    h.insert(CONTENT_LENGTH, cl);
+    h.insert(HeaderName::from_static(CHECKSUM_HEADER), ck);
+    Ok(h)
 }

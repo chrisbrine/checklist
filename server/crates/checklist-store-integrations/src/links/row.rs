@@ -174,6 +174,40 @@ pub(super) fn map_scope_conflict(
     }
 }
 
+pub async fn list_links_for_projects(
+    db: &mut PgConnection,
+    project_ids: &[String],
+    provider_id: Option<&str>,
+) -> Result<Vec<IntegrationLinkRecord>, IntegrationStoreError> {
+    if project_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = match provider_id {
+        Some(provider) => {
+            sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
+                "SELECT ",
+                link_columns!(),
+                " FROM checklist.integration_links WHERE project_id = ANY($1) AND provider_id = $2 AND removed_at IS NULL ORDER BY project_id, id"
+            ))
+            .bind(project_ids)
+            .bind(provider)
+            .fetch_all(db)
+            .await?
+        }
+        None => {
+            sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
+                "SELECT ",
+                link_columns!(),
+                " FROM checklist.integration_links WHERE project_id = ANY($1) AND removed_at IS NULL ORDER BY project_id, id"
+            ))
+            .bind(project_ids)
+            .fetch_all(db)
+            .await?
+        }
+    };
+    Ok(rows)
+}
+
 pub async fn list_active_links(
     db: &mut PgConnection,
 ) -> Result<Vec<IntegrationLinkRecord>, IntegrationStoreError> {

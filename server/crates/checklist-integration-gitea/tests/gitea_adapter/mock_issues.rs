@@ -166,6 +166,10 @@ pub(crate) async fn handle_post_comment(
             .entry(index)
             .or_default()
             .push(created.clone());
+        if let Some(issue) = guard.issues.get_mut(&index) {
+            let next = issue["comments"].as_u64().unwrap_or(0) + 1;
+            issue["comments"] = json!(next);
+        }
         (StatusCode::CREATED, Json(created)).into_response()
     })
 }

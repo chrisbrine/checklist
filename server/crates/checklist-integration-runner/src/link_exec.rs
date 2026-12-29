@@ -120,7 +120,9 @@ async fn run_link_pages(
 ) -> Result<Option<ClassifiedFailure>, RunnerError> {
     let mut cursor = target.link.cursor_state.clone();
     let mut seen = std::collections::BTreeSet::from_iter(cursor.opaque_cursor.clone());
-    for page_idx in 0..exec.runner.config().max_pages_per_link {
+    let max_pages = exec.runner.config().max_pages_per_link;
+    let is_initial_backfill = target.link.cursor_state.since_timestamp.is_none();
+    for page_idx in 0..max_pages {
         let req = build_list_request(exec, target, &cursor, page_idx);
         let page = match exec.runner.edge().execute(&req).await {
             Ok(resp) => extract_changed_page(resp.result)?,
@@ -134,23 +136,42 @@ async fn run_link_pages(
         {
             return Ok(Some(failure));
         }
-        if !page.has_more {
+        if (is_initial_backfill && tallies.carried_over > 0) || !page.has_more {
             break;
         }
-        let Some(next) = continuation(page.next_cursor, &mut seen) else {
-            return Ok(Some(classify_edge_failure(
-                &checklist_integration_edge::EdgeClientError::InvalidResponse,
-            )));
-        };
-        cursor.opaque_cursor = Some(next);
-        cursor.etag = None;
-        // Never step over items deferred by the intake limit.
-        if page_idx + 1 == exec.runner.config().max_pages_per_link && tallies.carried_over == 0 {
-            tallies.resume = cursor.opaque_cursor.take();
-            tallies.carried_over = 1;
+        if let Some(failure) = advance_page_cursor(
+            page.next_cursor,
+            &mut cursor,
+            &mut seen,
+            page_idx + 1 == max_pages,
+            tallies,
+        ) {
+            return Ok(Some(failure));
         }
     }
     Ok(None)
+}
+
+fn advance_page_cursor(
+    next_cursor: Option<String>,
+    cursor: &mut checklist_integration_core::LinkCursorState,
+    seen: &mut std::collections::BTreeSet<String>,
+    is_last_page: bool,
+    tallies: &mut LinkTallies,
+) -> Option<ClassifiedFailure> {
+    let Some(next) = continuation(next_cursor, seen) else {
+        return Some(classify_edge_failure(
+            &checklist_integration_edge::EdgeClientError::InvalidResponse,
+        ));
+    };
+    cursor.opaque_cursor = Some(next);
+    cursor.etag = None;
+    // Never step over items deferred by the intake limit.
+    if is_last_page && tallies.carried_over == 0 {
+        tallies.resume = cursor.opaque_cursor.take();
+        tallies.carried_over = 1;
+    }
+    None
 }
 
 fn continuation(

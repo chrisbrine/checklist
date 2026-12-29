@@ -1,5 +1,4 @@
 //! Shared query handlers for `integration_providers`, `integration_list`, `integration_status` (§7.2–§7.3).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use checklist_domain::identity::identifier_valid;
@@ -19,7 +18,6 @@ use crate::queries_preview::integration_link_preview;
 use crate::queries_scopes::integration_scopes_list;
 use crate::sanitize::reject_raw_credentials_in_json;
 use crate::types::{check_run_json, connection_json, link_json};
-
 pub const INTEGRATION_QUERY_NAMES: &[&str] = &[
     "integration_providers",
     "integration_list",
@@ -27,7 +25,6 @@ pub const INTEGRATION_QUERY_NAMES: &[&str] = &[
     "integration_scopes_list",
     "integration_link_preview",
 ];
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProvidersArgs {
@@ -44,7 +41,6 @@ struct ListArgs {
 struct StatusArgs {
     project_id: Option<String>,
 }
-
 pub async fn dispatch_query(svc: &Svc, access: &str, method: &str, args: &Value) -> ApiRes {
     reject_raw_credentials_in_json(args)?;
     match method {
@@ -56,7 +52,6 @@ pub async fn dispatch_query(svc: &Svc, access: &str, method: &str, args: &Value)
         _ => Err(ApiError::not_found("query")),
     }
 }
-
 async fn integration_providers(svc: &Svc, access: &str, args: &Value) -> ApiRes {
     let a: ProvidersArgs = parse_args(args)?;
     let _ = authenticate_caller(&svc.identity, access).await?;
@@ -66,7 +61,6 @@ async fn integration_providers(svc: &Svc, access: &str, args: &Value) -> ApiRes 
     }
     Ok(json!({ "registry_version": svc.registry.registry_version(), "providers": ps }))
 }
-
 async fn integration_list(svc: &Svc, access: &str, args: &Value) -> ApiRes {
     let a: ListArgs = parse_args(args)?;
     let (pid, prov) = (a.project_id.as_deref(), a.provider_id.as_deref());
@@ -83,7 +77,6 @@ async fn integration_list(svc: &Svc, access: &str, args: &Value) -> ApiRes {
     let lv: Vec<_> = links.into_iter().map(link_json).collect();
     Ok(json!({ "connections": cv, "links": lv }))
 }
-
 async fn load_visible_connections(
     svc: &Svc,
     prov: Option<&str>,
@@ -108,7 +101,6 @@ async fn load_visible_connections(
         })
         .collect())
 }
-
 async fn load_non_privileged_connections(
     svc: &Svc,
     prov: Option<&str>,
@@ -120,12 +112,8 @@ async fn load_non_privileged_connections(
     let rule_ok = !filter_rule_allowed_projects(&mut tx, pids).await.is_empty();
     tx.commit().await.map_err(StoreError::from)?;
     if !rule_ok {
-        let ref_ids: Vec<String> = links
-            .iter()
-            .map(|l| l.connection_id.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let ref_set: BTreeSet<_> = links.iter().map(|l| l.connection_id.clone()).collect();
+        let ref_ids: Vec<String> = ref_set.into_iter().collect();
         let mut conns = store.get_connections_by_ids(&ref_ids).await?;
         if let Some(p) = prov {
             conns.retain(|c| c.provider_id == p);
@@ -145,7 +133,6 @@ async fn load_non_privileged_connections(
     conns.retain(|c| refs.contains(c.id.as_str()) || !foreign.contains(&c.id));
     Ok(conns)
 }
-
 async fn integration_status(svc: &Svc, access: &str, args: &Value) -> ApiRes {
     let a: StatusArgs = parse_args(args)?;
     let pid = a.project_id.as_deref();
@@ -169,7 +156,6 @@ async fn integration_status(svc: &Svc, access: &str, args: &Value) -> ApiRes {
         "paused_restore_count": paused, "links": lv,
     }))
 }
-
 async fn load_status_runs(
     svc: &Svc,
     pid: Option<&str>,
@@ -186,24 +172,17 @@ async fn load_status_runs(
     let next = compute_next_run_at(svc, hours, global.as_ref()).await?;
     Ok((active, last, next))
 }
-
 pub(crate) async fn load_scoped_links(
     svc: &Svc,
     pids: &[String],
     prov: Option<&str>,
 ) -> ApiRes<Vec<IntegrationLinkRecord>> {
-    let store = svc.store.integrations();
-    let mut out = Vec::new();
-    for pid in pids {
-        let mut ls = store.list_links_for_project(pid).await?;
-        if let Some(p) = prov {
-            ls.retain(|l| l.provider_id == p);
-        }
-        out.extend(ls);
-    }
-    Ok(out)
+    Ok(svc
+        .store
+        .integrations()
+        .list_links_for_projects(pids, prov)
+        .await?)
 }
-
 fn select_runs(
     g: Option<CheckRunRecord>,
     p: Option<CheckRunRecord>,
@@ -214,18 +193,17 @@ fn select_runs(
         .iter()
         .flatten()
         .find(|r| is_active_run(r.state))
-        .cloned()
-        .map(|r| check_run_json(r, allowed));
+        .cloned();
     let last = cs
         .iter()
         .flatten()
         .filter(|r| !is_active_run(r.state))
-        .max_by_key(|r| r.created_at)
-        .cloned()
-        .map(|r| check_run_json(r, allowed));
-    (active, last)
+        .max_by_key(|r| r.created_at);
+    (
+        active.map(|r| check_run_json(r, allowed)),
+        last.cloned().map(|r| check_run_json(r, allowed)),
+    )
 }
-
 pub(crate) async fn fetch_read_rows<'q, O, A>(
     svc: &Svc,
     q: sqlx::query::QueryAs<'q, sqlx::Postgres, O, A>,
@@ -239,7 +217,6 @@ where
     tx.commit().await.map_err(StoreError::from)?;
     Ok(rows)
 }
-
 async fn load_pending_counts(
     svc: &Svc,
     conns: &[ConnectionRecord],
@@ -253,11 +230,9 @@ async fn load_pending_counts(
     let rows: Vec<(String, i64)> = fetch_read_rows(svc, sqlx::query_as(sql).bind(&ids)).await?;
     Ok(rows.into_iter().collect())
 }
-
 pub(crate) const fn is_active_run(s: Cs) -> bool {
     matches!(s, Cs::Queued | Cs::Waiting | Cs::Running)
 }
-
 pub(crate) async fn compute_next_run_at(
     svc: &Svc,
     hours: Option<f64>,
@@ -274,7 +249,6 @@ pub(crate) async fn compute_next_run_at(
     };
     Ok(next.format(&Rfc3339).ok())
 }
-
 pub(crate) fn parse_args<T: serde::de::DeserializeOwned>(args: &Value) -> ApiRes<T> {
     let v = if args.is_null() {
         json!({})
@@ -283,14 +257,11 @@ pub(crate) fn parse_args<T: serde::de::DeserializeOwned>(args: &Value) -> ApiRes
     };
     serde_json::from_value(v).map_err(|_| bad_req("invalid arguments"))
 }
-
 pub(crate) fn validate_opt_project_id(pid: Option<&str>) -> ApiRes<()> {
     pid.is_none_or(identifier_valid)
         .then_some(())
         .ok_or_else(|| bad("project_id", "invalid project_id"))
 }
-
-/// Preserve integer JSON for existing whole-hour clients.
 pub(crate) fn wire_hours(interval: Option<f64>) -> Value {
     match interval {
         Some(hours) if hours.fract() == 0.0 => Value::from(hours as i32),

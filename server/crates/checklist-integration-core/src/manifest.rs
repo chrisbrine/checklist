@@ -1,5 +1,4 @@
 //! Versioned provider manifest contracts (`docs/external-integrations.md` §1.2).
-
 mod host_rules;
 mod setup_rules;
 mod validate;
@@ -11,10 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::RegistryValidationError;
 use crate::model::{ExternalActionKind, NormalizedExternalState};
 
-/// Supported integration provider registry contract major version (§1.2).
 pub const REGISTRY_VERSION: u32 = 1;
 
-/// Generic client category glyph selector (§1.2, §7.6). Unknown values fall back to `Other`.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderCategory {
@@ -24,39 +21,29 @@ pub enum ProviderCategory {
     #[serde(other)]
     Other,
 }
-
-/// Singular and plural display nouns rendered by clients (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DisplayNoun {
     pub singular: String,
     pub plural: String,
 }
-
-/// Whether the provider host is fixed or operator-supplied (§1.2).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostMode {
     Fixed,
     Configurable,
 }
-
-/// Provider host configuration (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProviderHostConfig {
     pub mode: HostMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_host: Option<String>,
 }
-
-/// Pinned upstream API version sent on every request (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ApiVersionPin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_name: Option<String>,
     pub version_value: String,
 }
-
-/// Supported credential mechanisms (§1.2).
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialKind {
@@ -67,8 +54,6 @@ pub enum CredentialKind {
     BotToken,
     VaultReference,
 }
-
-/// Named capability selector for gating operations against a manifest.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderCapability {
@@ -89,8 +74,6 @@ pub enum ProviderCapability {
     ConditionalEtag,
     CrossSourceRefs,
 }
-
-/// Declared boolean capabilities of a provider (§1.2).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProviderCapabilities {
     pub intake: bool,
@@ -110,9 +93,7 @@ pub struct ProviderCapabilities {
     pub conditional_etag: bool,
     pub cross_source_refs: bool,
 }
-
 impl ProviderCapabilities {
-    /// True when the named capability is enabled in this manifest.
     pub const fn supports(self, capability: ProviderCapability) -> bool {
         use ProviderCapability as C;
         match capability {
@@ -127,7 +108,6 @@ impl ProviderCapabilities {
             other => self.supports_ext(other),
         }
     }
-
     const fn supports_ext(self, capability: ProviderCapability) -> bool {
         use ProviderCapability as C;
         match capability {
@@ -142,8 +122,6 @@ impl ProviderCapabilities {
             _ => false,
         }
     }
-
-    /// True when this provider supports the given outbound action kind.
     pub const fn supports_action(self, action: ExternalActionKind) -> bool {
         match action {
             ExternalActionKind::Comment => self.comment,
@@ -155,8 +133,6 @@ impl ProviderCapabilities {
         }
     }
 }
-
-/// Guided setup mechanism (§1.2).
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupMethodKind {
@@ -164,16 +140,12 @@ pub enum SetupMethodKind {
     Token,
     VaultReference,
 }
-
-/// Pre-step setup input kind (§1.2).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupInputKind {
     Text,
     Host,
 }
-
-/// Pre-step input field shown before setup URLs that interpolate it (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SetupInputField {
     pub id: String,
@@ -183,15 +155,11 @@ pub struct SetupInputField {
     pub placeholder: String,
     pub help: String,
 }
-
-/// `https://` settings URL template validated against provider host allowlists (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SettingsPageTemplate {
     pub label: String,
     pub url_template: String,
 }
-
-/// Read-only permission requirement shown during setup (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProviderPermission {
     pub name: String,
@@ -199,8 +167,6 @@ pub struct ProviderPermission {
     pub reason: String,
     pub required: bool,
 }
-
-/// Guided setup method descriptor (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SetupMethodDescriptor {
     pub kind: SetupMethodKind,
@@ -216,8 +182,6 @@ pub struct SetupMethodDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expiry_note: Option<String>,
 }
-
-/// Write-back action option descriptor for link configuration UI (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProviderActionDescriptor {
     pub id: String,
@@ -225,8 +189,6 @@ pub struct ProviderActionDescriptor {
     pub help: String,
     pub default_enabled: bool,
 }
-
-/// Edge concurrency ceiling and rate-limit backoff hints (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RateLimitHints {
     pub max_concurrent_requests: u32,
@@ -236,8 +198,6 @@ pub struct RateLimitHints {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_header: Option<String>,
 }
-
-/// Complete server-owned metadata manifest for one integration provider (§1.2).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationProviderManifest {
     pub id: String,
@@ -261,34 +221,18 @@ pub struct IntegrationProviderManifest {
     pub state_labels: BTreeMap<NormalizedExternalState, String>,
     pub rate_limit_hints: RateLimitHints,
 }
-
 impl IntegrationProviderManifest {
-    /// Validate every §1.2 constraint before admitting this manifest into a registry.
     pub fn validate(&self) -> Result<(), RegistryValidationError> {
         validate::validate_manifest(self)
     }
-
-    /// True when `candidate_host` satisfies this manifest's `host_allowlist_templates`.
     pub fn host_allowed(&self, candidate_host: &str, configured_host: Option<&str>) -> bool {
-        validate::host_matches_allowlist(
-            candidate_host,
-            &self.host_allowlist_templates,
-            self.host.mode,
-            configured_host,
-        )
+        let (tpls, mode) = (&self.host_allowlist_templates, self.host.mode);
+        validate::host_matches_allowlist(candidate_host, tpls, mode, configured_host)
     }
-
-    /// True when `url` is a valid `https://` URL whose host is allowlisted for this provider.
     pub fn url_allowed(&self, url: &str, configured_host: Option<&str>) -> bool {
-        validate::url_matches_allowlist(
-            url,
-            &self.host_allowlist_templates,
-            self.host.mode,
-            configured_host,
-        )
+        let (tpls, mode) = (&self.host_allowlist_templates, self.host.mode);
+        validate::url_matches_allowlist(url, tpls, mode, configured_host)
     }
-
-    /// Display label for `state`, falling back to a plain-English label if absent.
     pub fn state_label(&self, state: NormalizedExternalState) -> &str {
         self.state_labels
             .get(&state)

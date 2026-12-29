@@ -1,5 +1,4 @@
 //! Authorization, browser refusal, orchestrator designation (`CL-532`), and rule-change gates (§7.2–§7.5).
-
 use std::collections::BTreeSet;
 
 use checklist_domain::identity::{Audience as A, Permission};
@@ -30,24 +29,20 @@ impl AuthenticatedCaller {
         self.is_owner() || self.is_orchestrator
     }
 }
-
 #[derive(Clone)]
 pub struct SetupAuthority {
     pub caller: AuthenticatedCaller,
     pub(crate) methods: Option<Vec<&'static str>>,
 }
-
 pub(crate) fn setup_authority_required(msg: &str) -> ApiError {
     ApiError::refusal(R::IntegrationOwnerOrOrchestratorRequired, msg, json!({}))
 }
-
 pub fn reject_browser_token(access: &str) -> ApiRes<()> {
     if access.starts_with("browser.") {
         return Err(ApiError::browser_forbidden());
     }
     Ok(())
 }
-
 pub fn parse_client_audience(access: &str) -> ApiRes<A> {
     reject_browser_token(access)?;
     if access.starts_with("owner.access.") {
@@ -60,7 +55,6 @@ pub fn parse_client_audience(access: &str) -> ApiRes<A> {
         ))
     }
 }
-
 pub(crate) fn require_owner_audience(access: &str) -> ApiRes<()> {
     match parse_client_audience(access)? {
         A::Owner => Ok(()),
@@ -72,7 +66,6 @@ pub(crate) fn require_owner_audience(access: &str) -> ApiRes<()> {
         A::Machine | A::Browser => Err(ApiError::browser_forbidden()),
     }
 }
-
 pub fn credential_identity(s: &Subject) -> CredentialIdentity {
     CredentialIdentity {
         audience: s.audience(),
@@ -82,7 +75,6 @@ pub fn credential_identity(s: &Subject) -> CredentialIdentity {
         epoch: s.authority_epoch(),
     }
 }
-
 async fn is_orch(tx: &mut PgConnection, s: &Subject) -> ApiRes<bool> {
     if s.audience() != A::Agent {
         return Ok(false);
@@ -93,7 +85,6 @@ async fn is_orch(tx: &mut PgConnection, s: &Subject) -> ApiRes<bool> {
             .is_some(),
     )
 }
-
 pub async fn authenticate_caller(
     id: &IdentityService,
     access: &str,
@@ -108,7 +99,6 @@ pub async fn authenticate_caller(
         is_orchestrator,
     })
 }
-
 pub(crate) async fn filter_rule_allowed_projects(
     db: &mut PgConnection,
     pids: &[String],
@@ -124,7 +114,6 @@ pub(crate) async fn filter_rule_allowed_projects(
     }
     out
 }
-
 pub(crate) async fn agent_rule_allowed_projects(
     db: &mut PgConnection,
     s: &Subject,
@@ -139,7 +128,6 @@ pub(crate) async fn agent_rule_allowed_projects(
     let pids: Vec<String> = seen.into_iter().collect();
     Ok(filter_rule_allowed_projects(db, &pids).await)
 }
-
 pub async fn require_integration_setup_authority(
     id: &IdentityService,
     access: &str,
@@ -170,7 +158,6 @@ pub async fn require_integration_setup_authority(
         methods: Some(methods.to_vec()),
     })
 }
-
 pub(crate) async fn check_connection_manage_access(
     db: &mut PgConnection,
     auth: &SetupAuthority,
@@ -197,7 +184,6 @@ pub(crate) async fn check_connection_manage_access(
     }
     Ok(())
 }
-
 pub(crate) async fn precheck_connection_manage(
     svc: &Svc,
     auth: &SetupAuthority,
@@ -211,7 +197,6 @@ pub(crate) async fn precheck_connection_manage(
     tx.commit().await.map_err(StoreError::from)?;
     Ok(())
 }
-
 pub(crate) async fn precheck_project_link_access(
     id: &IdentityService,
     access: &str,
@@ -233,7 +218,6 @@ pub(crate) async fn precheck_project_link_access(
     tx.commit().await.map_err(StoreError::from)?;
     Ok(())
 }
-
 pub async fn authorized_read_projects(
     id: &IdentityService,
     access: &str,
@@ -255,7 +239,6 @@ pub async fn authorized_read_projects(
         pids,
     ))
 }
-
 pub async fn require_project_rule_changes(
     db: &mut PgConnection,
     pid: &str,
@@ -280,7 +263,6 @@ pub async fn require_project_rule_changes(
     }
     Ok(proj)
 }
-
 pub const fn worker_action(method: &'static str, permission: Permission) -> AgentAction {
     AgentAction {
         method,
@@ -289,5 +271,4 @@ pub const fn worker_action(method: &'static str, permission: Permission) -> Agen
         permission,
     }
 }
-
 pub use crate::commands::helpers::OrchestratorCommandPolicy;

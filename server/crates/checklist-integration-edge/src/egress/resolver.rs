@@ -1,5 +1,4 @@
 //! Post-DNS SSRF-validating `reqwest::dns::Resolve` implementations (§8.2).
-
 #[cfg(test)]
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -7,28 +6,23 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-use crate::config::PinnedGiteaTarget;
-use crate::egress::ip_guard::validate_resolved_ip;
-use crate::error::EgressError;
+use crate::{
+    config::PinnedGiteaTarget, egress::ip_guard::validate_resolved_ip, error::EgressError,
+};
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
-
 pub type DnsLookupFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, EgressError>> + Send + 'a>>;
-
 pub trait DnsLookup: Send + Sync {
     fn lookup<'a>(&'a self, host: &'a str, port: u16) -> DnsLookupFuture<'a>;
 }
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemDnsLookup;
-
 impl DnsLookup for SystemDnsLookup {
     fn lookup<'a>(&'a self, host: &'a str, port: u16) -> DnsLookupFuture<'a> {
         Box::pin(system_dns_lookup(host, port))
     }
 }
-
 async fn system_dns_lookup(host: &str, port: u16) -> Result<Vec<IpAddr>, EgressError> {
     let resolved = tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((host, port)))
         .await
@@ -39,14 +33,11 @@ async fn system_dns_lookup(host: &str, port: u16) -> Result<Vec<IpAddr>, EgressE
         .then_some(ips)
         .ok_or(EgressError::DnsFailed)
 }
-
-/// `reqwest::dns::Resolve` for public providers rejecting every disallowed IP pre-connect.
 pub(crate) struct PublicSsrfResolver {
     dns: Arc<dyn DnsLookup>,
     #[cfg(test)]
     test_dial_remap: Option<Arc<HashMap<String, SocketAddr>>>,
 }
-
 impl PublicSsrfResolver {
     pub(crate) fn new(dns: Arc<dyn DnsLookup>) -> Self {
         Self {
@@ -55,7 +46,6 @@ impl PublicSsrfResolver {
             test_dial_remap: None,
         }
     }
-
     #[cfg(test)]
     pub(crate) fn with_test_dial_remap(
         dns: Arc<dyn DnsLookup>,
@@ -67,7 +57,6 @@ impl PublicSsrfResolver {
         }
     }
 }
-
 impl Resolve for PublicSsrfResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let (host, dns) = (name.as_str().to_ascii_lowercase(), Arc::clone(&self.dns));
@@ -77,7 +66,6 @@ impl Resolve for PublicSsrfResolver {
         Box::pin(resolve_public_host(dns, host))
     }
 }
-
 async fn resolve_public_host(
     dns: Arc<dyn DnsLookup>,
     host: String,
@@ -96,19 +84,15 @@ async fn resolve_public_host(
     }
     Ok(Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0))))
 }
-
-/// `reqwest::dns::Resolve` strictly scoped to the single pinned Fleet Gitea host and IP.
 pub(crate) struct PinnedGiteaResolver {
     pinned: PinnedGiteaTarget,
     dns: Arc<dyn DnsLookup>,
 }
-
 impl PinnedGiteaResolver {
     pub(crate) fn new(pinned: PinnedGiteaTarget, dns: Arc<dyn DnsLookup>) -> Self {
         Self { pinned, dns }
     }
 }
-
 impl Resolve for PinnedGiteaResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_ascii_lowercase();
@@ -119,7 +103,6 @@ impl Resolve for PinnedGiteaResolver {
         ))
     }
 }
-
 async fn resolve_pinned_gitea(
     dns: Arc<dyn DnsLookup>,
     pinned: PinnedGiteaTarget,
@@ -143,11 +126,7 @@ async fn resolve_pinned_gitea(
         pinned.port,
     ))))
 }
-
-/// Static pinned `reqwest::dns::Resolve` for `GiteaIssueSource`: resolves ONLY `pinned.host` to
-/// `(pinned.ip, pinned.port)` and refuses every other hostname with `HostDisallowed` (zero DNS).
 pub(crate) struct StaticPinnedGiteaResolver(pub(crate) PinnedGiteaTarget);
-
 impl Resolve for StaticPinnedGiteaResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let addr = SocketAddr::new(self.0.ip, self.0.port);

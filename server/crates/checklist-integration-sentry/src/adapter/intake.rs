@@ -37,7 +37,9 @@ pub(super) async fn list_changed_items(
                 scope: &request.scope.canonical_id,
             },
         )
-        .await?;
+        .await;
+    source.evict_region_on_error(credential, &org, &resp);
+    let resp = resp?;
     let retrieved_ids = extract_id_set(request.filters, "retrieved_ids");
     let resolved_ids = extract_id_set(request.filters, "checklist_resolved_ids");
     let sctx = SummaryContext {
@@ -147,11 +149,18 @@ fn collect_issue_summaries(
             map_sentry_state(&issue.status, &sctx.source.manifest);
         let regression_of_resolved = normalized_state == NormalizedExternalState::Open
             && (issue.is_native_regression() || sctx.resolved_ids.contains(&issue.id));
-        if !regression_of_resolved && should_stop_before(&issue.id, updated_at, sctx) {
+        if !regression_of_resolved
+            && sctx
+                .effective_since
+                .is_some_and(|cutoff| updated_at < cutoff)
+        {
             stopped_early = true;
             break;
         }
         high_water = Some(high_water.map_or(updated_at, |cur| cur.max(updated_at)));
+        if !regression_of_resolved && sctx.retrieved_ids.contains(&issue.id) {
+            continue;
+        }
         let meta = SummaryMeta {
             normalized_state,
             state_label,
@@ -162,17 +171,6 @@ fn collect_issue_summaries(
         items.push(build_summary(sctx, issue, meta));
     }
     (items, high_water, stopped_early)
-}
-
-fn should_stop_before(
-    external_id: &str,
-    updated_at: OffsetDateTime,
-    sctx: &SummaryContext<'_>,
-) -> bool {
-    sctx.retrieved_ids.contains(external_id)
-        || sctx
-            .effective_since
-            .is_some_and(|cutoff| updated_at < cutoff)
 }
 
 fn build_summary(

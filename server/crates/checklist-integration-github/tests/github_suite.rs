@@ -10,6 +10,8 @@ mod conformance;
 mod discovery;
 #[path = "github_suite/fixtures.rs"]
 mod fixtures;
+#[path = "github_suite/hardening.rs"]
+mod hardening;
 #[path = "github_suite/server.rs"]
 mod server;
 #[path = "github_suite/server_issues.rs"]

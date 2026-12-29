@@ -8,7 +8,7 @@ use checklist_integration_activity::{
     IntegrationActivityService, NoopSnapshotStore, ProcessTicketActivityRequest,
     SnapshotAttachmentStore, TicketActivityItemInput,
 };
-use checklist_integration_core::{IntegrationProviderRegistry, LinkMappingConfig};
+use checklist_integration_core::{ExternalItem, IntegrationProviderRegistry, LinkMappingConfig};
 use checklist_integration_intake::{
     FetchLinkContext, IntegrationIntakeService, commit_prepared_atomic,
 };
@@ -16,6 +16,7 @@ use checklist_store_core::Primary;
 use checklist_store_integrations::{
     ExternalItemRecord, IntakeOutcome, IntegrationLinkRecord, IntegrationStore,
 };
+use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::admission::RunnerFuture;
@@ -23,19 +24,32 @@ use crate::error::RunnerError;
 use crate::health::{build_edge_credential, link_to_scope};
 use crate::processor::{ItemProcessOutcome, LinkItemProcessor, RetrievedItemHandoff};
 
-type TicketBatchMap = BTreeMap<(String, String), Vec<TicketActivityItemInput>>;
+const MAX_PENDING_ACTIVITY_ITEMS: usize = 64;
+const MAX_PENDING_ACTIVITY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PENDING_RUNS: usize = 16;
+
+type TicketKey = (String, String);
+type TicketBatchEntry = (Vec<TicketActivityItemInput>, usize);
+type TicketBatchMap = BTreeMap<TicketKey, TicketBatchEntry>;
+
+#[derive(Default)]
+struct PendingRunBatch {
+    by_ticket: TicketBatchMap,
+    item_count: usize,
+    est_bytes: usize,
+}
 
 /// Production `LinkItemProcessor` delegating newly retrieved items to
 /// `IntegrationIntakeService` (`CL-748`) and batching updates on already-imported
-/// items per `(project_id, task_id)` so `IntegrationActivityService` (`CL-750`)
-/// posts at most ONE coalesced activity note per open ticket per check run.
+/// items per `(project_id, task_id)` under bounded RAM caps so `IntegrationActivityService`
+/// (`CL-750`) posts coalesced activity notes without unbounded in-memory growth.
 pub struct CompositeLinkProcessor<S: SnapshotAttachmentStore = NoopSnapshotStore> {
     primary: Arc<Primary>,
     store: IntegrationStore,
     registry: Arc<IntegrationProviderRegistry>,
     intake: IntegrationIntakeService,
     activity: IntegrationActivityService<S>,
-    pending_activity: Mutex<BTreeMap<String, TicketBatchMap>>,
+    pending_activity: Mutex<BTreeMap<String, PendingRunBatch>>,
 }
 
 impl<S: SnapshotAttachmentStore> CompositeLinkProcessor<S> {
@@ -65,7 +79,10 @@ impl<S: SnapshotAttachmentStore> CompositeLinkProcessor<S> {
             return self.handle_new_intake(handoff).await;
         }
         if let Some(record) = handoff.existing {
-            self.buffer_existing_activity(handoff.run_id, handoff.link, record, handoff.item);
+            let run_id = handoff.run_id;
+            let overflow =
+                self.buffer_existing_activity(&run_id, handoff.link, record, handoff.item);
+            self.flush_ticket_batches(&run_id, overflow).await?;
         }
         Ok(ItemProcessOutcome::Skipped)
     }
@@ -116,19 +133,20 @@ impl<S: SnapshotAttachmentStore> CompositeLinkProcessor<S> {
 
     fn buffer_existing_activity(
         &self,
-        run_id: String,
+        run_id: &str,
         link: IntegrationLinkRecord,
         record: ExternalItemRecord,
-        fetched: checklist_integration_core::ExternalItem,
-    ) {
+        fetched: ExternalItem,
+    ) -> Vec<(TicketKey, Vec<TicketActivityItemInput>)> {
         let Some(task_id) = record.task_id.clone() else {
-            return;
+            return Vec::new();
         };
         let provider_display_name = self
             .registry
             .manifest(&link.provider_id)
             .map(|m| m.display_name.clone())
             .unwrap_or_else(|_| link.provider_id.clone());
+        let item_bytes = estimate_item_bytes(&fetched);
         let key = (record.project_id.clone(), task_id);
         let item = TicketActivityItemInput {
             provider_display_name,
@@ -141,12 +159,16 @@ impl<S: SnapshotAttachmentStore> CompositeLinkProcessor<S> {
             .pending_activity
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard
-            .entry(run_id)
-            .or_default()
-            .entry(key)
-            .or_default()
-            .push(item);
+        if !guard.contains_key(run_id) && guard.len() >= MAX_PENDING_RUNS {
+            guard.pop_first();
+        }
+        let run_batch = guard.entry(run_id.to_owned()).or_default();
+        let entry = run_batch.by_ticket.entry(key.clone()).or_default();
+        entry.0.push(item);
+        entry.1 = entry.1.saturating_add(item_bytes);
+        run_batch.item_count += 1;
+        run_batch.est_bytes = run_batch.est_bytes.saturating_add(item_bytes);
+        drain_overflow_if_needed(run_batch, &key)
     }
 
     async fn flush_run_activity(&self, run_id: &str) -> Result<(), RunnerError> {
@@ -157,10 +179,23 @@ impl<S: SnapshotAttachmentStore> CompositeLinkProcessor<S> {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.remove(run_id)
         };
-        let Some(by_ticket) = batches else {
+        let Some(batch) = batches else {
             return Ok(());
         };
-        for ((project_id, task_id), items) in by_ticket {
+        let drained = batch
+            .by_ticket
+            .into_iter()
+            .map(|(k, (items, _))| (k, items))
+            .collect();
+        self.flush_ticket_batches(run_id, drained).await
+    }
+
+    async fn flush_ticket_batches(
+        &self,
+        run_id: &str,
+        batches: Vec<(TicketKey, Vec<TicketActivityItemInput>)>,
+    ) -> Result<(), RunnerError> {
+        for ((project_id, task_id), items) in batches {
             let request = ProcessTicketActivityRequest {
                 project_id,
                 task_id,
@@ -181,6 +216,62 @@ impl<S: SnapshotAttachmentStore> CompositeLinkProcessor<S> {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.remove(run_id);
+    }
+}
+
+fn drain_overflow_if_needed(
+    run_batch: &mut PendingRunBatch,
+    current_key: &TicketKey,
+) -> Vec<(TicketKey, Vec<TicketActivityItemInput>)> {
+    let over_cap = run_batch.item_count >= MAX_PENDING_ACTIVITY_ITEMS
+        || run_batch.est_bytes >= MAX_PENDING_ACTIVITY_BYTES;
+    if !over_cap {
+        return Vec::new();
+    }
+    let drain_all = run_batch.by_ticket.len() <= 1;
+    let keys_to_drain: Vec<TicketKey> = run_batch
+        .by_ticket
+        .keys()
+        .filter(|k| drain_all || *k != current_key)
+        .cloned()
+        .collect();
+    let mut drained = Vec::with_capacity(keys_to_drain.len());
+    for key in keys_to_drain {
+        if let Some((items, bytes)) = run_batch.by_ticket.remove(&key) {
+            run_batch.item_count = run_batch.item_count.saturating_sub(items.len());
+            run_batch.est_bytes = run_batch.est_bytes.saturating_sub(bytes);
+            drained.push((key, items));
+        }
+    }
+    drained
+}
+
+fn estimate_item_bytes(item: &ExternalItem) -> usize {
+    let mut total = item.title.len() + item.body_markdown.len() + 256;
+    for comment in &item.comments {
+        total = total.saturating_add(comment.body_markdown.len() + 64);
+    }
+    for value in item.raw_payloads.values() {
+        total = total.saturating_add(estimate_json_bytes(value, 0));
+    }
+    total
+}
+
+fn estimate_json_bytes(val: &Value, depth: usize) -> usize {
+    if depth >= 16 {
+        return 64;
+    }
+    match val {
+        Value::Null | Value::Bool(_) => 8,
+        Value::Number(_) => 16,
+        Value::String(s) => s.len() + 24,
+        Value::Array(arr) => arr.iter().fold(24usize, |acc, v| {
+            acc.saturating_add(estimate_json_bytes(v, depth + 1))
+        }),
+        Value::Object(map) => map.iter().fold(32usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(estimate_json_bytes(v, depth + 1))
+        }),
     }
 }
 

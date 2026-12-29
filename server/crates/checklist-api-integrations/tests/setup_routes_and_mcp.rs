@@ -14,6 +14,8 @@ mod fixture_seed;
 mod gitea_webhook;
 #[path = "setup_routes_and_mcp/global_check_poll.rs"]
 mod global_check_poll;
+#[path = "setup_routes_and_mcp/handle_precheck.rs"]
+mod handle_precheck;
 #[path = "setup_routes_and_mcp/mcp_helper.rs"]
 mod mcp_helper;
 #[path = "setup_routes_and_mcp/review_regressions.rs"]

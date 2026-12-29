@@ -46,7 +46,9 @@ pub(super) async fn fetch_item_full(
         project: &project,
         external_id,
     };
-    fetch_details(source, ctx, credential, scope, &target).await
+    let res = fetch_details(source, ctx, credential, scope, &target).await;
+    source.evict_region_on_error(credential, &org, &res);
+    res
 }
 
 async fn fetch_details(
@@ -65,19 +67,17 @@ async fn fetch_details(
     let recommended = fetch_optional_event(source, ctx, credential, target, "recommended")
         .await
         .inspect_err(|e| audit_failure("sentry_recommended", e))?;
-    let (comments, comments_raw) = fetch_issue_comments(source, ctx, credential, target)
-        .await
-        .inspect_err(|e| audit_failure("sentry_comments", e))?;
-    let mut raw_payloads = init_raw_payloads(
-        issue_resp.raw,
-        latest.as_ref().map(|(_, raw)| raw),
-        recommended.as_ref().map(|(_, raw)| raw),
-        comments_raw,
-    );
-    let event_ids = collect_event_ids(
-        recommended.as_ref().map(|(e, _)| e),
-        latest.as_ref().map(|(e, _)| e),
-    );
+    let (comments, comments_raw) = if issue_resp.value.num_comments == Some(0) {
+        (Vec::new(), json!([]))
+    } else {
+        fetch_issue_comments(source, ctx, credential, target)
+            .await
+            .inspect_err(|e| audit_failure("sentry_comments", e))?
+    };
+    let (latest_ev, latest_raw) = unzip_opt(latest);
+    let (rec_ev, rec_raw) = unzip_opt(recommended);
+    let mut raw_payloads = init_raw_payloads(issue_resp.raw, latest_raw, rec_raw, comments_raw);
+    let event_ids = collect_event_ids(rec_ev.as_ref(), latest_ev.as_ref());
     let attachments = fetch_event_attachments(
         source,
         ctx,
@@ -94,12 +94,19 @@ async fn fetch_details(
         target,
         observed_at: ctx.observed_at,
         issue: issue_resp.value,
-        recommended: recommended.as_ref().map(|(e, _)| e),
-        latest: latest.as_ref().map(|(e, _)| e),
+        recommended: rec_ev.as_ref(),
+        latest: latest_ev.as_ref(),
         comments,
         attachments,
         raw_payloads,
     }))
+}
+
+fn unzip_opt<A, B>(pair: Option<(A, B)>) -> (Option<A>, Option<B>) {
+    match pair {
+        Some((a, b)) => (Some(a), Some(b)),
+        None => (None, None),
+    }
 }
 
 // Keep upstream text, URLs, identifiers and response data outside the audit log.
@@ -130,7 +137,7 @@ async fn fetch_issue_detail(
     );
     source
         .http
-        .get_json::<SentryIssue>(
+        .get_json_with_raw::<SentryIssue>(
             ctx,
             credential,
             target.region_host,
@@ -144,17 +151,17 @@ async fn fetch_issue_detail(
 
 fn init_raw_payloads(
     issue_raw: Value,
-    latest_raw: Option<&Value>,
-    recommended_raw: Option<&Value>,
+    latest_raw: Option<Value>,
+    recommended_raw: Option<Value>,
     comments_raw: Value,
 ) -> BTreeMap<String, Value> {
     let mut raw = BTreeMap::new();
     raw.insert("issue".to_owned(), issue_raw);
     if let Some(val) = latest_raw {
-        raw.insert("latest_event".to_owned(), val.clone());
+        raw.insert("latest_event".to_owned(), val);
     }
     if let Some(val) = recommended_raw {
-        raw.insert("recommended_event".to_owned(), val.clone());
+        raw.insert("recommended_event".to_owned(), val);
     }
     raw.insert("comments".to_owned(), comments_raw);
     raw
@@ -173,7 +180,7 @@ async fn fetch_optional_event(
     );
     match source
         .http
-        .get_json::<SentryEvent>(
+        .get_json_with_raw::<SentryEvent>(
             ctx,
             credential,
             target.region_host,
@@ -202,7 +209,7 @@ async fn fetch_issue_comments(
     );
     match source
         .http
-        .get_json::<Vec<SentryComment>>(
+        .get_json_with_raw::<Vec<SentryComment>>(
             ctx,
             credential,
             target.region_host,

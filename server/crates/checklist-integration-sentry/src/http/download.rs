@@ -1,8 +1,8 @@
 //! Bounded attachment streaming, redirect validation and SHA-256 digesting (§4.3, §8.2).
 
 use futures_util::StreamExt;
-use reqwest::Response;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION, USER_AGENT};
+use reqwest::{Response, Url};
 use ring::digest::{Context as Sha256Context, SHA256};
 
 use checklist_integration_core::{
@@ -17,7 +17,7 @@ const MAX_REDIRECT_HOPS: usize = 3;
 
 enum AttachmentHop {
     Ready(Response),
-    Redirect { next_url: String, same_origin: bool },
+    Redirect { next_url: Url, same_origin: bool },
 }
 
 pub(super) async fn stream_attachment(
@@ -51,20 +51,26 @@ async fn fetch_attachment_response(
     credential: &ResolvedCredential,
     attachment: &ExternalAttachmentRef,
 ) -> Result<Response, SourceError> {
-    let mut current_logical = attachment.download_url.clone();
+    let mut current_url = Url::parse(&attachment.download_url).map_err(|_| {
+        SourceError::AttachmentHostDisallowed {
+            filename: attachment.filename.clone(),
+            host: "unknown".to_owned(),
+        }
+    })?;
     let mut send_auth = attachment.requires_provider_auth;
     for hop in 0..=MAX_REDIRECT_HOPS {
-        let (logical_host, transport_url) =
-            validate_and_map_attachment_url(http, &attachment.filename, &current_logical)?;
+        let (logical_host, logical_port, transport_url) =
+            validate_and_map_attachment_url(http, &attachment.filename, &current_url)?;
         let resp = send_attachment_hop(http, &transport_url, credential, send_auth).await?;
-        match classify_attachment_hop(resp, ctx, &attachment.filename, &logical_host, hop).await? {
+        let origin = (&current_url, logical_host.as_str(), logical_port);
+        match classify_attachment_hop(resp, ctx, &attachment.filename, origin, hop).await? {
             AttachmentHop::Ready(ready) => return Ok(ready),
             AttachmentHop::Redirect {
                 next_url,
                 same_origin,
             } => {
                 send_auth = send_auth && same_origin;
-                current_logical = next_url;
+                current_url = next_url;
             }
         }
     }
@@ -80,7 +86,13 @@ async fn send_attachment_hop(
     credential: &ResolvedCredential,
     send_auth: bool,
 ) -> Result<Response, SourceError> {
-    let mut req = http.client.get(transport_url).header(
+    let client = http
+        .direct_client()
+        .ok_or_else(|| SourceError::ProviderUnreachable {
+            status: None,
+            message: "Sentry direct HTTP client unavailable".to_owned(),
+        })?;
+    let mut req = client.get(transport_url).header(
         USER_AGENT,
         format!("checklist-integration-sentry/{SENTRY_ADAPTER_VERSION}"),
     );
@@ -98,32 +110,39 @@ async fn send_attachment_hop(
 fn validate_and_map_attachment_url(
     http: &SentryHttp,
     filename: &str,
-    url: &str,
-) -> Result<(String, String), SourceError> {
-    let host = headers::extract_url_host(url)
-        .unwrap_or("unknown")
-        .to_ascii_lowercase();
-    if !http.manifest.url_allowed(url, None) {
+    url: &Url,
+) -> Result<(String, u16, String), SourceError> {
+    let parsed = headers::parse_url_origin_and_path(url);
+    let host = parsed
+        .as_ref()
+        .map(|(h, _, _)| h.clone())
+        .unwrap_or_else(|| "unknown".to_owned());
+    if !http.manifest.url_allowed(url.as_str(), None) {
         return Err(SourceError::AttachmentHostDisallowed {
             filename: filename.to_owned(),
             host,
         });
     }
-    let path_and_query = headers::extract_url_path_and_query(url);
+    let Some((host, port, path_and_query)) = parsed else {
+        return Err(SourceError::AttachmentHostDisallowed {
+            filename: filename.to_owned(),
+            host,
+        });
+    };
     let origin = http.resolve_origin(&host)?;
-    Ok((host, format!("{origin}{path_and_query}")))
+    Ok((host, port, format!("{origin}{path_and_query}")))
 }
 
 async fn classify_attachment_hop(
     resp: Response,
     ctx: &EdgeRequestContext,
     filename: &str,
-    logical_host: &str,
+    origin: (&Url, &str, u16),
     hop: usize,
 ) -> Result<AttachmentHop, SourceError> {
     if resp.status().is_redirection() {
-        let next_url = next_redirect_url(&resp, filename, hop)?;
-        let same_origin = same_host(logical_host, &next_url);
+        let next_url = next_redirect_url(&resp, origin.0, filename, hop)?;
+        let same_origin = same_host_and_port(origin.1, origin.2, &next_url);
         return Ok(AttachmentHop::Redirect {
             next_url,
             same_origin,
@@ -133,9 +152,9 @@ async fn classify_attachment_hop(
     Ok(AttachmentHop::Ready(ready))
 }
 
-fn same_host(previous_host: &str, next_url: &str) -> bool {
-    headers::extract_url_host(next_url)
-        .is_some_and(|next_host| next_host.eq_ignore_ascii_case(previous_host))
+fn same_host_and_port(previous_host: &str, previous_port: u16, next_url: &Url) -> bool {
+    headers::parse_url_origin_and_path(next_url)
+        .is_some_and(|(h, p, _)| h.eq_ignore_ascii_case(previous_host) && p == previous_port)
 }
 
 async fn check_attachment_status(
@@ -160,20 +179,32 @@ async fn check_attachment_status(
     ))
 }
 
-fn next_redirect_url(resp: &Response, filename: &str, hop: usize) -> Result<String, SourceError> {
+fn next_redirect_url(
+    resp: &Response,
+    current_url: &Url,
+    filename: &str,
+    hop: usize,
+) -> Result<Url, SourceError> {
     if hop >= MAX_REDIRECT_HOPS {
         return Err(SourceError::ProviderUnreachable {
             status: Some(resp.status().as_u16()),
             message: format!("too many redirects downloading {filename}"),
         });
     }
-    resp.headers()
+    let raw = resp
+        .headers()
         .get(LOCATION)
         .and_then(|v| v.to_str().ok())
-        .map(ToOwned::to_owned)
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(|c| c.is_control() || c.is_whitespace()))
         .ok_or_else(|| SourceError::ProviderUnreachable {
             status: Some(resp.status().as_u16()),
             message: format!("redirect missing Location header for {filename}"),
+        })?;
+    current_url
+        .join(raw)
+        .map_err(|_| SourceError::ProviderUnreachable {
+            status: Some(resp.status().as_u16()),
+            message: format!("invalid redirect Location for {filename}"),
         })
 }
 

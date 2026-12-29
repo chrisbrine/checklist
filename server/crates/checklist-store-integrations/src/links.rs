@@ -4,8 +4,8 @@ mod row;
 
 pub(crate) use row::link_columns;
 pub use row::{
-    list_active_links, list_all_non_removed_links, load_link_webhook_secret,
-    set_link_webhook_secret,
+    list_active_links, list_all_non_removed_links, list_links_for_projects,
+    load_link_webhook_secret, set_link_webhook_secret,
 };
 use row::{
     map_scope_conflict, validate_create_link, validate_edit_preconditions, validate_link_fields,
@@ -80,7 +80,6 @@ pub async fn create_link_with_id(
     crate::restore::stamp_incarnation_if_absent(db).await?;
     let filters = serde_json::to_value(&input.filters)
         .map_err(|_| IntegrationStoreError::invalid("invalid filters"))?;
-    let only_new = input.start_mode == StartMode::OnlyNew;
     let res = sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "INSERT INTO checklist.integration_links (
              id, connection_id, provider_id, host, external_scope, scope_display,
@@ -110,7 +109,7 @@ pub async fn create_link_with_id(
     .bind(input.triage_id.as_deref())
     .bind(filters)
     .bind(enum_to_wire(&input.start_mode)?)
-    .bind(only_new)
+    .bind(input.start_mode == StartMode::OnlyNew)
     .bind(&input.write_back_config)
     .bind(input.activity_notes_enabled)
     .bind(input.per_run_cap)
@@ -121,7 +120,6 @@ pub async fn create_link_with_id(
     map_scope_conflict(res, input)
 }
 
-/// Fetch one link by primary key.
 pub async fn get_link(
     db: &mut PgConnection,
     id: &str,
@@ -137,7 +135,6 @@ pub async fn get_link(
     .ok_or(IntegrationStoreError::NotFound)
 }
 
-/// List non-removed links for one project (`integration_links_project_idx`).
 pub async fn list_links_for_project(
     db: &mut PgConnection,
     project_id: &str,
@@ -145,69 +142,45 @@ pub async fn list_links_for_project(
     Ok(sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "SELECT ",
         link_columns!(),
-        " FROM checklist.integration_links
-          WHERE project_id = $1 AND removed_at IS NULL ORDER BY id"
+        " FROM checklist.integration_links WHERE project_id = $1 AND removed_at IS NULL ORDER BY id"
     ))
     .bind(project_id)
     .fetch_all(db)
     .await?)
 }
 
-/// Revision-checked edit of mutable link configuration (§7.2).
 pub async fn edit_link(
     db: &mut PgConnection,
     input: &EditLinkInput,
 ) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
-    let current = get_link(db, &input.id).await?;
-    validate_edit_preconditions(&current, input)?;
-    let epic_mode = input.epic_mode.unwrap_or(current.epic_mode);
-    let epic_id = input.epic_id.clone().unwrap_or(current.epic_id);
-    let epic_template = input
-        .epic_name_template
-        .clone()
-        .unwrap_or(current.epic_name_template);
-    let per_run_cap = input.per_run_cap.unwrap_or(current.per_run_cap);
-    validate_link_fields(epic_mode, epic_id.as_deref(), per_run_cap)?;
-    let filters = serde_json::to_value(input.filters.as_ref().unwrap_or(&current.filters))
+    let cur = get_link(db, &input.id).await?;
+    validate_edit_preconditions(&cur, input)?;
+    let (epic_mode, epic_id, epic_tpl, cap) = (
+        input.epic_mode.unwrap_or(cur.epic_mode),
+        input.epic_id.clone().unwrap_or(cur.epic_id),
+        input
+            .epic_name_template
+            .clone()
+            .unwrap_or(cur.epic_name_template),
+        input.per_run_cap.unwrap_or(cur.per_run_cap),
+    );
+    validate_link_fields(epic_mode, epic_id.as_deref(), cap)?;
+    let filters = serde_json::to_value(input.filters.as_ref().unwrap_or(&cur.filters))
         .map_err(|_| IntegrationStoreError::invalid("invalid filters"))?;
-    let start_mode = input.start_mode.unwrap_or(current.start_mode);
-    let notes_enabled = input
-        .activity_notes_enabled
-        .unwrap_or(current.activity_notes_enabled);
-    let write_back = input
-        .write_back_config
-        .as_ref()
-        .unwrap_or(&current.write_back_config);
+    let start_mode = input.start_mode.unwrap_or(cur.start_mode);
     sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
         "UPDATE checklist.integration_links
-         SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6,
-             start_mode = $7,
-             initial_cutoff_at = CASE
-                 WHEN $7 <> 'only_new' THEN NULL
-                 WHEN start_mode = $7 THEN COALESCE(initial_cutoff_at, created_at)
-                 ELSE created_at END,
-             write_back_config = $8, activity_notes_enabled = $9,
-             per_run_cap = $10, revision = revision + 1, updated_at = clock_timestamp()
-         WHERE id = $1 AND revision = $2 AND removed_at IS NULL
-           AND (NOT start_mode_locked OR start_mode = $7)
-         RETURNING ",
+         SET epic_mode = $3, epic_id = $4, epic_name_template = $5, filters = $6, start_mode = $7,
+             initial_cutoff_at = CASE WHEN $7 <> 'only_new' THEN NULL WHEN start_mode = $7 THEN COALESCE(initial_cutoff_at, created_at) ELSE created_at END,
+             write_back_config = $8, activity_notes_enabled = $9, per_run_cap = $10, revision = revision + 1, updated_at = clock_timestamp()
+         WHERE id = $1 AND revision = $2 AND removed_at IS NULL AND (NOT start_mode_locked OR start_mode = $7) RETURNING ",
         link_columns!()
     ))
-    .bind(&input.id)
-    .bind(input.expected_revision)
-    .bind(enum_to_wire(&epic_mode)?)
-    .bind(epic_id.as_deref())
-    .bind(epic_template.as_deref())
-    .bind(filters)
-    .bind(enum_to_wire(&start_mode)?)
-    .bind(write_back)
-    .bind(notes_enabled)
-    .bind(per_run_cap)
-    .fetch_optional(db)
-    .await?
-    .ok_or(IntegrationStoreError::RevisionConflict {
-        current_revision: current.revision,
-    })
+    .bind(&input.id).bind(input.expected_revision).bind(enum_to_wire(&epic_mode)?).bind(epic_id.as_deref())
+    .bind(epic_tpl.as_deref()).bind(filters).bind(enum_to_wire(&start_mode)?)
+    .bind(input.write_back_config.as_ref().unwrap_or(&cur.write_back_config))
+    .bind(input.activity_notes_enabled.unwrap_or(cur.activity_notes_enabled)).bind(cap)
+    .fetch_optional(db).await?.ok_or(IntegrationStoreError::RevisionConflict { current_revision: cur.revision })
 }
 
 pub async fn set_link_health(
@@ -217,17 +190,11 @@ pub async fn set_link_health(
     last_error_code: Option<IntegrationReasonCode>,
 ) -> Result<IntegrationLinkRecord, IntegrationStoreError> {
     sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
-        "UPDATE checklist.integration_links
-         SET health_state = $2, last_error_code = $3, updated_at = clock_timestamp()
-         WHERE id = $1 AND removed_at IS NULL RETURNING ",
+        "UPDATE checklist.integration_links SET health_state = $2, last_error_code = $3, updated_at = clock_timestamp() WHERE id = $1 AND removed_at IS NULL RETURNING ",
         link_columns!()
     ))
-    .bind(id)
-    .bind(enum_to_wire(&health_state)?)
-    .bind(last_error_code.map(|r| r.as_str()))
-    .fetch_optional(db)
-    .await?
-    .ok_or(IntegrationStoreError::NotFound)
+    .bind(id).bind(enum_to_wire(&health_state)?).bind(last_error_code.map(|r| r.as_str()))
+    .fetch_optional(db).await?.ok_or(IntegrationStoreError::NotFound)
 }
 
 pub async fn update_link_cursor(
@@ -240,19 +207,11 @@ pub async fn update_link_cursor(
     let cursor = serde_json::to_value(cursor_state)
         .map_err(|_| IntegrationStoreError::invalid("invalid cursor_state"))?;
     sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
-        "UPDATE checklist.integration_links
-         SET cursor_state = $2, last_run_summary = COALESCE($3, last_run_summary),
-             start_mode_locked = start_mode_locked OR $4, updated_at = clock_timestamp()
-         WHERE id = $1 AND removed_at IS NULL RETURNING ",
+        "UPDATE checklist.integration_links SET cursor_state = $2, last_run_summary = COALESCE($3, last_run_summary), start_mode_locked = start_mode_locked OR $4, updated_at = clock_timestamp() WHERE id = $1 AND removed_at IS NULL RETURNING ",
         link_columns!()
     ))
-    .bind(id)
-    .bind(cursor)
-    .bind(last_run_summary)
-    .bind(lock_start_mode)
-    .fetch_optional(db)
-    .await?
-    .ok_or(IntegrationStoreError::NotFound)
+    .bind(id).bind(cursor).bind(last_run_summary).bind(lock_start_mode)
+    .fetch_optional(db).await?.ok_or(IntegrationStoreError::NotFound)
 }
 
 pub async fn remove_link(
@@ -270,29 +229,15 @@ pub async fn remove_link(
         });
     }
     let link = sqlx::query_as::<_, IntegrationLinkRecord>(concat!(
-        "UPDATE checklist.integration_links
-         SET removed_at = clock_timestamp(), webhook_secret_ciphertext = NULL,
-             revision = revision + 1, updated_at = clock_timestamp()
-         WHERE id = $1 AND revision = $2 AND removed_at IS NULL RETURNING ",
+        "UPDATE checklist.integration_links SET removed_at = clock_timestamp(), webhook_secret_ciphertext = NULL, revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1 AND revision = $2 AND removed_at IS NULL RETURNING ",
         link_columns!()
     ))
-    .bind(id)
-    .bind(expected_revision)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(IntegrationStoreError::RevisionConflict {
-        current_revision: current.revision,
-    })?;
+    .bind(id).bind(expected_revision).fetch_optional(&mut *db).await?
+    .ok_or(IntegrationStoreError::RevisionConflict { current_revision: current.revision })?;
     let actions_canceled = sqlx::query(
-        "UPDATE checklist.integration_actions
-         SET state = 'canceled_disconnect', lease_owner = NULL, lease_expires_at = NULL,
-             completed_at = clock_timestamp(), updated_at = clock_timestamp()
-         WHERE link_id = $1 AND state IN ('pending', 'leased')",
+        "UPDATE checklist.integration_actions SET state = 'canceled_disconnect', lease_owner = NULL, lease_expires_at = NULL, completed_at = clock_timestamp(), updated_at = clock_timestamp() WHERE link_id = $1 AND state IN ('pending', 'leased')",
     )
-    .bind(id)
-    .execute(&mut *db)
-    .await?
-    .rows_affected();
+    .bind(id).execute(&mut *db).await?.rows_affected();
     Ok(RemoveLinkOutcome {
         link,
         actions_canceled,

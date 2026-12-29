@@ -1,6 +1,6 @@
 //! Security tests proving CA trust-split and post-DNS SSRF isolation across all three
 //! production adapters (`GiteaIssueSource`, `GitHubIssueSource`, `SentryIssueSource`) wired
-//! with `EgressHttpClient::public_adapter_client()` (`f-1`, `a-1`).
+//! through `edge_provider_registry` and `EgressHttpClient::execute` (`f-1`, `a-1`, `CL-998`).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -15,16 +15,13 @@ use axum::{
 };
 use axum_server::tls_rustls::RustlsConfig;
 use checklist_integration_core::{
-    CredentialKind, DEFAULT_MAX_RESPONSE_BYTES, EdgeRequestContext, IssueSource,
-    ResolvedCredential, SourceError,
+    CredentialKind, DEFAULT_MAX_RESPONSE_BYTES, EdgeRequestContext, ResolvedCredential, SourceError,
 };
-use checklist_integration_gitea::{GiteaClientConfig, GiteaIssueSource};
-use checklist_integration_github::{GitHubClientConfig, GitHubIssueSource};
-use checklist_integration_sentry::{SentryConfig, SentryIssueSource};
 use time::OffsetDateTime;
 
 use super::test_fixtures::{StaticDns, TestCa, spawn_tls};
 use super::{EgressConfig, EgressHttpClient};
+use crate::catalog::edge_provider_registry;
 
 async fn spawn_multi_provider_tls(tls: RustlsConfig) -> (SocketAddr, Arc<AtomicUsize>) {
     let hits = Arc::new(AtomicUsize::new(0));
@@ -121,10 +118,10 @@ async fn run_all_three_validations(
     Result<String, SourceError>,
     Result<String, SourceError>,
 ) {
-    let client = egress.public_adapter_client();
-    let gt = GiteaIssueSource::with_client(GiteaClientConfig::default(), client.clone());
-    let gh = GitHubIssueSource::with_client(GitHubClientConfig::default(), client.clone());
-    let sn = SentryIssueSource::with_client(SentryConfig::default(), client);
+    let reg = edge_provider_registry(egress, None).expect("edge provider registry");
+    let gt = reg.operational_source("gitea").expect("gitea source");
+    let gh = reg.operational_source("github").expect("github source");
+    let sn = reg.operational_source("sentry").expect("sentry source");
 
     let gt_cred = ResolvedCredential::new(CredentialKind::BotToken, "gt_tok", "gitea.public.test");
     let gh_cred =

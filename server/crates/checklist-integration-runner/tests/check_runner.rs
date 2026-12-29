@@ -8,6 +8,7 @@ mod check_runner {
     mod cl997_storage;
     mod composite_runtime;
     mod diagnostics;
+    mod hardening;
     mod incremental_closed;
     mod regression_generations;
     mod safety_and_faults;

@@ -27,7 +27,13 @@ async fn page(
     number: u32,
     limit: u32,
 ) -> Result<(Vec<GhInstallation>, Option<u32>), SourceError> {
-    let jwt = auth::mint_app_jwt(app.app_id, &app.private_key_pem, ctx.observed_at)?;
+    let key_fp = auth::pem_fingerprint(&app.private_key_pem);
+    let jwt = source.token_cache.get_or_mint_jwt(
+        app.app_id,
+        key_fp,
+        &app.private_key_pem,
+        ctx.observed_at,
+    )?;
     let response = source
         .http
         .send_api(
@@ -35,7 +41,7 @@ async fn page(
             ApiRequest {
                 method: Method::GET,
                 path_and_query: format!("/app/installations?per_page={limit}&page={number}"),
-                bearer_token: Some(&jwt),
+                bearer_token: Some(jwt.expose()),
                 if_none_match: None,
                 json_body: None,
                 not_found: NotFoundKind::Installation,
@@ -46,7 +52,17 @@ async fn page(
     if next.is_some_and(|n| n <= number) {
         return Err(invalid_page());
     }
-    Ok((GitHubHttpClient::parse_json(&response.body)?, next))
+    let installs: Vec<GhInstallation> = GitHubHttpClient::parse_json(&response.body)?;
+    for inst in &installs {
+        if eligible(inst)
+            && let Some(acct) = &inst.account
+        {
+            source
+                .token_cache
+                .put_installation_id(app.app_id, key_fp, &acct.login, inst.id);
+        }
+    }
+    Ok((installs, next))
 }
 
 fn invalid_page() -> SourceError {
@@ -103,6 +119,21 @@ async fn select(
     mut app: App,
     owner: &str,
 ) -> Result<ResolvedAuth, SourceError> {
+    let key_fp = auth::pem_fingerprint(&app.private_key_pem);
+    if let Some(cached_id) = source
+        .token_cache
+        .get_installation_id(app.app_id, key_fp, owner)
+    {
+        app.installation_id = Some(cached_id);
+        let res = auth::resolve_app_auth(&source.http, &source.token_cache, ctx, &app, true).await;
+        if auth::is_definitive_auth_error(&res) {
+            source
+                .token_cache
+                .evict_installation_id(app.app_id, key_fp, owner);
+        } else {
+            return res;
+        }
+    }
     let mut number = 1;
     for _ in 0..32 {
         let (installs, next) = page(source, ctx, &app, number, 100).await?;
@@ -112,6 +143,9 @@ async fn select(
                     .as_ref()
                     .is_some_and(|a| a.login.eq_ignore_ascii_case(owner))
         }) {
+            source
+                .token_cache
+                .put_installation_id(app.app_id, key_fp, owner, inst.id);
             app.installation_id = Some(inst.id);
             return auth::resolve_app_auth(&source.http, &source.token_cache, ctx, &app, true)
                 .await;

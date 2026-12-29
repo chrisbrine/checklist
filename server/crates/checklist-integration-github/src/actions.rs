@@ -61,8 +61,12 @@ async fn execute_verified_action(
     issue: &GhIssue,
     action: &ExternalAction,
 ) -> Result<ExternalActionReceipt, SourceError> {
-    let comments = fetch_comments_for_marker(http, bearer_token, ctx, target).await?;
-    if let Some(comment_id) = find_marker_comment_id(&comments, &action.idempotency_marker) {
+    let marker_id = if issue.comments == Some(0) {
+        None
+    } else {
+        find_marker_comment_id(http, bearer_token, ctx, target, &action.idempotency_marker).await?
+    };
+    if let Some(comment_id) = marker_id {
         ensure_state_transition(http, bearer_token, ctx, target, issue, action.kind).await?;
         return Ok(applied_receipt(
             action.kind,
@@ -131,14 +135,14 @@ async fn fetch_issue_for_action(
     }
 }
 
-async fn fetch_comments_for_marker(
+async fn find_marker_comment_id(
     http: &GitHubHttpClient,
     bearer_token: &str,
     ctx: &EdgeRequestContext,
     target: &IssueTarget<'_>,
-) -> Result<Vec<GhComment>, SourceError> {
+    marker: &str,
+) -> Result<Option<String>, SourceError> {
     let mut page = 1u32;
-    let mut all = Vec::new();
     for _ in 0..MAX_COMMENT_PAGES {
         let resp = http
             .send_api(
@@ -154,20 +158,18 @@ async fn fetch_comments_for_marker(
             )
             .await?;
         let batch: Vec<GhComment> = GitHubHttpClient::parse_json(&resp.body)?;
-        all.extend(batch);
+        if let Some(id) = batch.iter().find_map(|comment| {
+            let body = comment.body.as_deref()?;
+            has_idempotency_marker(body, marker).then(|| comment.id.to_string())
+        }) {
+            return Ok(Some(id));
+        }
         let Some(next) = parse_link_next_page(&resp.headers) else {
             break;
         };
         page = next;
     }
-    Ok(all)
-}
-
-fn find_marker_comment_id(comments: &[GhComment], marker: &str) -> Option<String> {
-    comments.iter().find_map(|comment| {
-        let body = comment.body.as_deref()?;
-        has_idempotency_marker(body, marker).then(|| comment.id.to_string())
-    })
+    Ok(None)
 }
 
 async fn maybe_post_comment(

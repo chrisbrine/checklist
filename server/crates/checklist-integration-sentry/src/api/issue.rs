@@ -40,6 +40,8 @@ pub(crate) struct SentryIssue {
     pub(crate) count: Option<Value>,
     #[serde(default, rename = "userCount")]
     pub(crate) user_count: Option<u64>,
+    #[serde(default, rename = "numComments")]
+    pub(crate) num_comments: Option<u64>,
     #[serde(default, rename = "assignedTo")]
     pub(crate) assigned_to: Option<SentryAssignee>,
     #[serde(default)]

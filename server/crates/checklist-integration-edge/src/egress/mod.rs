@@ -1,17 +1,16 @@
 //! Hardened outbound HTTPS client for `checklist-integration-edge` (§8.2).
-
+#[cfg(test)]
+mod adapter_isolation_tests;
+mod executor;
 mod ip_guard;
 mod redirect;
 mod resolver;
 mod streaming;
-mod transport;
-
-#[cfg(test)]
-mod adapter_isolation_tests;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 #[cfg(test)]
 mod tests;
+mod transport;
 
 #[cfg(test)]
 use std::{collections::HashMap, net::SocketAddr};
@@ -24,10 +23,13 @@ use checklist_integration_core::{
 use reqwest::{Client, Method, Url, header::HeaderMap};
 
 use crate::{
-    config::PinnedGiteaTarget, error::EgressError, logging::EdgeOperationLabel,
+    config::PinnedGiteaTarget,
+    error::{EdgeError, EgressError},
+    logging::EdgeOperationLabel,
     rate_limit::RateLimitScheduler,
 };
 
+pub(crate) use executor::EdgeEgressExecutor;
 pub use ip_guard::{is_disallowed_ip, validate_resolved_ip, validate_target_url};
 pub use redirect::MAX_REDIRECT_HOPS;
 pub use resolver::{DnsLookup, DnsLookupFuture, SystemDnsLookup};
@@ -35,8 +37,9 @@ pub(crate) use streaming::read_bounded_bytes;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+pub(crate) const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(55);
 
-/// Construction parameters for `EgressHttpClient` (dual CA roots and pinned Gitea target).
 #[derive(Default)]
 pub struct EgressConfig {
     pub public_ca_pem: Option<Vec<u8>>,
@@ -44,12 +47,11 @@ pub struct EgressConfig {
     pub pinned_gitea: Option<PinnedGiteaTarget>,
     pub dns_lookup: Option<Arc<dyn DnsLookup>>,
 }
-
-/// Outbound HTTP request submitted to `EgressHttpClient`.
 #[derive(Clone)]
 pub struct EgressRequest {
     pub method: Method,
     pub reject_redirects: bool,
+    pub pass_through_redirects: bool,
     pub url: String,
     pub headers: HeaderMap,
     pub body: Option<Vec<u8>>,
@@ -58,8 +60,6 @@ pub struct EgressRequest {
     pub scope_key: Option<String>,
     pub correlation_id: String,
 }
-
-// A device grant can appear in a form body, and provider replies can contain tokens.
 impl std::fmt::Debug for EgressRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EgressRequest")
@@ -67,7 +67,6 @@ impl std::fmt::Debug for EgressRequest {
             .finish_non_exhaustive()
     }
 }
-
 impl std::fmt::Debug for EgressResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EgressResponse")
@@ -75,12 +74,12 @@ impl std::fmt::Debug for EgressResponse {
             .finish_non_exhaustive()
     }
 }
-
 impl EgressRequest {
     pub fn get(url: impl Into<String>, correlation_id: impl Into<String>) -> Self {
         Self {
             method: Method::GET,
             reject_redirects: false,
+            pass_through_redirects: false,
             url: url.into(),
             headers: HeaderMap::new(),
             body: None,
@@ -91,7 +90,6 @@ impl EgressRequest {
         }
     }
 }
-
 #[derive(Clone)]
 pub struct EgressResponse {
     pub status: u16,
@@ -100,19 +98,16 @@ pub struct EgressResponse {
     pub final_host: String,
     pub redirects_followed: usize,
 }
-
-/// Hardened egress HTTPS client used exclusively inside `checklist-integration-edge`.
+#[derive(Clone)]
 pub struct EgressHttpClient {
     public_client: Client,
     fleet_gitea_client: Option<Client>,
     pinned_gitea: Option<PinnedGiteaTarget>,
 }
-
 impl EgressHttpClient {
     pub fn new(config: EgressConfig) -> Result<Self, EgressError> {
         Self::build(config, resolver::PublicSsrfResolver::new)
     }
-
     #[cfg(test)]
     pub(crate) fn new_with_test_dial_remap(
         config: EgressConfig,
@@ -122,7 +117,6 @@ impl EgressHttpClient {
             resolver::PublicSsrfResolver::with_test_dial_remap(dns, remap)
         })
     }
-
     fn build(
         config: EgressConfig,
         make_pub: impl FnOnce(Arc<dyn DnsLookup>) -> resolver::PublicSsrfResolver,
@@ -132,15 +126,12 @@ impl EgressHttpClient {
             .unwrap_or_else(|| Arc::new(SystemDnsLookup));
         let public_client =
             transport::build_client(make_pub(Arc::clone(&dns)), config.public_ca_pem.as_deref())?;
-        let fleet_ca = config.fleet_ca_pem.as_deref();
+        let ca = config.fleet_ca_pem.as_deref();
         let fleet_gitea_client = config
             .pinned_gitea
             .as_ref()
             .map(|p| {
-                transport::build_client(
-                    resolver::PinnedGiteaResolver::new(p.clone(), dns),
-                    fleet_ca,
-                )
+                transport::build_client(resolver::PinnedGiteaResolver::new(p.clone(), dns), ca)
             })
             .transpose()?;
         Ok(Self {
@@ -149,47 +140,49 @@ impl EgressHttpClient {
             pinned_gitea: config.pinned_gitea,
         })
     }
-
-    /// Return a hardened, post-DNS SSRF-guarded `reqwest::Client` trusting ONLY `public_ca_pem`.
-    pub fn public_adapter_client(&self) -> Client {
-        self.public_client.clone()
-    }
-
-    /// Build a hardened `reqwest::Client` exclusively pinned to `pinned` (refusing all other hosts)
-    /// and trusting ONLY `ca_pem` when provided (§8.2).
-    pub fn build_pinned_gitea_client(
+    pub(crate) fn for_pinned_gitea_adapter(
         pinned: &PinnedGiteaTarget,
         ca_pem: Option<&[u8]>,
-    ) -> Result<Client, EgressError> {
-        transport::build_client(resolver::StaticPinnedGiteaResolver(pinned.clone()), ca_pem)
+    ) -> Result<Self, EgressError> {
+        let c =
+            transport::build_client(resolver::StaticPinnedGiteaResolver(pinned.clone()), ca_pem)?;
+        Ok(Self {
+            public_client: c.clone(),
+            fleet_gitea_client: Some(c),
+            pinned_gitea: Some(pinned.clone()),
+        })
     }
-
     pub async fn execute(
         &self,
-        manifest: &IntegrationProviderManifest,
+        m: &IntegrationProviderManifest,
         req: EgressRequest,
         rl: &RateLimitScheduler,
     ) -> Result<EgressResponse, EgressError> {
-        let started = Instant::now();
-        let _permit = rl
-            .acquire(&manifest.id, req.scope_key.as_deref())
+        let (started, cid) = (Instant::now(), &req.correlation_id);
+        let _p = rl
+            .acquire(&m.id, req.scope_key.as_deref())
             .await
-            .map_err(|_| EgressError::TransportFailed)?;
-        let cid = &req.correlation_id;
+            .map_err(map_acquire_egress_err)
+            .inspect_err(|e| transport::log_egress_err(m, cid, started, e))?;
+        let out = tokio::time::timeout(REQUEST_TIMEOUT, self.execute_inner(m, &req, rl))
+            .await
+            .map_err(|_| EgressError::Timeout)
+            .and_then(|r| r)
+            .inspect_err(|e| transport::log_egress_err(m, cid, started, e))?;
+        let rec = (out.status, out.body.len() as u64);
+        transport::emit_egress_ok(EdgeOperationLabel::OutboundHttp, &m.id, rec, (started, cid));
+        Ok(out)
+    }
+    async fn execute_inner(
+        &self,
+        m: &IntegrationProviderManifest,
+        req: &EgressRequest,
+        rl: &RateLimitScheduler,
+    ) -> Result<EgressResponse, EgressError> {
         let (resp, final_host, redirects_followed) =
-            transport::run_redirect_chain(self, manifest, &req, rl)
-                .await
-                .inspect_err(|e| transport::log_egress_err(manifest, cid, started, e))?;
+            transport::run_redirect_chain(self, m, req, rl).await?;
         let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
-        let body = streaming::read_bounded_body(resp, req.max_response_bytes)
-            .await
-            .inspect_err(|e| transport::log_egress_err(manifest, cid, started, e))?;
-        transport::emit_egress_ok(
-            EdgeOperationLabel::OutboundHttp,
-            &manifest.id,
-            (status, body.len() as u64),
-            (started, cid),
-        );
+        let body = streaming::read_bounded_body(resp, req.max_response_bytes).await?;
         Ok(EgressResponse {
             status,
             headers,
@@ -198,58 +191,85 @@ impl EgressHttpClient {
             redirects_followed,
         })
     }
-
-    /// Stream an allowlisted external attachment directly into `sink` (25 MiB hard cap).
     pub async fn stream_attachment(
         &self,
-        manifest: &IntegrationProviderManifest,
+        m: &IntegrationProviderManifest,
         req: EgressRequest,
         filename: &str,
         sink: &mut dyn AttachmentSink,
         rl: &RateLimitScheduler,
     ) -> Result<DownloadedAttachment, SourceError> {
         let started = Instant::now();
-        let _permit = rl
-            .acquire(&manifest.id, req.scope_key.as_deref())
+        let _p = rl
+            .acquire(&m.id, req.scope_key.as_deref())
             .await
-            .map_err(|_| SourceError::ProviderUnreachable {
-                status: None,
-                message: "egress concurrency limiter unavailable".to_owned(),
-            })?;
+            .map_err(map_acquire_att_err)?;
         let host = Url::parse(&req.url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
-            .unwrap_or_else(|| "invalid".to_owned());
-        let (resp, _, _) = transport::run_redirect_chain(self, manifest, &req, rl)
+            .unwrap_or_else(|| "invalid".into());
+        let fut = self.stream_inner(m, &req, (filename, &host, started), sink, rl);
+        match tokio::time::timeout(ATTACHMENT_TIMEOUT, fut).await {
+            Ok(res) => res,
+            Err(_) => {
+                transport::log_egress_err(m, &req.correlation_id, started, &EgressError::Timeout);
+                Err(EgressError::Timeout.into_attachment_source_error(filename, &host))
+            }
+        }
+    }
+    async fn stream_inner(
+        &self,
+        m: &IntegrationProviderManifest,
+        req: &EgressRequest,
+        (filename, host, started): (&str, &str, Instant),
+        sink: &mut dyn AttachmentSink,
+        rl: &RateLimitScheduler,
+    ) -> Result<DownloadedAttachment, SourceError> {
+        let (resp, _, _) = transport::run_redirect_chain(self, m, req, rl)
             .await
-            .map_err(|err| {
-                transport::log_egress_err(manifest, &req.correlation_id, started, &err);
-                err.into_attachment_source_error(filename, &host)
+            .map_err(|e| {
+                transport::log_egress_err(m, &req.correlation_id, started, &e);
+                e.into_attachment_source_error(filename, host)
             })?;
         let status = resp.status();
         transport::check_attachment_status(status, filename)?;
         let dl =
             streaming::stream_attachment_response(resp, filename, req.max_response_bytes, sink)
                 .await?;
+        let rec = (status.as_u16(), dl.bytes_written);
         transport::emit_egress_ok(
             EdgeOperationLabel::DownloadAttachment,
-            &manifest.id,
-            (status.as_u16(), dl.bytes_written),
+            &m.id,
+            rec,
             (started, &req.correlation_id),
         );
         Ok(dl)
     }
-
     pub(super) fn pinned_gitea(&self) -> Option<&PinnedGiteaTarget> {
         self.pinned_gitea.as_ref()
     }
-
-    pub(super) fn select_client(&self, provider_id: &str, host: &str, port: u16) -> &Client {
-        let pinned =
-            ip_guard::is_pinned_gitea_target(provider_id, host, port, self.pinned_gitea.as_ref());
+    pub(super) fn select_client(&self, pid: &str, host: &str, port: u16) -> &Client {
+        let pinned = ip_guard::is_pinned_gitea_target(pid, host, port, self.pinned_gitea.as_ref());
         if pinned && let Some(fleet) = &self.fleet_gitea_client {
             return fleet;
         }
         &self.public_client
+    }
+}
+fn map_acquire_egress_err(err: EdgeError) -> EgressError {
+    match err {
+        EdgeError::Source(SourceError::RateLimited { retry_after_at, .. }) => {
+            EgressError::RateLimited { retry_after_at }
+        }
+        _ => EgressError::TransportFailed,
+    }
+}
+fn map_acquire_att_err(err: EdgeError) -> SourceError {
+    match err {
+        EdgeError::Source(src @ SourceError::RateLimited { .. }) => src,
+        _ => SourceError::ProviderUnreachable {
+            status: None,
+            message: "egress concurrency limiter unavailable".into(),
+        },
     }
 }
