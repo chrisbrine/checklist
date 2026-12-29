@@ -9,33 +9,6 @@ import ChecklistPreferences
 import ChecklistProjectSettings
 #endif
 
-enum WorkspaceSheet: Hashable, Identifiable {
-    case capture, settings, newProject
-    case projectSettings(WatchID)
-    case projectWorkSettings(WatchID)
-
-    var id: Self { self }
-}
-
-struct WorkspaceRoutes: Equatable {
-    weak var state: WorkspaceWindowState?
-    weak var runtime: ChecklistRuntime?
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.state === rhs.state && lhs.runtime === rhs.runtime }
-
-    @MainActor func open(_ sheet: WorkspaceSheet) { state?.sheet = sheet }
-    @MainActor func open(_ link: StorageLink) { runtime?.open(link) }
-    @MainActor func reconnect() { runtime?.reconnect() }
-    @MainActor func openInbox(project: String, kind: String, id: String) { state?.openInbox(project: project, kind: kind, id: id) }
-    @MainActor func openMedia(project: String, take: String, round: String?) {
-        state?.openMediaReview(project: project, take: take, round: round)
-    }
-}
-
-extension EnvironmentValues {
-    @Entry var workspaceRoutes = WorkspaceRoutes()
-}
-
 struct WorkspaceRoot: View {
     let runtime: ChecklistRuntime
     @Bindable var state: WorkspaceWindowState
@@ -68,7 +41,11 @@ struct WorkspaceRoot: View {
         .environment(\.mediaReviewLink, state.mediaLink)
         .environment(\.ownerNoteLink, state.noteLink)
         .environment(\.ownerNoteDeliveryChanged, .init(send: runtime.refreshNoteDeliveries))
-        .environment(\.workspaceRoutes, .init(state: state, runtime: runtime))
+        .environment(\.workspaceRoutes, .init(
+            state: state, desktopEvents: runtime.connection.desktopEvents,
+            openStorage: { [weak runtime] in runtime?.open($0) },
+            reconnect: { [weak runtime] in runtime?.reconnect() }
+        ))
     }
 
     @ViewBuilder

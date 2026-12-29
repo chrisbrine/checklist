@@ -1,1 +1,0 @@
-../ChecklistTransportTests/Fixtures.swift

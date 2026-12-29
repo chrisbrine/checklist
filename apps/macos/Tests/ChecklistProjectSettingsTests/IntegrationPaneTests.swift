@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import AppKit
 import ChecklistStyle
 import SwiftUI

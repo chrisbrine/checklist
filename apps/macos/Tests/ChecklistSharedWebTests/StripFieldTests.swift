@@ -1,3 +1,5 @@
+import ChecklistTestFixtures
+@testable import ChecklistMediaTestFixtures
 @testable import ChecklistTrustedControls
 import AppKit
 import WebKit

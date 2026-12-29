@@ -292,7 +292,7 @@ extension TransportTests {
 
     private static func nullEntityReplay() -> String {
         ActivityFrame.change("backup", cursor: "backup-cursor", project: nil, entity: nil, kind: "backup_created") +
-        ActivityFrame.change("project", cursor: "project-cursor", project: "p", entity: nil,
+        ActivityFrame.change("project", cursor: "project-cursor", project: "p",
                              kind: "backup_created", occurredAt: nil) +
         ActivityFrame.checkpoint("frontier") + ActivityFrame.ready("frontier")
     }

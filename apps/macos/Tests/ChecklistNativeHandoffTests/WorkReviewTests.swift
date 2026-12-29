@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import ChecklistOwner
 import Foundation
 @testable import ChecklistTransport
@@ -542,9 +543,7 @@ private func fixtureAttempt(session: String? = nil, revision: Int = 2, review: B
     ]
     row["session_id"] = session
     if review {
-        row["review_request_id"] = "prior-review-request"
-        row["manifest_id"] = "published"
-        row["gate"] = "review"
+        row["review_request_id"] = "prior-review-request"; row["manifest_id"] = "published"; row["gate"] = "review"
     }
     return row
 }

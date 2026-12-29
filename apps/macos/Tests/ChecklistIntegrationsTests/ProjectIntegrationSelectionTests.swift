@@ -1,9 +1,10 @@
+import ChecklistTestFixtures
 import AppKit
 import SwiftUI
 import XCTest
-@testable import ChecklistPreferences
-@testable import ChecklistTestFixtures
 @testable import ChecklistIntegrations
+@testable import ChecklistIntegrationsSettings
+@testable import ChecklistPreferences
 
 @MainActor
 final class ProjectIntegrationPaneTests: XCTestCase {

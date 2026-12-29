@@ -91,7 +91,7 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
             (matching, ["v1", "tasks", "t-e\u{301}", "answer"], false),
         ] {
             let intent = OwnerIntent(method: "human_request_answer", target: target, arguments: Data(args.utf8),
-                                     route: selectedRoute, pathArgumentNames: ["task_id"])
+                                     route: selectedRoute, bodyFields: .init(pathArguments: ["task_id"]))
             if accepted { XCTAssertNoThrow(try intent.parts()) }
             else { XCTAssertThrowsError(try intent.parts()) { XCTAssertEqual($0 as? ClientError, .invalidRequest) } }
         }

@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import ChecklistOwner
 @testable import ChecklistPreferences
 @testable import ChecklistTransport

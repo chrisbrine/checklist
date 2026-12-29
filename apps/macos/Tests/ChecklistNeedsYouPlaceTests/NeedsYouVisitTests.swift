@@ -2,15 +2,15 @@ import ChecklistPreferences
 import SwiftUI
 import WebKit
 import XCTest
-@testable import ChecklistApp
 @testable import ChecklistEvidence
 @testable import ChecklistNeedsYou
 @testable import ChecklistNeedsYouPlace
 @testable import ChecklistSharedNeedsYou
 @testable import ChecklistSharedWeb
-@testable import ChecklistTestFixtures
+import ChecklistTestFixtures
 @testable import ChecklistOwner
 @testable import ChecklistTransport
+@testable import ChecklistWorkspaceWindow
 
 @MainActor
 final class NeedsYouVisitTests: XCTestCase {

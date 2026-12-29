@@ -1,4 +1,7 @@
+@_exported import ChecklistConnection
+@_exported import ChecklistIntegrationsSettings
 @_exported import ChecklistOwner
+@_exported import ChecklistWorkspaceWindow
 @_exported import ChecklistNeedsYou
 @_exported import ChecklistNeedsYouPlace
 @_exported import ChecklistStyle

@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import AppKit
 import ChecklistOwner
 @testable import ChecklistTransport
@@ -5,8 +6,13 @@ import ChecklistWatchCore
 import Foundation
 import os
 import XCTest
-@testable import ChecklistApp
-
+@testable import ChecklistConnection
+@testable import ChecklistEvidence
+@testable import ChecklistMedia
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTicketActions
+@testable import ChecklistWorkspaceWindow
 @MainActor
 final class WorkspaceWindowTests: XCTestCase {
     func testWindowsShareOneClientAndKeepIndependentNavigationWithoutListingReads() async throws {

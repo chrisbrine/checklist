@@ -1,4 +1,16 @@
-@testable import ChecklistApp
+import ChecklistTestFixtures
+@testable import ChecklistConnection
+@testable import ChecklistEvidence
+@testable import ChecklistFileReferences
+@testable import ChecklistGroups
+@testable import ChecklistNeedsYou
+@testable import ChecklistOverview
+@testable import ChecklistProjectSettings
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTicketActions
+@testable import ChecklistWorkReview
+@testable import ChecklistWorkspaceWindow
 import ChecklistOwner
 @testable import ChecklistListOptions
 @testable import ChecklistTransport

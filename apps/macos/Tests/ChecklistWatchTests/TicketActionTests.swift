@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import ChecklistOwner
 import ChecklistWatchCore
 @testable import ChecklistTicketActions

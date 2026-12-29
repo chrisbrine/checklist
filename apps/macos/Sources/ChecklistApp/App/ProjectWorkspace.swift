@@ -47,7 +47,7 @@ struct ProjectWorkspace: View {
         if let ticketPages = routes.state?.ticketPages, ticketsVisited || wantsTickets {
             let ticketsActive = pageActive && activeMedia == nil && !showsLinkedDetail
             SharedTicketsView(watcher: watcher, preferences: ticketPages,
-                              events: routes.runtime?.connection.desktopEvents, callbacks: ticketCallbacks)
+                              events: routes.desktopEvents, callbacks: ticketCallbacks)
                 .modifier(LinkedTicketNotePresenter(model: watcher))
                 .environment(\.pageActive, ticketsActive)
                 .opacity(ticketsActive ? 1 : 0)
@@ -60,7 +60,7 @@ struct ProjectWorkspace: View {
 
     private func media(_ scope: ProjectMediaScope, _ configuration: ProjectMediaConfiguration, _ client: ChecklistClient) -> some View {
         MediaPage(watcher: watcher, configuration: configuration,
-                  host: (client, routes.state?.sharedMedia, routes.runtime?.connection.desktopEvents))
+                  host: (client, routes.state?.sharedMedia, routes.desktopEvents))
             .id(scope)
     }
 

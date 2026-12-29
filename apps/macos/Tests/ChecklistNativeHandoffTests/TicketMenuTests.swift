@@ -1,8 +1,8 @@
 import XCTest
-@testable import ChecklistApp
 @testable import ChecklistSharedWeb
 @testable import ChecklistTransport
 @testable import ChecklistWatchCore
+@testable import ChecklistWorkspaceWindow
 
 @MainActor
 final class TicketMenuTests: XCTestCase {

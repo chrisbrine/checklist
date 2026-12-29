@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import Foundation
 import XCTest
 @testable import ChecklistApp
@@ -485,6 +486,5 @@ func ticketRecord(status: String = "active", revision: Int64 = 5, t3: [String: A
         "id": "t", "project_id": "p", "key": "EX-1", "status_category": status, "revision": revision,
         "planned_assignee": "assigned", "active_attempt_id": "claim", "triage_id": "triage",
     ]
-    record["t3"] = t3
-    return ["task": record]
+    record["t3"] = t3; return ["task": record]
 }

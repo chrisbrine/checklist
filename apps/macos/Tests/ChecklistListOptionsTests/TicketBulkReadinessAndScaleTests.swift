@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import ChecklistListOptions
 import ChecklistTransport
 import Foundation

@@ -1,11 +1,22 @@
+import ChecklistTestFixtures
 import ChecklistOwner
 @testable import ChecklistCapture
 import ChecklistTransport
 import CryptoKit
 import Foundation
 import XCTest
-@testable import ChecklistApp
-
+@testable import ChecklistConnection
+@testable import ChecklistDetailFeatures
+@testable import ChecklistEvidence
+@testable import ChecklistFileReferences
+@testable import ChecklistNeedsYou
+@testable import ChecklistOverview
+@testable import ChecklistPreferences
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTicketActions
+@testable import ChecklistWatchCore
+@testable import ChecklistWorkspaceWindow
 final class CaptureAttachmentTests: XCTestCase {
     func testManagedStagingCopiesBytesAndRefusesSymlinks() throws {
         let root = CaptureAttachmentFixture.root()

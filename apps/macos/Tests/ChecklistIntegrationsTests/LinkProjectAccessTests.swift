@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import ChecklistIntegrations
+@testable import ChecklistIntegrationsSettings
 @testable import ChecklistPreferences
 @testable import ChecklistTestFixtures
 @testable import ChecklistTransport

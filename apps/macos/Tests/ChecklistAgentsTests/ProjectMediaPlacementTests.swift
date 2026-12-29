@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import AppKit
 import Foundation
 import Observation

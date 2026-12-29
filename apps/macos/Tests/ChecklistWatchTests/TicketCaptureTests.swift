@@ -1,9 +1,19 @@
+import ChecklistTestFixtures
 import ChecklistOwner
 @testable import ChecklistCapture
 @testable import ChecklistTransport
 import XCTest
-@testable import ChecklistApp
-
+@testable import ChecklistConnection
+@testable import ChecklistEvidence
+@testable import ChecklistFileReferences
+@testable import ChecklistNeedsYou
+@testable import ChecklistOverview
+@testable import ChecklistProjectSettings
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTicketActions
+@testable import ChecklistWatchCore
+@testable import ChecklistWorkspaceWindow
 final class TicketCaptureTests: XCTestCase {
     @MainActor func testCaptureInputsQueuedDuringDrainDoNotStageAgainAfterReconnect() async throws {
         let fixture = try WatchFixture { request, reply, _ in

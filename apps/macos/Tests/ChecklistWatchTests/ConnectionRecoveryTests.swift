@@ -1,7 +1,17 @@
+import ChecklistTestFixtures
 @testable import ChecklistWatchCore
 import Foundation
 import XCTest
-@testable import ChecklistApp
+@testable import ChecklistConnection
+@testable import ChecklistDetailFeatures
+@testable import ChecklistEvidence
+@testable import ChecklistNeedsYou
+@testable import ChecklistOwner
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTrustedControls
+@testable import ChecklistWorkReview
+@testable import ChecklistWorkspaceWindow
 @testable import ChecklistTransport
 
 @MainActor

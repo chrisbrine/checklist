@@ -1,7 +1,8 @@
 import XCTest
-@testable import ChecklistApp
+@testable import ChecklistTicketPages
 @testable import ChecklistTransport
 @testable import ChecklistWatchCore
+@testable import ChecklistWorkspaceWindow
 
 final class NeedsYouTicketLinkTests: XCTestCase {
     @MainActor
@@ -41,7 +42,7 @@ final class NeedsYouTicketLinkTests: XCTestCase {
         state.openInbox(project: "p", kind: "request", id: "r")
         XCTAssertEqual(state.destination, .needsYou)
 
-        let routes = WorkspaceRoutes(state: state, runtime: nil)
+        let routes = WorkspaceRoutes(state: state)
         routes.openMedia(project: "p", take: "item-0", round: "round-closed")
         XCTAssertEqual(state.destination, .tickets)
         XCTAssertEqual(state.mediaProject, "p".opaqueID)

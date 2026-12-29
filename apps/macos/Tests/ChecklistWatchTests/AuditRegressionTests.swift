@@ -1,7 +1,21 @@
+import ChecklistTestFixtures
 import AppKit
 @testable import ChecklistOverview
 import ChecklistQuickCapture
-@testable import ChecklistApp
+@testable import ChecklistCapture
+@testable import ChecklistConnection
+@testable import ChecklistEvidence
+@testable import ChecklistGroups
+@testable import ChecklistMedia
+@testable import ChecklistNeedsYou
+@testable import ChecklistOwner
+@testable import ChecklistPreferences
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTicketActions
+@testable import ChecklistTrustedControls
+@testable import ChecklistWatchCore
+@testable import ChecklistWorkspaceWindow
 @testable import ChecklistTransport
 import Foundation
 import os

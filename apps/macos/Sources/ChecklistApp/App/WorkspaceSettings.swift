@@ -1,3 +1,4 @@
+import ChecklistIntegrationsSettings
 import ChecklistNativeHandoff
 import SwiftUI
 #if canImport(ChecklistPreferences)
@@ -14,10 +15,16 @@ struct WorkspaceSettings: View {
         let watcher = window.watcher
         VStack(alignment: .leading, spacing: Spacing.none) {
             if modal { modalHeader }
-            ApplicationSettingsView(context: context(watcher), extraGeneral: AnyView(Group {
-                QuickCapturePreferences(controller: runtime.quick)
-                ProviderReadinessSettings(model: watcher)
-            })) {
+            ApplicationSettingsView(
+                context: context(watcher),
+                extraGeneral: AnyView(Group {
+                    QuickCapturePreferences(controller: runtime.quick)
+                    ProviderReadinessSettings(model: watcher)
+                }),
+                integrations: { client, projects, refreshID, namespace in
+                    AnyView(IntegrationsSettingsTab(client: client, projects: projects, refreshID: refreshID, namespace: namespace))
+                }
+            ) {
                 ConnectionView(connection: runtime.connection)
             }
         }

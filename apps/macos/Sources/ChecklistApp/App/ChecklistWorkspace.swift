@@ -7,10 +7,6 @@ import ChecklistProjectSettings
 import ChecklistMedia
 #endif
 
-enum WorkspaceDestination: String, Codable, Equatable {
-    case overview, tickets, needsYou, agents, activity
-}
-
 struct WorkspaceActions {
     let capture: () -> Void
     let newProject: () -> Void
@@ -154,7 +150,7 @@ struct ChecklistWorkspace: View {
     private var needsYouPane: some View {
         if watcher.status == .current, let client = watcher.client, let visit = routes.state?.needsYou {
             NeedsYouPlace(
-                watcher: watcher, inbox: inbox, host: (client, visit, routes.runtime?.connection.desktopEvents),
+                watcher: watcher, inbox: inbox, host: (client, visit, routes.desktopEvents),
                 links: .init(
                     storage: actions.openStorage, ticket: openTicket,
                     project: { open(.project(WatchID($0, $0))) },
@@ -181,7 +177,7 @@ struct ChecklistWorkspace: View {
         let projects = WorkspacePageRegistry.projects(for: page.name, rows: watcher.projects.value ?? [])
         return WorkspacePagePlace(
             page, preference: preference, projects: projects,
-            host: (watcher.status == .current ? watcher.client : nil, routes.runtime?.connection.desktopEvents),
+            host: (watcher.status == .current ? watcher.client : nil, routes.desktopEvents),
             desk: (workspaceBridge(), watcher.selectedProject?.project)
         )
     }

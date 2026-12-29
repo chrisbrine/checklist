@@ -1,5 +1,6 @@
 @testable import ChecklistTestFixtures
 import AppKit
+import ChecklistTestViews
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers

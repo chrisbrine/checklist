@@ -1,3 +1,5 @@
+import ChecklistTestFixtures
+@testable import ChecklistMediaTestFixtures
 @testable import ChecklistNeedsYou
 import SwiftUI
 import XCTest

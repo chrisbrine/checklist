@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import XCTest
 @testable import ChecklistPreferences
 @testable import ChecklistTransport

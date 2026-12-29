@@ -7,17 +7,6 @@ import SwiftUI
 import ChecklistPreferences
 #endif
 
-struct OwnerNoteLink: Hashable, Identifiable {
-    let ticket: WatchID
-    let message: String
-    var delivery: DeliveryAlertAddress? = nil
-    let id = UUID()
-}
-
-extension EnvironmentValues {
-    @Entry var ownerNoteLink: OwnerNoteLink? = nil
-}
-
 struct LinkedTicketNote: View {
     let link: OwnerNoteLink
     let client: ChecklistClient

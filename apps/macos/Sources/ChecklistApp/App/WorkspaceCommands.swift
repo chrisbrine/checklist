@@ -104,19 +104,3 @@ struct TicketNavigationButtons: View {
             .disabled(move == nil)
     }
 }
-
-extension WorkspaceWindowState {
-    func back(on page: PageCommands) {
-        if destination == .tickets && TicketLinkedDetail.handles(watcher.navigation.current?.destination) {
-            watcher.back()
-        } else if destination == .tickets && !reviewsMedia { page.ask(.back) }
-        else { page.back() }
-    }
-
-    /// The mounted page owns the visible order, including filters and expanded Triages.
-    func ticketMove(page: PageCommands?) -> (@MainActor (Int) -> Void)? {
-        guard destination == .tickets, watcher.tab == .tickets, !reviewsMedia, let page,
-              !TicketLinkedDetail.handles(watcher.navigation.current?.destination) else { return nil }
-        return { page.ask(.move, String($0)) }
-    }
-}

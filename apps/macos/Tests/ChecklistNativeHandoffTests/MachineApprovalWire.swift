@@ -1,1 +1,0 @@
-../ChecklistTransportTests/MachineApprovalWire.swift

@@ -95,7 +95,7 @@ final class FileReferenceCommandTests: XCTestCase {
         let badBinder: @Sendable (OwnerIntent, String, String, InstallationScope) async throws -> OwnerIntent = { intent, _, _, _ in
             OwnerIntent(
                 method: intent.method, target: intent.target, arguments: intent.arguments,
-                pathArgumentNames: ["task_id"], bodyFields: .init(commandID: true, projectID: true)
+                bodyFields: .init(commandID: true, projectID: true, pathArguments: ["task_id"])
             )
         }
         do {

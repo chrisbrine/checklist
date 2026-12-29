@@ -1,3 +1,4 @@
+@testable import ChecklistMediaTestFixtures
 import ChecklistTransport
 import XCTest
 @testable import ChecklistSharedWeb

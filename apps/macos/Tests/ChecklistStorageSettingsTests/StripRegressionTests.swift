@@ -1,3 +1,4 @@
+@testable import ChecklistMediaTestFixtures
 @testable import ChecklistTrustedControls
 import AppKit
 import ChecklistOwner

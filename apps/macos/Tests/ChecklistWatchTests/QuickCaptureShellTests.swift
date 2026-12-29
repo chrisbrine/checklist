@@ -1,7 +1,18 @@
 import AppKit
 import Carbon.HIToolbox
 import ChecklistQuickCapture
-@testable import ChecklistApp
+@testable import ChecklistConnection
+@testable import ChecklistEvidence
+@testable import ChecklistFileReferences
+@testable import ChecklistNeedsYou
+@testable import ChecklistOwner
+@testable import ChecklistPreferences
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTransport
+@testable import ChecklistTrustedControls
+@testable import ChecklistWatchCore
+@testable import ChecklistWorkspaceWindow
 import SwiftUI
 import XCTest
 

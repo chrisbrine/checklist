@@ -119,7 +119,7 @@ class WorkspaceBoundaryTests(unittest.TestCase):
         surfaces = {"Foundation", "SwiftUI", "Observation", "ChecklistSharedWeb"}
         settings = {"Foundation", "SwiftUI", "Observation", "AppKit", "ChecklistStyle", "ChecklistEvidence",
                     "ChecklistWatchCore", "ChecklistTransport", "ChecklistOwner", "ChecklistProjectSettings"}
-        admin = surfaces | {"ChecklistTransport"}
+        admin = surfaces | {"AppKit", "ChecklistOwner", "ChecklistTransport"}
         for name, allowed in (("People", surfaces), ("Summary", surfaces), ("Settings", settings), ("AdminHost", admin)):
             self.check_imports(name, allowed)
 
@@ -140,3 +140,29 @@ class WorkspaceBoundaryTests(unittest.TestCase):
     def test_import_scan_includes_qualified_and_selective_imports(self):
         code = "@_exported import WebKit\npackage import struct ChecklistOwner.OwnerIntent"
         self.assertEqual(self.module.findall(code), ["WebKit", "ChecklistOwner"])
+
+    def test_package_layout_has_zero_symlinks_and_zero_exclude_hacks(self):
+        root = self.source.parent
+        symlinks = [
+            p for p in root.rglob("*")
+            if ".build" not in p.relative_to(root).parts and p.is_symlink()
+        ]
+        self.assertEqual(symlinks, [], f"Unexpected symlinks: {symlinks}")
+        package_text = (root / "Package.swift").read_text()
+        self.assertNotIn("exclude:", package_text)
+
+    def test_shared_test_fixtures_propagate_to_dependent_test_targets(self):
+        manifest = {"targets": [
+            {"name": "ChecklistTransport", "type": "regular", "dependencies": []},
+            {"name": "ChecklistTestFixtures", "type": "regular", "path": "Tests/ChecklistTestFixtures",
+             "dependencies": [{"byName": ["ChecklistTransport", None]}]},
+            {"name": "ChecklistAgentsTests", "type": "test",
+             "dependencies": [{"byName": ["ChecklistTestFixtures", None]}]},
+            {"name": "ChecklistListOptionsTests", "type": "test",
+             "dependencies": [{"byName": ["ChecklistTestFixtures", None]}]},
+            {"name": "ChecklistRichTextTests", "type": "test", "dependencies": []},
+        ]}
+        self.assertEqual(
+            affected_checks.affected_tests(manifest, {"Tests/ChecklistTestFixtures/MockHTTPS.swift"}),
+            ["ChecklistAgentsTests", "ChecklistListOptionsTests"],
+        )

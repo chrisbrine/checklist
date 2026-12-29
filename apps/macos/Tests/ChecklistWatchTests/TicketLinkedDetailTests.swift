@@ -1,7 +1,15 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import ChecklistApp
+@testable import ChecklistConnection
+@testable import ChecklistEvidence
+@testable import ChecklistOwner
+@testable import ChecklistQuickCapture
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTicketPages
+@testable import ChecklistTransport
+@testable import ChecklistWorkspaceWindow
 @testable import ChecklistWatchCore
 
 @MainActor

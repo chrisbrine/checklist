@@ -1,7 +1,8 @@
+import ChecklistTestFixtures
+import ChecklistTransport
 import Foundation
 import XCTest
-@testable import ChecklistApp
-import ChecklistTransport
+@testable import ChecklistWorkspaceWindow
 
 final class WorkspaceAdmissionTests: XCTestCase {
     @MainActor

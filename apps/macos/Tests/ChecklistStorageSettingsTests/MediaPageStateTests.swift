@@ -1,4 +1,5 @@
 import AVKit
+import ChecklistTestViews
 import XCTest
 @testable import ChecklistStyle
 @testable import ChecklistTransport

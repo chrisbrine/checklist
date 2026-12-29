@@ -1,4 +1,5 @@
 @testable import ChecklistTestFixtures
+import ChecklistTestViews
 import SwiftUI
 import XCTest
 @testable import ChecklistApp

@@ -1,3 +1,4 @@
+@_exported import ChecklistIntegrationModels
 import Foundation
 
 public enum ProjectedExternalState: String, Codable, Equatable, Hashable, Sendable {
@@ -127,24 +128,6 @@ public struct TicketSourceSummary: Codable, Equatable, Hashable, Sendable {
         stateLabel = c.str(.stateLabel, default: "Unknown")
         observedAt = try c.decodeIfPresent(Date.self, forKey: .observedAt)
         moreCount = c.int(.moreCount); updateFailed = c.bool(.updateFailed)
-    }
-}
-
-public struct SourcesFacetEntry: Codable, Equatable, Hashable, Identifiable, Sendable {
-    public var id: String, name: String, count: Int
-    public init(id: String, name: String, count: Int) { self.id = id; self.name = name; self.count = count }
-}
-
-public struct SourcesFacet: Codable, Equatable, Hashable, Sendable {
-    public var entries: [SourcesFacetEntry]
-    public init(entries: [SourcesFacetEntry] = []) { self.entries = entries }
-    public var isEmpty: Bool { entries.isEmpty }
-}
-
-public enum ExternalStateFilter: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
-    case open, closed, updateFailed = "update_failed"
-    public var label: String {
-        switch self { case .open: "Open"; case .closed: "Closed"; case .updateFailed: "Update failed" }
     }
 }
 

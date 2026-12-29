@@ -1,3 +1,4 @@
+@testable import ChecklistMediaTestFixtures
 import AppKit
 import ChecklistPageBrowser
 import WebKit

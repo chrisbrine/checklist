@@ -1,3 +1,5 @@
+import ChecklistTestFixtures
+@testable import ChecklistMediaTestFixtures
 import ChecklistTestViews
 import XCTest
 @testable import ChecklistMedia

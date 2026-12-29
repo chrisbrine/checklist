@@ -28,7 +28,7 @@ extension TransportTests {
         for (index, name) in ["native-original", "shared-icon", "shared-original", "native-preview"].enumerated() {
             let grant = TransferGrant(
                 url: try XCTUnwrap(URL(string: "\(server.directOrigin)\(prefix)\(name)?lease=test")), scope: scope, projectID: "p",
-                payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256), expiresAt: Date().addingTimeInterval(60),
+                payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256, expiresAt: Date().addingTimeInterval(60)),
                 headers: ["x-checklist-grant": UUID().uuidString.lowercased()]
             )
             tasks.append(Task { try await self.receive(client, grant, at: folder.appending(path: name), file: index.isMultiple(of: 2)) })
@@ -188,8 +188,8 @@ extension TransportTests {
     private func transferGrant(_ origin: ServerOrigin, _ path: String, payload: Data, scope: InstallationScope) throws -> TransferGrant {
         TransferGrant(
             url: try XCTUnwrap(URL(string: "\(origin)\(path)?lease=chunk")), scope: scope, projectID: "p",
-            payload: .init(bytes: Int64(payload.count), sha256: payload.sha256),
-            expiresAt: Date().addingTimeInterval(60), headers: ["x-checklist-grant": UUID().uuidString.lowercased()]
+            payload: .init(bytes: Int64(payload.count), sha256: payload.sha256, expiresAt: Date().addingTimeInterval(60)),
+            headers: ["x-checklist-grant": UUID().uuidString.lowercased()]
         )
     }
 }

@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import AVFoundation
 import Foundation
 import XCTest

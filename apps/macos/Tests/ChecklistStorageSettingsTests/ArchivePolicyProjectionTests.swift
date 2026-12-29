@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import Foundation
 import XCTest
 import ChecklistOwner

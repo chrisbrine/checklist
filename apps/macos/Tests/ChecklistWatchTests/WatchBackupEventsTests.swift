@@ -1,6 +1,13 @@
+import ChecklistTestFixtures
 import XCTest
-@testable import ChecklistApp
-
+@testable import ChecklistConnection
+@testable import ChecklistEvidence
+@testable import ChecklistOwner
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTransport
+@testable import ChecklistWatchCore
+@testable import ChecklistWorkspaceWindow
 @MainActor
 final class WatchBackupEventsTests: XCTestCase {
     func testRedactedBackupEventRefreshesStorageWithoutReloadingTickets() async throws {

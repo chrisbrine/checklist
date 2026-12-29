@@ -1,1 +1,0 @@
-../ChecklistOwnerActionsTests/OwnerFixture.swift

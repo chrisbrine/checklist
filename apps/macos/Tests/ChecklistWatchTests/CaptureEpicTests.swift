@@ -1,9 +1,19 @@
+import ChecklistTestFixtures
 import ChecklistOwner
 @testable import ChecklistCapture
 import Foundation
 import XCTest
-@testable import ChecklistApp
-
+@testable import ChecklistConnection
+@testable import ChecklistEvidence
+@testable import ChecklistNeedsYou
+@testable import ChecklistPreferences
+@testable import ChecklistProjectSettings
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTicketActions
+@testable import ChecklistTransport
+@testable import ChecklistWatchCore
+@testable import ChecklistWorkspaceWindow
 final class CaptureEpicTests: XCTestCase {
     @MainActor func testInlineEpicRecoversAndSelectsExactResultWithProjectDefaults() async throws {
         let backend = CaptureEpicFixture()

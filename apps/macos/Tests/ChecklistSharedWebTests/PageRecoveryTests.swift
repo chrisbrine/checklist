@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 import ChecklistTestViews
 import ChecklistTestSurface
 @testable import ChecklistTransport

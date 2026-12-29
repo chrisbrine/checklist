@@ -1,3 +1,4 @@
+import ChecklistTestFixtures
 @testable import ChecklistNeedsYou
 import Foundation
 import XCTest

@@ -1,4 +1,5 @@
 import AppKit
+import ChecklistTestViews
 import WebKit
 import XCTest
 @testable import ChecklistSharedWeb

@@ -1,7 +1,18 @@
+import ChecklistTestFixtures
 import ChecklistOwner
 import ChecklistTransport
 import XCTest
-@testable import ChecklistApp
+@testable import ChecklistConnection
+@testable import ChecklistEvidence
+@testable import ChecklistListOptions
+@testable import ChecklistNeedsYou
+@testable import ChecklistOverview
+@testable import ChecklistProjectSettings
+@testable import ChecklistSharedWeb
+@testable import ChecklistStyle
+@testable import ChecklistTicketActions
+@testable import ChecklistWatchCore
+@testable import ChecklistWorkspaceWindow
 @testable import ChecklistGroups
 
 final class GroupActionTests: XCTestCase {

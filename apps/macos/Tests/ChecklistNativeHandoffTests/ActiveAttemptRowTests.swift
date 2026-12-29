@@ -1,4 +1,3 @@
-@testable import ChecklistApp
 @testable import ChecklistTransport
 import ChecklistWatchCore
 import Foundation

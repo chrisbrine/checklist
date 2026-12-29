@@ -44,31 +44,6 @@ public struct IntegrationsTransportBridge: Sendable {
     }
 }
 
-public enum IntegrationsJSONCodec {
-    public static func makeDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let container = try decoder.singleValueContainer()
-            let string = try container.decode(String.self)
-            if let date = parseISO8601(string) { return date }
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date")
-        }
-        return decoder
-    }
-
-    public static func makeEncoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }
-
-    public static func parseISO8601(_ value: String) -> Date? {
-        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
-            ?? (try? Date.ISO8601FormatStyle().parse(value))
-    }
-}
-
 /// Concrete owner-signed HTTP adapter covering all `CL-751` integration routes.
 public struct IntegrationsHTTPClient: IntegrationsClientProtocol {
     private let bridge: IntegrationsTransportBridge

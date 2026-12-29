@@ -1,4 +1,5 @@
 import ChecklistTestSurface
+import ChecklistTestViews
 import ChecklistTransport
 import WebKit
 import XCTest

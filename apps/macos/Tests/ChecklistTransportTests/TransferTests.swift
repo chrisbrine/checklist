@@ -28,8 +28,7 @@ extension TransportTests {
         func grant(_ base: String) throws -> TransferGrant {
             let url = try XCTUnwrap(URL(string: base + path + "?grant=fixture"))
             return TransferGrant(url: url, scope: scope, projectID: "p",
-                                 payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256),
-                                 expiresAt: Date().addingTimeInterval(60),
+                                 payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256, expiresAt: Date().addingTimeInterval(60)),
                                  headers: ["x-checklist-grant": UUID().uuidString.lowercased()])
         }
 
@@ -78,11 +77,9 @@ extension TransportTests {
         defer { watch.cancel() }
         let scope = try await client.currentScope()
         func grant(_ name: String) -> TransferGrant {
-            TransferGrant(
-                url: URL(string: "\(server.directOrigin)/checklist-managed/projects/p/\(name)?grant=test")!,
-                scope: scope, projectID: "p", payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256),
-                expiresAt: Date().addingTimeInterval(60), headers: ["x-checklist-grant": UUID().uuidString.lowercased()]
-            )
+            TransferGrant(url: URL(string: "\(server.directOrigin)/checklist-managed/projects/p/\(name)?grant=test")!,
+                          scope: scope, projectID: "p", payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256, expiresAt: Date().addingTimeInterval(60)),
+                          headers: ["x-checklist-grant": UUID().uuidString.lowercased()])
         }
         let whole = try await client.downloadPreview(grant("document"))
         XCTAssertEqual(whole, bytes)
@@ -122,8 +119,8 @@ extension TransportTests {
         let url = try XCTUnwrap(URL(string: "\(server.directOrigin)\(path)?\(query)"))
         func grant(_ headers: [String: String]) -> TransferGrant {
             TransferGrant(url: url, scope: scope, projectID: "p",
-                          payload: .init(bytes: 3, sha256: bytes.sha256, range: 2..<5, objectBytes: 6),
-                          expiresAt: Date().addingTimeInterval(60), headers: headers)
+                          payload: .init(bytes: 3, sha256: bytes.sha256, expiresAt: Date().addingTimeInterval(60), range: 2..<5, objectBytes: 6),
+                          headers: headers)
         }
 
         let received = try await client.downloadPreview(grant(["range": range, "x-checklist-grant": grantID]))
@@ -193,8 +190,8 @@ extension TransportTests {
         let expiry = Date().addingTimeInterval(30)
         let url = try XCTUnwrap(URL(string: "\(server.directOrigin)/checklist-managed/staging/upload/document?\(query)"))
         func upload(_ headers: [String: String]) -> TransferGrant {
-            TransferGrant(url: url, scope: scope, projectID: "p", payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256),
-                          expiresAt: expiry, headers: headers)
+            TransferGrant(url: url, scope: scope, projectID: "p",
+                          payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256, expiresAt: expiry), headers: headers)
         }
         var uploadHeaders = ["content-length": String(bytes.count), "x-checklist-grant": grantID]
         await assertError(.invalidRequest) { try await client.upload(file, with: upload(uploadHeaders)) }
@@ -215,8 +212,8 @@ extension TransportTests {
             TransferGrant(
                 url: URL(string: "\(server.directOrigin)/checklist-managed/projects/p/document?grant=\(grant)")!,
                 scope: scope, projectID: "p",
-                payload: .init(bytes: 3, sha256: Data(bytes.prefix(3)).sha256, range: 0..<3, objectBytes: Int64(bytes.count)),
-                expiresAt: expiry, headers: ["Range": "bytes=0-2", "x-checklist-grant": grantID]
+                payload: .init(bytes: 3, sha256: Data(bytes.prefix(3)).sha256, expiresAt: expiry, range: 0..<3, objectBytes: Int64(bytes.count)),
+                headers: ["Range": "bytes=0-2", "x-checklist-grant": grantID]
             )
         }
         let ranged = try await client.downloadPreview(range("ranged"))

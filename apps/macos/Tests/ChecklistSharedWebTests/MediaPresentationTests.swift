@@ -1,3 +1,4 @@
+@testable import ChecklistMediaTestFixtures
 import ChecklistStyle
 import ChecklistTransport
 import XCTest
