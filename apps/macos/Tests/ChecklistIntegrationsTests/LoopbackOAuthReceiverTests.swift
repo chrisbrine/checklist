@@ -194,12 +194,7 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(25))
         let start = ContinuousClock.now
         task.cancel()
-        do {
-            _ = try await task.value
-            XCTFail("Expected canceled")
-        } catch let error as LoopbackOAuthError {
-            XCTAssertEqual(error, .canceled)
-        }
+        await assertOAuthError(.canceled) { try await task.value }
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(2))
     }
 
@@ -209,15 +204,9 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
         let port = try XCTUnwrap(session.callbackURL.port.flatMap { NWEndpoint.Port(rawValue: UInt16($0)) })
         let waitTask = Task { try await receiver.waitForCallback() }
         let conn = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
-        conn.start(queue: .global())
-        defer { conn.cancel() }
-        let chunks = [
-            "GET ", session.callbackURL.path, "?code=split_ok&state=frag-state",
-            " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-        ]
-        for chunk in chunks {
-            try await sendChunk(Data(chunk.utf8), on: conn)
-            try await Task.sleep(for: .milliseconds(15))
+        conn.start(queue: .global()); defer { conn.cancel() }
+        for chunk in ["GET ", session.callbackURL.path, "?code=split_ok&state=frag-state", " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"] {
+            try await sendChunk(Data(chunk.utf8), on: conn); try await Task.sleep(for: .milliseconds(15))
         }
         let callback = try await waitTask.value
         XCTAssertEqual(callback, LoopbackOAuthCallback(code: "split_ok", state: "frag-state"))
@@ -226,28 +215,39 @@ final class LoopbackOAuthReceiverTests: XCTestCase {
     func testPreCancelledTaskReturnsCanceledForStartAndWaitForCallback() async throws {
         let startReceiver = LoopbackOAuthReceiver(timeoutSeconds: 60, state: "precancel-start")
         let cancelledStart = Task<LoopbackOAuthSessionInfo, Error> {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await startReceiver.start()
+            withUnsafeCurrentTask { $0?.cancel() }; return try await startReceiver.start()
         }
-        do {
-            _ = try await cancelledStart.value
-            XCTFail("Expected canceled")
-        } catch let error as LoopbackOAuthError {
-            XCTAssertEqual(error, .canceled)
-        }
+        await assertOAuthError(.canceled) { try await cancelledStart.value }
 
         let waitReceiver = LoopbackOAuthReceiver(timeoutSeconds: 60, state: "precancel-wait")
         _ = try await waitReceiver.start()
         let cancelledWait = Task<LoopbackOAuthCallback, Error> {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await waitReceiver.waitForCallback()
+            withUnsafeCurrentTask { $0?.cancel() }; return try await waitReceiver.waitForCallback()
         }
+        await assertOAuthError(.canceled) { try await cancelledWait.value }
+    }
+
+    func testReceiverDeallocatesCleanlyWithoutRetainCycleAfterStartOrEarlyCancel() async throws {
+        weak var weakEarly: LoopbackOAuthReceiver?
         do {
-            _ = try await cancelledWait.value
-            XCTFail("Expected canceled")
-        } catch let error as LoopbackOAuthError {
-            XCTAssertEqual(error, .canceled)
+            let early = LoopbackOAuthReceiver(timeoutSeconds: 60, state: "dealloc-early"); weakEarly = early
+            let task = Task<LoopbackOAuthSessionInfo, Error> { withUnsafeCurrentTask { $0?.cancel() }; return try await early.start() }
+            _ = try? await task.value
         }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(weakEarly, "Pre-cancelled LoopbackOAuthReceiver must deallocate without retaining ListenerPortGate")
+
+        weak var weakLive: LoopbackOAuthReceiver?
+        do { let live = LoopbackOAuthReceiver(timeoutSeconds: 60, state: "dealloc-live"); weakLive = live; _ = try await live.start(); live.cancel() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while weakLive != nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertNil(weakLive, "Cancelled live LoopbackOAuthReceiver must deallocate cleanly")
+    }
+
+    private func assertOAuthError<T>(_ expected: LoopbackOAuthError, _ work: () async throws -> T) async {
+        do { _ = try await work(); XCTFail("Expected \(expected)") }
+        catch let error as LoopbackOAuthError { XCTAssertEqual(error, expected) }
+        catch { XCTFail("Unexpected error: \(error)") }
     }
 
     private func sendChunk(_ data: Data, on connection: NWConnection) async throws {

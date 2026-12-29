@@ -122,7 +122,7 @@ struct WorkspaceAdmissionBar: View {
             if refreshKey != nil, let client = watcher.client { await model.refresh(client, revision: UUID()) }
         }
         .onChange(of: refreshKey) { receiptMessage = nil }
-        .onReceive(NotificationCenter.default.publisher(for: ChecklistClient.ownerCommandChanged)) { note in
+        .onReceive(NotificationCenter.default.publisher(for: ChecklistClient.ownerCommandChanged).receive(on: DispatchQueue.main)) { note in
             if let client = watcher.client, note.object as AnyObject? === client { localCommandToken = UUID() }
         }
         .alert("Command status", isPresented: Binding(get: { receiptMessage != nil }, set: { if !$0 { receiptMessage = nil } })) {

@@ -1,9 +1,11 @@
+import AppKit
 @testable import ChecklistOverview
 import ChecklistQuickCapture
 @testable import ChecklistApp
 @testable import ChecklistTransport
 import Foundation
 import os
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -95,6 +97,42 @@ final class AuditRegressionTests: XCTestCase {
         let jDisplay = try XCTUnwrap(AgentDates(calendar: japanese).format("2026-12-28T12:00:00Z", now: now))
         XCTAssertTrue(gDisplay.full.contains("2026"))
         XCTAssertFalse(jDisplay.full.contains("2026"), "Non-Gregorian calendar must be propagated to DateFormatter")
+    }
+
+    func testWorkspaceAdmissionBarHandlesBackgroundOwnerCommandNotificationOnMainActor() async throws {
+        let admissionReads = Record<Int>()
+        let fixture = try WatchFixture { request, reply, _ in
+            guard request.path == "/v1/workspace", request.query?.contains("surface=admission") == true else { return false }
+            admissionReads.add(1)
+            reply.json(["data": ["workspace_version": 1, "surface": "admission", "write_admission": "writable",
+                                 "pending_count": 0, "pending": [], "last_change": NSNull()]],
+                       headers: ["Cache-Control": "no-store"])
+            return true
+        }
+        defer { fixture.server.close() }
+        let model = WatchModel()
+        let watch = try await fixture.start(model)
+        defer { watch.cancel() }
+
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 80),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: WorkspaceAdmissionBar(watcher: model))
+        window.displayIfNeeded()
+        defer { window.contentView = nil; window.close() }
+
+        try await waitForWatch { admissionReads.values.count >= 1 }
+        let before = admissionReads.values.count
+
+        let client = fixture.client
+        await Task.detached {
+            XCTAssertFalse(Thread.isMainThread, "Must post from a non-main executor thread like ChecklistClient actor")
+            NotificationCenter.default.post(name: ChecklistClient.ownerCommandChanged, object: client)
+        }.value
+
+        try await waitForWatch { admissionReads.values.count > before }
+        await fixture.client.close()
     }
 }
 

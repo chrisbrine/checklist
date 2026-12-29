@@ -164,9 +164,9 @@ public final class LoopbackOAuthReceiver: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
                 gate.attach(cont)
-                listener.stateUpdateHandler = { gate.handle($0) }
-                listener.newConnectionHandler = { [weak self] conn in self?.handle(conn) }
                 if Task.isCancelled || lock.withLock({ settled }) { gate.cancel(); return }
+                listener.stateUpdateHandler = { [weak gate] in gate?.handle($0) }
+                listener.newConnectionHandler = { [weak self] conn in self?.handle(conn) }
                 listener.start(queue: queue)
             }
         } onCancel: { [weak self] in gate.cancel(); self?.cancel() }
@@ -248,8 +248,9 @@ private final class ListenerPortGate: @unchecked Sendable {
         }
     }
     private func settle(_ result: Result<UInt16, Error>) {
-        lock.withLock { () -> CheckedContinuation<UInt16, Error>? in
-            guard outcome == nil else { return nil }; outcome = result; let c = continuation; continuation = nil; return c
-        }?.resume(with: result)
+        let (won, pending) = lock.withLock { () -> (Bool, CheckedContinuation<UInt16, Error>?) in
+            guard outcome == nil else { return (false, nil) }; outcome = result; let c = continuation; continuation = nil; return (true, c)
+        }
+        if won { listener.stateUpdateHandler = nil; pending?.resume(with: result) }
     }
 }
