@@ -111,7 +111,7 @@ enum StripChoice: Equatable {
     func display(_ snapshot: StripSnapshot?) {
         gate.reset()
         gate.current = { [weak self] in
-            guard let self, let snapshot, live else { return false }
+            guard let self, let snapshot, live, canPress else { return false }
             return unchanged(snapshot)
         }
         if let id = selectedAdvice, !advice.contains(where: { $0.id == id }) {
@@ -152,7 +152,7 @@ enum StripChoice: Equatable {
     }
 
     func key(_ key: String) {
-        guard session?.shortcuts == true else { return }
+        guard session?.shortcuts == true, onScreen || ["n", "\u{f700}", "\u{f701}"].contains(key) else { return }
         switch key {
         case "s": cycle(1)
         case "n": editing = true
@@ -188,7 +188,7 @@ enum StripChoice: Equatable {
 
     func press(_ action: StripChoice, displayed: StripSnapshot) {
         guard !state.isBusy, !state.isReading, state.outdated == nil, snapshot == displayed, let review,
-              permits(action, on: review) else { feedback = "The item changed. Check it and press again."; return }
+              canPress, permits(action, on: review) else { feedback = "The item changed. Check it and press again."; return }
         feedback = nil
         invalidate()
         let permission = StripPermission(scope)
