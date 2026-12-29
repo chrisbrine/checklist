@@ -1,7 +1,7 @@
 //! Automatic global check scheduler (`docs/external-integrations.md` §3.1).
 //!
-//! Runs inside `checklist-server`'s 30-second maintenance loop as principal
-//! `service:integration-check`, never starting an agent turn, model, or CLI runtime.
+//! Evaluated asynchronously on valid client access (`CL-1030`, no background polling timer)
+//! as principal `service:integration-check`, never starting an agent turn, model, or CLI runtime.
 
 use std::collections::HashSet;
 
@@ -149,8 +149,8 @@ fn valid_interval_hours(hours: Option<f64>) -> Option<f64> {
     hours.filter(|h| (MIN_CHECK_INTERVAL_HOURS..=MAX_CHECK_INTERVAL_HOURS).contains(h))
 }
 
-/// Evaluate the automatic global check schedule from the HTTP process's 30-second
-/// maintenance loop and enqueue one `service:integration-check` global run when due (§3.1).
+/// Evaluate the automatic global check schedule from an on-access async pass (`CL-1030`)
+/// and enqueue one `service:integration-check` global run when due (§3.1).
 pub async fn maybe_enqueue_scheduled_global_check(
     store: &IntegrationStore,
     admission: &dyn WriteAdmissionGate,

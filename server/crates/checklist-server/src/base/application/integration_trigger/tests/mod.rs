@@ -6,9 +6,10 @@ mod pg_tests;
 use super::*;
 use axum::{
     body::{Body, Bytes},
-    http::{Method, Request as HttpRequest},
+    http::{Method, Request as HttpRequest, header},
     routing::{get, post},
 };
+use checklist_api_identity::desktop_observations::HINTS_PATH;
 use checklist_store_core::Identity;
 use checklist_store_integrations::mark_integration_work_pending;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -86,6 +87,11 @@ fn surface_test_router(trigger: AccessIntegrationTrigger) -> Router {
         .route("/metrics", get(|| async { StatusCode::OK }))
         .route("/v1/healthz", get(|| async { StatusCode::OK }))
         .route("/_health/ready", get(|| async { StatusCode::OK }))
+        .route("/v1/service", get(|| async { StatusCode::OK }))
+        .route(
+            "/v1/auth/owner/reauth/challenge",
+            post(|| async { StatusCode::OK }),
+        )
         .route("/v1/projects", get(|| async { StatusCode::OK }))
         .route("/v1/tickets", get(|| async { StatusCode::NOT_MODIFIED }))
         .route("/v1/integrations", get(|| async { StatusCode::OK }))
@@ -94,7 +100,7 @@ fn surface_test_router(trigger: AccessIntegrationTrigger) -> Router {
             post(|| async { StatusCode::OK }).get(|| async { parked_sse_response() }),
         )
         .route("/v1/events", get(|| async { parked_sse_response() }))
-        .route("/v1/host/hints", get(|| async { parked_sse_response() }))
+        .route(HINTS_PATH, get(|| async { parked_sse_response() }))
         .route(
             "/v1/integrations/webhooks/gitea/link-1",
             post(|| async { StatusCode::ACCEPTED }),
@@ -146,6 +152,12 @@ async fn assert_excluded_paths_never_trigger(app: &Router, runner: &SurfaceRunne
         (Method::GET, "/metrics", StatusCode::OK),
         (Method::GET, "/v1/healthz", StatusCode::OK),
         (Method::GET, "/_health/ready", StatusCode::OK),
+        (Method::GET, "/v1/service", StatusCode::OK),
+        (
+            Method::POST,
+            "/v1/auth/owner/reauth/challenge",
+            StatusCode::OK,
+        ),
         (Method::GET, "/v1/unauth", StatusCode::UNAUTHORIZED),
         (Method::GET, "/v1/forbidden", StatusCode::FORBIDDEN),
         (Method::GET, "/v1/missing", StatusCode::NOT_FOUND),
@@ -159,6 +171,16 @@ async fn assert_excluded_paths_never_trigger(app: &Router, runner: &SurfaceRunne
             "{path}"
         );
     }
+    let forged_service = HttpRequest::builder()
+        .method(Method::GET)
+        .uri("/v1/service")
+        .header(header::AUTHORIZATION, "Bearer forged-unvalidated-token")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(forged_service).await.unwrap().status(),
+        StatusCode::OK
+    );
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(runner.passes.load(Ordering::SeqCst), 0);
 }
@@ -171,7 +193,7 @@ async fn assert_all_client_surfaces_trigger(app: &Router, runner: &SurfaceRunner
         (Method::POST, "/mcp", StatusCode::OK),
         (Method::GET, "/mcp", StatusCode::OK),
         (Method::GET, "/v1/events", StatusCode::OK),
-        (Method::GET, "/v1/host/hints", StatusCode::OK),
+        (Method::GET, HINTS_PATH, StatusCode::OK),
         (
             Method::POST,
             "/v1/integrations/webhooks/gitea/link-1",

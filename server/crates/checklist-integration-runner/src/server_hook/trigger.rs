@@ -20,16 +20,19 @@ use crate::admission::RunnerFuture;
 /// or a transient error requires a follow-up probe on a later access.
 pub(super) const SHORT_RETRY_DELAY_MS: i64 = 15_000;
 
-const MAX_CONSECUTIVE_PASSES: usize = 2;
-
 /// Async pass executed in the background when an authenticated access triggers work.
 /// Returns the next epoch millisecond when another probe should be allowed (`i64::MAX` for none).
 pub trait AccessPassRunner: Send + Sync + 'static {
     fn run_pass(&self) -> RunnerFuture<'_, i64>;
 }
 
-/// Health and metrics probes must never recreate a periodic background polling loop.
-pub fn is_health_probe_path(path: &str) -> bool {
+/// Health/metrics probes and unauthenticated public discovery/challenge routes must never
+/// trigger integration syncs or write-back drains (`CL-1030`).
+pub fn is_excluded_access_path(path: &str) -> bool {
+    is_health_probe_path(path) || is_unauthenticated_public_path(path)
+}
+
+fn is_health_probe_path(path: &str) -> bool {
     matches!(
         path,
         "/health/live"
@@ -41,6 +44,10 @@ pub fn is_health_probe_path(path: &str) -> bool {
             | "/_health/ready"
     ) || path.starts_with("/health/")
         || path.starts_with("/_health/")
+}
+
+fn is_unauthenticated_public_path(path: &str) -> bool {
+    matches!(path, "/v1/service" | "/v1/auth/owner/reauth/challenge")
 }
 
 /// Current wall-clock time as milliseconds since Unix epoch.
@@ -177,7 +184,6 @@ impl Drop for InFlightGuard<'_> {
 
 async fn run_pass_loop<R: AccessPassRunner>(state: Arc<TriggerState>, runner: Arc<R>) {
     let mut guard = InFlightGuard(&state, true);
-    let mut passes = 0usize;
     loop {
         if state.stopped.load(Ordering::Acquire) {
             return;
@@ -185,31 +191,30 @@ async fn run_pass_loop<R: AccessPassRunner>(state: Arc<TriggerState>, runner: Ar
         state.dirty.store(false, Ordering::SeqCst);
         let next_ms = runner.run_pass().await;
         state.next_probe_epoch_ms.store(next_ms, Ordering::Release);
-        passes += 1;
 
-        if can_rerun_dirty(&state, passes) {
+        if has_pending_dirty(&state) {
+            tokio::task::yield_now().await;
             continue;
         }
         guard.1 = false;
         state.in_flight.store(false, Ordering::SeqCst);
-        if try_reacquire_for_dirty(&state, passes) {
+        if try_reacquire_for_dirty(&state) {
             guard.1 = true;
+            tokio::task::yield_now().await;
             continue;
         }
         return;
     }
 }
 
-fn try_reacquire_for_dirty(state: &TriggerState, passes: usize) -> bool {
-    can_rerun_dirty(state, passes)
+fn try_reacquire_for_dirty(state: &TriggerState) -> bool {
+    has_pending_dirty(state)
         && state
             .in_flight
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
 }
 
-fn can_rerun_dirty(state: &TriggerState, passes: usize) -> bool {
-    passes < MAX_CONSECUTIVE_PASSES
-        && !state.stopped.load(Ordering::Acquire)
-        && state.dirty.load(Ordering::SeqCst)
+fn has_pending_dirty(state: &TriggerState) -> bool {
+    !state.stopped.load(Ordering::Acquire) && state.dirty.load(Ordering::SeqCst)
 }

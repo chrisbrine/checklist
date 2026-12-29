@@ -32,7 +32,7 @@ pub use crate::snapshot_store::configure_runtime_hooks;
 pub use cache::{runtime_for_store, spawn_check_run_for_store};
 pub use config::{ENV_EDGE_CA_FILE, ENV_EDGE_SECRET_FILE, ENV_EDGE_URL};
 pub use tick::{MaintenanceTickReport, run_access_pass};
-pub use trigger::{AccessPassRunner, OnAccessTrigger, is_health_probe_path};
+pub use trigger::{AccessPassRunner, OnAccessTrigger, is_excluded_access_path};
 
 /// Composed runtime holding the check runner, admission gate, and edge client.
 pub struct IntegrationRuntime {

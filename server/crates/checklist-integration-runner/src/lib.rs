@@ -45,6 +45,6 @@ pub use schedule::{
 };
 pub use server_hook::{
     AccessPassRunner, ENV_EDGE_CA_FILE, ENV_EDGE_SECRET_FILE, ENV_EDGE_URL, IntegrationRuntime,
-    MaintenanceTickReport, OnAccessTrigger, configure_runtime_hooks, is_health_probe_path,
+    MaintenanceTickReport, OnAccessTrigger, configure_runtime_hooks, is_excluded_access_path,
     run_access_pass, runtime_for_store,
 };

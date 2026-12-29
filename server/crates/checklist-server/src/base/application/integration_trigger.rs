@@ -8,7 +8,7 @@ use axum::{
 };
 use checklist_api_integrations::registry::shared_provider_registry;
 use checklist_integration_runner::{
-    AccessPassRunner, IntegrationRuntime, OnAccessTrigger, RunnerFuture, is_health_probe_path,
+    AccessPassRunner, IntegrationRuntime, OnAccessTrigger, RunnerFuture, is_excluded_access_path,
     run_access_pass, runtime_for_store,
 };
 use checklist_integration_writeback as wb;
@@ -41,7 +41,7 @@ async fn handle_access(
     request: Request,
     next: Next,
 ) -> Response {
-    if is_health_probe_path(request.uri().path()) {
+    if is_excluded_access_path(request.uri().path()) {
         return next.run(request).await;
     }
     let (response, mutated) = scope_integration_work_mutations(next.run(request)).await;
