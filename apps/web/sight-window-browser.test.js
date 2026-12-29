@@ -11,7 +11,7 @@ const long = Array.from({length: 60}, (_, at) => `Line ${at} of a long hint abou
 const until = (item, part, edge) => fromEdge(tab, item, part, edge);
 /** Beside the small window, which stands at the left. */
 const aside = {x: 1_180, y: 420};
-/** By keyboard the title has the focus. A click with the mouse gives it none on the Mac. */
+/** By keyboard the title has the focus. `isByKey` false is a press by script, so nothing has it. */
 const openQuick = async (item, isByKey = true) => {
   await tab.run((id, hasFocus) => {
     const title = document.querySelector(`.card[data-item="${id}"] .quick-title`);
@@ -139,11 +139,22 @@ test("Quick details closes also while the app keeps the take for a note, and not
   assert.deepEqual([(await quick()).isOpen, (await look(tab)).marked], [false, "t00"]);
 });
 
-test("after a click with the mouse no take gets the focus, and without a take on the screen there is none for it", {skip}, async () => {
+test("after a click with the mouse the focus goes along too", {skip}, async () => {
+  await open(players(clip, 9));
+  await page.hit('.card[data-item="t00"] .quick-title');
+  await wait(350);
+  assert.equal((await quick()).isOpen, true);
+  await wheel(tab, 1_000, aside);
+  await agrees("passed after a click");
+  const {isOpen, focus} = await quick();
+  assert.deepEqual([isOpen, focus], [false, `card:${(await look(tab)).marked}`]);
+});
+
+test("without a focus before, no take gets it, and without a take on the screen there is none for it", {skip}, async () => {
   await open(players(clip, 9));
   await openQuick("t00", false);
   await wheel(tab, 1_000, aside);
-  await agrees("passed after a click");
+  await agrees("passed after a press by script");
   assert.deepEqual([(await quick()).isOpen, (await quick()).focus], [false, "body"]);
   // Large text in a small window: only the words of a take are on the screen, between its pictures and those of the next one.
   await open(players(clip, 4, () => ({hint: long})), {width: 640, height: 290});
