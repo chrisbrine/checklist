@@ -54,6 +54,7 @@ impl SentryHttp {
         config: SentryConfig,
         manifest: IntegrationProviderManifest,
     ) -> Result<Self, SourceError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let min_timeout = std::time::Duration::from_secs(1);
         let req_timeout = config.request_timeout.max(min_timeout);
         let mut builder = Client::builder()

@@ -44,6 +44,7 @@ enum AcceptFailure {
 #[cfg(target_os = "linux")]
 #[tokio::main(worker_threads = 2)]
 pub async fn run_process() -> std::process::ExitCode {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     if let Err(error) = run().await {
         eprintln!("Checklist transfer edge: {error}");
         return std::process::ExitCode::FAILURE;

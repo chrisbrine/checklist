@@ -162,6 +162,7 @@ pub(crate) fn pinned_client(ca: &Path, host: &str, address: SocketAddr) -> Resul
 }
 
 fn client_builder(ca: &Path, host: &str, address: SocketAddr) -> Result<reqwest::ClientBuilder> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let pem = fs::read(ca).map_err(|_| Failure("cannot read Fleet CA"))?;
     let fleet_ca = Certificate::from_pem_bundle(&pem).map_err(|_| Failure("invalid Fleet CA"))?;
     if fleet_ca.is_empty() {
@@ -251,6 +252,7 @@ pub(crate) async fn drain_body(mut response: Response, limit: usize) -> Result<(
 
 #[cfg(test)]
 pub(crate) fn fixture(address: SocketAddr) -> Upstream {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let origin_text = format!("http://{address}");
     Upstream {
         client: Client::builder().no_proxy().build().unwrap(),

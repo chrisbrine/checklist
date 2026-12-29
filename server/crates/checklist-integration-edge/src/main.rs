@@ -30,6 +30,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 #[cfg(not(test))]
 #[tokio::main]
 async fn main() -> ExitCode {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let args = edge::CliArgs::parse();
     if args.version {
         println!("checklist-integration-edge {}", env!("CARGO_PKG_VERSION"));

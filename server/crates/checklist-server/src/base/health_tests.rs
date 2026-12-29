@@ -72,6 +72,7 @@ async fn assert_health(client: &reqwest::Client, url: &str, expected: StatusCode
 }
 
 async fn object_fixture() -> (object_store::aws::AmazonS3, tokio::task::JoinHandle<()>) {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let s3_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let s3_addr = s3_listener.local_addr().unwrap();
     let s3_task = tokio::spawn(async move {

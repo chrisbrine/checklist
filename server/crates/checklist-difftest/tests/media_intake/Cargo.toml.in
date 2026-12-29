@@ -24,13 +24,13 @@ checklist-store-migrations = { path = "../../crates/checklist-store-migrations" 
 checklist-store-runtime = { path = "../../crates/checklist-store-runtime", features = ["difftest-fixture", "media-intake-test-support"] }
 axum = "0.8"
 futures-util = "0.3.32"
-object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+object_store = { version = "0.14.2", default-features = false, features = ["aws-base", "reqwest", "ring"] }
 rcgen = "0.14"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde_json = "1"
-sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 

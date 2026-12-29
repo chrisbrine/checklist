@@ -52,6 +52,7 @@ pub struct Fixture {
 
 impl Fixture {
     pub async fn new() -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let endpoint = disposable_endpoint();
         let database = clone_migrated_database(&endpoint).await;
         let (pool, checkouts) = counted_pool(endpoint.database(&database)).await;
@@ -68,6 +69,7 @@ impl Fixture {
     }
 
     pub async fn with_owner(pool: PgPool, identity: Identity, checkouts: Arc<AtomicUsize>) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let store = fixture_store(pool.clone(), identity);
         let (service, operator) = identity_service(store.clone());
         let (owner_key, recovery_key) = (Key::new(), Key::new());

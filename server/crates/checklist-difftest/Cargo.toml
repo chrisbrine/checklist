@@ -88,6 +88,7 @@ checklist-store-runtime = { path = "../checklist-store-runtime", features = ["di
 checklist-store-triage = { path = "../checklist-store-triage" }
 checklist-web-core = { path = "../checklist-web-core" }
 ring.workspace = true
+rustls.workspace = true
 object_store.workspace = true
 jsonschema = { version = "=0.66.0", default-features = false }
 serde_jcs.workspace = true

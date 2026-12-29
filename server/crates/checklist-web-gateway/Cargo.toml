@@ -17,6 +17,7 @@ futures-util.workspace = true
 libc = "=0.2.191"
 reqwest.workspace = true
 ring.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_jcs.workspace = true
 serde_json.workspace = true

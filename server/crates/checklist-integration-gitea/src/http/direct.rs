@@ -46,6 +46,7 @@ pub(super) async fn send_direct(
 }
 
 pub(super) fn build_http_client(config: &GiteaClientConfig) -> Result<Client, SourceError> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let req_timeout = config
         .request_timeout
         .max(std::time::Duration::from_secs(1));

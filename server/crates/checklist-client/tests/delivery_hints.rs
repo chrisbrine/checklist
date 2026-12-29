@@ -38,6 +38,7 @@ async fn next_delivery_hint_validates_checkpoints_ready_and_payload_ids() {
         );
         socket.write_all(response.as_bytes()).await.unwrap();
     });
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let resp = reqwest::Client::new()
         .get(format!("http://{addr}/hints"))
         .send()

@@ -16,12 +16,10 @@ FROM toolchain AS build-input
 ARG CHECKLIST_RELEASE_JOBS=16
 COPY <<'TOML' /release-profile.toml
 [profile.release]
-opt-level = 1
-incremental = true
-lto = "off"
-
-[profile.release.package."*"]
 opt-level = 3
+incremental = false
+lto = "thin"
+strip = "symbols"
 TOML
 COPY Cargo.toml Cargo.lock rust-toolchain.toml /build-input/
 COPY crates/ /build-input/crates/
@@ -125,6 +123,8 @@ COPY --from=browser-workspace-people /tmp/answers.jsonl /browser_workspace_peopl
 
 FROM alpine:3.24 AS runtime
 RUN apk add --no-cache ca-certificates
+# Omit background_thread:true on musl (tikv-jemalloc-sys NO_BG_THREAD_TARGETS = ["musl"]).
+ENV _RJEM_MALLOC_CONF="dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4"
 COPY --from=binaries /checklist-server /usr/local/bin/checklist-server
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/checklist-server"]

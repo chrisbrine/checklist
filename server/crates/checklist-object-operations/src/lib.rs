@@ -44,6 +44,7 @@ pub mod s3 {
         }
 
         let endpoint = parse_s3_endpoint(endpoint)?;
+        let _ = rustls::crypto::ring::default_provider().install_default();
         AmazonS3Builder::new()
             .with_endpoint(endpoint.as_str().trim_end_matches('/'))
             .with_region(region)

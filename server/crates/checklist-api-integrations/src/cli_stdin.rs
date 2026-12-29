@@ -124,6 +124,7 @@ pub async fn stage_and_connect_with_default_client<R: Read>(
 }
 
 fn build_stdin_client(base_url: &str, ca: Option<&std::path::Path>) -> Result<reqwest::Client, E> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let loopback = base_url.starts_with("http://127.0.0.1") || base_url.starts_with("http://[::1]");
     let mut b = reqwest::Client::builder()
         .https_only(!loopback)

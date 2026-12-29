@@ -387,12 +387,12 @@ impl Fixture {
     }
 
     fn client(&self, address: SocketAddr) -> reqwest::Client {
-        let cert = reqwest::Certificate::from_der(&self.cert).unwrap();
+        let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::builder()
             .http1_only()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .add_root_certificate(cert)
+            .add_root_certificate(reqwest::Certificate::from_der(&self.cert).unwrap())
             .resolve(HOST, address)
             .timeout(Duration::from_secs(10))
             .build()

@@ -1,14 +1,21 @@
+use std::error::Error;
+use std::ffi::{OsStr, OsString};
 #[cfg(not(test))]
 use std::os::fd::OwnedFd;
-use std::{
-    error::Error,
-    ffi::{OsStr, OsString},
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
 #[cfg(all(not(test), target_os = "linux"))]
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+const LINUX_JEMALLOC_CONF: &[u8; 73] =
+    b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4\0";
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+const LINUX_JEMALLOC_CONF: &[u8; 50] = b"dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4\0";
+#[cfg(all(not(test), target_os = "linux"))]
+#[unsafe(export_name = "_rjem_malloc_conf")]
+#[used]
+static MALLOC_CONF: &[u8; LINUX_JEMALLOC_CONF.len()] = LINUX_JEMALLOC_CONF;
 
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum Mode {
@@ -96,6 +103,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{message}");
         return Ok(());
     }
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let root = match &mode {
         Mode::PrivateWorker(true) | Mode::SealObjectDelta(_, true) => Some(take_btrfs_root()?),
         _ => None,

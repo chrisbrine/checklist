@@ -118,12 +118,12 @@ async fn liveness_and_operator_ingress_are_separate_during_dependency_failure() 
     drop((client_socket, operator_socket));
     let mut server = ServerTestChild::start(client_addr, operator_addr, postgres_addr, s3_addr);
     let client_url = format!("http://{client_addr}");
+    server.wait_live(&client_url).await;
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    server.wait_live(&client_url).await;
 
     check_operator_ingress(&client, client_addr, operator_addr).await;
     stalled.abort();

@@ -16,6 +16,7 @@ const ACCEPT_GITHUB_JSON: &str = "application/vnd.github+json";
 const API_VERSION_HEADER: &str = "X-GitHub-Api-Version";
 
 pub(super) fn build_direct_client(config: &GitHubClientConfig) -> Result<Client, SourceError> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let req_timeout = StdDuration::from_secs(config.request_timeout_secs.max(1));
     let mut builder = Client::builder()
         .no_proxy()

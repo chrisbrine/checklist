@@ -89,6 +89,7 @@ async fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use tracing_subscriber::filter::Targets;
 
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let args = match Args::command().try_get_matches() {
         Ok(matches) => Args::matches(matches),
         Err(error) if error.kind() == ErrorKind::DisplayHelp => {

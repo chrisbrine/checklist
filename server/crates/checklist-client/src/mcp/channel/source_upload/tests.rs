@@ -110,6 +110,7 @@ async fn refusal_response(
 ) -> (reqwest::RequestBuilder, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let handle = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
@@ -146,6 +147,7 @@ async fn staged_upload_streams_exact_bytes_and_length() {
     let file = StagedFile::new(file, Arc::clone(&capacity).try_acquire_owned().unwrap());
     let staged = StagedCapture::from_file(file, details)
         .unwrap_or_else(|_| panic!("fixture did not match its staging metadata"));
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let (put, _) = staged.into_upload(client.put(url));
     let request = put.build().unwrap();

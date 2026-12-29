@@ -195,6 +195,7 @@ fn log_interrupt_error() {
 }
 
 fn initialize_process() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let level = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     log_subscriber(std::io::stdout, level).init();
     std::panic::set_hook(Box::new(|_| tracing::error!("server task panicked")));
@@ -264,17 +265,10 @@ fn compose_routes(
         let empty = Router::new;
         (application, documents, empty(), empty(), empty())
     };
+    let app = |r, k| routing::application_ingress(r, budget.clone(), k);
     let client_routes = routing::health_ingress(probes.client_routes())
-        .merge(routing::application_ingress(
-            application,
-            budget.clone(),
-            FrameKind::Ordinary,
-        ))
-        .merge(routing::application_ingress(
-            documents,
-            budget.clone(),
-            FrameKind::Document,
-        ))
+        .merge(app(application, FrameKind::Ordinary))
+        .merge(app(documents, FrameKind::Document))
         .merge(routing::stream_ingress(streams, budget.clone()))
         .merge(webhook_ingress::webhook_ingress(webhooks, budget.clone()))
         .merge(mcp);

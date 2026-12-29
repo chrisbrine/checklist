@@ -44,7 +44,7 @@ difftest-fixture = [
     "regex-automata/dfa-build",
     "regex-automata/dfa-search",
     "regex-syntax/default",
-    "reqwest/rustls",
+    "reqwest/rustls-no-provider",
     "reqwest/stream",
     "tokio/fs",
     "tokio/io-std",

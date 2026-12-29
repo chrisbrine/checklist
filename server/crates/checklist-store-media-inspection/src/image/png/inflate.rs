@@ -1,4 +1,4 @@
-use zune_png::inflate::{
+use miniz_oxide::inflate::{
     TINFLStatus,
     core::{
         DecompressorOxide, decompress,

@@ -10,6 +10,7 @@ checklist-integration-core.workspace = true
 futures-util.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 ring.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["formatting", "parsing", "serde"] }

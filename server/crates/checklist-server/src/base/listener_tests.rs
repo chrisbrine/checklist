@@ -68,6 +68,7 @@ pub(super) async fn serve_https(
     reqwest::RequestBuilder,
 ) {
     let (tls, trust) = synthetic_tls().await;
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .http1_only()
@@ -78,12 +79,11 @@ pub(super) async fn serve_https(
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
     let control = Control::new();
-    let routes = if path == "/v1/events" {
+    let routes = client_egress(if path == "/v1/events" {
         stream_ingress(router, FrameBudget::default())
     } else {
         router
-    };
-    let routes = client_egress(routes);
+    });
     let server = tokio::spawn(
         bounded_server(socket, 1, &control)
             .acceptor(RustlsAcceptor::new(tls))

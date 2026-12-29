@@ -168,6 +168,7 @@ pub fn connect(
 }
 
 fn move_client(http: bool, ca: Option<&[u8]>) -> reqwest::Result<reqwest::Client> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = reqwest::Client::builder()
         .https_only(!http)
         .no_proxy()

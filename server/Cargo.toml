@@ -66,28 +66,34 @@ checklist-wire-reads = { path = "crates/checklist-wire-reads" }
 crc32fast = "=1.5.6"
 zune-core = { version = "=0.5.4", default-features = false }
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std", "x86", "neon"] }
-# Keep the inherited key until the store manifest can be updated.
-zune-png = { package = "miniz_oxide", version = "=0.8.9", default-features = false }
+miniz_oxide = { version = "=0.9.1", default-features = false }
 axum = "0.8.9"
 axum-server = { version = "=0.9.2", default-features = false, features = ["tls-rustls-ring"] }
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 futures-util = "0.3.32"
 memchr = "2.8.3"
-object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+object_store = { version = "0.14.2", default-features = false, features = ["aws-base", "reqwest", "ring"] }
 rcgen = "=0.14.10"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 ring = "=0.17.14"
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_jcs = "=0.4.0"
 serde_json = "=1.0.154"
-sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring"] }
 tikv-jemallocator = "0.7.0"
 time = "=0.3.55"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "=1.29.3", features = ["v4"] }
+
+[profile.release]
+opt-level = 3
+incremental = false
+lto = "thin"
+strip = "symbols"
 
 [profile.dev]
 debug = "line-tables-only"

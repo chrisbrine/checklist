@@ -212,6 +212,7 @@ mod tests {
             // Send headers + full SSE payload in a single write so TCP delivers one >limit chunk.
             socket.write_all(&packet).await.unwrap();
         });
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let resp = reqwest::Client::new()
             .get(format!("http://{addr}/events"))
             .send()

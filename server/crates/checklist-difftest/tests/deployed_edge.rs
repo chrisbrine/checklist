@@ -70,6 +70,7 @@ impl Target {
     }
 
     fn client(&self) -> Client {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let pem = fs::read(&self.ca_file).expect("read fixture CA");
         let ca = Certificate::from_pem_bundle(&pem).expect("invalid fixture CA");
         Client::builder()

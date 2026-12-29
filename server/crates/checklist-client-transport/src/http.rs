@@ -66,6 +66,7 @@ pub(crate) fn hardened_client_builder(
     https_only: bool,
     roots: Option<&[Certificate]>,
 ) -> reqwest::ClientBuilder {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let b = Client::builder()
         .https_only(https_only)
         .redirect(Policy::none())

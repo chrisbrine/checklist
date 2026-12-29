@@ -17,6 +17,7 @@ checklist-cli-native = { path = "../checklist-cli-native" }
 checklist-client = { path = "../checklist-client" }
 checklist-integration-core.workspace = true
 clap.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
 

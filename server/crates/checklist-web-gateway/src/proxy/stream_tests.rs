@@ -128,6 +128,7 @@ async fn open_idle_stream(rollover: Duration, auth_expires: Duration) -> Body {
             .await;
         tokio::time::sleep(Duration::from_secs(5)).await;
     });
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let reply = reqwest::Client::builder()
         .no_proxy()
         .build()

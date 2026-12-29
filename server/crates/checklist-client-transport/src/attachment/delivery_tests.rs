@@ -35,6 +35,11 @@ impl Broker for StubBroker {
     fn verify_workspace(&self) -> io::Result<()> { Ok(()) }
 }
 
+fn test_client() -> Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Client::new()
+}
+
 fn download() -> Download {
     Download {
         project: "proj-1".into(), attachment: "att-1".into(),
@@ -59,7 +64,7 @@ fn lease_reply(size: u64, bytes: &[u8], unavailable: Option<Value>) -> Value {
 
 #[tokio::test]
 async fn zero_byte_transfer_unavailable_is_refused_with_selector_and_next_step() {
-    let mut broker = StubBroker { client: Client::new(), reacquire: Err(Error::Network) };
+    let mut broker = StubBroker { client: test_client(), reacquire: Err(Error::Network) };
     let deadline = Instant::now() + Duration::from_secs(30);
     let reply = lease_reply(0, b"", Some(json!({"reason": "object_removing"})));
     let out = download().deliver(&mut broker, reply, deadline).await;
@@ -77,7 +82,7 @@ async fn assert_stale_lease_refusal(
     code: &str, details: Value, expected_tool: &str, expected_rep: Option<&str>, deadline: Instant,
 ) {
     let mut broker = StubBroker {
-        client: Client::new(),
+        client: test_client(),
         reacquire: Ok(json!({"command_id": Uuid::new_v4(), "command_outcome": "rejected", "error": {"code": code, "details": details}})),
     };
     let reply = lease_reply(5, b"hello", Some(json!({"reason": "read_hold_closed"})));
@@ -114,7 +119,7 @@ async fn stale_lease_returning_object_changed_refuses_without_preview_fallback()
         }
     }}});
     let mut broker = StubBroker {
-        client: Client::new(),
+        client: test_client(),
         reacquire: Ok(json!({"command_id": Uuid::new_v4(), "command_outcome": "succeeded", "data": {
             "id": "att-1", "project_id": "proj-1", "representation": "original",
             "object_id": obj, "object_version": 2, "size": 5, "offset": 0, "length": 5,

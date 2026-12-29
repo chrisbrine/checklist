@@ -400,11 +400,6 @@ async fn s3_readiness_verifies_the_endpoint_ca_and_name() {
             .unwrap()
             .serve(fixture.into_make_service()),
     );
-    let admin = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap();
     for (ca, name, object_available) in [
         (&expected.ca, "localhost", true),
         (&other.ca, "localhost", false),
@@ -422,6 +417,11 @@ async fn s3_readiness_verifies_the_endpoint_ca_and_name() {
             .env("CHECKLIST_SERVER_S3_CA_FILE", files.put("s3-ca.pem", ca));
         let mut server = ServerTestChild(command.spawn().unwrap());
         server.wait_live(&format!("http://{client}")).await;
+        let admin = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
         let ready = admin
             .get(format!("http://{operator}/readyz"))
             .send()

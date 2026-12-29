@@ -41,3 +41,19 @@ fn parse_mode_handles_seal_object_delta_and_btrfs_fd() {
         Mode::PrivateWorker(true)
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_jemalloc_conf_sets_target_safe_decay_and_bounded_arenas() {
+    let conf = std::ffi::CStr::from_bytes_with_nul(super::LINUX_JEMALLOC_CONF)
+        .expect("NUL-terminated jemalloc conf")
+        .to_str()
+        .expect("UTF-8 jemalloc conf");
+    #[cfg(not(target_env = "musl"))]
+    assert_eq!(
+        conf,
+        "background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4"
+    );
+    #[cfg(target_env = "musl")]
+    assert_eq!(conf, "dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4");
+}

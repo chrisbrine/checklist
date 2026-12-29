@@ -8,11 +8,11 @@ rust-version.workspace = true
 crc32fast.workspace = true
 futures-util.workspace = true
 image-webp = "=0.2.5"
+miniz_oxide.workspace = true
 object_store.workspace = true
 png = "=0.18.1"
 zune-core.workspace = true
 zune-jpeg.workspace = true
-zune-png.workspace = true
 
 [lints]
 workspace = true

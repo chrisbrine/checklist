@@ -208,6 +208,7 @@ pub(crate) fn parse_ca_pem_bundle(pem: &[u8]) -> Result<Vec<Certificate>, ()> {
     (!certs.is_empty()).then_some(certs).ok_or(())
 }
 pub(crate) fn base_http_client_builder(connect_timeout: Duration) -> ClientBuilder {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
         .no_proxy()
         .redirect(Policy::none())

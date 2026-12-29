@@ -224,6 +224,7 @@ async fn serve_http_raw(chunks: Vec<Vec<u8>>) -> reqwest::Response {
         }
         socket.shutdown().await.unwrap();
     });
+    let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .no_proxy()
         .build()
