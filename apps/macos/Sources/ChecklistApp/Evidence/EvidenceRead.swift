@@ -83,7 +83,7 @@ package struct RetainedAttachment: Hashable, Sendable {
     let task: OpaqueID?
     package let name: String
     package let version: Int64
-    let bytes: Int64
+    package let bytes: Int64
     package let sha256: String
 
     package init(_ attachment: OpaqueID, in scope: (project: OpaqueID, task: OpaqueID?), name: String, object: (version: Int64, bytes: Int64, sha256: String)) {

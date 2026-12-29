@@ -165,11 +165,36 @@ final class HandOutSecurityTests: XCTestCase {
         )
     }
 
-    private func makeFileFixture(payload: Data, digest: String) throws -> OwnerFixture {
+    /// CL-1023: the panel reads the file once more, and says so when that fails too.
+    func testAHandOutFileIsReadOnceMore() async throws {
+        try await readHandOut([.cut], issue: nil)
+        try await readHandOut([.refused(410, "READ_HOLD_EXPIRED")], issue: nil)
+        try await readHandOut([.cut, .cut], issue: "The file did not arrive. Checklist tried twice.")
+    }
+
+    private func readHandOut(_ faults: [FileFault], issue: String?) async throws {
+        let payload = Data("hello verified evidence".utf8), digest = payload.ownerDigest, trouble = FileTrouble(faults, size: payload.count)
+        let fixture = try makeFileFixture(payload: payload, digest: digest, first: trouble.answer)
+        try await fixture.withSession { _ in
+            fixture.device.permit(9)
+            let model = HandOutPanelModel(intent: makeFileHandOutIntent(digest: digest), client: fixture.client, performer: RecordingHandOutPerformer())
+            await model.performQuickLook()
+            XCTAssertEqual(model.verifiedFile == nil, issue != nil, "\(faults)")
+            XCTAssertEqual(model.issue, issue)
+            XCTAssertEqual(trouble.permits.values.count, 2)
+            await model.performQuickLook()
+            XCTAssertNotNil(model.verifiedFile, "Another press reads it again")
+            XCTAssertNil(model.issue)
+            model.releaseFile()
+        }
+    }
+
+    private func makeFileFixture(payload: Data, digest: String, first: @escaping OwnerFixture.Route = { _, _, _ in false }) throws -> OwnerFixture {
         let holdID = UUID().uuidString.lowercased()
         let grantID = UUID().uuidString.lowercased()
         let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(300))
         return try OwnerFixture { request, reply, service in
+            if first(request, reply, service) { return true }
             if request.path == "/v1/queries/attachment_read" {
                 OwnerFixture.respond(reply, data: [
                     "id": "att-1", "project_id": "p", "task_id": "t1", "revision": 2, "object_version": 1,

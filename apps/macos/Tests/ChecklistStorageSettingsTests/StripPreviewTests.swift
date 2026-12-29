@@ -113,32 +113,36 @@ extension SharedDeskTests {
             XCTAssertEqual(PreviewLog.noted, before)
         }
     }
-}
 
-/// What goes wrong with one try to read a file. `late`: the transfer server gets a permit that has just ended.
-private enum FileFault { case refused(Int, String), cut, late }
+    /// Closer look from the page names its file in its own way. It follows the same rule, in the sheet that the owner sees.
+    func testCloserLookFromThePageReadsItsFileOnceMore() async throws {
+        for faults in [[FileFault.refused(410, "READ_HOLD_EXPIRED")], [.cut], [.cut, .cut]] { try await closerLook(faults) }
+    }
 
-/// The first tries go wrong as the list says, and every later one is answered by the network itself.
-private final class FileTrouble: Sendable {
-    let permits = Record<String>()
-    private let faults: [FileFault], size: Int
-
-    init(_ faults: [FileFault], size: Int) { (self.faults, self.size) = (faults, size) }
-
-    func answer(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
-        let noStore = ["Cache-Control": "no-store"], isPermit = request.path == "/v1/commands/media_original_read"
-        if isPermit { permits.add(request.path) }
-        let at = permits.values.count - 1
-        guard isPermit || request.path.hasPrefix("/checklist-managed/"), faults.indices.contains(at) else { return false }
-        switch faults[at] {
-        case .refused(let status, let code) where isPermit: reply.json(status, ["error": ["code": code]], headers: noStore)
-        case .late where !isPermit: reply.send(403, headers: noStore)
-        case .cut where !isPermit:
-            reply.start(200, headers: noStore.merging(["Content-Length": String(size), "Connection": "close"]) { old, _ in old })
-            reply.write(Data(count: size / 2))
-            reply.end()
-        default: return false
+    private func closerLook(_ faults: [FileFault]) async throws {
+        let network = try await MediaPageNetwork([.init()]), bytes = network.bytes(0, "take.mp4"), trouble = FileTrouble(faults, size: bytes.count)
+        try await network.open(windows: 0, first: trouble.answer) { _, fixture in
+            let view = HostedView(DesktopInspection(targets: try pageTargets(bytes), client: fixture.client, done: {}), size: CGSize(width: 700, height: 600))
+            defer { view.close() }
+            try await view.press("Inspect original")
+            if faults.count == 2 {
+                try await view.wait("the reason") { view.shows("The file did not arrive. Checklist tried twice.") }
+                XCTAssertEqual(trouble.permits.values.count, 2)
+                try await view.press("Try again")
+            }
+            try await view.wait("the file") { view.previewFile != nil || view.isEnabled("Try again") }
+            XCTAssertNotNil(view.previewFile, "\(faults): \(view.texts)")
+            XCTAssertEqual(trouble.permits.values.count, faults.count + 1)
         }
-        return true
+    }
+
+    /// The file of the first take, as the page's list shows it.
+    private func pageTargets(_ bytes: Data) throws -> [DesktopOriginal] {
+        let row = try wire(["id": "item-0", "project_id": "p", "round_id": "round", "target_id": "target-0", "revision": "3", "originals": [
+            ["reference_id": "00000000-0000-4000-8000-000000000000", "filename": "take.mp4", "version": "1", "size": String(bytes.count), "sha256": bytes.ownerDigest],
+        ]])
+        let sheet = try DisplayedMedia().inspect(["round": "round", "item": "item-0", "target": "target-0", "reference": ""], project: "p", waiting: [row])
+        guard case .inspect(let targets) = sheet else { throw WatchIssue.denied }
+        return targets
     }
 }

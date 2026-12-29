@@ -90,6 +90,10 @@ private struct InspectionPane: View {
     @State private var original: EvidenceFile?
     @State private var content: InspectionContent?
     @State private var failed = false
+    @State private var missed: FileIssue?
+    @State private var isRepeated = false
+    /// Counts what the owner asks for again.
+    @State private var attempt = 0
     @State private var eligible = false
     let gate: StripGuard
     @State private var frames = false
@@ -100,19 +104,25 @@ private struct InspectionPane: View {
         VStack(spacing: 4) {
             let prefix = visit.files.count == 1 ? "" : target.isRetained ? "Before · " : "Now · "
             Text(verbatim: prefix + target.name.stripText).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-            if failed { Text("This file could not be shown") }
+            if let missed { problem(missed) }
+            else if failed { Text("This file could not be shown") }
             else if let content, let original {
                 image(content, original)
                 controls(content, original)
-            } else { ProgressView("Verifying file…") }
+            } else { FileProgress("Verifying file…", isRepeated: isRepeated) }
         }
-        .task { await open() }
+        .task(id: attempt) { await open() }
         .onDisappear {
             content?.player?.pause()
             original?.discard()
             original = nil
             gate.reset()
         }
+    }
+
+    @ViewBuilder private func problem(_ issue: FileIssue) -> some View {
+        Text(issue.text)
+        if issue.canRetry { Button("Try again") { (missed, attempt) = (nil, attempt + 1) } }
     }
 
     @ViewBuilder private func image(_ content: InspectionContent, _ original: EvidenceFile) -> some View {
@@ -173,13 +183,17 @@ private struct InspectionPane: View {
     }
 
     private func open() async {
+        isRepeated = false
         do {
-            let file = try await EvidenceReader(client: desk.client).read(target, as: .original)
+            let file = try await readTwice { try await EvidenceReader(client: desk.client).read(target, as: .original) } before: { isRepeated = true }
             guard !Task.isCancelled, visit.id == desk.viewing?.id, target.objectVersion == file.version,
                   target.sha256 == file.sha256 else { file.discard(); failed = true; return }
             original = file
             content = try InspectionContent(file.url, name: target.name, bytes: pinnedBytes)
-        } catch { failed = true }
+        } catch {
+            guard !Task.isCancelled else { return }
+            missed = FileIssue(error, isRepeated: isRepeated) { _ in "This file could not be shown" }
+        }
     }
 }
 

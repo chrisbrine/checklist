@@ -191,7 +191,7 @@ let package = Package(
                       "ChecklistOwnerActionsTests/MediaWorkspaceRenderTests.swift", "ChecklistOwnerActionsTests/MediaWorkspaceTests.swift",
                       "ChecklistOwnerActionsTests/MockHTTPS.swift", "ChecklistOwnerActionsTests/OpenedOriginalTests.swift",
                       "ChecklistOwnerActionsTests/OwnerActionsTests.swift", "ChecklistOwnerActionsTests/OwnerInboxStreamTests.swift",
-                      "ChecklistOwnerActionsTests/Requests", "ChecklistTransportTests/AppStartupCommandTests.swift",
+                      "ChecklistOwnerActionsTests/Requests", "ChecklistOwnerActionsTests/SecondReadTests.swift", "ChecklistTransportTests/AppStartupCommandTests.swift",
                       "ChecklistTransportTests/CutoverBackupTests.swift", "ChecklistTransportTests/JoinOwnerCommandsTests.swift",
                       "ChecklistTransportTests/MachineApprovalTests.swift", "ChecklistTransportTests/MachineApprovalWire.swift",
                       "ChecklistTransportTests/MachineContainerApprovalTests.swift", "ChecklistTransportTests/MediaChangeRuleTests.swift",
@@ -215,7 +215,7 @@ let package = Package(
                       "MediaLiveNetwork.swift", "MediaPendingBarTests.swift", "MediaPublicationTests.swift",
                       "MediaReviewRouteTests.swift", "MediaTakeNetwork.swift",
                       "MediaWorkspaceRenderTests.swift", "MediaWorkspaceTests.swift", "MockHTTPS.swift",
-                      "OpenedOriginalTests.swift", "OwnerActionsTests.swift", "OwnerFixture.swift"],
+                      "OpenedOriginalTests.swift", "OwnerActionsTests.swift", "OwnerFixture.swift", "SecondReadTests.swift"],
             sources: ["Requests", "OwnerInboxStreamTests.swift"]
         ),
         .testTarget(

@@ -153,6 +153,13 @@ The **Options** menu opens [Media administration](shared-workspace-pages.md#rare
 including New round, Review types and actions for the current round.
 For example, **Link ticket** can link the round or the selected item.
 **Closer look** opens the native inspector for the exact selected originals.
+A file whose permit had ended, or whose transfer broke off, is read once more
+by itself. The same holds for the attachments of a ticket and of a request, and
+for a file that is handed out. The transfer cannot go on where it broke off.
+So the inspector says that it reads the file again from the start, with its size
+when it is known, and **Stop** ends that. If the second try fails too, it says
+so and offers **Try again**. A refused, removed or changed file is not read
+again, and no other version ever takes its place.
 Past examples and unmatched comparisons give no inspection credit. The app checks the current record before opening a round form.
 Only the native controls can submit changes.
 

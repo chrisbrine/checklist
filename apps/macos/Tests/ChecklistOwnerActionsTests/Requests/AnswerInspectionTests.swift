@@ -73,8 +73,9 @@ final class AnswerInspectionTests: XCTestCase {
     }
 
     private func page(_ files: [File], scale: CGFloat, mode: ColorScheme = .light,
+                      first: @escaping OwnerFixture.Route = { _, _, _ in false },
                       _ work: (HostedView, RequestDesk) async throws -> Void) async throws {
-        let fixture = try OwnerFixture { Self.serve($0, $1, $2, files) }
+        let fixture = try OwnerFixture { first($0, $1, $2) || Self.serve($0, $1, $2, files) }
         try await fixture.withSession { _ in
             fixture.device.permit(40)
             let entry = try reviewEntry()
@@ -228,6 +229,28 @@ final class AnswerInspectionTests: XCTestCase {
                 XCTAssertFalse(session.gate.current())
             }
         }
+    }
+
+    /// CL-1023: the file of a request is read once more, and then the owner can go on.
+    func testAFileOfARequestIsReadOnceMore() async throws {
+        let file = File(id: "current", name: "sample.png", version: 3, data: try PageClip.sheet(width: 550, height: 310))
+        for count in 1...2 {
+            let trouble = FileTrouble(Array(repeating: .cut, count: count), size: file.data.count)
+            try await page([file], scale: 1, first: trouble.answer) { host, desk in
+                desk.look(at: [0])
+                if count == 2 { try await self.goOn(host, trouble) }
+                try await host.wait("the file") { !host.views(InspectionDrawing.Picture.self).isEmpty || host.shows("This file could not be shown") }
+                XCTAssertEqual(trouble.permits.values.count, count + 1)
+                XCTAssertFalse(host.shows("This file could not be shown"))
+                XCTAssertTrue(desk.inspected.isEmpty)
+            }
+        }
+    }
+
+    private func goOn(_ host: HostedView, _ trouble: FileTrouble) async throws {
+        try await host.wait("the reason") { host.shows("The file did not arrive. Checklist tried twice.") }
+        XCTAssertEqual(trouble.permits.values.count, 2)
+        try await host.press("Try again")
     }
 
     func testTextOfTheOriginalFollowsTheReadersTextSize() async throws {

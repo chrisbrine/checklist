@@ -142,6 +142,37 @@ final class OwnerFixture: @unchecked Sendable {
     }
 }
 
+/// What goes wrong with one try to read a file. `late`: the transfer server gets a permit that has just ended.
+enum FileFault { case refused(Int, String), cut, late }
+
+/// The first tries go wrong as the list says, and every later one is answered by the network itself.
+final class FileTrouble: Sendable {
+    let permits = Record<String>()
+    private let faults: [FileFault], size: Int
+
+    init(_ faults: [FileFault], size: Int) { (self.faults, self.size) = (faults, size) }
+
+    func answer(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
+        let noStore = ["Cache-Control": "no-store"], isSigned = request.path == "/v1/commands/attachment_read"
+        let isPermit = isSigned || request.path == "/v1/commands/media_original_read"
+        if isPermit { permits.add(request.path) }
+        let at = permits.values.count - 1
+        guard isPermit || request.path.hasPrefix("/checklist-managed/"), faults.indices.contains(at) else { return false }
+        switch faults[at] {
+        case .refused(let status, let code) where isPermit:
+            let receipt = OwnerFixture.receipt(request.headers["checklist-command-id"] ?? "", data: [:], code: code)
+            reply.json(status, isSigned ? receipt : ["error": ["code": code]], headers: noStore)
+        case .late where !isPermit: reply.send(403, headers: noStore)
+        case .cut where !isPermit:
+            reply.start(200, headers: noStore.merging(["Content-Length": String(size), "Connection": "close"]) { old, _ in old })
+            reply.write(Data(count: size / 2))
+            reply.end()
+        default: return false
+        }
+        return true
+    }
+}
+
 private struct PresenceDevice: DeviceSigning {
     let device: SoftwareDevice
     let onPresence: @Sendable () -> Void

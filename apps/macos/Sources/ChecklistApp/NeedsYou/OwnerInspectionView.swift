@@ -9,18 +9,32 @@ package protocol OwnerInspectionTarget: Hashable, Sendable {
     var sha256: String? { get }
     var inlineText: String? { get }
     var comparisonOnly: Bool { get }
+    /// Zero when nobody knows it before the file is there.
+    var size: Int64 { get }
     func readOriginal(using client: ChecklistClient) async throws -> EvidenceFile
 }
 
 extension OwnerInspectionTarget {
     package var inlineText: String? { nil }
     package var comparisonOnly: Bool { false }
+    package var size: Int64 { 0 }
 }
 
 extension EvidenceTarget: OwnerInspectionTarget {
     package var comparisonOnly: Bool { retained != nil }
+    package var size: Int64 { retained?.bytes ?? 0 }
     package func readOriginal(using client: ChecklistClient) async throws -> EvidenceFile {
         try await EvidenceReader(client: client).read(self, as: .original)
+    }
+}
+
+extension MediaOriginal {
+    package var size: Int64 {
+        switch self {
+        case .attachment(_, let target): target.bytes
+        case .managed(_, _, _, _, _, let bytes): bytes
+        case .unversionedAttachment, .inline: 0
+        }
     }
 }
 
@@ -33,7 +47,10 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
     @State private var shownInline: Target?
     @State private var files: [Target: EvidenceFile] = [:]
     @State private var comparing: [Target] = []
-    @State private var issue: String?
+    @State private var issue: FileIssue?
+    /// The file that `issue` speaks of.
+    @State private var missed: Target?
+    @State private var isRepeated = false
     @State private var quickLookURL: URL?
     @State private var showComparison = false
     @State private var showFrames = false
@@ -56,8 +73,10 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
                 ForEach(targets, id: \.self) { target in
                     evidenceRow(target)
                 }
-                if selected != nil { ProgressView("Verifying original…") }
-                if let issue { OwnerIssueBanner(issue) }
+                if let selected {
+                    FileProgress("Verifying original…", isRepeated: isRepeated, size: selected.size) { self.selected = nil }
+                }
+                if let issue { OwnerIssueBanner(issue.text, retry: issue.canRetry ? { selected = missed } : nil) }
                 if let text = shownInline?.inlineText {
                     ScrollView {
                         Text(verbatim: text)
@@ -180,10 +199,11 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
         }
     }
     private func loadOriginal() async {
+        isRepeated = false
         guard let target = selected else { return }
         issue = nil
         do {
-            let file = try await target.readOriginal(using: client)
+            let file = try await readTwice { try await target.readOriginal(using: client) } before: { isRepeated = true }
             guard !Task.isCancelled, selected == target else { file.discard(); return }
             if files.count >= 2, let evicted = files.keys.first(where: { !comparing.contains($0) }) ?? files.keys.first {
                 files.removeValue(forKey: evicted)?.discard()
@@ -198,7 +218,8 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
         catch ClientError.refused(501, _) where optionalReader {}
         catch {
             guard !Task.isCancelled, selected == target else { return }
-            issue = ownerIssue(error)
+            issue = FileIssue(error, isRepeated: isRepeated)
+            missed = target
         }
         selected = nil
     }

@@ -11,7 +11,10 @@ public struct EvidenceView: View {
     let inspect: ((EvidenceFile) -> AnyView)?
     @State private var pending: EvidenceRepresentation?
     @State private var file: EvidenceFile?
-    @State private var issue: WatchIssue?
+    @State private var issue: FileIssue?
+    @State private var isRepeated = false
+    /// Counts what the owner asks for again.
+    @State private var attempt = 0
     @State private var showQuickLook = false
 
     public init(target: EvidenceTarget, client: ChecklistClient?, connected: Bool, inspect: ((EvidenceFile) -> AnyView)? = nil) {
@@ -29,17 +32,22 @@ public struct EvidenceView: View {
                 Text("The original is on its source machine.").foregroundStyle(.secondary)
             }
             controls
-            if pending != nil && file == nil && issue == nil { ProgressView("Verifying file…") }
-            if let issue { Text(issue.title).foregroundStyle(.secondary) }
+            if pending != nil && file == nil && issue == nil { FileProgress("Verifying file…", isRepeated: isRepeated, stop: clear) }
+            if let issue { problem(issue) }
             if let file {
                 verifiedFile(file)
             }
         }
-        .task(id: pending) {
+        .task(id: [pending?.rawValue ?? "", String(attempt)]) {
             await readSelection()
         }
         .onChange(of: connected) { _, live in if !live { clear() } }
         .onDisappear(perform: clear)
+    }
+
+    @ViewBuilder private func problem(_ issue: FileIssue) -> some View {
+        Text(issue.text).foregroundStyle(.secondary)
+        if issue.canRetry { Button("Try again") { (self.issue, attempt) = (nil, attempt + 1) } }
     }
 
     private var controls: some View {
@@ -52,9 +60,10 @@ public struct EvidenceView: View {
     }
 
     private func readSelection() async {
+        isRepeated = false
         guard let pending, let client, connected else { return }
         do {
-            let verified = try await EvidenceReader(client: client).read(target, as: pending)
+            let verified = try await readTwice { try await EvidenceReader(client: client).read(target, as: pending) } before: { isRepeated = true }
             guard !Task.isCancelled else { verified.discard(); return }
             file = verified
             showQuickLook = pending == .preview
@@ -62,7 +71,7 @@ public struct EvidenceView: View {
             return
         } catch {
             guard !Task.isCancelled else { return }
-            issue = WatchIssue(error)
+            issue = FileIssue(error, isRepeated: isRepeated) { WatchIssue($0).title }
         }
     }
 

@@ -21,6 +21,8 @@ package final class HandOutPanelModel {
     package private(set) var verifiedFile: EvidenceFile?
     package private(set) var showingQuickLook = false
     package private(set) var busy = false
+    /// The file did not arrive, and the panel reads it once more.
+    package private(set) var isRepeated = false
     package private(set) var issue: String?
     package private(set) var copied = false
 
@@ -96,15 +98,15 @@ package final class HandOutPanelModel {
         guard case .file(let target) = intent.target, !busy else { return nil }
         if let verifiedFile { return verifiedFile }
         busy = true
-        defer { busy = false }
+        defer { (busy, isRepeated) = (false, false) }
         issue = nil
         do {
             let evidence = try Self.evidenceTarget(for: target, name: displayName)
-            let file = try await EvidenceReader(client: client).read(evidence, as: .original)
+            let file = try await readTwice { try await EvidenceReader(client: client).read(evidence, as: .original) } before: { isRepeated = true }
             verifiedFile = file
             return file
         } catch {
-            issue = ownerIssue(error)
+            issue = FileIssue(error, isRepeated: isRepeated).text
             return nil
         }
     }
@@ -179,7 +181,9 @@ package struct HandOutPanelView: View {
             Text(verbatim: "Version \(file.version.rawValue)" + (size.isEmpty ? "" : " · \(size)") + (mime.isEmpty ? "" : " · \(mime)"))
                 .checklistFont(.caption)
                 .foregroundStyle(Color.checklistSecondaryText)
-            if model.busy { ProgressView("Verifying file…") }
+            if model.busy {
+                FileProgress("Verifying file…", isRepeated: model.isRepeated, size: model.metadata?["size"].integer ?? 0)
+            }
             fileActionsRow
             if model.showingQuickLook, let verified = model.verifiedFile {
                 EvidenceQuickLook(url: verified.url)
