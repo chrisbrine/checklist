@@ -113,6 +113,16 @@ pub fn verify_user_only_dacl(file: &File) -> io::Result<()> {
 }
 
 pub fn create_private_dir(path: &Path) -> io::Result<File> {
+    private_dir(path, FILE_SHARE_ALL)
+}
+
+/// Hold an app-owned directory against replacement while accessing its children.
+pub fn pin_private_dir(path: &Path) -> io::Result<File> {
+    const FILE_SHARE_READ: u32 = 0x1;
+    private_dir(path, FILE_SHARE_READ)
+}
+
+fn private_dir(path: &Path, share: u32) -> io::Result<File> {
     let wide = wide_null(extended_path(path).as_os_str());
     let mut sa = UserOnlySecurity::new(true)?;
     // SAFETY: `wide` is NUL-terminated and `sa` holds a valid SECURITY_ATTRIBUTES.
@@ -126,7 +136,7 @@ pub fn create_private_dir(path: &Path) -> io::Result<File> {
     let dir = create_file_w(
         path,
         READ_CONTROL | WRITE_DAC,
-        FILE_SHARE_ALL,
+        share,
         std::ptr::null_mut(),
         OPEN_EXISTING,
         flags,

@@ -7,7 +7,7 @@ use checklist_cli_host::win32::fs::{self as win_fs, WinFileInfo};
 use checklist_domain::identity::Digest;
 use std::{
     fs::{self, File},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub(super) fn hash_directory(
@@ -35,36 +35,41 @@ struct DirWalk {
     state: DirHashState,
 }
 
+fn directory_entries(
+    state: &mut DirHashState,
+    dir: &File,
+    depth: usize,
+) -> Result<(PathBuf, Vec<String>), ProofError> {
+    state.check_depth(depth, state.limits.max_dir_depth)?;
+    let dir_path = win_fs::final_path(dir).map_err(|_| ProofError::Changed)?;
+    let remaining = state.limits.max_dir_entries.saturating_sub(state.entries);
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&dir_path).map_err(|_| ProofError::Changed)? {
+        let name = entry
+            .map_err(|_| ProofError::Changed)?
+            .file_name()
+            .into_string()
+            .map_err(|_| ProofError::OutsideWorkspace)?;
+        if name.is_empty() || name.contains(['/', '\\', '\0']) {
+            return Err(ProofError::OutsideWorkspace);
+        }
+        if names.len() >= remaining {
+            return Err(ProofError::TooLarge);
+        }
+        names.push(name);
+    }
+    state.entries += names.len();
+    names.sort();
+    Ok((dir_path, names))
+}
+
 impl DirWalk {
     fn visit(&mut self, dir: &File, prefix: &str, depth: usize) -> Result<(), ProofError> {
-        self.state.check_depth(depth, self.state.limits.max_dir_depth)?;
-        let dir_path = win_fs::final_path(dir).map_err(|_| ProofError::Changed)?;
-        let names = self.collect_sorted_names(&dir_path)?;
+        let (dir_path, names) = directory_entries(&mut self.state, dir, depth)?;
         for name in names {
             self.visit_child(&dir_path, prefix, depth, &name)?;
         }
         Ok(())
-    }
-
-    fn collect_sorted_names(&mut self, dir_path: &Path) -> Result<Vec<String>, ProofError> {
-        let mut names = Vec::new();
-        for entry in fs::read_dir(dir_path).map_err(|_| ProofError::Changed)? {
-            let name = entry
-                .map_err(|_| ProofError::Changed)?
-                .file_name()
-                .into_string()
-                .map_err(|_| ProofError::OutsideWorkspace)?;
-            if name.is_empty() || name.contains(['/', '\\', '\0']) {
-                return Err(ProofError::OutsideWorkspace);
-            }
-            names.push(name);
-            if self.state.entries + names.len() > self.state.limits.max_dir_entries {
-                return Err(ProofError::TooLarge);
-            }
-        }
-        self.state.entries += names.len();
-        names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-        Ok(names)
     }
 
     fn visit_child(

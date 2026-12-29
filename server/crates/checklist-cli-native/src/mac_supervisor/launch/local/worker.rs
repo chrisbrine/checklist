@@ -1,4 +1,4 @@
-use super::{Kernel, ObservedShim, Store};
+use super::{ObservedShim, Store, super::Kernel};
 use crate::desktop_providers::claude::macos::{
     MacProcess, MacWorkspace, account_home, hardened_shim, live_cdhash, matches_peer, workspace,
 };

@@ -84,17 +84,50 @@ fn disconnected_mcp_stdio_serves_initialize_tools_and_service_info() {
 }
 
 #[cfg(windows)]
-#[test]
-fn unix_only_subcommands_return_clear_platform_errors_without_panicking() {
-    for args in [&["mcp", "--container"][..], &["host"][..]] {
-        let output = Command::new(checklist_bin())
-            .args(["--server", "https://checklist.example.test"])
-            .args(args)
-            .output()
-            .expect("run platform-gated command");
-        assert!(!output.status.success(), "args={args:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!stderr.contains("panicked"), "panicked for {args:?}: {stderr}");
-        assert!(stderr.contains("Checklist"), "unclear error for {args:?}: {stderr}");
+fn assert_unsupported(args: &[&str], profile: Option<&std::path::Path>, reason: &str) {
+    let mut command = Command::new(checklist_bin());
+    command.env_remove("LOCALAPPDATA").env_remove("USERPROFILE");
+    if let Some(base) = profile {
+        command.env("LOCALAPPDATA", base);
     }
+    let output = command
+        .args(["--server", "https://checklist.example.test"])
+        .args(args)
+        .output()
+        .expect("run platform-gated command");
+    assert_eq!(output.status.code(), Some(1), "{args:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(reason), "unexpected error for {args:?}: {stderr}");
+}
+
+#[cfg(windows)]
+#[test]
+fn unix_only_subcommands_refuse_without_reading_or_changing_credentials() {
+    use std::fs;
+
+    let reason = "machine host supervisor is not yet available on this platform";
+    assert_unsupported(
+        &["mcp", "--container"],
+        None,
+        "container host (`mcp --container`) requires Linux",
+    );
+    assert_unsupported(&["host"], None, reason);
+
+    let profile = std::env::temp_dir().join(format!("cl-host-{}", std::process::id()));
+    fs::create_dir(&profile).unwrap();
+    assert_unsupported(&["host"], Some(&profile), reason);
+    assert!(!profile.join("Checklist").try_exists().unwrap());
+
+    let dir = profile.join("Checklist").join("credentials");
+    fs::create_dir_all(&dir).unwrap();
+    let permissions = || {
+        let output = Command::new("icacls").arg(&dir).output().unwrap();
+        assert!(output.status.success());
+        output.stdout
+    };
+    let before = permissions();
+    assert_unsupported(&["host"], Some(&profile), reason);
+    assert_eq!(permissions(), before);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::remove_dir_all(profile).unwrap();
 }

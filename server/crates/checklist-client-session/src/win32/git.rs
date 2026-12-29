@@ -21,15 +21,10 @@ pub struct PinnedGit {
 
 impl PinnedGit {
     pub fn select() -> io::Result<Self> {
-        for candidate in candidate_paths() {
-            if let Ok(git) = Self::pin(&candidate) {
-                return Ok(git);
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "SOURCE_GIT_UNAVAILABLE",
-        ))
+        candidate_paths()
+            .iter()
+            .find_map(|candidate| Self::pin(candidate).ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "SOURCE_GIT_UNAVAILABLE"))
     }
 
     fn pin(candidate: &Path) -> io::Result<Self> {
@@ -60,11 +55,11 @@ impl PinnedGit {
         let root_dir = win_fs::strip_verbatim(&win_fs::final_path(root)?);
         let mut command = Command::new(&self.path);
         command.current_dir(&root_dir).env_clear();
-        for key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP"] {
-            if let Some(value) = env::var_os(key) {
-                command.env(key, value);
-            }
-        }
+        let keys = ["SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP"];
+        command.envs(
+            keys.into_iter()
+                .filter_map(|key| env::var_os(key).map(|v| (key, v))),
+        );
         if let Some(path_env) = sanitized_path(&self.path) {
             command.env("PATH", path_env);
         }
@@ -110,22 +105,7 @@ fn candidate_paths() -> Vec<PathBuf> {
     }
     if let Some(local) = env::var_os("LOCALAPPDATA") {
         let tools = PathBuf::from(local).join("Fleet").join("Tools");
-        if let Ok(entries) = fs::read_dir(&tools) {
-            let mut git_dirs: Vec<PathBuf> = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    path.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("git-"))
-                })
-                .collect();
-            git_dirs.sort();
-            git_dirs.reverse();
-            for dir in git_dirs {
-                list.push(dir.join("cmd").join("git.exe"));
-            }
-        }
+        list.extend(fleet_git_paths(&tools));
     }
     if let Some(path_var) = env::var_os("PATH") {
         for dir in env::split_paths(&path_var) {
@@ -133,4 +113,23 @@ fn candidate_paths() -> Vec<PathBuf> {
         }
     }
     list
+}
+
+fn fleet_git_paths(tools: &Path) -> impl Iterator<Item = PathBuf> {
+    let mut dirs: Vec<_> = fs::read_dir(tools)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("git-"))
+        })
+        .map(|entry| entry.path())
+        .collect();
+    dirs.sort();
+    dirs.into_iter()
+        .rev()
+        .map(|dir| dir.join("cmd").join("git.exe"))
 }

@@ -34,6 +34,7 @@ use std::io;
 /// The hidden subcommand that runs the staging helper.
 pub const SUBCOMMAND: &str = "container-workspace-stage";
 
+#[cfg(target_os = "linux")]
 fn refused(code: &'static str) -> io::Error {
     io::Error::other(code)
 }

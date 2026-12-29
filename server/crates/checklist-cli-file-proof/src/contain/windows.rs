@@ -52,21 +52,19 @@ impl PinnedRoot {
         name: String,
         limits: HashLimits,
     ) -> Result<HashedEntry, ProofError> {
-        match relative {
-            None => self.hash_dir_at(&self.descriptor, name, limits),
-            Some(rel) => {
-                let (dir, info) = self.open_nested(rel, false)?;
-                if !info.is_dir() {
-                    return Err(ProofError::UnsupportedKind);
-                }
-                let hashed = self.hash_dir_at(&dir, name, limits)?;
-                let (_, after) = self.open_nested(rel, false)?;
-                if after != info {
-                    return Err(ProofError::Changed);
-                }
-                Ok(hashed)
-            }
+        let Some(rel) = relative else {
+            return self.hash_dir_at(&self.descriptor, name, limits);
+        };
+        let (dir, info) = self.open_nested(rel, false)?;
+        if !info.is_dir() {
+            return Err(ProofError::UnsupportedKind);
         }
+        let hashed = self.hash_dir_at(&dir, name, limits)?;
+        let (_, after) = self.open_nested(rel, false)?;
+        if after != info {
+            return Err(ProofError::Changed);
+        }
+        Ok(hashed)
     }
 
     pub(super) fn hash_regular(
@@ -87,23 +85,13 @@ impl PinnedRoot {
         HashedEntry::build(EntryKind::File, name, size, sha256)
     }
 
-    fn open_nested(&self, relative: &str, read_data: bool) -> Result<(File, WinFileInfo), ProofError> {
-        let root_path =
-            win_fs::final_path(&self.descriptor).map_err(|_| ProofError::RootMismatch)?;
-        let parts = win_fs::split_relative(relative).map_err(|_| ProofError::OutsideWorkspace)?;
-        let mut current = root_path;
-        for (idx, part) in parts.iter().enumerate() {
-            current.push(part);
-            let last = idx + 1 == parts.len();
-            let handle =
-                win_fs::open_nofollow(&current, last && read_data).map_err(map_open_err)?;
-            let info = win_fs::file_info(&handle).map_err(|_| ProofError::UnsupportedKind)?;
-            check_step_info(&info, self.pin.0, last)?;
-            if last {
-                return Ok((handle, info));
-            }
-        }
-        Err(ProofError::OutsideWorkspace)
+    fn open_nested(
+        &self,
+        relative: &str,
+        read_data: bool,
+    ) -> Result<(File, WinFileInfo), ProofError> {
+        let root = win_fs::final_path(&self.descriptor).map_err(|_| ProofError::RootMismatch)?;
+        open_beneath(root, self.pin.0, relative, read_data)
     }
 
     fn hash_dir_at(
@@ -115,6 +103,26 @@ impl PinnedRoot {
         let (size, sha256) = hash_directory(dir, self.pin.0, limits)?;
         HashedEntry::build(EntryKind::Directory, name, size, sha256)
     }
+}
+
+fn open_beneath(
+    mut current: PathBuf,
+    volume: u64,
+    relative: &str,
+    read_data: bool,
+) -> Result<(File, WinFileInfo), ProofError> {
+    let parts = win_fs::split_relative(relative).map_err(|_| ProofError::OutsideWorkspace)?;
+    for (idx, part) in parts.iter().enumerate() {
+        current.push(part);
+        let last = idx + 1 == parts.len();
+        let handle = win_fs::open_nofollow(&current, last && read_data).map_err(map_open_err)?;
+        let info = win_fs::file_info(&handle).map_err(|_| ProofError::UnsupportedKind)?;
+        check_step_info(&info, volume, last)?;
+        if last {
+            return Ok((handle, info));
+        }
+    }
+    Err(ProofError::OutsideWorkspace)
 }
 
 fn check_step_info(info: &WinFileInfo, volume: u64, last: bool) -> Result<(), ProofError> {

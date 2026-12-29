@@ -11,7 +11,9 @@ pub mod shim;
 #[cfg(unix)]
 pub mod stdio;
 #[cfg(windows)]
-pub mod windows_credentials;
+mod windows_credentials;
+#[cfg(windows)]
+pub use windows_credentials::WindowsCredentialStore;
 
 #[cfg(target_os = "macos")]
 pub use checklist_client::transport::process::{read_child_stdout_bounded, reap_child};

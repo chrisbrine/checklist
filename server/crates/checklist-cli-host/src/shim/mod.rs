@@ -1,6 +1,7 @@
 pub mod container;
 #[cfg(test)]
 mod container_tests;
+mod exchange;
 mod pending_channel;
 mod proof_wait;
 mod reconnect;
@@ -15,15 +16,12 @@ use checklist_client::commands::{
     FRAME_BYTES,
     mcp::{
         MAX_MCP_REQUEST_BYTES,
-        channel::{
-            cancel_request, decode_frame, dispatch_acknowledgment, dispatched_command,
-            read_frame_into, requested_write_id, stamp_deadline, write_frame,
-        },
+        channel::{decode_frame, read_frame_into, requested_write_id, write_frame},
         write_replies,
     },
 };
 use checklist_client::shim_protocol::{
-    Preflight, ShimInitConfig, exchange_outcome, preflight_request, validate_broker_response,
+    Preflight, ShimInitConfig, exchange_outcome, preflight_request,
 };
 use pending_channel::listen;
 pub use proof_wait::CallRefused;
@@ -36,8 +34,6 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
     time::{Instant, timeout_at},
 };
-use unsent::timed_out;
-use uuid::Uuid;
 
 pub const DEFAULT_TIMEOUT: u32 = 60;
 const REPLY_MARGIN: Duration = Duration::from_secs(1);
@@ -137,7 +133,7 @@ impl Channel {
         &mut self,
         request: &Value,
         deadline: Instant,
-        mut stdio: Option<&mut StdioInput>,
+        stdio: Option<&mut StdioInput>,
     ) -> io::Result<(Option<Value>, bool)> {
         if self.pending_proof {
             return self
@@ -147,43 +143,7 @@ impl Channel {
         let mut dispatched = None;
         let mut cancelled = false;
         let cutoff = deadline - REPLY_MARGIN;
-        let reply = async {
-            let id = &request["id"];
-            if Instant::now() >= cutoff {
-                return Ok(Some(timed_out(request)));
-            }
-            if !self.handshake(&mut stdio, id).await? {
-                return Ok(None);
-            }
-            if Instant::now() >= cutoff {
-                return Ok(Some(timed_out(request)));
-            }
-            let mut outgoing = request.clone();
-            stamp_deadline(&mut outgoing, cutoff)?;
-            write_frame(&mut self.output, &outgoing).await?;
-            let mut response = tokio::select! {
-                biased;
-                _cancellation = listen(&mut stdio, Some(id)) => {
-                    _cancellation?;
-                    cancelled = true;
-                    write_frame(&mut self.output, &cancel_request(id)).await?;
-                    self.read().await?
-                }
-                _response = self.read() => _response?,
-            };
-            let notice = dispatched_command(&response, id)?;
-            if let Some(command) = notice
-                && !cancelled
-            {
-                self.acknowledge(id, command, cutoff, &mut dispatched)
-                    .await?;
-            }
-            if notice.is_some() {
-                response = self.read_dispatched(&mut stdio).await?;
-            }
-            validate_broker_response(&response, id)?;
-            Ok((!cancelled).then_some(response))
-        };
+        let reply = self.exchange_frame(request, cutoff, stdio, &mut cancelled, &mut dispatched);
         let reply = timeout_at(deadline - STDOUT_MARGIN, reply)
             .await
             .map_err(|_| io::Error::other("Checklist broker did not reply"))
@@ -191,16 +151,6 @@ impl Channel {
         self.observe_shared_proof(request, &reply);
         let command = dispatched.or_else(|| requested_write_id(request));
         exchange_outcome(request["id"].clone(), reply, cancelled, command)
-    }
-
-    async fn read_dispatched(&mut self, stdio: &mut Option<&mut StdioInput>) -> io::Result<Value> {
-        tokio::select! {
-            _stdin_error = listen(stdio, None) => {
-                _stdin_error?;
-                unreachable!("listening without a request ID cannot cancel");
-            }
-            _response = self.read() => _response,
-        }
     }
 
     async fn handshake(
@@ -228,23 +178,6 @@ impl Channel {
         }
         self.ready = true;
         Ok(true)
-    }
-
-    async fn acknowledge(
-        &mut self,
-        id: &Value,
-        command: Option<Uuid>,
-        cutoff: Instant,
-        dispatched: &mut Option<Uuid>,
-    ) -> io::Result<()> {
-        if Instant::now() >= cutoff {
-            return Err(io::Error::other(
-                "Checklist broker dispatch notice arrived late",
-            ));
-        }
-        // Once acknowledgment starts, the write may have committed.
-        *dispatched = command;
-        write_frame(&mut self.output, &dispatch_acknowledgment(id, command)).await
     }
 
     async fn read(&mut self) -> io::Result<Value> {

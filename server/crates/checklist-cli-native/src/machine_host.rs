@@ -115,14 +115,6 @@ pub async fn run(origin: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(unix))]
 pub async fn run(_origin: &str) -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(windows)]
-    {
-        let dir = checklist_cli_host::windows_credentials::WindowsCredentialStore::default_dir()?;
-        if dir.exists() {
-            let store = checklist_cli_host::windows_credentials::WindowsCredentialStore::open(dir)?;
-            let _ = store.dir();
-        }
-    }
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "Checklist machine host supervisor is not yet available on this platform; use `checklist mcp` or `checklist integration` instead",

@@ -2,13 +2,12 @@
 
 use crate::{Refusal, procfs::Process};
 pub use checklist_cli_container_relay::docker::docker_id;
-use checklist_cli_container_relay::docker::{docker_inspect, parse_inspect};
-use checklist_cli_native_proof::mount_path::SnapshotCache;
+#[cfg(target_os = "linux")]
+mod cache;
+#[cfg(target_os = "linux")]
+pub(crate) use cache::ContainerCache;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-const CONTAINER_CACHE_TTL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveContainer {
@@ -19,99 +18,11 @@ pub struct LiveContainer {
     pub net_namespace: String,
 }
 
-#[derive(Clone)]
-struct CachedEntry {
-    container: LiveContainer,
-    init_pid: i32,
-}
-
-#[derive(Default)]
-pub(crate) struct ContainerCache(SnapshotCache<CachedEntry>);
-
-impl ContainerCache {
-    pub(crate) fn live_containers(
-        &self,
-        proc: &Path,
-        names: &[&str],
-        peer_pid: Option<i32>,
-    ) -> Result<Vec<LiveContainer>, Refusal> {
-        let peer_id = peer_pid
-            .and_then(|pid| Process::new(proc, pid).cgroup().ok())
-            .and_then(|cg| docker_id(&cg).map(str::to_owned));
-        let entries = self.0.get_or_refresh(
-            CONTAINER_CACHE_TTL,
-            names,
-            peer_id.as_deref(),
-            |e| entry_valid(proc, e),
-            || inspect_entries(proc, names),
-        )?;
-        Ok(entries.into_iter().map(|e| e.container).collect())
-    }
-}
-
-fn entry_valid(proc: &Path, e: &CachedEntry) -> bool {
-    namespaces(&Process::new(proc, e.init_pid)).is_ok_and(|(p, m, n)| {
-        p == e.container.pid_namespace
-            && m == e.container.mount_namespace
-            && n == e.container.net_namespace
-    })
-}
-
-fn inspect_entries(proc: &Path, names: &[&str]) -> Result<Vec<(String, CachedEntry)>, Refusal> {
-    let out = docker_inspect("{{.Name}} {{.Id}} {{.State.Pid}} {{.State.Running}}", names)?;
-    let text = String::from_utf8_lossy(&out);
-    let mut live = Vec::new();
-    for (name, id, init_pid) in text.lines().filter_map(parse_inspect) {
-        let Some(&name) = names.iter().find(|c| **c == name) else {
-            continue;
-        };
-        match namespaces(&Process::new(proc, init_pid)) {
-            Ok((pid_namespace, mount_namespace, net_namespace)) => {
-                let c = LiveContainer {
-                    name: name.to_owned(),
-                    id: id.clone(),
-                    pid_namespace,
-                    mount_namespace,
-                    net_namespace,
-                };
-                live.push((
-                    id,
-                    CachedEntry {
-                        container: c,
-                        init_pid,
-                    },
-                ));
-            }
-            Err(e) => eprintln!("checklist-container-host: container {name} skipped: {e}"),
-        }
-    }
-    let host = Process::new(proc, std::process::id().cast_signed()).namespace("pid")?;
-    let kept = private_namespaces(
-        &host,
-        live.iter().map(|(_, e)| e.container.clone()).collect(),
-    );
-    Ok(live
-        .into_iter()
-        .filter(|(id, _)| kept.iter().any(|c| &c.id == id))
-        .collect())
-}
-
-fn namespaces(init: &Process) -> io::Result<(String, String, String)> {
-    Ok((
-        init.namespace("pid")?,
-        init.namespace("mnt")?,
-        init.namespace("net")?,
-    ))
-}
-
+#[cfg(any(target_os = "linux", test))]
 fn private_namespaces(host: &str, live: Vec<LiveContainer>) -> Vec<LiveContainer> {
     let shared = |c: &LiveContainer| {
-        let dup = live
-            .iter()
-            .filter(|o| o.pid_namespace == c.pid_namespace)
-            .count()
-            > 1;
-        c.pid_namespace == host || dup
+        c.pid_namespace == host
+            || live.iter().filter(|o| o.pid_namespace == c.pid_namespace).nth(1).is_some()
     };
     let (refused, kept): (Vec<_>, Vec<_>) = live.iter().cloned().partition(shared);
     for c in &refused {
@@ -181,7 +92,7 @@ fn still_member(process: &Process, container: &LiveContainer, scope: &str) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     fn container(name: &str, ns: &str) -> LiveContainer {
         LiveContainer {

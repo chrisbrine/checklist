@@ -9,9 +9,9 @@ pub(super) use checklist_client::transport::file_observation::{
     EntryKind, FileObservation as Observation,
 };
 #[cfg(unix)]
-pub(super) use unix::{Leaf, is_not_dir_error, open_root};
+pub(super) use unix::{Leaf, open_root};
 #[cfg(target_os = "linux")]
-pub(super) use unix::{open_git_root, trusted_node};
+pub(super) use unix::{is_not_dir_error, open_git_root, trusted_node};
 #[cfg(windows)]
 pub(super) use windows::{Leaf, is_not_dir_error, open_git_root, open_root};
 

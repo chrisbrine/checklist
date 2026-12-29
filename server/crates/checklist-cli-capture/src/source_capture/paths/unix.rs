@@ -18,6 +18,7 @@ fn name(value: &OsStr) -> io::Result<CString> {
     CString::new(value.as_bytes()).map_err(|_| refused("SOURCE_PATH_OUTSIDE_SCOPE"))
 }
 
+#[cfg(target_os = "linux")]
 pub(in super::super) fn is_not_dir_error(error: &io::Error) -> bool {
     error.raw_os_error() == Some(libc::ENOTDIR)
 }
@@ -39,14 +40,15 @@ fn open_directory(path: &Path, access: i32) -> io::Result<File> {
     let mut dir = File::open("/")?;
     let mut parts = path.components().peekable();
     while let Some(part) = parts.next() {
-        if let Component::Normal(part) = part {
-            let flags = if parts.peek().is_some() {
-                SEARCH_DIRECTORY
-            } else {
-                access
-            };
-            dir = open_at(&dir, &name(part)?, flags | libc::O_NOFOLLOW)?;
-        }
+        let Component::Normal(part) = part else {
+            continue;
+        };
+        let flags = if parts.peek().is_some() {
+            SEARCH_DIRECTORY
+        } else {
+            access
+        };
+        dir = open_at(&dir, &name(part)?, flags | libc::O_NOFOLLOW)?;
     }
     Ok(dir)
 }

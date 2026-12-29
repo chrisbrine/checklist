@@ -22,16 +22,16 @@ pub(super) fn instructions(
     directories.extend(extra_dirs.iter().map(String::as_str));
     let mut refs = Vec::new();
     for (path, entry) in files {
-        let is_instruction = is_project_instruction(path);
         match entry {
-            Entry::File { sha256, .. } if is_instruction => {
+            Entry::File { sha256, .. } if is_project_instruction(path) => {
                 refs.push(json!({"path":path,"sha256":sha256}));
             }
-            Entry::Symlink { .. } => {
+            Entry::Symlink { .. } if is_project_instruction(path) => {
                 let (resolved, chain) = resolve(files, &directories, path)?;
-                if is_instruction {
-                    refs.push(linked_instruction(files, path, resolved, chain)?);
-                }
+                refs.push(linked_instruction(files, path, resolved, chain)?);
+            }
+            Entry::Symlink { .. } => {
+                resolve(files, &directories, path)?;
             }
             _ => {}
         }

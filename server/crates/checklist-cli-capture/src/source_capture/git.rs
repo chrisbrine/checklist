@@ -80,9 +80,9 @@ impl Git {
             false,
         )?;
         if head.status.success() && !head.warned {
-            if let Some(oid) = parse_commit_oid(&head.stdout) {
-                return Ok(Some(oid));
-            }
+            return parse_commit_oid(&head.stdout)
+                .map(Some)
+                .ok_or_else(|| refused("SOURCE_GIT_FAILED"));
         } else if head.status.code() == Some(1)
             && head.stdout.is_empty()
             && !head.warned

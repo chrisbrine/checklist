@@ -30,12 +30,10 @@ impl PlatformGit {
     pub(super) fn select() -> io::Result<Self> {
         // SAFETY: geteuid has no preconditions.
         let owner = unsafe { libc::geteuid() };
-        for candidate in CANDIDATES {
-            if let Ok(git) = Self::pin(candidate, owner) {
-                return Ok(git);
-            }
-        }
-        Err(refused("SOURCE_GIT_UNAVAILABLE"))
+        CANDIDATES
+            .iter()
+            .find_map(|candidate| Self::pin(candidate, owner).ok())
+            .ok_or_else(|| refused("SOURCE_GIT_UNAVAILABLE"))
     }
 
     pub(super) fn host() -> io::Result<Self> {

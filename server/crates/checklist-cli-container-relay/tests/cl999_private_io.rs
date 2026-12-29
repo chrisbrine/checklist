@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 struct TempDir(PathBuf);
 
-fn init_private_dir(path: &PathBuf) {
+fn init_private_dir(path: &std::path::Path) {
     #[cfg(unix)]
     {
         fs::create_dir(path).unwrap();

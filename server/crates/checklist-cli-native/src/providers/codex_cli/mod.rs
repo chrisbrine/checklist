@@ -27,18 +27,7 @@ pub async fn dispatch() -> Option<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     let action = args.next()?;
     let result = if action == OsStr::new("provider-host") {
-        if args.next().is_some() {
-            Err(std::io::Error::other("provider-host takes no arguments"))
-        } else {
-            #[cfg(target_os = "linux")]
-            {
-                host::run().await
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                Err(std::io::Error::other("provider host isolation unavailable"))
-            }
-        }
+        provider_host(args.next().is_some()).await
     } else if action == OsStr::new("provider-channel") {
         #[cfg(target_os = "linux")]
         let channel = shim_channel(args).await;
@@ -55,6 +44,20 @@ pub async fn dispatch() -> Option<ExitCode> {
             ExitCode::FAILURE
         }
     })
+}
+
+async fn provider_host(has_args: bool) -> std::io::Result<()> {
+    if has_args {
+        return Err(std::io::Error::other("provider-host takes no arguments"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        host::run().await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(std::io::Error::other("provider host isolation unavailable"))
+    }
 }
 
 #[cfg(target_os = "linux")]
