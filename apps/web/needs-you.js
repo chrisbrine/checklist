@@ -2,6 +2,7 @@
  * strip of the app answers, and this page only proposes (docs/server/shared-needs-you.md). */
 import {el} from "./dom.js";
 import {showDetail, showList, ui} from "./layout.js";
+import {failureOfAll} from "./live-unread.js";
 import {interrupted} from "./loader.js";
 import {dropLost, projectsOf} from "./needs-you-access.js";
 import {PageDrawing} from "./needs-you-draw.js";
@@ -147,11 +148,11 @@ export class NeedsYouPage {
     const lists = [this.list.read(), this.tickets.read()], reads = [...lists, this.pane.load()];
     this.draw();
     for (const read of lists) void read.then(() => this.drawing.list(), () => {}); // A slow request holds up neither the rows nor the ways through them.
-    const errors = (await Promise.allSettled(reads)).filter(read => read.status === "rejected").map(read => read.reason), stopped = errors.find(interrupted);
-    if (stopped) throw stopped;
+    const failure = failureOfAll((await Promise.allSettled(reads)).filter(read => read.status === "rejected").map(read => read.reason));
+    if (interrupted(failure)) throw failure;
     this.draw();
-    if (errors.length && mode === "passive") throw errors[0];
-    return errors[0] ?? true;
+    if (failure && mode === "passive") throw failure;
+    return failure ?? true;
   }
 
   /** What a press on the page asked for. After a failure the live updates try again too. */
@@ -172,13 +173,18 @@ export class NeedsYouPage {
     this.draw();
   }
 
-  /** The projects of the reader changed. What belongs to one that went away leaves the page and its memory at once, and the rest is read again. */
-  async applyGrants() {
-    if (!this.drawing.isOn) return true;
+  /** What belongs to a project that went away leaves the page and its memory at once. */
+  forgetLost() {
     const projects = projectsOf(this);
     if (projects !== this.#projects) dropLost(this);
     this.#projects = projects;
     this.draw();
+  }
+
+  /** The projects of the reader changed. The rest is read again. */
+  async applyGrants() {
+    if (!this.drawing.isOn) return true;
+    this.forgetLost();
     return this.load("passive");
   }
 

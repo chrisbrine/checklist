@@ -10,7 +10,9 @@ actor BoardService {
     private var rows = ["a", "b"]
     private var gate: CheckedContinuation<Void, Never>?
     private var holds = false
+    private var isAway = false
 
+    func goAway() { isAway = true }
     func show(_ projects: [String]) { rows = projects }
     func hold() { holds = true }
     var isHolding: Bool { gate != nil }
@@ -29,6 +31,7 @@ actor BoardService {
 
     func read(_ query: ProjectionQuery) async throws -> (Data, String?) {
         sent.append(query)
+        if isAway { throw ClientError.refused(status: 503, code: nil) }
         let project = NativeProjection.projectID(selector: query.path.count > 5 ? query.path[5] : "") ?? ""
         let page = #""schema_version":1,"has_more":false"#, object = #""version":"1","sha256":"\#(Fixture.pixel.sha256)""#
         var body: String
@@ -185,6 +188,33 @@ final class PageSurfaceTests: XCTestCase {
         host.stream.receive([try event("a"), try event("b")], reset: false)
         XCTAssertEqual(failure, .revoked)
         XCTAssertTrue(host.closed && surface.ended)
+    }
+
+    /// To follow the changes again says nothing about the rows that stand on the page. Its word about them counts only when it is newer than the loss.
+    func testAPageThatLostAProjectIsShownOnlyWhenItSaysThatItForgotIt() async throws {
+        let (host, _) = try Self.open(BoardService())
+        defer { host.close() }
+        var shown = 0, number = 0
+        host.onOpen = { shown += 1 }
+        func tell(_ operation: String, _ after: String? = nil) async -> Bool {
+            number += 1
+            var body = ["operation": operation, "view": host.view.uuidString, "version": "1", "number": String(number)]
+            body["after"] = after
+            return await withCheckedContinuation { done in
+                do { try host.receive(body) { reply, _ in done.resume(returning: reply != nil) } } catch { done.resume(returning: false) }
+            }
+        }
+        for (operation, after) in [("open", nil), ("forgot", "view_0"), ("subscribe", "view_0")] { _ = await tell(operation, after) }
+        XCTAssertEqual(shown, 1)
+        host.end("a")
+        for (operation, after) in [("unsubscribe", nil), ("forgot", "view_0"), ("subscribe", "view_1"), ("unsubscribe", nil), ("forgot", "view_1")] {
+            let isTaken = await tell(operation, after)
+            XCTAssertTrue(isTaken && shown == 1, operation)
+        }
+        _ = await tell("subscribe", "view_1")
+        XCTAssertEqual(shown, 2)
+        let isTaken = await tell("forgot", "view_9")
+        XCTAssertFalse(isTaken, "A place that the stream has not reached")
     }
 
     func testLiveChangesNameTheirClassesAndANewNameKeepsThePage() throws {

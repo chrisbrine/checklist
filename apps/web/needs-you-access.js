@@ -28,17 +28,23 @@ function narrow(list, isKept) {
   if (!list.rows.length) list.isRead = false; // Nothing is known now, and that is not the same as nothing to do.
 }
 
+/** The drafts for requests of projects that the reader does not see any more. */
+export function dropLostDrafts({writes, state}) {
+  const kept = state.projects.map(({id}) => `request:${id}:`);
+  dropDrafts(writes, key => !kept.some(start => key.startsWith(start)));
+}
+
 /** The projects that the page last knew, as one text. */
 export const projectsOf = page => JSON.stringify(page.app.state.projects.map(({id}) => id).sort());
 
 export function dropLost(page) {
-  const isKept = id => page.maySee(id), {pane, steps} = page, {parked} = steps, kept = page.app.state.projects.map(({id}) => `request:${id}:`);
+  const isKept = id => page.maySee(id), {pane, steps} = page, {parked} = steps;
   for (const list of [page.list, page.tickets]) narrow(list, isKept);
   page.counts = {open: null, snoozed: null, tickets: null};
   page.receipt.keep(isKept);
   if (page.filter.project && !isKept(page.filter.project)) page.filter = {...page.filter, project: ""};
   if (parked && !isKept(parked.project_id)) steps.parked = isUncertain(page.app.writes, parked) ? nameless(parked) : null;
-  dropDrafts(page.app.writes, key => !kept.some(start => key.startsWith(start)));
+  dropLostDrafts(page.app);
   page.app.notify("");
   if (pane.row && !isKept(pane.row.project_id) && !pane.withdraw()) page.close();
 }

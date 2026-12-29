@@ -444,7 +444,9 @@ An answer that the app cannot use, such as one with a row of another project,
 fails that read alone, as when the decoder refuses one, also in a page that
 still starts ([one list that cannot be read](#one-list-that-cannot-be-read)).
 Only a refusal by the service ends access. When the service is busy or away,
-the page hears 503 for that read and says so.
+the page hears 503 for that read and says so. When one of several projects
+ends, the page stays out of sight until it has forgotten it
+([a project that leaves](#a-project-that-leaves-an-open-page)).
 
 [`page-names.json`](../../apps/macos/Tests/Shared/page-names.json) holds what
 each shared page reads, shows and leaves out on purpose. `PageNamesTests`
@@ -589,11 +591,18 @@ One list that a page cannot read costs only its own part (CL-1026). The page ope
 
 - **Which changes count for a late list.** The failed part is owed one whole new read, never the update of single rows ([`live-unread.js`](../../apps/web/live-unread.js)). The server answers a read with its newest state, so every change before the read is in the answer. Every later change comes with the stream and marks the part again, also when its event overtakes the answer. So the applied frontier goes on for the others. Held back, each new stream would bring everything since the failure again, and in the end a reset.
 - **No old answer comes back.** A page sends the tag of rows that it could read, and a 304 says that these are the state of now. An answer that could not be read is forgotten with its tag, because the server can make a tag before it builds the answer.
-- **When it is read again:** after 1, 2 and 4 seconds, then once a minute while the page is visible. At once when a live change touches it, the event stream starts anew, or the page is shown again. The gateway starts a new stream every minute, and the Mac app sends a reset after each reconnect. A list whose reads break or take too long is asked at most every 10 seconds, however many changes come. A change of a healthy list beside it is read at once.
+- **When it is read again:** after 1, 2 and 4 seconds, then once a minute while the page is visible. At once when a live change touches it, the event stream starts anew, or the page is shown again. The gateway starts a new stream every minute, and the Mac app sends a reset after each reconnect. A list whose reads break or take too long is asked at most every 10 seconds, however many changes of it come. A page is read as a whole, so a change of a healthy list is read at once and asks the failed one beside it again.
+- **Several failures at once.** What a new read can mend decides when the page is read again, so a refused list never holds back a broken one. A refusal is an answer too: only when every read breaks does the page take the server for away.
 - **A definite refusal** (400, 422 or a missing right) rests until the reader goes on, comes back or presses Refresh, or the projects change. Only its own part rests.
 - **An old list never looks current.** Its message stays until a whole read of it worked, whatever draws the page in the meantime, and **Connected** waits for that too.
 
-`live-unread.test.js` holds the races open on a small server, also in 30 random orders. `page-lists-browser.test.js` fails each list of the seven shared pages once, on the real answers of `page-answers.json`.
+`live-unread.test.js` and `live-owed.test.js` hold the races open on a small server, also in 30 random orders. `page-lists-browser.test.js` fails each list of the seven shared pages once, on the real answers of `page-answers.json`.
+
+## A project that leaves an open page
+
+The access to a project can end while a page shows it. Its rows, details, cursors, pictures and names go in the same step that takes over the new list of projects ([`lost-project.js`](../../apps/web/lost-project.js)). They do not wait for the next read, because that one can fail or take long. A list of several projects goes whole, because its order, numbers, filters and cursor were made with the project that left.
+
+The Mac app hides the page at once and shows it again when two things are true: the page follows live changes again, and it has said (`forgot`) from which place of the event stream on it holds nothing of an earlier list of projects. To follow the changes alone says nothing about the rows. `lost-project-browser.test.js` takes a project from each shared page while the first reads fail, never answer or still name the project.
 
 ## A tab older than the web site
 
@@ -603,6 +612,6 @@ The edge gives each file a tag that is new with every web package, also when the
 
 - when it cannot read an answer, at most once a minute,
 - when its session token is another one than before, and
-- after a 401 or 403 that ended its session. Every web release restarts the gateway and so ends all sessions. The notice then takes the place of “Checklist access is required”. When nobody can tell, the old words stay.
+- after a 401 or 403 that ended its session. Every web release restarts the gateway and so ends all sessions. The notice then takes the place of “Checklist access is required”. When nobody can tell, or the notice stood there before, the old words stay.
 
 A refusal of access still clears the page at once, with any text that is not sent. The Mac app brings its own page and asks nothing.

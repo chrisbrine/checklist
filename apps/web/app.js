@@ -8,6 +8,7 @@ import {
 } from "./layout.js";
 import {Lane, Reader, interrupted, settledFailure} from "./loader.js";
 import {listContext, spec} from "./list-page.js";
+import {forgetLost} from "./lost-project.js";
 import {MainPane} from "./main-pane.js";
 import {MediaPage} from "./media-page.js";
 import {MediaInspector, projectIcon} from "./media-view.js";
@@ -118,8 +119,9 @@ export class App {
   /** Adopt the bootstrap project list; restores last UI location on initial boot when still granted. */
   adopt(projects, preserve, hasIntegrations = null) {
     const {state} = this;
-    const nextHas = typeof hasIntegrations === "boolean" ? hasIntegrations : Boolean(state.hasIntegrations);
+    const nextHas = typeof hasIntegrations === "boolean" ? hasIntegrations : Boolean(state.hasIntegrations), before = state.projects;
     state.projects = projects;
+    forgetLost(this, before);
     this.rounds.isOld = false; // A server that was too old can be a newer one now.
     const known = !state.project || projects.some(project => project.id === state.project);
     if (!preserve || !known) {
@@ -143,15 +145,17 @@ export class App {
   applyProjects(projects) {
     const {state} = this;
     const missing = state.surface === "project" && !projects.some(project => project.id === state.project);
-    const previous = new Map(state.projects.map(p => [p.id, p.name]));
+    const before = state.projects, previous = new Map(before.map(p => [p.id, p.name]));
     state.projects = projects;
     state.icons.clear(); this.reader?.clear();
+    const needsList = forgetLost(this, before);
     if (missing) return this.go({surface: "all"});
     this.paintRail();
     if (state.surface === "project" && state.project) void this.loadIcon(state.project);
     this.#refreshProjectNames(previous);
-    void this.pages.applyGrants(projects);
-    return this.main.needsYou ? this.main.needsYou.applyGrants() : true;
+    if (needsList) return this.main.load("passive");
+    const isRead = this.pages.applyGrants(projects);
+    return this.main.needsYou ? this.main.needsYou.applyGrants() : isRead;
   }
 
   /** Repaint labels from the adopted names without navigating or reloading the selected row. */

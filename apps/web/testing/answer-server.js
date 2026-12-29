@@ -47,9 +47,16 @@ function kindOf({pathname, searchParams}) {
 }
 
 export class AnswerServer {
-  /** The kind of read that gets an answer that cannot be read, or a status to refuse it with. */
+  /** The kind of read that something is wrong with. "*" stands for all of them. */
   bad = null;
+  /** An answer that cannot be read, none at all ("hangs"), or the status of a refusal. */
   fault = "unreadable";
+  /** Kinds of reads that are refused as well, each with its status. */
+  refused = {};
+  /** What the reader may see. */
+  projects = projects;
+  /** What the page gets instead of main.js, when a stand-in for the Mac app starts it. */
+  entry = null;
   /** Each web package has a tag of its own for its files, as at the web edge. */
   release = "release-1";
   /** The gateway makes another token for each session, and forgets all of them when it starts again. */
@@ -90,11 +97,16 @@ export class AnswerServer {
     const send = (status, body, type = "application/json", headers = {}) => { reply.writeHead(status, {"Content-Type": type, ...headers}); reply.end(request.method === "HEAD" ? undefined : body); };
     if (this.refusesAccess && url.pathname.startsWith("/v1/")) return send(401, "");
     if (url.pathname === "/v1/web/session") return send(200, JSON.stringify({data: {csrf_token: this.session.repeat(43)}}));
-    if (url.pathname === "/v1/projects") return send(200, JSON.stringify({data: {projects}}));
-    if (url.pathname === "/v1/workspace/bootstrap") return send(200, JSON.stringify({data: {projects}, events_covered: true, event_cursor: "c1", has_integrations: false}));
+    if (url.pathname === "/v1/projects") return send(200, JSON.stringify({data: {projects: this.projects}}));
+    if (url.pathname === "/v1/workspace/bootstrap") return send(200, JSON.stringify({data: {projects: this.projects}, events_covered: true, event_cursor: "c1", has_integrations: false}));
     if (url.pathname === "/v1/events") return this.#stream(reply);
     if (url.pathname.startsWith("/v1/")) return this.#read(url, send);
     this.files.push(`${request.method} ${url.pathname}`);
+    return this.#file(url, send);
+  }
+
+  #file(url, send) {
+    if (this.entry && url.pathname === "/main.js" && !url.search) return send(200, this.entry, types.js);
     const file = join(packageDirectory(), url.pathname === "/" ? "index.html" : url.pathname);
     return existsSync(file) ? send(200, readFileSync(file), types[file.split(".").at(-1)] ?? "text/plain", this.release ? {ETag: `"${this.release}"`} : {}) : send(404, "");
   }
@@ -110,8 +122,11 @@ export class AnswerServer {
     const kind = kindOf(url), names = [...url.searchParams.keys()];
     this.asked.push(kind);
     const row = rows[this.name].find(({read, url: own}) => own.pathname === url.pathname && names.every(name => read.query.includes(name)) && (!read.surface || own.searchParams.get("surface") === url.searchParams.get("surface")));
-    if (kind === this.bad && this.fault !== "unreadable") return send(this.fault, "");
-    if (kind === this.bad) return send(200, JSON.stringify({data: {schema_version: 1, surprise: true}}));
+    if (this.refused[kind]) return send(this.refused[kind], '{"error":{"code":"INVALID_INPUT"}}');
+    const isBad = this.bad === "*" || kind === this.bad;
+    if (isBad && this.fault === "hangs") return undefined;
+    if (isBad && this.fault !== "unreadable") return send(this.fault, "");
+    if (isBad) return send(200, JSON.stringify({data: {schema_version: 1, surprise: true}}));
     return row ? send(200, JSON.stringify({data: row.data})) : send(404, '{"error":{"code":"NOT_FOUND"}}');
   }
 }

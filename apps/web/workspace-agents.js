@@ -2,6 +2,7 @@
  * one that a browser may use, and a computer is changed in the app's own sheets. */
 import {el} from "./dom.js";
 import {showList, ui} from "./layout.js";
+import {failureOfAll} from "./live-unread.js";
 import {failureText, interrupted} from "./loader.js";
 import {AccessRequired} from "./read.js";
 import {counted, everyMinute, projectPick, toggle} from "./workspace-agents-pieces.js";
@@ -123,10 +124,10 @@ export class AgentsPage {
     for (const read of reads) read.catch(() => {}).then(() => { if (this.list === list) this.#answered(); });
     const failures = (await Promise.allSettled(reads)).map(({reason}, at) => this.#failure(lists[at], reason));
     await this.#again;
-    const errors = [...failures, ...[...this.parts.values()].map(({error}) => (error && !isGone(error) ? error : null))].filter(Boolean);
-    if (this.list !== list) throw errors[0] ?? new DOMException("Another list took its place", "AbortError");
-    if (errors.length && (mode === "passive" || interrupted(errors[0]))) throw errors[0];
-    return errors[0] ?? true;
+    const failure = failureOfAll([...failures, ...[...this.parts.values()].map(({error}) => (error && !isGone(error) ? error : null))].filter(Boolean));
+    if (this.list !== list) throw failure ?? new DOMException("Another list took its place", "AbortError");
+    if (failure && (mode === "passive" || interrupted(failure))) throw failure;
+    return failure ?? true;
   }
 
   /** What failed for the page. A list that left it in the meantime, for example after a refusal, is nobody's failure. */

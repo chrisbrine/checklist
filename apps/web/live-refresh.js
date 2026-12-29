@@ -4,6 +4,7 @@ import {AccessRequired, TemporaryReadFailure} from "./read.js";
 
 /** Fixed window from the first frame. A continuous feed cannot postpone the flush. */
 export const batchDelay = 150;
+export const streamAway = "Live updates are temporarily unavailable. Retrying…";
 
 export function pause(delay, signal) {
   return new Promise(resolve => {
@@ -50,6 +51,8 @@ function waitForVisibleNetwork(signal) {
 
 /** One stream per visible workspace. Keep the last applied cursor through pauses and failures. */
 export class LiveConnection {
+  /** Whether the server said something on a stream since the last time that it could not be reached. */
+  isOpen = false;
   #stream = null;
   #lifetime = new AbortController();
   #offline = false;
@@ -81,6 +84,7 @@ export class LiveConnection {
   #disconnect() {
     this.#stream?.abort();
     this.#stream = null;
+    this.isOpen = false;
   }
 
   stop() {
@@ -100,10 +104,11 @@ export class LiveConnection {
       const started = performance.now();
       try {
         await app.session.protect(signal, () => readEvents(frontier.applied, signal,
-          (frame, data) => this.workspace.receive(frame, data)));
+          (frame, data) => { this.isOpen = true; return this.workspace.receive(frame, data); }));
       } catch (error) {
         if (signal.aborted || error instanceof AccessRequired) return;
-        if (error instanceof TemporaryReadFailure) app.status("Live updates are temporarily unavailable. Retrying…", true);
+        this.isOpen = false;
+        if (error instanceof TemporaryReadFailure) app.status(streamAway, true);
       }
       if (signal.aborted) return;
       this.workspace.disconnected = true;

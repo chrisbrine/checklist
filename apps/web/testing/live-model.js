@@ -3,9 +3,10 @@
 import {setImmediate} from "node:timers/promises";
 import {ProjectionCache} from "../cache.js";
 import {Workspace} from "../live.js";
+import {failureOfAll} from "../live-unread.js";
 import {Lane, Reader, failureText, interrupted} from "../loader.js";
 import {BrowserSession} from "../read.js";
-import {paths} from "../routes.js";
+import {defaultFilters, paths} from "../routes.js";
 
 const project = "project", encoder = new TextEncoder();
 /** Two lists of one page, and one in the detail beside it. */
@@ -14,11 +15,14 @@ export const lists = {
   words: {path: paths.taxonomy(project), projection: "taxonomy"},
   detail: {path: paths.received(project, "session", null), projection: "received"},
 };
-const names = Object.keys(lists), nameOf = path => names.find(name => lists[name].path === path);
+/** A list that also takes the update of single rows. A test puts it on the page. */
+const rows = {path: paths.tickets(project, defaultFilters(), null), projection: "tickets"};
+const names = Object.keys(lists), known = {...lists, rows}, nameOf = path => Object.keys(known).find(name => known[name].path === path);
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {status, headers: {"Content-Type": "application/json", ...headers}});
 
 export class ModelServer {
   versions = Object.fromEntries(names.map(name => [name, 1]));
+  projects = [{id: project, name: "Project"}];
   /** For each list what is wrong with it: "unreadable", "broken", "hangs" or "refused". */
   faults = {};
   /** For each list how long an answer is under way. */
@@ -37,10 +41,10 @@ export class ModelServer {
   get streams() { return this.#streams.size; }
   count(name) { return this.asked.filter(one => one === name).length; }
 
-  /** Something changed, and each open stream hears of it. */
-  change(name) {
-    this.versions[name] += 1;
-    this.#events.push({project_id: project, projection: lists[name].projection});
+  /** Something changed, and each open stream hears of it. `ids` are its rows, when the server names them. "projects" is the list of projects. */
+  change(name, ids = null) {
+    this.versions[name] = (this.versions[name] ?? 1) + 1;
+    this.#events.push({project_id: project, projection: known[name]?.projection ?? name, ...(ids ? {tickets: ids.map(id => ({id}))} : {})});
     for (const stream of this.#streams) stream.send(this.#events.length);
   }
 
@@ -61,7 +65,7 @@ export class ModelServer {
   }
 
   #session(path) {
-    const projects = [{id: project, name: "Project"}];
+    const {projects} = this;
     return {
       "/v1/web/session": {data: {csrf_token: "A".repeat(43)}}, "/v1/projects": {projects, has_more: false},
       "/v1/workspace/bootstrap": {data: {projects}, events_covered: true, event_cursor: this.cursor},
@@ -70,7 +74,7 @@ export class ModelServer {
 
   /** The tag names the version alone, as the server can make it before it builds the answer. */
   #read(name, tag) {
-    const version = this.versions[name], fault = this.faults[name], ETag = `"${name}-${version}"`;
+    const version = this.versions[name] ?? 1, fault = this.faults[name], ETag = `"${name}-${version}"`;
     if (fault === "broken") return new Response(null, {status: 503});
     if (fault === "refused") return json({error: {code: "INVALID_INPUT"}}, 400);
     if (tag === ETag) return new Response(null, {status: 304, headers: {ETag}});
@@ -112,20 +116,20 @@ class Lists {
   #lanes = {};
   tells = true;
   constructor(app, own) { Object.assign(this, {app, own, view: {}}); }
-  paths() { return this.own.map(name => lists[name].path); }
+  paths() { return this.own.map(name => known[name].path); }
   clear() {}
+  abort() { for (const lane of Object.values(this.#lanes)) lane.abort(); }
 
   async load(mode) {
-    const reads = await Promise.allSettled(this.own.map(name => this.#read(name))), errors = reads.filter(({status}) => status === "rejected").map(({reason}) => reason);
-    const stopped = errors.find(interrupted);
-    if (stopped || (errors.length && mode === "passive")) throw stopped ?? errors[0];
-    return errors[0] ?? true;
+    const reads = await Promise.allSettled(this.own.map(name => this.#read(name))), failure = failureOfAll(reads.filter(({status}) => status === "rejected").map(({reason}) => reason));
+    if (failure && (interrupted(failure) || mode === "passive")) throw failure;
+    return failure ?? true;
   }
 
   async #read(name) {
     const lane = this.#lanes[name] ??= new Lane();
     try {
-      const {data} = await this.app.run(lane, signal => this.app.reader.json(lists[name].path, "decode", {}, signal));
+      const {data} = await this.app.run(lane, signal => this.app.reader.json(known[name].path, "decode", {}, signal));
       Object.assign(this, {shown: {...this.shown, [name]: data.version}, said: {...this.said, [name]: null}});
     } catch (error) {
       if (!interrupted(error)) this.said = {...this.said, [name]: failureText(error)};

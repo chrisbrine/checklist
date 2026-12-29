@@ -69,6 +69,17 @@ describe("an old tab", {skip, concurrency: 1}, () => {
     }
   });
 
+  test("a session that ends later for another reason says so beside the notice", async () => {
+    Object.assign(server, {bad: agents, release: "release-2"});
+    server.change("agents", "project-identity");
+    await until("the notice", async () => updated.test(await notice()));
+    server.refusesAccess = true;
+    for (const stream of server.streams) stream.end();
+    await until("the words about the access", async () => /access is required/.test(await status()));
+    await wait(200);
+    assert.deepEqual([updated.test(await notice()), await status()], [true, "Checklist access is required. Use Refresh after signing in."]);
+  });
+
   test("begins a session of another gateway with old files, and notices it then", async () => {
     server.session = "E";
     await tab.run(() => document.getElementById("refresh").click());

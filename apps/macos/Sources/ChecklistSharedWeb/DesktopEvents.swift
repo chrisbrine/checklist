@@ -30,6 +30,9 @@ final class DesktopStream {
     private(set) var sequence = 0
     private(set) var subscribed = false
     private var history: [Wire] = []
+    /// The position at which this view lost a project, until the page says that it forgot everything from before.
+    private var lostAt: Int?
+    var owesForgetting: Bool { lostAt != nil }
     var send: (Wire) -> Void = { _ in }
     /// Access to one project ended, or to all of them.
     var revoke: (String?) -> Void = { _ in }
@@ -40,12 +43,22 @@ final class DesktopStream {
     /// False when the page has to read everything again first.
     @discardableResult
     func subscribe(after cursor: String) throws -> Bool {
-        guard !subscribed, cursor.hasPrefix("view_"), let position = Int(cursor.dropFirst(5)),
-              (0...sequence).contains(position) else { throw WatchIssue.denied }
+        guard !subscribed else { throw WatchIssue.denied }
+        let position = try position(of: cursor)
         subscribed = true
         guard position >= sequence - history.count else { send(resetFrame); return false }
         history.suffix(sequence - position).forEach(send)
         return true
+    }
+
+    /// The page holds nothing any more from before this position.
+    func forget(before cursor: String) throws {
+        if try position(of: cursor) >= lostAt ?? 0 { lostAt = nil }
+    }
+
+    private func position(of cursor: String) throws -> Int {
+        guard cursor.hasPrefix("view_"), let position = Int(cursor.dropFirst(5)), (0...sequence).contains(position) else { throw WatchIssue.denied }
+        return position
     }
 
     func unsubscribe() { subscribed = false }
@@ -56,9 +69,10 @@ final class DesktopStream {
 
     private var resetFrame: Wire { ["type": "reset", "sequence": sequence] }
 
-    /// Everything that the page holds may be old.
-    func restart() {
+    /// Everything that the page holds may be old, or belongs to a project that this view lost.
+    func restart(lost: Bool = false) {
         sequence += 1
+        if lost { lostAt = sequence }
         history = []
         if subscribed { send(resetFrame) }
     }

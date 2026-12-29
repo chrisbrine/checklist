@@ -77,6 +77,7 @@ enum DesktopAdapter {
             if (capabilities.chrome !== "host" || capabilities.actions.length) throw Error("Wrong host");
             host.capabilities = Object.freeze(capabilities);
             host.request = request;
+            host.forgot = after => request("forgot", {after}).catch(() => {});
             Object.freeze(host);
             if (capabilities.start?.surface === "overview") {
               // Load only the pinned decoder. The ordinary entry awaits the same result and reports any failure.

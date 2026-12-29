@@ -214,6 +214,15 @@ export class MediaShelf {
     return slot;
   }
 
+  /** Drops each picture that is not on the page now, from memory too. */
+  forgetHidden() {
+    for (const [key, slot] of [...this.#nodes]) {
+      if (slot.isConnected) continue;
+      releaseMedia(slot);
+      this.#nodes.delete(key);
+    }
+  }
+
   #queue(image, src) {
     image.dataset.pending = src;
     this.#waiting.add(image);

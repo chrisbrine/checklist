@@ -1,3 +1,4 @@
+import {failureOfAll} from "./live-unread.js";
 import {Unavailable} from "./loader.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure} from "./read.js";
 import {groupPage, overviewRows, summaryPage} from "./workspace-overview-model.js";
@@ -36,10 +37,10 @@ export function retryOnce() {
   return {cancel, schedule: retry => { cancel(); timer = setTimeout(retry, 2000); }};
 }
 
-function failed(parts, name, previous, error) {
+function failed(parts, errors, name, previous, error) {
   if (error instanceof CursorReset || error instanceof AccessRequired) throw error;
   parts.failed = true;
-  parts.error ??= error;
+  errors.push(error);
   if (!temporary(error)) return;
   parts.retryable = true;
   if (previous?.[name]) {
@@ -51,14 +52,14 @@ function failed(parts, name, previous, error) {
 /** Take the entire selection before starting either read. The adapter owns the selector and decoding. */
 export async function overviewRead(read, signal, {project, allowed, group, cursor, text, visit, previous, counts}) {
   const base = project ? {project_id: project} : {};
-  const parts = {};
+  const parts = {}, errors = [];
   async function part(name, query, decode) {
     let data;
     try { data = await boundedRead(signal, () => read({...base, ...query}, signal)); }
-    catch (error) { return failed(parts, name, previous, error); }
+    catch (error) { return failed(parts, errors, name, previous, error); }
     // Never restore a malformed, crossed or denied reply from an earlier snapshot.
     try { parts[name] = decode(data); }
-    catch (error) { parts.failed = true; parts.error ??= error; }
+    catch (error) { parts.failed = true; errors.push(error); }
   }
   if (group) {
     const since = group === "completed_since" ? {since: visit.since} : {};
@@ -69,6 +70,7 @@ export async function overviewRead(read, signal, {project, allowed, group, curso
       !text && part("overview", {surface: "overview", since: visit.since}, data => overviewRows(data, allowed)),
     ]);
   }
+  if (parts.failed) parts.error = failureOfAll(errors);
   return parts;
 }
 

@@ -1,4 +1,5 @@
 import {button, el, facts, heading, note, replace} from "./dom.js";
+import {failureOfAll} from "./live-unread.js";
 import {interrupted, Lane, settledFailure} from "./loader.js";
 import {infoView, MediaShelf} from "./project-view.js";
 import {AccessRequired, CapabilityRefused, ReadRefused} from "./read.js";
@@ -206,7 +207,7 @@ export function workspaceInfo(root, {project, reader, desktop, openProject, onAc
       }
     });
   }
-  const refresh = () => Promise.all(parts.map(name => load(name, "live"))).then(results => results.find(result => result instanceof Error) ?? true);
+  const refresh = () => Promise.all(parts.map(name => load(name, "live"))).then(results => failureOfAll(results.filter(result => result instanceof Error)) ?? true);
   draw(false);
   return {ready: refresh(), refresh, dispose, revoke: id => { if (project === id) dispose(); }};
 }

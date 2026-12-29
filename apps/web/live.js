@@ -6,9 +6,9 @@ import {Lane, failureText, interrupted} from "./loader.js";
 import {AccessRequired, ReadRefused, TemporaryReadFailure, deadlineMilliseconds, readAllProjects} from "./read.js";
 import {describe, normalize} from "./routes.js";
 import {applyTicketProjects} from "./ticket-window.js";
-import {LiveConnection, batchDelay, pause, startupWaiter} from "./live-refresh.js";
+import {LiveConnection, batchDelay, pause, startupWaiter, streamAway} from "./live-refresh.js";
 import {LiveFrontier, emptyBatch, extractTicketDeltas} from "./live-frontier.js";
-import {Unread, failureOf, isTransient} from "./live-unread.js";
+import {Unread, failureOf, isTransient, isUnanswered} from "./live-unread.js";
 
 export {LiveFrontier, Backoff, affects, changeClasses, extractTicketDeltas};
 
@@ -152,6 +152,7 @@ export class Workspace {
         if (epoch !== this.#epoch) return;
         this.onSession(this.app.session);
         this.app.adopt(snapshot.projects, preserve, snapshot.has_integrations ?? null);
+        host().forgot?.(snapshot.event_cursor); // Nothing of a project that is not in this list is left, so the app may show the page.
         await this.#settle(snapshot.events_covered ? snapshot.event_cursor : null, preserve ? "passive" : "initial");
         return;
       } catch (error) {
@@ -217,7 +218,7 @@ export class Workspace {
     try {
       const failures = await read().catch(error => new Map([["main", error]])), all = [...failures.values()]; // Whatever breaks, the change that this round is for is not lost.
       if (epoch !== this.#epoch || all.some(error => error instanceof AccessRequired)) return {away: null, isOver: true};
-      const away = cache.answers === before && all.every(isTransient) ? all[0] ?? null : null;
+      const away = cache.answers === before && all.every(isUnanswered) ? all[0] ?? null : null;
       if (!isStart || !away || host().kind === "desktop") this.#keep(failures, Boolean(away));
       return {away};
     } finally {
@@ -242,19 +243,22 @@ export class Workspace {
     if (error) return this.#say(rail[name] && !isAway ? `${rail[name]} could not be read again and can be old. Trying again…` : waitText(error, this.app));
     if (this.#said) this.app.unsay?.(this.#said);
     this.#said = null;
-    if (this.#unread.size) return void this.app.markStale?.(true);
-    if (this.disconnected) { this.disconnected = false; this.app.status("Connected", false); }
-    this.app.markStale?.(false);
+    const isOld = this.#unread.size > 0;
+    if (this.disconnected && this.#connection?.isOpen) {
+      this.disconnected = false;
+      if (isOld) this.app.unsay?.(streamAway); // The stream is back, but not every part is new.
+      else this.app.status("Connected", false);
+    }
+    this.app.markStale?.(isOld);
   }
 
-  async #refreshProjects() {
+  /** Gives what failed for the parts that the new projects made the page read again. That is the page and not the list of projects. */
+  async #refreshProjects(late) {
     const decode = this.app.core.decodeProjects;
     const {projects} = await this.app.run(this.rail, signal => readAllProjects(
       async () => JSON.parse(decode((await cachedAuxRead(this.app.cache, "/v1/projects", signal, projectsInfo)).text)),
       signal, decode));
-    // This can read the page again. What fails then is the page and not the list of projects.
-    const failure = await failureOf(applyTicketProjects(this.app, projects));
-    if (failure && !interrupted(failure)) this.#unread.owe("main", failure);
+    for (const [part, error] of await applyTicketProjects(this.app, projects)) if (error && !interrupted(error)) late.set(part, error);
     return true;
   }
 
@@ -295,19 +299,20 @@ export class Workspace {
     const {app} = this, {main, detail} = app, before = app.cache.answers, facets = invalidateBatchFacets(main, batch);
     const listed = main.paths(), detailed = detail.paths(), counted = app.reviewPaths?.() ?? [], wanted = this.#wanted(batch, listed, detailed, counted), work = new Map();
     this.#invalidateHidden(batch, [...listed, ...detailed, ...counted], wanted.flag);
-    if (wanted.projects) { app.reader?.clear(); work.set("projects", this.#refreshProjects()); }
+    const late = new Map(); // What the new projects made the page read again, after the reads of this round.
+    if (wanted.projects) { app.reader?.clear(); work.set("projects", this.#refreshProjects(late)); }
     if (wanted.flag) work.set("flag", app.run(this.integrationsLane, signal => refreshIntegrationsFlag(app, signal)));
     if (wanted.reviews) work.set("reviews", app.loadReviews());
     if (wanted.main) work.set("main", this.#unread.has("main") ? main.load("passive") : this.#refreshMain(batch, listed, detailed));
     const isLast = wanted.detail && wanted.main && facets;
     if (wanted.detail && !isLast) work.set("detail", detail.load("passive"));
-    const failures = new Map(await Promise.all([...work].map(async ([part, read]) => [part, await failureOf(read)])));
+    const failures = new Map([...await Promise.all([...work].map(async ([part, read]) => [part, await failureOf(read)])), ...late]);
     return isLast ? failures.set("detail", await this.#detailAfter(failures.get("main"), before)) : failures;
   }
 
   /** The detail after the list. With the server away nothing else is asked. */
   #detailAfter(failure, before) {
-    return isTransient(failure) && this.app.cache.answers === before ? failure : failureOf(this.app.detail.load("passive"));
+    return isUnanswered(failure) && this.app.cache.answers === before ? failure : failureOf(this.app.detail.load("passive"));
   }
 
   #schedule() {

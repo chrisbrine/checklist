@@ -3,12 +3,12 @@ import Foundation
 
 /// What every page may ask of the host. All else belongs to the surface of a page.
 enum DesktopOperation: String {
-    case open, read, subscribe, unsubscribe, failed, openOriginal, range, frame, release, place
+    case open, read, forgot, subscribe, unsubscribe, failed, openOriginal, range, frame, release, place
 
     var fields: [String: Int] {
         switch self {
         case .read: ["path": 16_384, "validator": 8_192]
-        case .subscribe: ["after": 8_192]
+        case .subscribe, .forgot: ["after": 8_192]
         case .openOriginal: ["path": 8_192]
         case .range: ["handle": 8_192, "offset": 8_192, "length": 8_192]
         case .frame: ["handle": 8_192, "timeUs": 8_192]

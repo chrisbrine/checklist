@@ -18,7 +18,8 @@ function clearAccess() {
   app?.forgetNav();
   workspace.revoke(ended);
   announce("Checklist access ended.");
-  void release.look(true).then(isUpdated => { if (isUpdated) app.unsay(ended); });
+  const wasShown = release.isShown; // Then the access can have ended for another reason.
+  void release.look(true).then(isUpdated => { if (isUpdated && !wasShown) app.unsay(ended); });
 }
 
 function wire(current) {

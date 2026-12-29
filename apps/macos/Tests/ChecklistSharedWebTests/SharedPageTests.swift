@@ -138,12 +138,20 @@ extension WebPageTests {
     }
 
     @MainActor
-    func testRevokedProjectLeavesTheOpenPageAndTheOtherStays() async throws {
+    func testRevokedProjectLeavesTheOpenPageAndTheOtherStays() async throws { try await loseProject(whileAway: false) }
+
+    /// The first read after the loss fails. The page is shown all the same, and the rows of the project are gone.
+    @MainActor
+    func testRevokedProjectLeavesThePageAlsoWhenNothingCanBeRead() async throws { try await loseProject(whileAway: true) }
+
+    @MainActor
+    private func loseProject(whileAway isAway: Bool) async throws {
         let service = BoardService(), (host, _, page, window) = try board(service)
         defer { host.close(); window.close() }
         try await wait(shows("a") + " && " + shows("b"), in: page)
         _ = try await page.evaluateJavaScript("window.sameDocument = true")
         await service.show(["b"])
+        if isAway { await service.goAway() }
         let event = Data(#"{"event_id":"private","project_id":"a","kind":"grant_revoked"}"#.utf8)
         host.stream.receive([try JSONDecoder().decode(ResourceInvalidation.self, from: event)], reset: false)
         XCTAssertEqual(page.alphaValue, 0, "The rows of the project are still in sight")

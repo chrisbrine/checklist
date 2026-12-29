@@ -185,7 +185,7 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
         guard scheme.adapterReady else { throw WatchIssue.denied }
         switch request.operation {
         case .read: return try await read(request.fields)
-        case .subscribe, .unsubscribe: try follow(request)
+        case .subscribe, .unsubscribe, .forgot: try follow(request)
         case .place: keepPlace(request)
         case .failed: fail(.handshake)
         default: return try await binary(request)
@@ -194,10 +194,11 @@ final class DesktopHost: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     }
 
     private func follow(_ request: DesktopRequest) throws {
+        if request.operation == .forgot { return try stream.forget(before: request.text("after")) }
         guard request.operation == .subscribe else { return stream.unsubscribe() }
         let isCurrent = try stream.subscribe(after: request.text("after"))
         startClock()
-        guard isCurrent || page?.alphaValue == 1 else { return }
+        guard isCurrent || page?.alphaValue == 1, !stream.owesForgetting else { return }
         expect(within: nil)
         page?.alphaValue = 1
         onOpen()
@@ -307,7 +308,8 @@ extension DesktopHost {
     }
 
     /// What this view holds of a lost project goes now: files, cursors, running reads and the picture of the page.
-    /// The page then reads the others again and is shown when it follows their changes.
+    /// The page is shown when it follows the changes of the others and has said that it forgot this one. Its reads can
+    /// still fail or take long then, so following alone says nothing about its rows.
     private func adopt(lost: Bool) {
         cancelOffer()
         guard !scope.projects.isEmpty else { return fail(.revoked) }
@@ -320,7 +322,7 @@ extension DesktopHost {
             keep("")
             if ready { expect(within: .seconds(15)) }
         }
-        stream.restart()
+        stream.restart(lost: lost)
     }
 
     /// A project can leave the window while the surface still works for it. Then the page hears nothing more about it.

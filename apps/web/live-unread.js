@@ -4,7 +4,7 @@
  * with its newest state, so every change from before the read is in the answer, and every later one comes with the stream and marks the part again. The cursor can go on for
  * the others then. Held back, it would bring all changes since the failure again with each new stream, and in the end a reset of the whole page. */
 import {Backoff} from "./events.js";
-import {settledFailure} from "./loader.js";
+import {interrupted, settledFailure} from "./loader.js";
 import {CapabilityRefused, ReadRefused, TemporaryReadFailure} from "./read.js";
 
 /** So often a part is read soon after a failure. Then it is read once in a pause, and at once when its answer can have become another one. */
@@ -15,10 +15,21 @@ const breakPause = 10000;
 
 /** The read broke or took too long, so the next one can work. */
 export const isTransient = error => error instanceof TemporaryReadFailure || error instanceof TypeError;
+/** Every read of this part broke, so perhaps nobody is there. A refusal beside it is an answer too. */
+export const isUnanswered = error => isTransient(error) && !error.isAnswered;
 /** The server says no, and no retry can mend that. */
 const isRefusal = error => error instanceof CapabilityRefused || settledFailure(error) || (error instanceof ReadRefused && (error.status === 400 || error.status === 422));
 
 const pathname = path => new URL(path, "https://checklist.invalid").pathname;
+
+/**
+ * What stands for the failures of a page with several lists, or null. One that a new read can mend comes before one that it cannot, or nobody would read the first one again.
+ * With it go the addresses of all of them, and whether the server answered one.
+ */
+export function failureOfAll(errors) {
+  const first = errors.find(interrupted) ?? errors.find(isTransient) ?? errors.find(error => !isRefusal(error)) ?? errors[0] ?? null;
+  return first && Object.assign(first, {failed: errors.map(({path}) => path), isAnswered: !errors.every(isTransient)});
+}
 
 /** What failed in one read, or null when its part of the page is current. */
 export async function failureOf(read) {
@@ -37,10 +48,10 @@ export class Unread {
   get size() { return this.#parts.size; }
   get isDue() { return [...this.#parts.values()].some(part => part.isDue); }
   has(name) { return this.#parts.has(name); }
-  /** Whether one of these addresses belongs to another list than the one that failed, in the same part. */
+  /** Whether one of these addresses belongs to a list that has not failed, beside one in the same part that has. Without all addresses nobody can say that. */
   isBeside(name, paths) {
-    const {path: failed} = this.#parts.get(name)?.error ?? {};
-    return paths.some(path => !failed || pathname(path) !== pathname(failed));
+    const {path, failed = [path]} = this.#parts.get(name)?.error ?? {}, known = failed.filter(Boolean).map(pathname);
+    return known.length === failed.length && paths.some(one => !known.includes(pathname(one)));
   }
 
   /** The first of these parts that failed, `main` before all others, and what failed: {name, error}, or null. */

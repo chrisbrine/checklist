@@ -93,6 +93,21 @@ async function checkOthers(tab, server, lists, kind) {
 
 const isWhole = (lists, before = null) => seen => Object.values(lists).every(list => visible(seen, list) || (before && list.from === before)) && !failure.test(seen.main) && !failure.test(seen.detail);
 
+/** An older server refuses one list for good, and its neighbour breaks once. Nobody presses anything. */
+describe("a list that is refused hides no failure of another one", {skip, concurrency: 3}, () => {
+  for (const page of ["needs_you", "overview", "project_info"]) {
+    test(page, async t => {
+      const [[refused], [broken, list]] = Object.entries(pages[page]).filter(([, {at, from}]) => !at && !from), server = await new AnswerServer(page).open(), tab = await Tab.open(browser);
+      t.after(async () => { server.close(); await tab.close(); });
+      Object.assign(server, {refused: {[refused]: 400}, bad: broken, fault: 503});
+      await visit(tab, server, {page});
+      await until(tab, "both failures", seen => failure.test(seen.main) && !visible(seen, list) && server.streams.size === 1);
+      server.bad = null;
+      await until(tab, "the list that broke", seen => visible(seen, list), 15);
+    });
+  }
+});
+
 describe("one list at a time", {skip, concurrency: 4}, () => {
   for (const [name, one] of Object.entries(cases)) {
     const {page, lists} = one;

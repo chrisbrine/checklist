@@ -1,4 +1,5 @@
 import {restoreSourceFilters, sourceFilters} from "./navigation.js";
+import {failureOf} from "./live-unread.js";
 import {defaultFilters, isIdentifier, scopedKey} from "./routes.js";
 
 const recordKinds = new Set(["ticket", "triage", "batch", "epic"]);
@@ -119,25 +120,24 @@ export function openedRecords(detail) {
     .slice(-16).map(({kind, project, id}) => ({kind, project, id}));
 }
 
-/** A catalog-only change can make the open list and detail read-only or restore their controls. */
-export function applyTicketProjects(app, projects) {
-  const {main, detail, state} = app;
-  const before = state.projects;
-  const result = app.applyProjects(projects);
-  if (!["tickets", "epics"].includes(main.page?.kind)) return result;
+/** A catalog-only change can make the open list and detail read-only or restore their controls. Gives what failed, or null, for each part of the page that it read again. */
+export async function applyTicketProjects(app, projects) {
+  const {main, detail, state} = app, before = state.projects, reads = [["main", failureOf(app.applyProjects(projects))]];
   const changed = id => {
     const project = id && projects.find(row => row.id === id);
     return project && Boolean(project.archived) !== Boolean(before.find(row => row.id === id)?.archived);
   };
-  if (changed(state.project)) {
+  const isTickets = ["tickets", "epics"].includes(main.page?.kind);
+  if (isTickets && changed(state.project)) {
     if (main.selection.active) {
       main.selection.exit();
       main.held.setReason("select", false);
     }
     main.render("toolbar");
   }
-  if (!changed(detail.view?.project)) return result;
-  detail.repaint();
-  if (!detail.readOnly) return detail.load("passive");
-  return result;
+  if (isTickets && changed(detail.view?.project)) {
+    detail.repaint();
+    if (!detail.readOnly) reads.push(["detail", failureOf(detail.load("passive"))]);
+  }
+  return new Map(await Promise.all(reads.map(async ([part, read]) => [part, await read])));
 }

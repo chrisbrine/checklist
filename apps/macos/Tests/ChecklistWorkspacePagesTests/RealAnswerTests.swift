@@ -60,7 +60,7 @@ struct RealAnswers {
 
 /// Nothing behind the page. It takes every wish and does nothing.
 @MainActor
-private final class QuietApp: NeedsYouDesk, OverviewDesk, TicketIntentSink, TicketWindow {
+final class QuietApp: NeedsYouDesk, OverviewDesk, TicketIntentSink, TicketWindow {
     var presentation: String?
     let draft = #"{"fields":{}}"#
     let isPresentingControl = false
@@ -84,6 +84,16 @@ private final class QuietApp: NeedsYouDesk, OverviewDesk, TicketIntentSink, Tick
     func receive(_ intent: TicketIntent) -> Bool { true }
     func remember(_ query: TicketQuery, opened: [OpenedRecord]) {}
     func savedViews(for project: TicketID?) -> [SavedViewSummary] { [] }
+}
+
+/// Opens the packaged page in a window of its own.
+@MainActor
+func show(_ host: DesktopHost, from folder: URL) throws -> (WKWebView, MovieWindow) {
+    let web = try XCTUnwrap(host.start(pin: Data(contentsOf: folder.appending(path: "asset-manifest.json")).sha256))
+    web.frame = CGRect(x: 0, y: 0, width: 1100, height: 740)
+    let window = MovieWindow(contentRect: web.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    try window.host(web)
+    return (web, window)
 }
 
 /// Every shared page on real answers of the server, through the checks of the app, the packaged page and its decoder.
@@ -173,13 +183,10 @@ final class RealAnswerTests: XCTestCase {
 
     /// Opens a page in a window and gives its words as soon as `isRight` accepts them.
     private func words(of page: String, _ answers: RealAnswers, from source: PageSource, within seconds: Int = 5, _ isRight: (String) -> Bool) async throws -> String {
-        let folder = try packagedPage(), pin = try Data(contentsOf: folder.appending(path: "asset-manifest.json")).sha256
+        let folder = try packagedPage()
         let host = DesktopHost(bundle: WebBundle(root: folder), source: source) { [self] in try! surface(page, answers, $0) }
         host.onFailure = { XCTFail("\(page) closed: \($0.rawValue)") }
-        let web = try XCTUnwrap(host.start(pin: pin))
-        web.frame = CGRect(x: 0, y: 0, width: 1100, height: 740)
-        let window = MovieWindow(contentRect: web.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        try window.host(web)
+        let (web, window) = try show(host, from: folder)
         defer { host.close(); window.close() }
         var text = ""
         for _ in 0..<(seconds * 20) where !host.closed {
