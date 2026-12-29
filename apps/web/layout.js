@@ -78,7 +78,8 @@ export function showDetail(title, move = true) {
 export function showList(triggerKey) {
   ui.shell.dataset.view = "list";
   const row = triggerKey ? ui.list.querySelector(`[data-key="${CSS.escape(triggerKey)}"]`) : null;
-  (row ?? ui.mainHeading).focus();
+  // Beside the strip of the app the takes stay where they are. sight.js says when the one of the strip has to come back.
+  (row ?? ui.mainHeading).focus({preventScroll: ui.shell.dataset.surface === "media" && document.documentElement.dataset.chrome === "host"});
 }
 
 export function focusMain() {

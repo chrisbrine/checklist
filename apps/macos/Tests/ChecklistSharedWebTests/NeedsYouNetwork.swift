@@ -26,11 +26,13 @@ final class NeedsYouNetwork: @unchecked Sendable {
     let reads = HeldReplies(), pageReads = HeldReplies()
     private let gone = Record<String>()
     private let count: Int
+    /// One question with a text as its answer, so the strip has a field at once.
+    private let isShort: Bool
     private let blocks: Set<Int>
 
     /// `count`: so many requests in the project p, instead of one in each project. `blocks`: the ones that block work.
-    init(_ projects: [String] = ["p"], count: Int = 0, blocks: Set<Int> = []) {
-        (self.count, self.blocks) = (count, blocks)
+    init(_ projects: [String] = ["p"], count: Int = 0, blocks: Set<Int> = [], isShort: Bool = false) {
+        (self.count, self.blocks, self.isShort) = (count, blocks, isShort)
         _ = open.add(projects)
         _ = tickets.add(1)
     }
@@ -69,7 +71,9 @@ final class NeedsYouNetwork: @unchecked Sendable {
     private func native(_ path: String, _ parts: [String], from start: Int) -> [String: Any]? {
         if parts.count == 5, parts[1] == "projects", parts[3] == "requests" {
             let more = forms.values.count
-            return ["request": requestRow(revision: 11 + more, form: 7 + more, withReview: false).merging(["project_id": parts[2], "id": parts[4]]) { $1 }]
+            let question = ["id": "notes", "type": "text", "prompt": "What did you see?"]
+            return ["request": requestRow(revision: 11 + more, form: 7 + more, withReview: false).merging(["project_id": parts[2], "id": parts[4]]) { $1 }
+                .merging(isShort ? ["questions": [question], "file_requests": [[String: Any]]()] : [:]) { $1 }]
         }
         switch path {
         case "/v1/projects": return ["projects": projects.map { ["id": $0, "name": "Project \($0)", "grant_generation": "1"] }]

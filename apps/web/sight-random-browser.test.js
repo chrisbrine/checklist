@@ -30,10 +30,13 @@ function witness() {
     }));
   };
   const judge = decides => {
+    const detail = document.getElementById("detail"), hasDetails = detail.checkVisibility(), name = document.getElementById("detail-heading").textContent.trim();
+    const title = document.querySelector(`.card[data-item="${decides}"] .quick-title`)?.textContent.trim();
+    if (hasDetails && title && name !== title) window.wrong.push(`${title} beside Details of ${name}`);
     const all = shares(), own = all.get(decides) ?? 0, [best, most] = [...all].reduce((one, other) => (other[1] > one[1] ? other : one), ["", 0]);
     if (own < .31) window.wrong.push(`${decides} at ${own.toFixed(2)}`);
     // Since the last scroll nobody chose anything, and the page kept its height.
-    else if (scrolled === size() && own < most - .025) window.wrong.push(`${decides} at ${own.toFixed(2)} while ${best} shows ${most.toFixed(2)}`);
+    else if (!hasDetails && scrolled === size() && own < most - .025) window.wrong.push(`${decides} at ${own.toFixed(2)} while ${best} shows ${most.toFixed(2)}`);
   };
   const frame = () => {
     const decides = window.strip.decides();
@@ -58,8 +61,9 @@ async function decide(round) {
   return `decided ${decides}`;
 }
 
-/** Steps of the wheel over the pictures, beside Quick details, which stand at the left. */
-const scroll = (distance, rest) => wheel(tab, distance, {rest, x: 1_000});
+const hasDetails = () => tab.run(() => document.getElementById("shell").dataset.view === "detail");
+/** Steps of the wheel over the pictures, beside Quick details, which stand at the left, or beside Details at the right. */
+const scroll = async (distance, rest) => wheel(tab, distance, {rest, x: await hasDetails() ? 400 : 1_000});
 
 /** A press on a part that the owner can reach, also of a card that is only partly in view. A real one closes the small window that is open. */
 const press = (selector, choice) => tab.run((wanted, at) => {
@@ -86,11 +90,13 @@ const steps = (round, roll) => ({
   refresh: () => tab.run(() => { window.__checklistPage.refresh(); return "a refresh"; }),
   strip: async () => { const height = 560 + roll(4) * 60; await tab.send("Emulation.setDeviceMetricsOverride", {width: 1100, height, deviceScaleFactor: 1, mobile: false}); return `a height of ${height}`; },
   show: () => ask(tab, "show").then(() => "Show"),
+  details: async () => `Details, ${await press("[data-key^='item:']", roll(4))}`,
+  back: () => tab.run(() => { if (document.getElementById("shell").dataset.view === "detail") document.getElementById("back").click(); return "Back"; }),
 });
 
 for (const seed of process.env.SIGHT_SEED ? [Number(process.env.SIGHT_SEED)] : [1, 3]) {
   test(`in a random order the strip never decides a take that is somewhere else (order ${seed})`, {skip}, async () => {
-    const round = players(clip, 10), roll = dice(seed), done = [], all = steps(round, roll), names = ["scroll", "scroll", "scroll", "pass", "pass", ...Object.keys(all)];
+    const round = players(clip, 10), roll = dice(seed), done = [], all = steps(round, roll), names = ["scroll", "scroll", "scroll", "pass", "pass", "details", ...Object.keys(all)];
     await openBesideStrip(page, round, {width: 1100, height: 700});
     await tab.run(witness);
     for (let turn = 0; turn < Number(process.env.SIGHT_TURNS ?? 30); turn += 1) {
@@ -102,7 +108,10 @@ for (const seed of process.env.SIGHT_SEED ? [Number(process.env.SIGHT_SEED)] : [
       const now = await look(tab), words = `${done.slice(-8).join(", ")}: ${JSON.stringify(now)}`;
       assert.deepEqual([now.ribbon, now.selected], [now.marked, now.marked], words);
       assert.deepEqual(await tab.run(() => window.wrong), [], words);
+      const [shown, title] = await tab.run(id => [document.getElementById("detail-heading").textContent.trim(), document.querySelector(`.card[data-item="${id}"] .quick-title`)?.textContent.trim()], now.marked);
+      if (await hasDetails()) assert.equal(shown, title, words);
     }
+    await all.back();
     // Whatever came before, the next scroll of the owner puts all three together.
     await tab.send("Emulation.setDeviceMetricsOverride", {width: 1100, height: 700, deviceScaleFactor: 1, mobile: false});
     await tab.run(() => window.step(true));

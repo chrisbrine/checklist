@@ -164,6 +164,7 @@ export class MediaPage {
   /** After a drawing: brings the asked item into view once, and draws the open menus again. */
   placed() {
     const {place, rounds} = this;
+    if (this.sight.closesDetails()) return;
     growGroups(ui.toolbar, rounds);
     this.#measure();
     place.drawn();
@@ -174,6 +175,7 @@ export class MediaPage {
     if (rounds.returned) this.#comeBack(rounds.returned);
     if (rounds.landing) this.#land(rounds.landing);
     else place.stay();
+    if (this.sight.isLeftBehind()) this.#land(rounds.currentId);
     rounds.propose();
     place.tell();
     this.sight.settled();
@@ -183,7 +185,7 @@ export class MediaPage {
   show() {
     const {app, rounds} = this;
     if (!rounds.header || !rounds.currentId) return;
-    if (this.isCovered) app.detail.close();
+    if (this.isCovered || app.detail.view) app.detail.close();
     if (!partOf(rounds.currentId)) void rounds.show("cards");
     else rounds.select(rounds.currentId, {land: true});
   }
@@ -256,7 +258,9 @@ export class MediaPage {
   #failed() { this.app.notify("The Checklist app could not open this."); }
 
   openDetails(row, trigger) {
+    this.sight.isOpening = true;
     this.rounds.select(row.id);
+    this.sight.isOpening = false;
     const node = trigger ?? ui.list.querySelector(`[data-key="${CSS.escape(`item:${row.id}`)}"]`) ?? ui.mainHeading;
     void this.app.open({kind: "item", project: this.rounds.project, id: row.id, title: arrangement(this.app.core, row, this.rounds.header.layout).label, row}, node);
   }

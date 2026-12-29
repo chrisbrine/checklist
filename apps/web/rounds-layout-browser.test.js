@@ -212,6 +212,23 @@ test("the card of the current item leaves its advice to the app's strip, and eve
   assert.match((await page.texts(".card:first-child .suggestion p"))[0], /The warm fire stands out best\. Advice from the agent that prepared this round\.$/);
 });
 
+/* From 1,100 px on, Details stands beside the page. It once shrank to its border there, with one letter in each line (CL-1023). */
+test("Details has room for its words at every width, in a browser and in the Mac app", {skip}, async () => {
+  for (const [width, least] of [[1000, 380], [1280, 290], [1700, 290]]) {
+    for (const host of [undefined, {capabilities: ["chrome", "strip"]}]) {
+      await page.openRounds([stills()], {width, height: 860, host});
+      await page.press(".card:first-child button", "Details");
+      await tab.until("the details", () => /The warm fire stands out best/.test(document.querySelector("#detail-body").textContent));
+      const [chrome, left, right, wide, start, end] = await tab.run(() => { const box = document.getElementById("detail").getBoundingClientRect(), list = document.getElementById("main").getBoundingClientRect(); return [document.documentElement.dataset.chrome ?? null, box.left, box.right, box.width, list.left, list.right]; });
+      assert.equal(chrome, host ? "host" : null);
+      assert.ok(wide >= least && left >= 0 && right <= width + 1, `${width} ${chrome}: ${JSON.stringify([left, right, wide])}`);
+      // The app has no places beside the page, so the takes begin at the edge. They end where Details begins, or lie under it.
+      if (host) assert.deepEqual([start, Math.round(end)], [0, width > 1100 ? Math.round(left) : width], `the takes at ${width}`);
+      assert.deepEqual(await sideways(), [], `${width} ${chrome}`);
+    }
+  }
+});
+
 test("an only candidate is a take, and its number stands nowhere", {skip}, async () => {
   const place = {candidate: 1}, clip = (at, name = "take.mp4") => R.file(name, bytes("take.mp4"), {id: `solo${at}`, file: place}), text = {...place, reference: null, label: "Line", text: "He waits.", truncated: false, size: "9"};
   await page.openRounds([R.round("solo", {items: [R.takeOf(1, [clip(1)]), R.takeOf(2, [clip(2), R.reference("earlier.mp4", bytes("earlier.mp4"), 2, "Earlier take", "o2")])]})]);

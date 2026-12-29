@@ -71,18 +71,12 @@ test("menus, dialogs and Details of the owner keep the take, and the strip decid
   const {marked} = await agrees("the end of the dialog, without another scroll");
   await tab.run(id => document.querySelector(`[data-key="item:${id}"]`).click(), marked);
   await until("Details", () => document.getElementById("shell").dataset.view === "detail");
-  await tab.run(() => { document.getElementById("main").style.display = "none"; });
   await wait(300);
   assert.equal((await look(tab)).decides, marked, "Details show the take itself");
   await tab.run(() => window.__checklistPage.move(1));
-  await wait(300);
-  seen = await look(tab);
-  assert.notEqual(seen.selected, marked);
-  assert.equal(seen.decides, null, "Details of another take");
-  await tab.run(() => { document.getElementById("main").style.display = ""; });
-  await ask(tab, "show");
-  await wait(400);
-  await agrees("after Show from Details", seen.selected);
+  await wait(600);
+  assert.equal(await tab.run(() => document.getElementById("shell").dataset.view), "list", "Details of another take goes away");
+  assert.notEqual((await agrees("the next take")).marked, marked);
 });
 
 test("a page that comes back to a kept place scrolls by itself, and that chooses nothing", {skip}, async () => {
