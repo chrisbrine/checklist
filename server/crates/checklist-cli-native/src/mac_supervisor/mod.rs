@@ -34,7 +34,10 @@ pub async fn run(origin: &str, mode: Mode) -> io::Result<()> {
     let store = provision::Store::open(origin, matches!(mode, Mode::Initialize))?;
     match mode {
         Mode::Listen => listen(store).await,
-        Mode::Initialize => Ok(println!("{}", store.fingerprint()?)),
+        Mode::Initialize => {
+            println!("{}", store.fingerprint()?);
+            Ok(())
+        }
         Mode::Pair => timeout(Duration::from_secs(30), store.pair()).await?,
         Mode::CodexExec => codex_exec::run(store).await,
     }
@@ -44,18 +47,15 @@ pub async fn run(origin: &str, mode: Mode) -> io::Result<()> {
 pub fn stage_workspace() -> io::Result<()> {
     crate::machine_host::stage_workspace()
 }
-
 #[doc(hidden)]
 pub fn hash_workspace_entry() -> io::Result<()> {
     checklist_cli_file_proof::helper::run()
 }
-
 fn require_root(uid: u32, gid: u32) -> io::Result<()> {
-    if (uid, gid) == (0, 0) {
-        Ok(())
-    } else {
-        Err(io::Error::other("Mac supervisor requires root UID and GID"))
+    if (uid, gid) != (0, 0) {
+        return Err(io::Error::other("Mac supervisor requires root UID and GID"));
     }
+    Ok(())
 }
 
 async fn listen(store: provision::Store) -> io::Result<()> {
@@ -79,7 +79,7 @@ async fn listen(store: provision::Store) -> io::Result<()> {
     crate::mac_worker_pool::run_supervisor_loop(
         crate::mac_worker_pool::MAX_WORKERS,
         CHECK_INTERVAL,
-        async || ControlFlow::Continue(accepted_stream(listener.accept().await).await),
+        async move || ControlFlow::Continue(accepted_stream(listener.accept().await).await),
         |stream| serve(stream, Arc::clone(&store)),
         |is_idle| {
             update(&mut updater, is_idle);

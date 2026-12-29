@@ -79,17 +79,16 @@ pub(super) fn start(store: Arc<Store>) -> Worker {
     use crate::mac_wake_loop::{DEFAULT_BACKOFF, run_reconnect_loop};
     let (tx, rx) = watch::channel(false);
     let task = async move {
-        run_reconnect_loop(DEFAULT_BACKOFF, rx, async |cp| {
-            consume_once(&store, cp).await
-        })
-        .await;
+        let attempt = async move |cp: &mut Option<String>| consume_once(&store, cp).await;
+        run_reconnect_loop(DEFAULT_BACKOFF, rx, attempt).await;
     };
     Worker(Some(tx), tokio::spawn(task))
 }
 async fn consume_once(store: &Store, cp: &mut Option<String>) -> crate::mac_wake_loop::StepOutcome {
     use crate::mac_wake_loop::StepOutcome;
-    let Ok(machine) = store.wake_machine().await else {
-        return StepOutcome::Error("wake_machine unavailable".to_owned());
+    let machine = match store.wake_machine().await {
+        Ok(machine) => machine,
+        Err(error) => return StepOutcome::Error(format!("wake_machine unavailable: {error}")),
     };
     match receive(&machine, store, cp).await {
         Ok(()) => StepOutcome::Ended,
