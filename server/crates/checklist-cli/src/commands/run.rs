@@ -21,6 +21,7 @@ pub(crate) async fn run(
             checklist_client::health::check(&url).await?;
             println!("ok");
         }
+        Command::Credentials(action) => super::credentials::run(action)?,
         Command::Integration(cmd) => return super::integration::run(server, cmd).await,
         Command::Mcp { tool_timeout_secs } => {
             run_mcp(Channel::discover(server), None, tool_timeout_secs).await?;

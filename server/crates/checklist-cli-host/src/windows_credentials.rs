@@ -22,29 +22,33 @@ pub struct WindowsCredentialStore {
     credentials: File,
 }
 
-fn default_dir() -> io::Result<PathBuf> {
-    let base = env::var_os("LOCALAPPDATA")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "Windows profile is not set"))?;
-    Ok(PathBuf::from(base).join(STORE_PATH))
-}
-
 impl WindowsCredentialStore {
-    /// Create or verify the private credential directory with a user-only protected DACL.
-    /// Pass `None` for the current profile's default store.
+    /// Only the default profile owns the parent. A custom path owns just its leaf.
     pub fn open(dir: impl Into<Option<PathBuf>>) -> io::Result<Self> {
-        let dir = dir.into().map_or_else(default_dir, Ok)?;
-        // Only the default layout owns its parent. Never rewrite a custom path's parent ACL.
-        let app = if dir.ends_with(STORE_PATH) {
-            let parent = dir.parent().ok_or(ErrorKind::InvalidInput)?;
-            let base = parent.parent().ok_or(ErrorKind::InvalidInput)?;
-            let _profile = open_canonical_root(base)?;
-            Some(pin_private_dir(parent)?)
-        } else {
-            None
+        let Some(dir) = dir.into() else {
+            let profile = env::var_os("LOCALAPPDATA")
+                .or_else(|| env::var_os("USERPROFILE"))
+                .ok_or(ErrorKind::NotFound)?;
+            return Self::open_default(Path::new(&profile));
         };
+        dir.file_name().ok_or(ErrorKind::InvalidInput)?;
+        let _parent = open_canonical_root(dir.parent().ok_or(ErrorKind::InvalidInput)?)?;
+        Self::pin(dir, None)
+    }
+
+    fn open_default(profile: &Path) -> io::Result<Self> {
+        let _profile = open_canonical_root(profile)?;
+        let app = pin_private_dir(&profile.join("Checklist"))?;
+        Self::pin(profile.join(STORE_PATH), Some(app))
+    }
+
+    fn pin(dir: PathBuf, app: Option<File>) -> io::Result<Self> {
         let credentials = pin_private_dir(&dir)?;
-        Ok(Self { dir, app, credentials })
+        Ok(Self {
+            dir,
+            app,
+            credentials,
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -61,38 +65,27 @@ impl WindowsCredentialStore {
     /// Encrypt `plaintext` with DPAPI (bound to current user and `purpose`) and write atomically
     /// with a user-only protected NTFS DACL.
     pub fn save(&self, name: &str, purpose: &str, plaintext: &[u8]) -> io::Result<()> {
-        validate_name(name)?;
+        crate::validate_credential_name(name)?;
         self.verify_directories()?;
         let protected = protect_bytes(plaintext, Some(purpose.as_bytes()))?;
-        let mut payload = Vec::with_capacity(MAGIC.len() + protected.len());
-        payload.extend_from_slice(MAGIC);
-        payload.extend_from_slice(&protected);
-        write_private_file(&self.dir, name, &payload)
+        write_private_file(&self.dir, name, &[MAGIC, &protected].concat())
     }
 
     /// Read a private credential file (verifying non-reparse, single-link, user-only DACL) and
     /// decrypt with DPAPI using `purpose`.
     pub fn load(&self, name: &str, purpose: &str, max_bytes: u64) -> io::Result<Vec<u8>> {
-        validate_name(name)?;
+        crate::validate_credential_name(name)?;
         self.verify_directories()?;
-        let raw = read_private_file(&self.dir.join(name), max_bytes)?;
-        let ciphertext = raw
-            .strip_prefix(MAGIC)
-            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "invalid credential format"))?;
-        unprotect_bytes(ciphertext, Some(purpose.as_bytes()))
+        // Bound the encrypted envelope separately from the caller's plaintext limit.
+        let raw = read_private_file(&self.dir.join(name), max_bytes.saturating_add(4096))?;
+        let ciphertext = raw.strip_prefix(MAGIC).ok_or(ErrorKind::InvalidData)?;
+        let mut bytes = unprotect_bytes(ciphertext, Some(purpose.as_bytes()))?;
+        if bytes.len() as u64 > max_bytes {
+            checklist_client::commands::zeroize_bytes(&mut bytes);
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(bytes)
     }
-}
-
-fn validate_name(name: &str) -> io::Result<()> {
-    let valid = !name.is_empty()
-        && name.len() <= 128
-        && !matches!(name, "." | "..")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-    valid
-        .then_some(())
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "invalid credential file name"))
 }
 
 #[cfg(test)]
@@ -147,7 +140,7 @@ mod tests {
     fn default_store_refuses_junctions_at_either_component() {
         let profile = env::temp_dir().join(format!("cl-junction-{}", Uuid::new_v4()));
         let outside = profile.join("outside");
-        assert!(WindowsCredentialStore::open(profile.join(STORE_PATH)).is_err());
+        assert!(WindowsCredentialStore::open_default(&profile).is_err());
         assert!(!profile.exists());
         fs::create_dir_all(&outside).unwrap();
         let dir = profile.join(STORE_PATH);
@@ -160,11 +153,50 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(status.success());
-            assert!(WindowsCredentialStore::open(dir.clone()).is_err());
+            assert!(WindowsCredentialStore::open_default(&profile).is_err());
+            assert!(WindowsCredentialStore::open(Some(dir.clone())).is_err());
             assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
             fs::remove_dir(link).unwrap();
         }
         fs::remove_dir_all(profile).unwrap();
+    }
+
+    fn security_descriptor(path: &Path) -> Vec<u8> {
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-Acl -LiteralPath $env:CL_TEST_DIR -ErrorAction Stop).Sddl",
+            ])
+            .env("CL_TEST_DIR", path)
+            .output()
+            .unwrap();
+        assert!(output.status.success() && !output.stdout.is_empty());
+        output.stdout
+    }
+
+    #[test]
+    fn custom_profile_suffix_preserves_parent_dacl_on_success_and_refusal() {
+        let root = env::temp_dir().join(format!("cl-custom-{}", Uuid::new_v4()));
+        let dir = root.join(STORE_PATH);
+        let parent = dir.parent().unwrap();
+        fs::create_dir_all(parent).unwrap();
+        grant_users_read(parent);
+        let before = security_descriptor(parent);
+        let open = || WindowsCredentialStore::open(Some(dir.clone()));
+        let store = open().unwrap();
+        store.save("token", "test", b"test").unwrap();
+        assert_eq!(store.load("token", "test", 4).unwrap(), b"test");
+        assert!(store.load("token", "test", 3).is_err());
+        drop(store);
+        assert_eq!(security_descriptor(parent), before);
+
+        fs::rename(&dir, root.join("saved")).unwrap();
+        fs::write(&dir, b"invalid leaf").unwrap();
+        assert!(open().is_err());
+        assert_eq!(security_descriptor(parent), before);
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn grant_users_read(path: &Path) {
@@ -181,7 +213,9 @@ mod tests {
         let dir = env::temp_dir().join(format!("cl-win-cred-{}", Uuid::new_v4()));
         let store = WindowsCredentialStore::open(dir.clone()).unwrap();
         let secret = br#"{"refresh_token":"super-secret-token"}"#;
-        store.save("machine.cred", "checklist-machine-v1", secret).unwrap();
+        store
+            .save("machine.cred", "checklist-machine-v1", secret)
+            .unwrap();
 
         // On-disk bytes must be DPAPI-encrypted (not plaintext).
         let on_disk = fs::read(store.dir().join("machine.cred")).unwrap();
@@ -200,7 +234,11 @@ mod tests {
                 .load("machine.cred", "wrong-purpose", 64 * 1024)
                 .is_err()
         );
-        assert!(store.save("../escape", "checklist-machine-v1", secret).is_err());
+        assert!(
+            store
+                .save("../escape", "checklist-machine-v1", secret)
+                .is_err()
+        );
 
         // Weakening ACLs causes load to refuse.
         grant_users_read(&store.dir().join("machine.cred"));

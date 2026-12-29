@@ -213,3 +213,31 @@ async fn container_socket_stages_edit_and_maps_refusal_exit_code() {
     assert_eq!(broker_exit_code(&reply), ExitCode::FAILURE);
     assert!(!reply.to_string().contains(SECRET));
 }
+
+#[test]
+fn bearer_credential_is_exclusive_with_explicit_env_for_connect_and_edit() {
+    for args in [
+        &["integration", "connect", "github"][..],
+        &[
+            "integration",
+            "edit",
+            "conn",
+            "--provider",
+            "github",
+            "--expected-revision",
+            "3",
+        ],
+    ] {
+        let args = args
+            .iter()
+            .copied()
+            .chain(["--token-stdin", "--bearer-credential", "work"]);
+        let cmd = from_matches(parser().try_get_matches_from(args.clone()).unwrap());
+        assert_eq!(cmd.bearer_credential.as_deref(), Some("work"));
+        let conflict = parser().try_get_matches_from(args.chain(["--bearer-env", "CUSTOM_TOKEN"]));
+        assert_eq!(
+            conflict.unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+    }
+}

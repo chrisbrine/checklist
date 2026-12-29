@@ -1,9 +1,13 @@
+mod channel;
 #[cfg(any(target_os = "linux", not(test)))]
 mod container_mcp;
 #[cfg(all(target_os = "linux", not(test)))]
 mod container_ro;
+mod credentials;
 mod integration;
 mod run;
+#[cfg(all(unix, not(test)))]
+mod unix_credentials;
 
 use checklist_cli_host::shim;
 use clap::{Arg, ArgMatches, Command as Parser, value_parser};
@@ -18,6 +22,7 @@ pub(crate) enum Command {
     Server {
         command: ServerCommand,
     },
+    Credentials(credentials::Credentials),
     Integration(integration::IntegrationCommand),
     Connect,
     Tools,
@@ -63,50 +68,10 @@ pub(crate) enum ServerCommand {
 
 impl Command {
     pub(crate) fn configure(cli: Parser) -> Parser {
-        let cli = cli
+        let cli = channel::configure(cli)
             .subcommand(server())
+            .subcommand(credentials::parser())
             .subcommand(integration::parser())
-            .subcommand(
-                Parser::new("connect")
-                    .about("Open the trusted conversation connection and read its status"),
-            )
-            .subcommand(
-                Parser::new("tools").about("List the tools available to the verified conversation"),
-            )
-            .subcommand(
-                Parser::new("call")
-                    .about("Call a tool using the trusted conversation channel")
-                    .arg(Arg::new("name").value_name("NAME").required(true))
-                    .arg(
-                        Arg::new("arguments")
-                            .value_name("ARGUMENTS")
-                            .default_value("{}"),
-                    )
-                    .arg(wait().help(
-                        "Observe the operation after an accepted reply. Defaults to 45 seconds",
-                    )),
-            )
-            .subcommand(
-                Parser::new("command-status")
-                    .about("Look up the receipt for a previously submitted command")
-                    .arg(
-                        Arg::new("command_id")
-                            .value_name("COMMAND_ID")
-                            .required(true),
-                    )
-                    .arg(project_id()),
-            )
-            .subcommand(
-                Parser::new("operation")
-                    .about("Inspect a durable operation without starting work")
-                    .arg(
-                        Arg::new("operation_id")
-                            .value_name("OPERATION_ID")
-                            .required(true),
-                    )
-                    .arg(project_id())
-                    .arg(wait()),
-            )
             .subcommand(mcp())
             .subcommand(
                 Parser::new("host")
@@ -129,27 +94,8 @@ impl Command {
         }
         match name.as_str() {
             "server" => Self::server_from_matches(&mut args),
+            "credentials" => Self::Credentials(credentials::from_matches(args)),
             "integration" => Self::Integration(integration::from_matches(args)),
-            "connect" => Self::Connect,
-            "tools" => Self::Tools,
-            "call" => Self::Call {
-                name: args.remove_one("name").expect("required tool name"),
-                arguments: args
-                    .remove_one("arguments")
-                    .expect("default tool arguments"),
-                wait: args.remove_one("wait"),
-            },
-            "command-status" => Self::Status {
-                command_id: args.remove_one("command_id").expect("required command ID"),
-                project_id: args.remove_one("project_id"),
-            },
-            "operation" => Self::Operation {
-                operation_id: args
-                    .remove_one("operation_id")
-                    .expect("required operation ID"),
-                project_id: args.remove_one("project_id"),
-                wait: args.remove_one("wait"),
-            },
             "mcp" => Self::mcp_from_matches(&mut args),
             "host" => Self::Host,
             #[cfg(target_os = "linux")]
@@ -160,7 +106,7 @@ impl Command {
                     .remove_one("config")
                     .expect("required host configuration"),
             },
-            _ => unreachable!("Clap validates the subcommand"),
+            _ => channel::from_matches(&name, args),
         }
     }
 
@@ -297,22 +243,6 @@ fn server() -> Parser {
                         .help("The server's base URL"),
                 ),
         )
-}
-
-fn project_id() -> Arg {
-    Arg::new("project_id")
-        .long("project-id")
-        .value_name("PROJECT_ID")
-}
-
-fn wait() -> Arg {
-    Arg::new("wait")
-        .long("wait")
-        .value_name("WAIT")
-        .num_args(0..=1)
-        .require_equals(true)
-        .default_missing_value("45")
-        .value_parser(value_parser!(f64))
 }
 
 #[cfg(test)]

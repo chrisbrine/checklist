@@ -21,6 +21,7 @@ const DEFAULT_BEARER_ENV: &str = "CHECKLIST_ACCESS_TOKEN";
 pub(crate) struct IntegrationCommand {
     pub(crate) target: StdinTarget,
     pub(crate) bearer_env: String,
+    bearer_credential: Option<String>,
     pub(crate) ca_cert: Option<PathBuf>,
     pub(crate) session_id: Option<String>,
 }
@@ -76,6 +77,7 @@ fn edit_parser() -> Parser {
             .arg(
                 Arg::new("replace_token_stdin")
                     .long("replace-token-stdin")
+                    .visible_alias("token-stdin")
                     .action(ArgAction::SetTrue)
                     .required(true)
                     .help(
@@ -103,6 +105,13 @@ fn add_common_args(cmd: Parser) -> Parser {
                 .long("bearer-env")
                 .value_name("ENV_VAR")
                 .default_value(DEFAULT_BEARER_ENV),
+        )
+        .arg(
+            Arg::new("bearer_credential")
+                .long("bearer-credential")
+                .value_name("NAME")
+                .conflicts_with("bearer_env")
+                .help("Use a private credential saved with --purpose checklist-access-token"),
         )
         .arg(
             Arg::new("ca_cert")
@@ -154,6 +163,7 @@ pub(crate) fn from_matches(mut matches: ArgMatches) -> IntegrationCommand {
     IntegrationCommand {
         target,
         bearer_env,
+        bearer_credential: args.remove_one("bearer_credential"),
         ca_cert,
         session_id,
     }
@@ -173,13 +183,17 @@ pub(crate) async fn run(
     server: &str,
     cmd: IntegrationCommand,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let bearer_token = std::env::var(&cmd.bearer_env)
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty());
+    let bearer_token = match &cmd.bearer_credential {
+        Some(name) => Some(super::credentials::load_bearer(name)?),
+        None => std::env::var(&cmd.bearer_env).ok().and_then(|mut raw| {
+            let token = raw.trim().to_owned();
+            checklist_client::commands::zeroize_string(&mut raw);
+            (!token.is_empty()).then_some(token)
+        }),
+    };
     let mut stdin = std::io::stdin().lock();
     if let Some(bearer_token) = bearer_token {
-        let opts = StdinConnectOptions {
+        let mut opts = StdinConnectOptions {
             base_url: server.to_owned(),
             bearer_token,
             command_id: None,
@@ -187,9 +201,9 @@ pub(crate) async fn run(
             target: cmd.target,
         };
         let reply =
-            stage_and_connect_with_default_client(&opts, cmd.ca_cert.as_deref(), &mut stdin)
-                .await?;
-        println!("{}", serde_json::to_string(&reply)?);
+            stage_and_connect_with_default_client(&opts, cmd.ca_cert.as_deref(), &mut stdin).await;
+        checklist_client::commands::zeroize_string(&mut opts.bearer_token);
+        println!("{}", serde_json::to_string(&reply?)?);
         return Ok(ExitCode::SUCCESS);
     }
     let reply = run_via_broker(server, &cmd, &mut stdin).await?;
