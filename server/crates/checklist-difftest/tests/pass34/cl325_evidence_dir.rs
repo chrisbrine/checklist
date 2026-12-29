@@ -176,7 +176,7 @@ async fn assert_stage_evidence_and_refuse_scratch(
         "source": {"kind": "attempt_evidence", "task_id": TASK_1, "attempt_id": att_id, "path": "run-report.txt"}
     });
     let mut input = LocalInput::new(Asset::Attachment, ok_args.as_object().unwrap().clone()).ok().unwrap();
-    let (_, size, digest) = input.prepare(Asset::Attachment, source, Instant::now() + Duration::from_secs(10)).await.ok().unwrap();
+    let (_, size, digest) = input.prepare(Asset::Attachment, Some(source), Instant::now() + Duration::from_secs(10)).await.ok().unwrap();
     assert_eq!(size, 31);
     assert_eq!(digest, Digest::hash(b"verified attempt evidence bytes"));
 
