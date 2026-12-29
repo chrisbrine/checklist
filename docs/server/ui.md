@@ -94,8 +94,11 @@ you scroll and another take shows more of itself. Among whole takes your
 own choice stays as long as it is whole.
 Nothing is selected for you while you hold a button, write a note, or
 have a menu, a dialog, **Details** or **Closer look** open. When you
-leave them, the page looks again. A note that you began keeps its take
-until you scroll on or choose another one. While a decision is being
+leave a menu, a dialog, **Closer look** or an empty note, the page looks
+again. A note that you began keeps its take until you scroll on or
+choose another one. **Quick details**, the small window of one take,
+closes as soon as you have scrolled on to another take. A scroll inside
+it moves only the window. While a decision is being
 sent, the page waits, and then goes on from where you are.
 
 The buttons and their keys work only while the selected take is on the

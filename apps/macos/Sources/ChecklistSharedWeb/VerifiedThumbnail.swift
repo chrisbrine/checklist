@@ -126,12 +126,18 @@ struct VerifiedThumbnail: NSViewRepresentable {
         view.setAccessibilityRole(.image)
         view.setAccessibilityLabel("Verified original · " + StripText.plain(file.name))
         context.coordinator.task = Task {
+            var step = PreviewLog.Step.reading
             do {
                 let lease = try await readFile()
                 defer { lease.discard() }
+                step = .checking
                 guard lease.version == file.objectVersion, lease.sha256 == file.sha256 else { throw WatchIssue.changed }
+                step = .playing
                 if try await watch(view, url: lease.url), !Task.isCancelled { finished(true) }
-            } catch { if !Task.isCancelled { finished(false) } }
+            } catch where !Task.isCancelled {
+                PreviewLog.failed(step, error)
+                finished(false)
+            } catch {}
         }
         return view
     }

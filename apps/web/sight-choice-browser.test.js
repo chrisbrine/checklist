@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {skip, wait} from "./testing/round-page.js";
-import {look, players, useStrip, wheel} from "./testing/strip.js";
+import {fromEdge, look, players, useStrip, wheel} from "./testing/strip.js";
 
 /* CL-1023: an own choice counts until the owner has scrolled on. After that the take that shows the most of itself is the one that the strip decides. */
 let tab, clip, open, agrees;
@@ -12,11 +12,7 @@ const press = (item, selector) => tab.run((id, wanted) => {
   document.querySelector(`.card[data-item="${id}"]`).querySelector(wanted).click();
   for (const menu of document.querySelectorAll(":popover-open")) menu.hidePopover();
 }, item, selector).then(() => wait(300));
-/** So far the page has to go until `part` of the pictures of a take stands above the lower edge, or is gone above the upper one. */
-const until = (item, part, edge) => tab.run((id, wanted, isLower) => {
-  const {top, height} = document.querySelector(`.card[data-item="${id}"] .body > .main`).getBoundingClientRect(), head = document.querySelector(".list-pane > .pane-head").getBoundingClientRect().bottom;
-  return Math.round(top + height * wanted - (isLower ? innerHeight : Math.max(0, head)));
-}, item, part, edge === "in");
+const until = (item, part, edge) => fromEdge(tab, item, part, edge);
 
 for (const [turn, [width, height]] of [[1280, 780], [1700, 1000], [1500, 1500], [900, 500]].entries()) {
   test(`a take that was pressed while it was partly in view gives way when the owner has passed it (${width} × ${height})`, {skip}, async () => {
@@ -70,4 +66,23 @@ test("of two whole takes the pressed one stays while it is whole, and a way back
   await wheel(tab, await until("t02", -.1, "out"));
   const {marked: earlier} = await agrees("further back");
   assert.ok(["t02", "t03"].includes(earlier), earlier);
+});
+
+test("two takes that are half in view do not take turns with each tiny scroll", {skip}, async () => {
+  await open(players(clip, 9), {width: 1280, height: 780});
+  await wheel(tab, await until("t04", .5, "out"));
+  // To the place where both show the same part.
+  const even = await tab.run(() => {
+    const top = Math.max(0, document.querySelector(".list-pane > .pane-head").getBoundingClientRect().bottom), [one, two] = ["t04", "t05"].map(id => document.querySelector(`.card[data-item="${id}"] .body > .main`).getBoundingClientRect());
+    return Math.round((one.bottom - top - (innerHeight - two.top)) / 2);
+  });
+  await wheel(tab, even);
+  const {marked, all} = await agrees("half and half");
+  assert.ok(all.length === 2 && all.every(({share}) => share < .85), JSON.stringify(all));
+  for (const step of [2, -4, 4, -4, 4, -2]) {
+    await wheel(tab, step, {rest: 300});
+    assert.equal((await look(tab)).marked, marked, `after ${step}`);
+  }
+  await wheel(tab, marked === "t04" ? 60 : -60);
+  await agrees("clearly more of the other one", marked === "t04" ? "t05" : "t04");
 });

@@ -31,6 +31,23 @@ test("while the page moves, or the app keeps its take for a note, nothing can be
   assert.notEqual(next, "t00");
   await wheel(tab, -9_000, {step: 600});
   await agrees("back at the start", "t00");
+  // A note with words of the owner: the app says nothing, and a menu that opens and closes is no scroll.
+  await tab.run(() => { window.strip.follow = "no"; });
+  await wheel(tab, 2_500);
+  await tab.run(() => { window.strip.follow = "yes"; });
+  // Quick details, and the menu of the round.
+  for (const key of ["d", "o"]) {
+    await page.key(key);
+    assert.ok(await tab.run(() => Boolean(document.querySelector(":popover-open"))), key);
+    await wait(200);
+    await page.key("Escape");
+    await wait(500);
+    assert.equal((await look(tab)).marked, "t00", `the end of ${key}`);
+  }
+  await wheel(tab, 60);
+  assert.notEqual((await agrees("the next scroll")).marked, "t00");
+  await wheel(tab, -9_000, {step: 600});
+  await agrees("at the start again", "t00");
   // A decision is on its way. The page asks again until the app has sent it.
   await tab.run(() => { window.strip.follow = "later"; });
   await wheel(tab, 2_500);
