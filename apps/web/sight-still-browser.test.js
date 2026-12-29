@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {R, skip, wait} from "./testing/round-page.js";
-import {look, players, useStrip, wheel} from "./testing/strip.js";
+import {endScroll, look, players, useStrip, wheel} from "./testing/strip.js";
 
 /* CL-1023: the choice of a scroll moves nothing on the page, and what the owner chose stays. */
 let page, tab, clip, open, agrees;
@@ -23,7 +23,7 @@ test("the rule moves nothing: the cards on the screen stay where they are and as
   await tab.until("the page moves", () => window.strip.sight === null || window.strip.sight === undefined);
   await still();
   const before = await positions(), {marked} = await look(tab);
-  await wait(600);
+  await endScroll(tab);
   assert.notEqual((await agrees("after the rest")).marked, marked);
   assert.deepEqual(await positions(), before);
 });

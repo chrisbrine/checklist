@@ -68,18 +68,9 @@ enum MediaScript {
         })});
         const find = id => document.getElementById(id);
         const configure = () => {
-          document.querySelector(".topbar").style.display = "none";
-          find("rail").style.display = "none";
-          find("tabs").style.display = "none";
-          find("shell").style.gridTemplateColumns = "minmax(0,1fr)";
-          find("main").style.gridColumn = "1";
+          // The mark that the page sets itself later. Its rules (media.css) alone decide the layout, also that of Details.
+          document.documentElement.dataset.chrome = "host";
           find("main").setAttribute("aria-label", "Media review");
-          find("detail").style.display = "none";
-          new MutationObserver(() => {
-            const detail = find("shell").dataset.view === "detail";
-            find("detail").style.display = detail ? "block" : "none";
-            find("main").style.display = detail ? "none" : "block";
-          }).observe(find("shell"), {attributes: true, attributeFilter: ["data-view"]});
           find("list").addEventListener("click", e => {
             const button = e.target.closest(".take-head button");
             if (button) void request("select", {item: button.dataset.key});

@@ -145,10 +145,9 @@ struct VerifiedThumbnail: NSViewRepresentable {
     /// Both can be seen: this picture in the strip, and its take on the page.
     @MainActor func isVisible(_ view: NSView, clear: @MainActor (NSView) -> Bool = StripVisibility.clear) -> Bool { onScreen() && clear(view) }
 
-    private func readFile() async throws -> EvidenceFile {
-        try await OwnerReadNamespace.$current.withValue("strip-" + UUID().uuidString) {
-            do { return try await file.readOriginal(using: client) }
-            catch WatchIssue.expired { try Task.checkCancellation(); return try await file.readOriginal(using: client) }
+    func readFile() async throws -> EvidenceFile {
+        try await readTwice {
+            try await OwnerReadNamespace.$current.withValue("strip-" + UUID().uuidString) { try await file.readOriginal(using: client) }
         }
     }
 

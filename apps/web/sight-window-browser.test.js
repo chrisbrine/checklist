@@ -11,15 +11,21 @@ const long = Array.from({length: 60}, (_, at) => `Line ${at} of a long hint abou
 const until = (item, part, edge) => fromEdge(tab, item, part, edge);
 /** Beside the small window, which stands at the left. */
 const aside = {x: 1_180, y: 420};
-const openQuick = async item => {
-  await tab.run(id => {
+/** By keyboard the title has the focus. `isByKey` false is a press by script, so nothing has it. */
+const openQuick = async (item, isByKey = true) => {
+  await tab.run((id, hasFocus) => {
     const title = document.querySelector(`.card[data-item="${id}"] .quick-title`);
-    title.focus({preventScroll: true});
+    if (hasFocus) title.focus({preventScroll: true});
     title.click();
-  }, item);
+  }, item, isByKey);
   await wait(350);
   const {isOpen} = await quick();
   assert.ok(isOpen, "the press on the title opens the small window");
+};
+/** A real key press, with the text that presses a button. */
+const press = async key => {
+  await page.key(key, key === "Enter" ? {text: "\r"} : {});
+  await wait(400);
 };
 const quick = () => tab.run(() => {
   const node = document.querySelector(".media-summary:popover-open"), {activeElement} = document;
@@ -42,9 +48,16 @@ for (const [width, height] of [[1280, 780], [1700, 1000], [1500, 1500]]) {
       await wheel(tab, await until("t05", .55, "out"), {...aside, step});
       const {marked} = await agrees("passed"), now = await quick();
       assert.notEqual(marked, "t05");
-      assert.deepEqual([now.isOpen, now.focus], [false, "quick:t05"], "the focus is where it was before the window, as after Escape");
+      assert.deepEqual([now.isOpen, now.focus], [false, `card:${marked}`], "the focus goes along to the heading of the next take");
       await wait(400);
       assert.equal((await quick()).page, now.page, "nothing moves afterwards");
+      // The keys that press a button: they must not bring the old take back.
+      for (const key of ["Enter", " "]) {
+        await press(key);
+        const after = await quick();
+        assert.deepEqual([after.isOpen, after.focus, after.page], [false, `card:${marked}`, now.page], `after "${key}"`);
+        await agrees(`after "${key}"`, marked);
+      }
     }
   });
 }
@@ -100,11 +113,58 @@ test("the keyboard: the page keys rest behind Quick details, Escape gives them b
   assert.deepEqual([(await quick()).isOpen, (await quick()).focus], [false, "look:t02"]);
 });
 
+test("on the way back up the focus goes to a heading above the window, and the page stays where it is", {skip}, async () => {
+  await open(players(clip, 9));
+  await wheel(tab, await until("t05", 1.02, "in"));
+  await openQuick("t05");
+  const {page: from} = await quick(), way = await until("t04", .35, "out");
+  assert.ok(way < 0, String(way));
+  await wheel(tab, way, aside);
+  await agrees("the one before", "t04");
+  const now = await quick(), heading = await tab.run(() => document.activeElement.getBoundingClientRect().bottom);
+  assert.deepEqual([now.isOpen, now.focus], [false, "card:t04"]);
+  assert.ok(heading < 0, `the heading is above the window, ${heading}`);
+  assert.ok(Math.abs(now.page - from - way) <= 2, `${from} by ${way} is ${now.page}`);
+});
+
 test("Quick details closes also while the app keeps the take for a note, and nothing else is chosen", {skip}, async () => {
   await open(players(clip, 9));
   await openQuick("t00");
   await tab.run(() => { window.strip.follow = "no"; });
   await wheel(tab, 2_000, aside);
-  const seen = await look(tab);
-  assert.deepEqual([(await quick()).isOpen, seen.marked, seen.decides], [false, "t00", null]);
+  const seen = await look(tab), {isOpen, focus} = await quick();
+  assert.deepEqual([isOpen, seen.marked, seen.decides], [false, "t00", null]);
+  assert.match(focus, /^card:(?!t00)/, "the take on the screen");
+  await press("Enter");
+  assert.deepEqual([(await quick()).isOpen, (await look(tab)).marked], [false, "t00"]);
+});
+
+test("after a click with the mouse the focus goes along too", {skip}, async () => {
+  await open(players(clip, 9));
+  await page.hit('.card[data-item="t00"] .quick-title');
+  await wait(350);
+  assert.equal((await quick()).isOpen, true);
+  await wheel(tab, 1_000, aside);
+  await agrees("passed after a click");
+  const {isOpen, focus} = await quick();
+  assert.deepEqual([isOpen, focus], [false, `card:${(await look(tab)).marked}`]);
+});
+
+test("without a focus before, no take gets it, and without a take on the screen there is none for it", {skip}, async () => {
+  await open(players(clip, 9));
+  await openQuick("t00", false);
+  await wheel(tab, 1_000, aside);
+  await agrees("passed after a press by script");
+  assert.deepEqual([(await quick()).isOpen, (await quick()).focus], [false, "body"]);
+  // Large text in a small window: only the words of a take are on the screen, between its pictures and those of the next one.
+  await open(players(clip, 4, () => ({hint: long})), {width: 640, height: 290});
+  await tab.run(() => window.__checklistPage.setTextScale(1.8));
+  await wait(300);
+  await openQuick("t00");
+  // The head of the page goes away with the scroll in this layout.
+  const head = await tab.run(() => Math.max(0, document.querySelector(".list-pane > .pane-head").getBoundingClientRect().bottom));
+  await wheel(tab, await until("t00", 1, "out") + head + 20, {x: 4, y: 280});
+  const {all, marked, decides} = await look(tab);
+  assert.deepEqual([all.map(({item}) => item), marked, decides], [[], "t00", null]);
+  assert.deepEqual([(await quick()).isOpen, (await quick()).focus], [false, "body"]);
 });

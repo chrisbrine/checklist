@@ -23,6 +23,12 @@ const script = `window.strip = {selected: null, sight: undefined, state: null, f
     return selected && isFresh && [selected, undefined].includes(sight) ? selected.split(",")[0] : null;
   };
   window.strip.rests = () => window.strip.sight === undefined || !["moving", "leaving"].includes(window.strip.state) && (window.strip.heard === null || Number(window.strip.heard) === window.strip.inputs);
+  // One scroll is many steps, and a machine under load pauses between them. That is no rest of the owner, so the timer of sight.js (150 ms) waits for the last step.
+  const later = window.setTimeout.bind(window);
+  window.setTimeout = (work, delay, ...more) => {
+    const rest = () => (window.strip.isScrolling ? later(rest, 20) : work(...more));
+    return delay === 150 ? later(rest, delay) : later(work, delay, ...more);
+  };
   for (const type of ["wheel", "pointerdown", "pointerup", "keydown"]) window.addEventListener(type, () => {
     window.strip.inputs += 1;
     clearTimeout(window.strip.timer);
@@ -82,14 +88,23 @@ export const fromEdge = (tab, item, part, edge) => tab.run((id, wanted, isLower)
 /** What the app asks of the page: to "look" again at what is on the screen, to "show" the take of the strip, or to choose "again" after a note. */
 export const ask = (tab, what) => tab.run(wanted => window.strip.ask(wanted), what);
 
-/** Real steps of a wheel over the page, and then a rest that is long enough for the page to choose. */
+const scrolls = (tab, isOn) => tab.run(on => { if (window.strip) window.strip.isScrolling = on; }, isOn);
+
+/** The last step of a scroll was made. The rest is long enough for the page to choose. */
+export async function endScroll(tab, rest = 450) {
+  await scrolls(tab, false);
+  await wait(rest);
+  // WebKit goes on for a while after the last step.
+  await tab.until("a page at rest", () => !window.strip || window.strip.rests() || window.strip.follow !== "yes");
+}
+
+/** Real steps of a wheel over the page, and then the rest. With a rest of 0 the scroll stays open, so a test can look at a page that moves, until `endScroll` or the next scroll. */
 export async function wheel(tab, distance, {step = 120, rest = 450, x = 400, y = 400} = {}) {
   const steps = Math.max(1, Math.round(Math.abs(distance) / step));
+  await scrolls(tab, true);
   for (let at = 0; at < steps; at += 1) {
     await tab.send("Input.dispatchMouseEvent", {type: "mouseWheel", x, y, deltaX: 0, deltaY: distance / steps});
     await wait(16);
   }
-  await wait(rest);
-  // WebKit goes on for a while after the last step. A rest of nothing looks at the page while it moves.
-  if (rest) await tab.until("a page at rest", () => !window.strip || window.strip.rests() || window.strip.follow !== "yes");
+  if (rest) await endScroll(tab, rest);
 }

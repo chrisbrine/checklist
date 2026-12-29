@@ -97,7 +97,7 @@ struct StripContents: View {
             .onChange(of: fieldWidth) { if let window = card.gate.surface?.window { fit(window) } }
             .onChange(of: card.feedback) { card.gate.reset() }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification), perform: windowResized)
-            .task { await Task.yield(); if let window = card.gate.surface?.window { fit(window) }; card.gate.neutral() }
+            .task { await Task.yield(); if let window = card.gate.surface?.window { fit(window) }; card.gate.rest() }
             .sheet(isPresented: $card.inspecting) { closerLook }
     }
 }
@@ -153,7 +153,7 @@ extension StripContents {
             card.preview = nil
         }
         card.display(value)
-        if prior.decision != value.decision || prior.previous != value.previous { card.gate.neutral() }
+        if prior.decision != value.decision || prior.previous != value.previous { card.gate.rest() }
     }
 
     private var problem: String? { StripText.noteIssue(card.note) ?? card.state.problems.first ?? card.feedback }

@@ -1,62 +1,9 @@
-import WebKit
+import ChecklistPageBrowser
+import Foundation
 
-/// One mouse or key event that the app itself saw for its web view. It serves one request of the page.
-@MainActor
-struct PagePress {
-    var genuine: @MainActor (NSEvent) -> Bool = PagePress.fromDevice
-    private var time: TimeInterval?
-
-    mutating func began(_ event: NSEvent) {
-        let repeated = event.type == .keyDown && event.isARepeat
-        time = !repeated && genuine(event) ? event.timestamp : nil
-    }
-
-    /// The page hears a click when the button goes up. A long hold still belongs to the event that began it.
-    mutating func ended(_ event: NSEvent) { time = time != nil && genuine(event) ? event.timestamp : nil }
-
-    mutating func take(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        defer { time = nil }
-        guard let time else { return false }
-        return now >= time && now <= time + 0.5
-    }
-
-    /// The same test as on the strip: from a device, and the event that the app handles now.
-    private static func fromDevice(_ event: NSEvent) -> Bool {
-        guard NSApplication.shared.currentEvent === event, let origin = event.cgEvent else { return false }
-        return origin.getIntegerValueField(.eventSourceUnixProcessID) == 0 &&
-            origin.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
-    }
-}
-
-/// WebKit may not open a separate surface over the host buttons.
-final class MediaBrowser: WKWebView {
-    var press = PagePress()
-    /// The owner did something in the page that can change what it shows.
-    var stirred: () -> Void = {}
-
-    override func mouseDown(with event: NSEvent) { press.began(event); stirred(); super.mouseDown(with: event) }
-    override func mouseUp(with event: NSEvent) { press.ended(event); stirred(); super.mouseUp(with: event) }
-    override func keyDown(with event: NSEvent) { press.began(event); stirred(); super.keyDown(with: event) }
-    override func keyUp(with event: NSEvent) { press.ended(event); super.keyUp(with: event) }
-    /// The end of a swipe comes as an event without a distance.
-    override func scrollWheel(with event: NSEvent) {
-        if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 { stirred() }
-        super.scrollWheel(with: event)
-    }
-
-    static let isolation = """
-        for (const name of ["dragstart", "contextmenu"]) {
-          window.addEventListener(name, event => event.preventDefault(), true);
-        }
-        window.addEventListener("pointerover", event => {
-          for (const node of event.composedPath()) node.removeAttribute?.("title");
-        }, true);
-        """
-
-    override func menu(for event: NSEvent) -> NSMenu? { nil }
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) { menu.cancelTracking() }
-    override func addToolTip(_ rect: NSRect, owner: Any, userData data: UnsafeMutableRawPointer?) -> NSView.ToolTipTag { 0 }
-}
+/// The web view of a shared page has a module of its own. These names stay inside this module, so a page module cannot reach it.
+typealias MediaBrowser = ChecklistPageBrowser.MediaBrowser
+typealias PagePress = ChecklistPageBrowser.PagePress
 
 /// The reviewed host.js module exports useHost. Install the portable adapter before
 /// releasing main.js. Only this outer binding knows about the WebKit message port.
