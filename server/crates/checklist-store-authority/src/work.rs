@@ -105,15 +105,12 @@ struct FenceSet {
 
 impl FenceSet {
     async fn lock(&self, db: &mut PgConnection) -> Result<()> {
-        for storage in &self.storage {
-            reservations::lock_storage(db, storage).await?;
-        }
+        reservations::lock_storage_all(db, &self.storage).await?;
         sqlx::query("SELECT index_ready FROM checklist.epic_reference_fence FOR SHARE")
             .execute(&mut *db)
             .await?;
-        for project in &self.projects {
-            checklist_store_core::lock_project_work(db, project).await?;
-        }
+        let projects: Vec<&str> = self.projects.iter().map(String::as_str).collect();
+        checklist_store_core::lock_projects_work(db, &projects).await?;
         Ok(())
     }
 }

@@ -4,10 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sqlx::{PgPool, Postgres, Transaction};
 
-type BeginFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + 'a>>;
+type BeginFuture<'a> = Pin<
+    Box<
+        dyn Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>>
+            + Send
+            + 'a,
+    >,
+>;
 
-use crate::cache::Cache;
 use crate::{
     Error, Identity, Installation, Lane, PoolBeginMetrics, begin_exclusive, begin_shared,
     check_identity,
@@ -18,7 +22,6 @@ pub struct Primary {
     pool: PgPool,
     identity: Identity,
     blocked: AtomicBool,
-    cache: Cache,
     pool_begin_metrics: PoolBeginMetrics,
 }
 
@@ -29,7 +32,6 @@ impl Primary {
             pool,
             identity,
             blocked: AtomicBool::new(false),
-            cache: Cache::default(),
             pool_begin_metrics: PoolBeginMetrics::default(),
         }
     }
@@ -44,11 +46,6 @@ impl Primary {
 
     pub fn block(&self) {
         self.blocked.store(true, Ordering::Release);
-        self.cache.flush();
-    }
-
-    pub fn cache(&self) -> &Cache {
-        &self.cache
     }
 
     #[cfg(feature = "difftest-fixture")]
@@ -67,7 +64,8 @@ impl Primary {
     pub fn begin_maintenance(
         &self,
         lane: Option<Lane>,
-    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_ {
+    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_
+    {
         let fut: BeginFuture<'_> = Box::pin(self.begin_maintenance_inner(lane));
         fut
     }
@@ -84,7 +82,8 @@ impl Primary {
     pub fn begin(
         &self,
         lane: Lane,
-    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_ {
+    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_
+    {
         let fut: BeginFuture<'_> = Box::pin(self.begin_inner(lane));
         fut
     }
@@ -108,7 +107,8 @@ impl Primary {
         &self,
         lane: Lane,
         wait: bool,
-    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_ {
+    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_
+    {
         let fut: BeginFuture<'_> = Box::pin(self.begin_with_inner(lane, wait));
         fut
     }
@@ -134,7 +134,8 @@ impl Primary {
     /// locks; callers write nothing, and every mutation takes the fence again.
     pub fn begin_observation(
         &self,
-    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_ {
+    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_
+    {
         let fut: BeginFuture<'_> = Box::pin(self.begin_observation_inner());
         fut
     }

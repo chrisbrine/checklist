@@ -108,7 +108,7 @@ async fn run_job(pool: &PgPool, number: i32) -> Duration {
     queued.elapsed()
 }
 
-/// Queue an active `media_intake_preview` operation whose run pauses 1.5 s before its second
+/// Queue an active `media_intake_preview` operation whose run pauses 1.5 s before its
 /// `renew_job`, proving that running jobs renew and keep their lease while maintenance is held.
 async fn run_renewing_operation(pool: &PgPool) -> (i64, f64) {
     let (op_id, job_id) = enqueue_preview_operation(pool).await;
@@ -155,7 +155,7 @@ async fn run_renewing_operation(pool: &PgPool) -> (i64, f64) {
     .fetch_one(pool)
     .await
     .unwrap();
-    assert!(count >= 2, "expected >=2 lease renewals, got {count}");
+    assert!(count >= 1, "expected >=1 lease renewal, got {count}");
     assert!(
         advanced_s >= 1.0,
         "expected lease_until to advance >=1s across active work, got {advanced_s:.3}s"

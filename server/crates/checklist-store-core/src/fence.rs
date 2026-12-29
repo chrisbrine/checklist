@@ -195,6 +195,41 @@ pub async fn lock_project_work(db: &mut PgConnection, project: &str) -> Result<(
     Ok(())
 }
 
+/// Lock one or more project work fences in canonical order in a single statement.
+pub async fn lock_projects_work(db: &mut PgConnection, projects: &[&str]) -> Result<(), Error> {
+    if projects.is_empty() {
+        return Ok(());
+    }
+    let mut ordered: Vec<&str> = projects.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+    const LOCK_ALL: &str = "SELECT project_id::text FROM checklist.project_work_fences
+        WHERE project_id = ANY($1::text[]) ORDER BY project_id FOR UPDATE";
+    let locked: Vec<String> = sqlx::query_scalar(LOCK_ALL)
+        .bind(&ordered)
+        .fetch_all(&mut *db)
+        .await?;
+    if locked.len() == ordered.len() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO checklist.project_work_fences(project_id)
+         SELECT id FROM checklist.projects WHERE id = ANY($1::text[])
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&ordered)
+    .execute(&mut *db)
+    .await?;
+    let locked: Vec<String> = sqlx::query_scalar(LOCK_ALL)
+        .bind(&ordered)
+        .fetch_all(db)
+        .await?;
+    if locked.len() != ordered.len() {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
 /// Non-blocking form of `lock_project_work`. Returns `Ok(false)` immediately when
 /// another transaction holds the project work fence (SQLSTATE 55P03); on `Ok(false)`
 /// the caller's PostgreSQL transaction is aborted and must be rolled back.

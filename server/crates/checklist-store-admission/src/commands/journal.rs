@@ -187,16 +187,100 @@ pub(super) fn legacy_status(row: CommandRow) -> Result<Receipt, Error> {
     })
 }
 
-pub(super) async fn recorded_command_exists(
+pub(super) async fn probe_command_state(
     db: &mut PgConnection,
     principal: &str,
     canonical: &str,
-) -> Result<bool, Error> {
-    Ok(sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT FROM checklist.commands WHERE principal=$1 AND command_id=$2)",
+    id: CommandId,
+) -> Result<(bool, bool), Error> {
+    Ok(sqlx::query_as::<_, (bool, bool)>(
+        "SELECT EXISTS (SELECT FROM checklist.commands WHERE principal = $1 AND command_id = $2),
+                EXISTS (SELECT FROM checklist.legacy_command_ids WHERE command_id = $3)",
     )
     .bind(principal)
     .bind(canonical)
+    .bind(id.as_uuid())
     .fetch_one(db)
     .await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct ProbeCommandRow {
+    legacy: bool,
+    principal: Option<String>,
+    command_id: Option<String>,
+    project_id: Option<String>,
+    method: Option<String>,
+    digest: Option<Vec<u8>>,
+    legacy_digest: Option<String>,
+    incarnation: Option<uuid::Uuid>,
+    state: Option<String>,
+    expired: Option<bool>,
+    result: Option<serde_json::Value>,
+    payload_id: Option<uuid::Uuid>,
+    outcome_code: Option<String>,
+}
+
+impl ProbeCommandRow {
+    fn into_result(self) -> Result<(bool, Option<CommandRow>), Error> {
+        if self.legacy {
+            return Ok((true, None));
+        }
+        let Some(principal) = self.principal else {
+            return Ok((false, None));
+        };
+        Ok((
+            false,
+            Some(CommandRow {
+                principal,
+                command_id: self.command_id.ok_or(Error::Conflict)?,
+                project_id: self.project_id,
+                method: self.method,
+                digest: self.digest,
+                legacy_digest: self.legacy_digest,
+                incarnation: self.incarnation,
+                state: self.state.ok_or(Error::Conflict)?,
+                expired: self.expired.ok_or(Error::Conflict)?,
+                result: self.result,
+                payload_id: self.payload_id,
+                outcome_code: self.outcome_code,
+            }),
+        ))
+    }
+}
+
+pub(super) async fn probe_legacy_and_command_row(
+    db: &mut PgConnection,
+    principal: &str,
+    canonical: &str,
+    id: CommandId,
+) -> Result<(bool, Option<CommandRow>), Error> {
+    let row: ProbeCommandRow = sqlx::query_as(
+        "WITH legacy AS (
+             SELECT EXISTS (SELECT FROM checklist.legacy_command_ids WHERE command_id = $3) AS reserved
+         ), existing AS (
+             SELECT principal::text AS principal, command_id::text AS command_id,
+                    project_id::text AS project_id, method, digest::bytea AS digest,
+                    legacy_digest, incarnation, state,
+                    (state = 'expired' OR COALESCE(replay_until <= clock_timestamp()
+                        AND protected_refcount = 0, false)) AS expired,
+                    result::jsonb AS result, payload_id, outcome_code
+             FROM checklist.commands
+             WHERE NOT (SELECT reserved FROM legacy)
+               AND principal = $1 AND command_id = $2 AND receipt_kind = 'command'
+             FOR UPDATE
+         )
+         SELECT legacy.reserved AS legacy,
+                e.principal, e.command_id, e.project_id, e.method, e.digest,
+                e.legacy_digest, e.incarnation, e.state, e.expired,
+                e.result, e.payload_id, e.outcome_code
+         FROM legacy
+         LEFT JOIN existing e ON true",
+    )
+    .bind(principal)
+    .bind(canonical)
+    .bind(id.as_uuid())
+    .fetch_one(db)
+    .await?;
+    row.into_result()
 }

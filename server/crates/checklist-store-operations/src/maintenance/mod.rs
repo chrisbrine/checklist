@@ -15,12 +15,24 @@ use uuid::Uuid;
 
 const SWEEP: &str = "ticket-retention-sweep";
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Sweep {
     pub project: Option<String>,
     pub ticket: Option<String>,
     pub preview: Option<String>,
     pub tickets_complete: bool,
+}
+
+impl Sweep {
+    pub fn is_mid_project(&self) -> bool {
+        self.project.is_some()
+            && (self.ticket.is_some() || self.preview.is_some() || self.tickets_complete)
+    }
+}
+
+pub struct SweepRecord {
+    pub revision: Option<i64>,
+    pub sweep: Sweep,
 }
 
 pub async fn automatic_clear(
@@ -78,29 +90,32 @@ pub async fn newest_backup_proof(db: &mut PgConnection) -> Result<Option<i64>, E
     .await?)
 }
 
-pub async fn load_sweep(db: &mut PgConnection) -> Result<Sweep, Error> {
-    let previous: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT details::jsonb FROM checklist.internal_receipts WHERE id=$1 AND family=$1",
+pub async fn load_sweep_record(db: &mut PgConnection) -> Result<SweepRecord, Error> {
+    let previous: Option<(i64, serde_json::Value)> = sqlx::query_as(
+        "SELECT revision::bigint, details::jsonb
+         FROM checklist.internal_receipts
+         WHERE id=$1 AND family=$1",
     )
     .bind(SWEEP)
     .fetch_optional(&mut *db)
     .await?;
-    let mut next: Sweep = previous
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|_| Error::Conflict)?
-        .unwrap_or_default();
-    if next.project.is_none() {
-        next.project = next_project(db, None).await?;
+    match previous {
+        Some((revision, details)) => Ok(SweepRecord {
+            revision: Some(revision),
+            sweep: serde_json::from_value(details).map_err(|_| Error::Conflict)?,
+        }),
+        None => Ok(SweepRecord {
+            revision: None,
+            sweep: Sweep::default(),
+        }),
     }
-    Ok(next)
 }
 
 pub async fn save_sweep(
     db: &mut PgConnection,
     mut next: Sweep,
     finished_project: Option<&str>,
-) -> Result<(), Error> {
+) -> Result<i64, Error> {
     if let Some(project) = finished_project {
         next = Sweep {
             project: next_project(db, Some(project)).await?,
@@ -108,29 +123,51 @@ pub async fn save_sweep(
         };
     }
     let details = serde_json::to_value(next).map_err(|_| Error::Conflict)?;
-    sqlx::query(
+    let revision: i64 = sqlx::query_scalar(
         "INSERT INTO checklist.internal_receipts(id,family,revision,created_at,details)
              VALUES($1,$1,1,clock_timestamp(),$2)
              ON CONFLICT(id) DO UPDATE SET details=EXCLUDED.details,
-                 revision=checklist.internal_receipts.revision+1",
+                 revision=checklist.internal_receipts.revision+1
+         RETURNING revision::bigint",
     )
     .bind(SWEEP)
     .bind(details)
-    .execute(db)
+    .fetch_one(db)
     .await?;
-    Ok(())
+    Ok(revision)
+}
+
+pub async fn project_page(
+    db: &mut sqlx::PgConnection,
+    start: Option<&str>,
+    inclusive: bool,
+    limit: i64,
+) -> Result<Vec<String>, Error> {
+    if inclusive && let Some(first) = start {
+        return Ok(sqlx::query_scalar(
+            "SELECT id::text FROM checklist.projects
+             WHERE id>=($1::text COLLATE \"C\")
+             ORDER BY id COLLATE \"C\" LIMIT $2",
+        )
+        .bind(first)
+        .bind(limit)
+        .fetch_all(db)
+        .await?);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT id::text FROM checklist.projects
+         WHERE $1::text IS NULL OR id>($1::text COLLATE \"C\")
+         ORDER BY id COLLATE \"C\" LIMIT $2",
+    )
+    .bind(start)
+    .bind(limit)
+    .fetch_all(db)
+    .await?)
 }
 
 async fn next_project(
     db: &mut sqlx::PgConnection,
     after: Option<&str>,
 ) -> Result<Option<String>, Error> {
-    Ok(sqlx::query_scalar(
-        "SELECT id::text FROM checklist.projects
-         WHERE $1::text IS NULL OR id>($1::text COLLATE \"C\")
-         ORDER BY id COLLATE \"C\" LIMIT 1",
-    )
-    .bind(after)
-    .fetch_optional(db)
-    .await?)
+    Ok(project_page(db, after, false, 1).await?.into_iter().next())
 }

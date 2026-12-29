@@ -1,10 +1,13 @@
 //! Cross-ticket and cross-turn shared receipt sweep cache (CL-888).
 
 mod drive;
+mod idle;
 mod state;
 #[cfg(test)]
 mod tests;
 
+pub(super) use idle::retention_scan_turn_inner;
+pub(super) use state::IdleCursor;
 pub use state::RetentionSweep;
 
 use checklist_store_core::{Error, Lane, Primary};
@@ -34,12 +37,22 @@ pub(super) async fn scan_due_tickets(
     project: &str,
     next: &mut Sweep,
 ) -> Result<Option<Error>, Error> {
+    let due = due_tickets(primary, project, next.ticket.as_deref()).await?;
+    scan_due_tickets_loaded(primary, sweep, project, next, due).await
+}
+
+pub(super) async fn scan_due_tickets_loaded(
+    primary: &Primary,
+    sweep: &RetentionSweep,
+    project: &str,
+    next: &mut Sweep,
+    due: Vec<DueTicket>,
+) -> Result<Option<Error>, Error> {
     let ctx = Turn {
         primary,
         sweep,
         project,
     };
-    let due = due_tickets(primary, project, next.ticket.as_deref()).await?;
     next.tickets_complete = due.len() <= 4;
     let turn_due: Vec<_> = due.into_iter().take(4).collect();
     if turn_due.is_empty() {

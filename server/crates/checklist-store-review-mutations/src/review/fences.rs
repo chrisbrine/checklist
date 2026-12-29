@@ -62,23 +62,47 @@ async fn namespaces(
     .collect())
 }
 
+pub(in crate::review) fn method_touches_reservations(method: &str) -> bool {
+    matches!(
+        method,
+        "work_submit" | "review_record" | "review_draft_save" | "review_draft_submit"
+    )
+}
+
+async fn lock_storage_ids(db: &mut PgConnection, storage: &BTreeSet<String>) -> Result<()> {
+    if storage.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = storage.iter().map(String::as_str).collect();
+    sqlx::query(
+        "SELECT id FROM checklist.reservation_storage
+         WHERE id = ANY($1::text[])
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(&ids)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
 pub(in crate::review) async fn lock_tasks(
     db: &mut PgConnection,
     project: &str,
     tasks: &[String],
+    lock_reservations: bool,
 ) -> Result<()> {
-    let storage = namespaces(db, project, tasks).await?;
-    for namespace in &storage {
-        sqlx::query("SELECT id FROM checklist.reservation_storage WHERE id=$1 FOR UPDATE")
-            .bind(namespace)
-            .execute(&mut *db)
-            .await?;
-    }
+    let storage = if lock_reservations {
+        let storage = namespaces(db, project, tasks).await?;
+        lock_storage_ids(db, &storage).await?;
+        storage
+    } else {
+        BTreeSet::new()
+    };
     sqlx::query("SELECT index_ready FROM checklist.epic_reference_fence FOR SHARE")
         .execute(&mut *db)
         .await?;
     checklist_store_core::lock_project_work(db, project).await?;
-    if !namespaces(db, project, tasks).await?.is_subset(&storage) {
+    if lock_reservations && !namespaces(db, project, tasks).await?.is_subset(&storage) {
         sqlx::query(
             "DO $$ BEGIN RAISE EXCEPTION USING ERRCODE='40001',
           MESSAGE='Review reservation lock set changed'; END $$",
@@ -88,4 +112,31 @@ pub(in crate::review) async fn lock_tasks(
         return Err(Error::Conflict.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::method_touches_reservations;
+
+    #[test]
+    fn skips_reservation_locks_for_non_reservation_review_methods() {
+        for method in [
+            "work_submit",
+            "review_record",
+            "review_draft_save",
+            "review_draft_submit",
+        ] {
+            assert!(method_touches_reservations(method), "{method}");
+        }
+        for method in [
+            "review_evidence_add",
+            "finding_waive",
+            "finding_severity_set",
+            "review_request",
+            "task_complete",
+            "release_set_complete",
+        ] {
+            assert!(!method_touches_reservations(method), "{method}");
+        }
+    }
 }

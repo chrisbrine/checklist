@@ -9,8 +9,8 @@ pub mod postgres;
 pub use browser_validator::validator_tag;
 pub use error::{AuthError, Error, SqlState};
 pub use fence::{
-    PoolBeginMetrics, begin_exclusive, begin_shared, lock_project_work, lock_record_order,
-    try_lock_project_work,
+    PoolBeginMetrics, begin_exclusive, begin_shared, lock_project_work, lock_projects_work,
+    lock_record_order, try_lock_project_work,
 };
 pub use installation::{
     Identity, InitialMode, Installation, Lane, check_identity, configure_migrator, initialize,
@@ -22,7 +22,6 @@ mod primary;
 pub use primary::Primary;
 
 pub mod agent_actions;
-pub mod cache;
 pub mod evidence_mismatch;
 pub mod media_round_refusal;
 pub mod next_actions;

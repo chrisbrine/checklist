@@ -1,14 +1,12 @@
-use super::retention_sweep::{RetentionSweep, scan_due_tickets};
+use super::retention_sweep::{RetentionSweep, retention_scan_turn_inner};
 use checklist_store_admission::{
     AdmissionStore,
-    queues::{FailureDisposition, WorkerLane, lock_lease},
+    queues::{FailureDisposition, WorkerLane},
 };
 use checklist_store_core::{Error, Lane, Primary};
-use checklist_store_operations::maintenance::{
-    Sweep, automatic_clear, load_sweep, newest_backup_proof, save_sweep,
-};
+use checklist_store_operations::maintenance::{Sweep, automatic_clear, newest_backup_proof};
 use checklist_store_records_service::retention_records::{
-    closed_turn_bound, requeue_backup_waiters, retire_cleanup_previews,
+    closed_turn_bound, requeue_backup_waiters,
 };
 use uuid::Uuid;
 
@@ -129,11 +127,8 @@ pub async fn closed_evidence_turn(
     let Some(lease) = admission.claim_jobs(&lane, 1).await?.into_iter().next() else {
         return Ok(false);
     };
-    let (mut tx, _) = primary.begin(Lane::Write).await?;
-    let job = lock_lease(&mut tx, primary.identity(), &lease).await?;
-    tx.commit().await?;
-    let project = job.project_id.ok_or(Error::Conflict)?;
-    match closed_turn_bound(primary, &project, &job.target_id, Some(&lease)).await {
+    let project = lease.project_id.as_deref().ok_or(Error::Conflict)?;
+    match closed_turn_bound(primary, project, &lease.target_id, Some(&lease)).await {
         Ok(_) => admission.complete_job(&lease).await.map(|()| true),
         Err(Error::LeaseLost) => Err(Error::LeaseLost),
         Err(error) => {
@@ -145,39 +140,13 @@ pub async fn closed_evidence_turn(
     }
 }
 
-/// Run four due tickets or one stale-preview page. Persist the last
-/// inspected position so a retained item does not starve later projects.
+/// Run four due tickets or one stale-preview page, or sweep up to a bounded
+/// page of empty projects without persisting idle cursor writes.
 pub fn retention_scan_turn<'a>(
     primary: &'a Primary,
     sweep: &'a RetentionSweep,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>> {
     Box::pin(retention_scan_turn_inner(primary, sweep))
-}
-
-async fn retention_scan_turn_inner(primary: &Primary, sweep: &RetentionSweep) -> Result<(), Error> {
-    let (mut read, _) = primary.begin(Lane::Snapshot).await?;
-    let mut next = load_sweep(&mut read).await?;
-    let Some(project) = next.project.clone() else {
-        return Ok(());
-    };
-    read.commit().await?;
-    let (finished_project, failure) = if !next.tickets_complete {
-        (
-            false,
-            scan_due_tickets(primary, sweep, &project, &mut next).await?,
-        )
-    } else {
-        scan_previews(primary, &project, &mut next).await
-    };
-    let (mut write, _) = primary.begin(Lane::Write).await?;
-    save_sweep(
-        &mut write,
-        next,
-        finished_project.then_some(project.as_str()),
-    )
-    .await?;
-    write.commit().await?;
-    failure.map_or(Ok(()), Err)
 }
 
 /// Only a lock wait that ran out (55P03) is retried from the same position on
@@ -188,19 +157,10 @@ fn retry_in_place(error: &Error) -> bool {
     error.sqlstate() == Some("55P03")
 }
 
-async fn scan_previews(
-    primary: &Primary,
-    project: &str,
-    next: &mut Sweep,
-) -> (bool, Option<Error>) {
-    let outcome = retire_cleanup_previews(primary, project, next.preview.as_deref()).await;
-    settle_previews(next, outcome.map(|(_, cursor)| cursor))
-}
-
 /// Record one preview page in the sweep. Returns whether the project is
 /// finished and any failure. A failure that is not retried finishes the
 /// project's previews for this round, as before.
-fn settle_previews(
+pub(super) fn settle_previews(
     next: &mut Sweep,
     outcome: Result<Option<String>, Error>,
 ) -> (bool, Option<Error>) {

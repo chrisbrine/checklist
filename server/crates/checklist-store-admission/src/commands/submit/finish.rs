@@ -45,7 +45,9 @@ impl AdmissionStore {
                     work.wake_jobs,
                 )
             }
-            CommandOutcome::Queue { intent } => self.enqueue_submission(&mut tx, input, &intent).await?,
+            CommandOutcome::Queue { intent } => {
+                self.enqueue_submission(&mut tx, input, &intent).await?
+            }
         };
         finish_transaction(tx, events, wake_jobs).await?;
         Ok(Receipt {
@@ -118,6 +120,50 @@ async fn replay_legacy_inner(
     let receipt = project_receipt(&mut tx, legacy).await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+pub(super) fn insert_fresh_command<'a>(
+    db: &'a mut PgConnection,
+    identity: crate::base::Identity,
+    input: &'a Submission<'a, 'a, 'a>,
+) -> BoxFut<'a, Result<(bool, bool), Error>> {
+    Box::pin(insert_fresh_command_inner(db, identity, input))
+}
+
+async fn insert_fresh_command_inner(
+    db: &mut PgConnection,
+    identity: crate::base::Identity,
+    input: &Submission<'_, '_, '_>,
+) -> Result<(bool, bool), Error> {
+    let command = input.command;
+    let scope = input.scope;
+    let principal = command.caller.principal();
+    let canonical = &input.canonical;
+    let project = scope.project();
+    Ok(sqlx::query_as::<_, (bool, bool)>(
+        "WITH legacy AS (
+             SELECT EXISTS (SELECT FROM checklist.legacy_command_ids WHERE command_id = $7) AS reserved
+         ), inserted AS (
+             INSERT INTO checklist.commands
+                 (principal,command_id,project_id,method,digest,incarnation,admitted_at,state)
+             SELECT $1,$2,$3,$4,$5,$6,clock_timestamp(),'accepted'
+             FROM legacy
+             WHERE NOT legacy.reserved
+             ON CONFLICT (principal,command_id) DO NOTHING
+             RETURNING 1
+         )
+         SELECT legacy.reserved, EXISTS (SELECT FROM inserted)
+         FROM legacy",
+    )
+    .bind(principal)
+    .bind(canonical)
+    .bind(project)
+    .bind(command.method)
+    .bind(command.digest.bytes())
+    .bind(identity.incarnation)
+    .bind(input.id.as_uuid())
+    .fetch_one(&mut *db)
+    .await?)
 }
 
 pub(super) fn insert_command<'a>(

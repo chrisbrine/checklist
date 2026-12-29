@@ -144,7 +144,7 @@ impl IdentityService {
     }
     async fn task_context_projection(&self, db: &mut PgConnection, input: &WorkflowRead<'_>) -> Result<Value, ReadError> {
         let project = input.project;
-        let mut ticket = self.store.cached_ticket(db, project, required_field(input.args, "task_id")?).await?;
+        let mut ticket = checklist_store_project_service::projects::read_ticket(db, project, "task_id", required_field(input.args, "task_id")?).await?;
         let id = ticket["id"].as_str().ok_or(Error::Conflict)?.to_owned();
         let (cursor, settings) = self.context_cursor(db, input, &id).await?;
         crate::native_handoff::project_ticket(db, project, &mut ticket).await?;

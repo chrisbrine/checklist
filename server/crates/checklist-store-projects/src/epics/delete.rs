@@ -36,7 +36,7 @@ pub async fn delete(
         .execute(&mut *db)
         .await?;
     deadline(db, begin).await?;
-    sqlx::query("SET LOCAL statement_timeout=0")
+    sqlx::query("SET LOCAL statement_timeout='5s'")
         .execute(&mut *db)
         .await?;
     let display = actor.display(db, p).await?;

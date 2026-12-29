@@ -206,13 +206,6 @@ ticket = "CL-691"
 max_worst_cost = 29.0
 
 [[allow]]
-id = "578c88acb9a5"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan operations (uuid_text_cast) at mod.rs"
-ticket = "CL-691"
-max_worst_cost = 58.0
-
-[[allow]]
 id = "5891546ab5a7"
 rule = "unpruned_partitions"
 reason = "One-shot import/migration query (unpruned_partitions) at operations.rs"
@@ -414,13 +407,6 @@ rule = "uuid_text_cast"
 reason = "Pre-B7/CL-695 owner inbox read (uuid_text_cast) at eligibility.rs"
 ticket = "CL-691"
 max_worst_cost = 13370.0
-
-[[allow]]
-id = "955ea57fa737"
-rule = "unpruned_partitions"
-reason = "Pre-CL-695 ticket/cache read (unpruned_partitions) at cache.rs"
-ticket = "CL-695"
-max_worst_cost = 234.0
 
 [[allow]]
 id = "FN.operation_semantic_commits_for.join"

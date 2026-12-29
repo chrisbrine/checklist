@@ -1,7 +1,7 @@
 //! Review transactions. The caller admits the scoped command, publishes events
 //! with the receipt, and commits. Acquire storage and project fences first.
 mod fences;
-use fences::{command_tasks, lock_tasks};
+use fences::{command_tasks, lock_tasks, method_touches_reservations};
 
 mod attempts;
 pub mod batches;
@@ -262,7 +262,7 @@ pub async fn prepare(
     args: &Value,
 ) -> std::result::Result<Prepared, ReadError> {
     let tasks = command_tasks(db, project, method, args).await?;
-    lock_tasks(db, project, &tasks).await?;
+    lock_tasks(db, project, &tasks, method_touches_reservations(method)).await?;
     if command_tasks(db, project, method, args).await? != tasks {
         return Err(Fault::code("REVISION_CONFLICT").into());
     }

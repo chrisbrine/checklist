@@ -1,10 +1,12 @@
 use checklist_store_core::{Error, Lane, Primary, mark_semantic};
 use checklist_store_events::finish_transaction;
 pub use checklist_store_retention::retention_records::LIMIT as PURGE_LIMIT;
-pub use checklist_store_retention::retention_records::lifecycle::{ClosedScan, SharedPreviews};
+pub use checklist_store_retention::retention_records::lifecycle::{
+    ClosedScan, PreviewCheck, SharedPreviews,
+};
 use checklist_store_retention::retention_records::{
     bytes,
-    lifecycle::{self, ClosedTurn, PreviewCheck, PurgePrecheck},
+    lifecycle::{self, ClosedTurn, PurgePrecheck},
     lock_plan_inputs,
 };
 pub use checklist_store_retention_effects::purge_scan::{PurgeReceiptScan, TicketTarget};
@@ -118,15 +120,32 @@ pub async fn narrow_shared_overflow(
     Ok(())
 }
 
-pub async fn retire_cleanup_previews(
+pub enum ProjectRetentionProbe {
+    Empty,
+    DueTickets(Vec<DueTicket>),
+    Previews(PreviewCheck),
+}
+
+pub async fn probe_project_retention(
+    db: &mut sqlx::PgConnection,
+    project: &str,
+) -> Result<ProjectRetentionProbe, Error> {
+    let due = due_ticket_page(&mut *db, project, None).await?;
+    if !due.is_empty() {
+        return Ok(ProjectRetentionProbe::DueTickets(due));
+    }
+    match lifecycle::preview_retire_candidates(db, project, None).await? {
+        PreviewCheck::Done => Ok(ProjectRetentionProbe::Empty),
+        check => Ok(ProjectRetentionProbe::Previews(check)),
+    }
+}
+
+pub async fn finish_preview_check(
     store: &Primary,
     project: &str,
     after: Option<&str>,
+    check: PreviewCheck,
 ) -> Result<(usize, Option<String>), Error> {
-    // A page with nothing exclusive at this snapshot never takes the corpus fence.
-    let (mut snap, _) = store.begin(Lane::Snapshot).await?;
-    let check = lifecycle::preview_retire_candidates(&mut snap, project, after).await?;
-    snap.commit().await?;
     let page = match check {
         PreviewCheck::Done => return Ok((0, None)),
         PreviewCheck::AllShared(last) => return Ok((0, Some(last))),
@@ -139,6 +158,18 @@ pub async fn retire_cleanup_previews(
     }
     db.commit().await?;
     Ok(result)
+}
+
+pub async fn retire_cleanup_previews(
+    store: &Primary,
+    project: &str,
+    after: Option<&str>,
+) -> Result<(usize, Option<String>), Error> {
+    // A page with nothing exclusive at this snapshot never takes the corpus fence.
+    let (mut snap, _) = store.begin(Lane::Snapshot).await?;
+    let check = lifecycle::preview_retire_candidates(&mut snap, project, after).await?;
+    snap.commit().await?;
+    finish_preview_check(store, project, after, check).await
 }
 
 /// Run one exact due ticket. Stale/no-longer-eligible and permanently held

@@ -166,8 +166,8 @@ async fn assert_changes_wake_advances_cache(fx: &PgFixture, token: &str) {
     assert_eq!(finished, Some(true));
     assert_eq!(
         fx.cache_advance_count(),
-        advances_before + 1,
-        "Wake::Changes must advance the store cache before waking operation_wait"
+        advances_before,
+        "Wake::Changes must wake operation_wait directly without advance_cache DB churn"
     );
     assert!(
         latency < WAKE_BUDGET,

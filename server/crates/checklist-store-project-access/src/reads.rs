@@ -152,14 +152,7 @@ impl ProjectAccess<'_> {
     ) -> Result<(Value, Option<String>), ReadError> {
         let result = match read {
             Read::Ticket(project, task) | Read::TicketKey(project, task) => {
-                let mut data = projects::cache::cached_ticket(
-                    self.primary,
-                    db,
-                    project,
-                    ticket_field(read),
-                    task,
-                )
-                .await?;
+                let mut data = projects::read_ticket(db, project, ticket_field(read), task).await?;
                 projects::project_ticket(
                     db,
                     project,

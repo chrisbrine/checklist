@@ -52,6 +52,7 @@ pub(super) struct Application {
     pub(super) inactive_hints: axum::Router,
     handles: Vec<JoinHandle<()>>,
     pub(super) browser_wakes: watch::Receiver<Option<u64>>,
+    _pool_owners: [Arc<PgPool>; 3],
 }
 
 impl Drop for Application {
@@ -102,7 +103,7 @@ impl Application {
             &objects,
         )?;
         let (notify, wakes) = watch::channel(());
-        let admin = browser_admin(settings, identity.clone(), operator)?;
+        let admin = startup::browser_admin(settings, identity.clone(), operator)?;
         let quiesce = integration_objects::wire(&startup.store, &objects, shutdown.clone());
         let (registry, delivery_hints, inactive_hints) = assemble_registry(
             pool,
@@ -113,7 +114,6 @@ impl Application {
         );
         let lanes = JobLane::driver(services.stages.is_some(), startup.listener_pool.clone());
         let (mut handles, browser_wakes) = listen::start(
-            startup.store.clone(),
             startup.listener_pool,
             notify,
             settings.web_gateway_peer.is_some(),
@@ -139,6 +139,7 @@ impl Application {
             inactive_hints,
             handles,
             browser_wakes,
+            _pool_owners: startup.pool_owners,
         })
     }
 }
@@ -303,20 +304,4 @@ fn project_raw(extensions: &Extensions, data: &str) -> Response {
             .into_response(),
         Err(error) => error.status().into_response(),
     }
-}
-
-fn browser_admin(
-    settings: &Settings,
-    identity: Arc<IdentityService>,
-    operator: OperatorAuthority,
-) -> Result<Option<JoinHandle<()>>, &'static str> {
-    let Some(path) = &settings.browser_admin_socket else {
-        return Ok(None);
-    };
-    let origin =
-        Origin::parse(&settings.browser_web_origin).map_err(|_| "invalid browser web origin")?;
-    Admin::new(identity, operator, origin)
-        .spawn(path)
-        .map(Some)
-        .map_err(|_| "could not bind private browser admin socket")
 }

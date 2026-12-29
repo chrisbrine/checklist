@@ -91,7 +91,6 @@ async fn run_one_operation(
     runner: &impl OperationRunner,
     mut job: Lease,
 ) -> Result<(), Error> {
-    admission.renew_job(&mut job).await?;
     let Err(error) = runner.run_bound_operation(&mut job).await else {
         return Ok(());
     };

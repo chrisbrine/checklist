@@ -1,6 +1,7 @@
 use super::*;
 use checklist_store_admission::proof::AdmissionKey;
-use checklist_store_core::{Identity, InitialMode};
+use checklist_store_core::{Identity, InitialMode, Primary};
+use checklist_store_integrations::IntegrationStore;
 use sqlx::postgres::PgPoolOptions;
 const PRIMARY_LOCK: i64 = 0x434c_3349_4130;
 
@@ -13,6 +14,7 @@ pub(super) struct Startup {
     pub(super) hint_store: Arc<Store>,
     pub(super) listener_pool: PgPool,
     pub(super) primary: PoolConnection<Postgres>,
+    pub(super) pool_owners: [Arc<PgPool>; 3],
 }
 
 impl Startup {
@@ -43,28 +45,19 @@ impl Startup {
             return Err("remote production primary requires pinned store identity");
         }
         // One holds the primary guard, one serves the maintenance turn, the others serve jobs.
-        let background_pool = pool_lane(pool, 9);
-        let hint_pool = pool_lane(pool, 4);
+        let background_pool = evicting_pool_lane(pool, 9, Duration::from_secs(5));
+        let hint_pool = evicting_pool_lane(pool, 4, Duration::from_secs(2));
+        let integration_pool = checklist_store_core::postgres::integration_pool_arc_from(pool);
         // Change wakes, job lane wakes and, with the web gateway, browser authority.
         let listener_pool = pool_lane(pool, 2 + u32::from(settings.web_gateway_peer.is_some()));
         let primary = primary_guard(&background_pool).await?;
         let identity = store_identity(settings, pool, configured).await?;
-        let store = Arc::new(Store::for_verified_primary(
-            pool.clone(),
+        let (store, worker_store, hint_store) = open_stores(
+            pool,
+            (&background_pool, &hint_pool, &integration_pool),
             identity,
-            AdmissionKey::new(&admission_key),
-        ));
-        let shared = store.integrations();
-        let open = |l| {
-            let key = AdmissionKey::new(&admission_key);
-            Arc::new(Store::with_shared_integrations(
-                l,
-                identity,
-                key,
-                shared.clone(),
-            ))
-        };
-        let (worker_store, hint_store) = (open(background_pool), open(hint_pool));
+            &admission_key,
+        );
         verify_stores(&store, &worker_store).await?;
         Ok(Self {
             verifier,
@@ -75,8 +68,30 @@ impl Startup {
             hint_store,
             listener_pool,
             primary,
+            pool_owners: [background_pool, hint_pool, integration_pool],
         })
     }
+}
+
+fn open_stores(
+    api_pool: &PgPool,
+    lanes: (&PgPool, &PgPool, &PgPool),
+    identity: Identity,
+    admission_key: &[u8; 32],
+) -> (Arc<Store>, Arc<Store>, Arc<Store>) {
+    let shared = IntegrationStore::new(Arc::new(Primary::for_verified_primary(
+        lanes.2.clone(),
+        identity,
+    )));
+    let open = |lane: &PgPool| {
+        Arc::new(Store::with_shared_integrations(
+            lane.clone(),
+            identity,
+            AdmissionKey::new(admission_key),
+            shared.clone(),
+        ))
+    };
+    (open(api_pool), open(lanes.0), open(lanes.1))
 }
 
 async fn primary_guard(background_pool: &PgPool) -> Result<PoolConnection<Postgres>, &'static str> {
@@ -123,11 +138,26 @@ async fn store_identity(
     })
 }
 
+pub(in crate::base) fn evicting_pool_lane(
+    primary: &PgPool,
+    connections: u32,
+    acquire_timeout: Duration,
+) -> Arc<PgPool> {
+    let options = (*primary.connect_options()).clone();
+    checklist_store_core::postgres::open_evicting_pool(
+        options,
+        connections,
+        acquire_timeout,
+        checklist_store_core::postgres::DEFAULT_IDLE_TIMEOUT,
+    )
+}
+
 pub(in crate::base) fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {
     let options = (*primary.connect_options()).clone();
     PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(Duration::from_secs(2))
+        .idle_timeout(checklist_store_core::postgres::DEFAULT_IDLE_TIMEOUT)
         .connect_lazy_with(checklist_store_core::postgres::configure_connect_options(
             options,
         ))
@@ -197,4 +227,20 @@ pub(super) fn upload_reconcile(
     store: &Store,
 ) -> Option<tokio::task::JoinHandle<()>> {
     checklist_api::upload_reconcile::spawn(source, store.primary(), workers::log_all)
+}
+
+pub(super) fn browser_admin(
+    settings: &Settings,
+    identity: Arc<IdentityService>,
+    operator: OperatorAuthority,
+) -> Result<Option<JoinHandle<()>>, &'static str> {
+    let Some(path) = &settings.browser_admin_socket else {
+        return Ok(None);
+    };
+    let origin =
+        Origin::parse(&settings.browser_web_origin).map_err(|_| "invalid browser web origin")?;
+    Admin::new(identity, operator, origin)
+        .spawn(path)
+        .map(Some)
+        .map_err(|_| "could not bind private browser admin socket")
 }

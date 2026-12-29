@@ -108,8 +108,17 @@ macro_rules! write_events {
                 event_count = checklist.event_fence_counters.event_count + EXCLUDED.event_count
         ), checked AS (
             SELECT count(*) = $3 AND COALESCE(bool_and(placed), false) AS placed FROM inserted
+        ), wakes AS MATERIALIZED (
+            SELECT pg_notify(w.channel, '')
+            FROM checked
+            CROSS JOIN (VALUES ('checklist_changes', $5::boolean), ('checklist_jobs', $6::boolean))
+                AS w(channel, needed)
+            WHERE checked.placed AND w.needed
         )
-        SELECT checked.placed, bounds.start, bounds.occurred_at FROM checked CROSS JOIN bounds"#
+        SELECT checked.placed, bounds.start, bounds.occurred_at
+        FROM checked
+        CROSS JOIN bounds
+        CROSS JOIN (SELECT count(*) FROM wakes) _notified"#
         )
     };
 }
@@ -130,22 +139,13 @@ pub async fn publish_transaction(
     events: Vec<EventDraft>,
     wake_jobs: bool,
 ) -> Result<(), PublishError> {
-    let wake_changes = !events.is_empty();
-    if wake_changes {
+    if !events.is_empty() {
         refresh_health_targets(&mut tx, &events).await?;
-        write_events(&mut tx, events).await?;
-    }
-    if wake_changes || wake_jobs {
-        sqlx::query(
-            "SELECT pg_notify(channel, '')
-             FROM (VALUES ('checklist_changes', $1::boolean), ('checklist_jobs', $2::boolean))
-                  AS wakes(channel, needed)
-             WHERE needed",
-        )
-        .bind(wake_changes)
-        .bind(wake_jobs)
-        .execute(&mut *tx)
-        .await?;
+        write_events(&mut tx, events, wake_jobs).await?;
+    } else if wake_jobs {
+        sqlx::query("SELECT pg_notify('checklist_jobs', '')")
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     Ok(())
@@ -201,7 +201,11 @@ fn is_health_refresh_event(event: &EventDraft) -> bool {
         )
 }
 
-async fn write_events(db: &mut PgConnection, events: Vec<EventDraft>) -> Result<(), PublishError> {
+async fn write_events(
+    db: &mut PgConnection,
+    events: Vec<EventDraft>,
+    wake_jobs: bool,
+) -> Result<(), PublishError> {
     prelock_event_references(db, &events).await?;
     let count =
         i64::try_from(events.len()).map_err(|_| PublishError::Rejected(Error::InvalidInput))?;
@@ -217,6 +221,7 @@ async fn write_events(db: &mut PgConnection, events: Vec<EventDraft>) -> Result<
             .take(WRITE_PAGE_ROWS)
             .map(draft_value)
             .collect();
+        let is_last = events.len() == 0;
         let length = page.len() as i64;
         let page = Value::Array(page);
         let (placed, offset, occurred_at): (bool, i64, OffsetDateTime) = if let Some(time) = time {
@@ -225,16 +230,20 @@ async fn write_events(db: &mut PgConnection, events: Vec<EventDraft>) -> Result<
                 .bind(start)
                 .bind(length)
                 .bind(time)
+                .bind(is_last)
+                .bind(is_last && wake_jobs)
                 .fetch_one(&mut *db)
                 .await?
         } else {
-            // Reserve the whole contiguous range and write the first page
-            // in one statement. The clock lock and time cover every page.
+            // Reserve the whole contiguous range, write the first page, and (for
+            // single-page commits) enqueue pg_notify in one statement under the clock lock.
             sqlx::query_as(ALLOCATE_EVENTS)
                 .bind(page)
                 .bind(count)
                 .bind(length)
                 .bind(reset_window)
+                .bind(is_last)
+                .bind(is_last && wake_jobs)
                 .fetch_one(&mut *db)
                 .await?
         };

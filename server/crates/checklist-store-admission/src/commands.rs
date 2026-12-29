@@ -18,7 +18,7 @@ use lookup::{committed_receipt_error, lock_status_removal};
 pub(crate) use journal::{
     command_row, lock_publication, lock_removal, project_receipt, save_terminal,
 };
-use journal::{is_legacy, legacy_row, recorded_command_exists};
+use journal::{legacy_row, probe_command_state, probe_legacy_and_command_row};
 
 use super::{
     Access, Admission, Authorize, Caller, CommandDigest, CommandId, CommandScope, IssuerKind,
@@ -170,12 +170,7 @@ impl AdmissionStore {
         let result = self
             .submit_once(command, scope, id, policy, &mut apply)
             .await;
-        let retryable = matches!(
-            &result,
-            Err(error @ Error::Database(_))
-                if matches!(error.sqlstate(), Some("40001" | "40P01" | "55P03"))
-        );
-        if !retryable {
+        if !result.as_ref().is_err_and(is_retryable_submit_error) {
             return result;
         }
         let jitter = 20 + u64::from(Uuid::new_v4().as_bytes()[0] % 45);
@@ -262,4 +257,70 @@ async fn authorize_submission<'a>(
         .authorize(db, command.caller, command.scope, access)
         .await?;
     Ok(access)
+}
+
+fn is_retryable_submit_error(error: &Error) -> bool {
+    matches!(error, Error::Database(_) | Error::ReceiptUnavailable { .. })
+        && matches!(error.sqlstate(), Some("40001" | "40P01" | "55P03"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::error::{DatabaseError, ErrorKind};
+    use std::{borrow::Cow, error::Error as StdError, fmt};
+
+    #[derive(Debug)]
+    struct TransientSqlState(&'static str);
+
+    impl fmt::Display for TransientSqlState {
+        fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(out, "sqlstate {}", self.0)
+        }
+    }
+
+    impl StdError for TransientSqlState {}
+
+    impl DatabaseError for TransientSqlState {
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+        fn message(&self) -> &str {
+            "transient contention"
+        }
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(self.0))
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn StdError + Send + Sync + 'static> {
+            self
+        }
+        fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn StdError + Send + Sync + 'static) {
+            self
+        }
+    }
+
+    #[test]
+    fn transient_sqlstates_retry_across_receipt_unavailable() {
+        let make =
+            |sqlstate| Error::from(sqlx::Error::Database(Box::new(TransientSqlState(sqlstate))));
+        for sqlstate in ["40001", "40P01", "55P03"] {
+            assert!(is_retryable_submit_error(&make(sqlstate)));
+            assert!(is_retryable_submit_error(&Error::receipt_unavailable(
+                "cmd-owner",
+                make(sqlstate),
+            )));
+        }
+        assert!(!is_retryable_submit_error(&make("23505")));
+        assert!(!is_retryable_submit_error(&Error::receipt_unavailable(
+            "cmd-owner",
+            make("23505"),
+        )));
+        assert!(!is_retryable_submit_error(&Error::receipt_unavailable(
+            "cmd-owner",
+            Error::Conflict,
+        )));
+    }
 }

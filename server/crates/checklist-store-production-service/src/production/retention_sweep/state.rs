@@ -18,10 +18,20 @@ pub struct RetentionSweep {
     pub(super) state: tokio::sync::Mutex<SweepState>,
 }
 
+#[derive(Clone, Default)]
+pub(in crate::production) enum IdleCursor {
+    #[default]
+    Unset,
+    FromStart,
+    After(String),
+}
+
 #[derive(Default)]
 pub(super) struct SweepState {
     pub(super) scans: HashMap<String, ActiveProjectScan>,
     lock_streak: Option<(String, String, u8)>,
+    persisted_revision: Option<i64>,
+    idle_cursor: IdleCursor,
 }
 
 pub(super) struct ActiveProjectScan {
@@ -69,6 +79,36 @@ impl RetentionSweep {
 
     pub(super) async fn clear_lock_streak(&self) {
         self.state.lock().await.lock_streak = None;
+    }
+
+    pub(in crate::production) async fn idle_start(
+        &self,
+        persisted_revision: Option<i64>,
+        persisted_project: Option<&str>,
+    ) -> (Option<String>, bool) {
+        let mut state = self.state.lock().await;
+        if state.persisted_revision != persisted_revision {
+            state.persisted_revision = persisted_revision;
+            state.idle_cursor = IdleCursor::Unset;
+        }
+        match &state.idle_cursor {
+            IdleCursor::Unset => match persisted_project {
+                Some(project) => (Some(project.to_owned()), true),
+                None => (None, false),
+            },
+            IdleCursor::FromStart => (None, false),
+            IdleCursor::After(project) => (Some(project.clone()), false),
+        }
+    }
+
+    pub(in crate::production) async fn set_idle_cursor(
+        &self,
+        persisted_revision: Option<i64>,
+        cursor: IdleCursor,
+    ) {
+        let mut state = self.state.lock().await;
+        state.persisted_revision = persisted_revision;
+        state.idle_cursor = cursor;
     }
 
     pub(super) async fn settle_ticket(

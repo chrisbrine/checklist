@@ -5,12 +5,12 @@ WITH due AS (
   WHERE kind = $1 AND machine_id IS NOT DISTINCT FROM $2
     AND ($7::uuid IS NULL OR target_id=$7::uuid::text)
     AND ($6::text[] IS NULL OR EXISTS (
-      -- Probe the primary key; the text equality keeps the exact match. A
-      -- target that is not a uuid matches no operation and raises no error.
+      -- Probe the primary key only for exact canonical lowercase hyphenated UUIDs;
+      -- a non-UUID target matches no operation and raises no error.
       SELECT FROM checklist.operations o
-      WHERE o.id=CASE WHEN pg_input_is_valid(worker_jobs.target_id,'uuid')
+      WHERE o.id=CASE WHEN worker_jobs.target_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                       THEN worker_jobs.target_id::uuid END
-        AND o.id::text=worker_jobs.target_id AND o.method=ANY($6)
+        AND o.method=ANY($6)
         AND (o.method<>'media_round_delete' OR NOT EXISTS (
            SELECT FROM checklist.operations h WHERE h.project_id=o.project_id
              AND h.method='media_round_delete' AND h.state IN ('queued','running')
@@ -31,4 +31,4 @@ SET state = CASE WHEN attempt_count >= $5 THEN 'suspended' ELSE 'leased' END,
                        ELSE clock_timestamp() + interval '30 seconds' END,
     lease_epoch = lease_epoch + 1, attempt_count = LEAST(attempt_count + 1, $5)
 FROM due WHERE j.id = due.id
-RETURNING j.id, lease_epoch, lease_until,target_id::text
+RETURNING j.id, lease_epoch, lease_until, target_id::text, j.project_id::text

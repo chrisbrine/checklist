@@ -2,9 +2,9 @@
 
 pub use checklist_store_projects::epics;
 mod attachments;
-pub mod cache;
 mod epic_delete;
 mod read_helpers;
+pub use read_helpers::read_ticket;
 pub mod taxonomy;
 pub mod ticket_page;
 

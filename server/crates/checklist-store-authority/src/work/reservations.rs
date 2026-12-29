@@ -12,24 +12,41 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) async fn lock_storage(db: &mut PgConnection, storage: &str) -> super::Result<()> {
-    if fleet_workspace_storage(storage) {
+pub(super) async fn lock_storage_all(
+    db: &mut PgConnection,
+    storage: &BTreeSet<String>,
+) -> super::Result<()> {
+    if storage.is_empty() {
+        return Ok(());
+    }
+    let fleet: Vec<&str> = storage
+        .iter()
+        .filter(|id| fleet_workspace_storage(id))
+        .map(String::as_str)
+        .collect();
+    if !fleet.is_empty() {
         sqlx::query(
-            "INSERT INTO checklist.reservation_storage (id) VALUES ($1) ON CONFLICT DO NOTHING",
+            "INSERT INTO checklist.reservation_storage (id)
+             SELECT unnest($1::text[])
+             ON CONFLICT DO NOTHING",
         )
-        .bind(storage)
+        .bind(&fleet)
         .execute(&mut *db)
         .await?;
     }
-    let found: Option<String> = sqlx::query_scalar(
-        "SELECT id::text FROM checklist.reservation_storage WHERE id=$1 FOR UPDATE",
+    let all: Vec<&str> = storage.iter().map(String::as_str).collect();
+    let locked: Vec<String> = sqlx::query_scalar(
+        "SELECT id::text FROM checklist.reservation_storage
+         WHERE id = ANY($1::text[])
+         ORDER BY id FOR UPDATE",
     )
-    .bind(storage)
-    .fetch_optional(&mut *db)
+    .bind(&all)
+    .fetch_all(&mut *db)
     .await?;
-    found
-        .map(|_| ())
-        .ok_or_else(|| Fault::code("FILE_ACCESS_REQUIRED"))
+    if locked.len() != all.len() {
+        return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+    }
+    Ok(())
 }
 pub(super) use validation::validate;
 

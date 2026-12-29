@@ -11,7 +11,6 @@ pub mod source_capture;
 
 pub mod admission;
 pub mod base;
-pub mod cache;
 pub mod events;
 pub mod production;
 pub mod queues;

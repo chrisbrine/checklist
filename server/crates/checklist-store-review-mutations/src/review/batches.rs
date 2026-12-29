@@ -112,7 +112,7 @@ async fn prepare_inner(
     let selectors: Vec<Value> = tasks.iter().map(|task| json!({"task_id":task})).collect();
     if method == "batch_review_record" {
         // A verdict can revive the implementing holder's historical writes.
-        super::lock_tasks(db, project, &tasks).await?;
+        super::lock_tasks(db, project, &tasks, true).await?;
     }
     let selected: Vec<_> = selectors
         .iter()

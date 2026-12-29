@@ -1,6 +1,7 @@
 use super::*;
 use crate::base::dependencies::{Settings, database_at};
 use reqwest::Url;
+use sqlx::postgres::PgPoolOptions;
 use tokio::time::{sleep, timeout};
 
 #[tokio::test]
@@ -26,41 +27,39 @@ async fn main_pools_start_empty_and_keep_their_limits() {
 }
 
 #[tokio::test]
-async fn startup_pool_lane_sets_statement_cache_capacity_to_1024() {
+async fn secondary_pool_lanes_set_timeouts_idle_eviction_and_statement_cache() {
     let base = PgPoolOptions::new()
         .connect_lazy("postgres://postgres@127.0.0.1:1/unused")
         .unwrap();
+    let background =
+        crate::base::application::startup::evicting_pool_lane(&base, 9, Duration::from_secs(5));
+    assert_eq!(background.options().get_max_connections(), 9);
+    assert_eq!(
+        background.options().get_acquire_timeout(),
+        Duration::from_secs(5)
+    );
+    assert_eq!(
+        background.options().get_idle_timeout(),
+        Some(Duration::from_secs(60))
+    );
+    let hint =
+        crate::base::application::startup::evicting_pool_lane(&base, 4, Duration::from_secs(2));
+    assert_eq!(hint.options().get_max_connections(), 4);
+    assert_eq!(hint.options().get_acquire_timeout(), Duration::from_secs(2));
+    assert_eq!(
+        hint.options().get_idle_timeout(),
+        Some(Duration::from_secs(60))
+    );
     let lane = crate::base::application::startup::pool_lane(&base, 2);
+    assert_eq!(
+        lane.options().get_idle_timeout(),
+        Some(Duration::from_secs(60))
+    );
     let debug = format!("{:?}", lane.connect_options());
     assert!(
         debug.contains("statement_cache_capacity: 1024"),
         "unexpected lane connect options: {debug}"
     );
-}
-
-#[test]
-fn overlapping_returns_retire_each_surplus_slot_once() {
-    let start = Instant::now();
-    let idle = Duration::from_secs(60);
-    let mut times = [start; 6];
-    let now = start + idle;
-    assert!(!retain(&mut times, 4, now, idle));
-    assert!(retain(&mut times, 4, now, idle));
-    assert!(!retain(&mut times[..5], 4, now, idle));
-}
-
-#[test]
-fn serial_traffic_keeps_one_spare_and_recent_bursts_keep_their_capacity() {
-    let start = Instant::now();
-    let at = |seconds| start + Duration::from_secs(seconds);
-    let idle = Duration::from_secs(60);
-    let mut times = [start; 8];
-    assert!(retain(&mut times, 7, at(49), idle));
-    assert!(retain(&mut times, 4, at(50), idle));
-    assert!(!retain(&mut times, 7, at(60), idle));
-    assert!(retain(&mut times[..5], 4, at(109), idle));
-    assert!(!retain(&mut times[..5], 4, at(110), idle));
-    assert!(retain(&mut times[..2], 1, at(180), idle));
 }
 
 #[tokio::test]

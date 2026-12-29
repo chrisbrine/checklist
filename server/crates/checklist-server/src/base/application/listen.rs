@@ -1,50 +1,34 @@
-use super::{BrowserWakes, PgPool, Store, watch};
+use super::{BrowserWakes, PgPool, watch};
 use checklist_store_activity_service::events::{Wake, WakeListener};
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 use tokio::{task::JoinHandle, time::sleep};
 
 pub(super) fn start(
-    store: Arc<Store>,
     pool: PgPool,
     notify: watch::Sender<()>,
     web_enabled: bool,
 ) -> (Vec<JoinHandle<()>>, watch::Receiver<Option<u64>>) {
     let (browser_wakes, receiver) = BrowserWakes::new();
-    let mut tasks = vec![tokio::spawn(run(store, pool.clone(), notify))];
+    let mut tasks = vec![tokio::spawn(run(pool.clone(), notify))];
     if web_enabled {
         tasks.push(tokio::spawn(browser(pool, browser_wakes)));
     }
     (tasks, receiver)
 }
 
-async fn run(store: Arc<Store>, pool: PgPool, notify: watch::Sender<()>) {
+async fn run(pool: PgPool, notify: watch::Sender<()>) {
     loop {
-        store.flush_cache();
         notify.send_replace(());
         if let Ok(mut listener) = WakeListener::connect_pool(&pool).await {
-            listen_connected(&store, &mut listener, &notify).await;
+            listen_connected(&mut listener, &notify).await;
         }
         sleep(Duration::from_secs(1)).await;
     }
 }
 
-async fn listen_connected(store: &Store, listener: &mut WakeListener, notify: &watch::Sender<()>) {
-    let mut checkpoint = store.advance_cache(None).await.ok();
+async fn listen_connected(listener: &mut WakeListener, notify: &watch::Sender<()>) {
     notify.send_replace(());
-    loop {
-        match listener.next().await {
-            Ok(Wake::Changes) => {
-                checkpoint = store.advance_cache(checkpoint).await.ok();
-            }
-            Ok(Wake::Jobs) => {
-                notify.send_replace(());
-                continue;
-            }
-            Ok(Wake::Reconnected | Wake::BrowserAuthority) | Err(_) => break,
-        }
-        if checkpoint.is_none() {
-            store.flush_cache();
-        }
+    while matches!(listener.next().await, Ok(Wake::Changes | Wake::Jobs)) {
         notify.send_replace(());
     }
 }

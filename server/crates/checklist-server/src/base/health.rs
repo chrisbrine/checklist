@@ -181,17 +181,12 @@ async fn metrics(State(probes): State<Probes>) -> impl IntoResponse {
     );
     if let Some(store) = &probes.store {
         use std::fmt::Write;
-        let stats = store.cache_stats();
         let (pool_count, pool_total, pool_max) = store.pool_begin_metrics();
         let _ = write!(
             body,
-            "# TYPE checklist_cache_hits_total counter\nchecklist_cache_hits_total {}\n\
-             # TYPE checklist_cache_misses_total counter\nchecklist_cache_misses_total {}\n\
-             # TYPE checklist_cache_retained_bytes gauge\nchecklist_cache_retained_bytes {}\n\
-             # TYPE checklist_pool_begin_count_total counter\nchecklist_pool_begin_count_total {pool_count}\n\
+            "# TYPE checklist_pool_begin_count_total counter\nchecklist_pool_begin_count_total {pool_count}\n\
              # TYPE checklist_pool_begin_microseconds_total counter\nchecklist_pool_begin_microseconds_total {pool_total}\n\
-             # TYPE checklist_pool_begin_microseconds_max gauge\nchecklist_pool_begin_microseconds_max {pool_max}\n",
-            stats.hits, stats.misses, stats.retained_bytes
+             # TYPE checklist_pool_begin_microseconds_max gauge\nchecklist_pool_begin_microseconds_max {pool_max}\n"
         );
     }
     (
