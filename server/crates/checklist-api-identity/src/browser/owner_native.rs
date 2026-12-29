@@ -83,30 +83,30 @@ where
         return Ok(harden(response));
     }
     let mut parts = parts;
+    let raw_path = parts.uri.path().to_owned();
+    let (write_method, is_command) = if let Some(method) = command_method(&raw_path) {
+        (method, true)
+    } else if let Some((method, _)) = owner_http_write_method(&raw_path) {
+        (method, false)
+    } else {
+        return Err(Error::Unauthorized.into());
+    };
     rewrite_project_selector(&mut parts)?;
-    dispatch_post(api, &reader, verified, parts, body, forward).await
+    dispatch_post(api, &reader, verified, (parts, body), (write_method, is_command), forward).await
 }
 
 async fn dispatch_post<F, Fut>(
     api: &BrowserApi,
     reader: &BrowserRequest,
     verified: VerifiedBrowserOwner,
-    mut parts: Parts,
-    body: Body,
+    (mut parts, body): (Parts, Body),
+    (write_method, is_command): (&str, bool),
     forward: F,
 ) -> Result<Response, AuthError>
 where
     F: FnOnce(Request) -> Fut,
     Fut: Future<Output = Response>,
 {
-    let path = parts.uri.path().to_owned();
-    let (write_method, is_command) = if let Some(method) = command_method(&path) {
-        (method, true)
-    } else if let Some((method, _)) = owner_http_write_method(&path) {
-        (method, false)
-    } else {
-        return Err(Error::Unauthorized.into());
-    };
     if parts.uri.query().is_some()
         || parts
             .headers

@@ -79,14 +79,37 @@ fn segment(value: &str) -> bool {
 }
 
 /// Project path segments accept canonical `p1_<hex>` selectors (up to 1027 bytes
-/// for 512-byte project IDs) as well as direct ASCII path segments up to 512 bytes.
+/// for 512-byte UTF-8 project IDs) as well as direct or percent-encoded segments
+/// whose decoded byte length is within `1..=512`.
 fn project_segment(value: &str) -> bool {
-    browser_selector::valid(value)
-        || ((1..=512).contains(&value.len())
-            && !value.contains('/')
-            && !value.contains('\\')
-            && !matches!(value, "." | "..")
-            && value.bytes().all(|b| b.is_ascii_graphic() && b != b'?'))
+    browser_selector::valid(value) || direct_project_segment(value)
+}
+
+fn direct_project_segment(value: &str) -> bool {
+    if value.is_empty()
+        || value.len() > 1536
+        || value.contains('/')
+        || value.contains('\\')
+        || matches!(value, "." | "..")
+        || !value.bytes().all(|b| b.is_ascii_graphic() && b != b'?')
+    {
+        return false;
+    }
+    decoded_segment_len(value.as_bytes()).is_some_and(|n| (1..=512).contains(&n))
+}
+
+fn decoded_segment_len(bytes: &[u8]) -> Option<usize> {
+    let (mut i, mut decoded) = (0usize, 0usize);
+    while i < bytes.len() {
+        i += if bytes[i] == b'%' {
+            decode_percent(bytes, i)?;
+            3
+        } else {
+            1
+        };
+        decoded += 1;
+    }
+    Some(decoded)
 }
 
 /// Validate one owner command method name (ASCII lowercase identifier, not host-only).

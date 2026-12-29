@@ -28,17 +28,21 @@ pub(super) async fn seed_work_statuses(f: &Fixture) {
 }
 
 async fn verify_checkpoint_cross_session_and_release(http: &Http, reader: &mut Reader) {
-    let (ticket_a, attempt_a, orig_session) = {
+    let (ticket_a, attempt_a, claim_cmd, task_rev, orig_session) = {
         let browser = Browser(http, reader);
         let ticket_a = create_question_ticket(&browser, "Browser Claim Release").await;
-        let attempt_a = claim_without_leaking_token(&browser, &ticket_a).await;
+        let (attempt_a, claim_cmd, task_rev) = claim_without_leaking_token(&browser, &ticket_a).await;
         let checkpoint = browser
             .submit_owner("/v1/commands/work_checkpoint", "work_checkpoint", Some(PROJECT), &json!({"attempt_id": attempt_a, "progress": "First checkpoint"}))
             .await;
         assert_eq!(checkpoint["result"]["id"], attempt_a);
         assert!(!checkpoint.to_string().contains("claim_token"));
-        (ticket_a, attempt_a, std::mem::replace(&mut reader.session, encode_secret(&[9; 16])))
+        (ticket_a, attempt_a, claim_cmd, task_rev, std::mem::replace(&mut reader.session, encode_secret(&[9; 16])))
     };
+    let recover_args = json!({
+        "task_id": ticket_a, "expected_revision": task_rev, "attempt_id": attempt_a,
+        "expected_attempt_revision": 2, "original_command_id": claim_cmd,
+    });
     {
         let other_browser = Browser(http, reader);
         let args = json!({"attempt_id": attempt_a, "progress": "Hijack attempt"});
@@ -50,9 +54,36 @@ async fn verify_checkpoint_cross_session_and_release(http: &Http, reader: &mut R
             Some("STALE_CLAIM"),
         )
         .await;
+        let rch = body(other_browser.challenge_method("work_claim_recover", Some(PROJECT), &recover_args, None)).await;
+        let rpay = json!({"project_id": PROJECT, "args": recover_args, "command_id": rch["command_id"]});
+        refused(
+            other_browser.signed(other_browser.post("/v1/commands/work_claim_recover", rpay), &rch),
+            StatusCode::FORBIDDEN,
+            Some("FORBIDDEN"),
+        )
+        .await;
     }
     reader.session = orig_session;
-    let released = Browser(http, reader)
+    let orig = Browser(http, reader);
+    // Original session's token was NOT rotated by the refused cross-session recovery.
+    let still_valid = orig
+        .submit_owner("/v1/commands/work_checkpoint", "work_checkpoint", Some(PROJECT), &json!({"attempt_id": attempt_a, "progress": "Unrotated checkpoint"}))
+        .await;
+    assert_eq!(still_valid["result"]["id"], attempt_a);
+    let same_recover_args = json!({
+        "task_id": ticket_a, "expected_revision": task_rev, "attempt_id": attempt_a,
+        "expected_attempt_revision": 3, "original_command_id": claim_cmd,
+    });
+    let recovered = orig
+        .submit_owner("/v1/commands/work_claim_recover", "work_claim_recover", Some(PROJECT), &same_recover_args)
+        .await;
+    assert_eq!(recovered["result"]["id"], attempt_a);
+    assert!(!recovered.to_string().contains("claim_token"));
+    let post_recover = orig
+        .submit_owner("/v1/commands/work_checkpoint", "work_checkpoint", Some(PROJECT), &json!({"attempt_id": attempt_a, "progress": "Post-recovery checkpoint"}))
+        .await;
+    assert_eq!(post_recover["result"]["id"], attempt_a);
+    let released = orig
         .submit_owner("/v1/commands/work_release", "work_release", Some(PROJECT), &json!({"attempt_id": attempt_a, "reason": "Finished test"}))
         .await;
     assert_eq!(released["result"]["id"], ticket_a);
@@ -60,7 +91,7 @@ async fn verify_checkpoint_cross_session_and_release(http: &Http, reader: &mut R
 
 async fn verify_validate_and_submit_without_token(browser: &Browser<'_>) {
     let ticket_b = create_question_ticket(browser, "Browser Claim Submit").await;
-    let attempt_b = claim_without_leaking_token(browser, &ticket_b).await;
+    let (attempt_b, _, _) = claim_without_leaking_token(browser, &ticket_b).await;
     let submit_payload = json!({
         "attempt_id": attempt_b, "task_id": ticket_b, "acceptance_revision": 1,
         "evidence_manifest": {"kind": "decision", "decision": {"text": "Verified from browser"}},
@@ -97,12 +128,16 @@ async fn create_question_ticket(browser: &Browser<'_>, title: &str) -> String {
     created["result"]["id"].as_str().unwrap().to_owned()
 }
 
-async fn claim_without_leaking_token(browser: &Browser<'_>, task_id: &str) -> String {
+async fn claim_without_leaking_token(browser: &Browser<'_>, task_id: &str) -> (String, String, i64) {
     let claimed = browser
         .submit_owner("/v1/commands/work_claim", "work_claim", Some(PROJECT), &json!({"task_id": task_id, "phase": "implementation", "expected_revision": 1}))
         .await;
     assert!(!claimed.to_string().contains("claim_token"), "claim_token must never leak: {claimed}");
-    claimed["result"]["id"].as_str().unwrap().to_owned()
+    (
+        claimed["result"]["id"].as_str().unwrap().to_owned(),
+        claimed["command_id"].as_str().unwrap().to_owned(),
+        claimed["result"]["task"]["revision"].as_i64().unwrap(),
+    )
 }
 
 pub(super) async fn seed_long_project(f: &Fixture, id: &str) {

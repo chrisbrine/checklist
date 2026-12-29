@@ -21,16 +21,19 @@ pub fn path_matches(template: &str, raw_path: &str) -> bool {
 }
 
 fn segment_matches(template: &str, value: &str) -> bool {
-    if template.starts_with('{') {
-        encoded_segment(value.as_bytes())
+    if matches!(template, "{project_id}" | "{p}") {
+        encoded_segment(value.as_bytes(), true)
+    } else if template.starts_with('{') {
+        encoded_segment(value.as_bytes(), false)
     } else {
         template == value
     }
 }
 
-fn encoded_segment(raw: &[u8]) -> bool {
+fn encoded_segment(raw: &[u8], full_identifier: bool) -> bool {
     // This is the published ingress segment grammar, in encoded characters.
     // A leading dot needs a path character immediately after it.
+    // Project identifier segments accept full 512-byte identifier_valid IDs.
     let (leading_dot, raw) = match raw.strip_prefix(b".") {
         Some(tail) => (1, tail),
         None => (0, raw),
@@ -38,7 +41,12 @@ fn encoded_segment(raw: &[u8]) -> bool {
     let Some(mut rest) = path_char(raw) else {
         return false;
     };
-    for _ in 0..(511 - leading_dot) {
+    let tail_steps = if full_identifier {
+        511 - leading_dot
+    } else {
+        510
+    };
+    for _ in 0..tail_steps {
         rest = match rest {
             [] => return true,
             [b'.', tail @ ..] => tail,

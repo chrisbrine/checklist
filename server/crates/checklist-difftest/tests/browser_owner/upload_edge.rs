@@ -24,12 +24,23 @@ async fn real_gateway_covers_auth_admin_query_decoding_work_vault_and_long_selec
     let (gateway, _process) = Gateway::start(&f, &api).await;
     let csrf = gateway.establish().await;
 
-    let long_id = format!("gw-long-{}", "p".repeat(504));
+    let long_id = format!("gw-u-{}\u{00e9}", "p".repeat(505));
+    assert_eq!(long_id.len(), 512);
     seed_long_project(&f, &long_id).await;
     let long_sel = browser_selector::encode(&long_id).unwrap();
     assert_eq!(long_sel.len(), 1027);
     let settings = body(gateway.request(Method::GET, &format!("/v1/projects/{long_sel}/settings"))).await;
     assert!(settings["data"].is_object());
+    let over_sel = format!("p1_{}", "70".repeat(513));
+    assert_eq!(over_sel.len(), 1029);
+    let bad_get = gateway.request(Method::GET, &format!("/v1/projects/{over_sel}/settings")).send().await.unwrap();
+    assert!(bad_get.status().is_client_error(), "expected >512B GET refusal, got {}", bad_get.status());
+    let bad_post = gateway
+        .request(Method::POST, &format!("/v1/projects/{over_sel}/uploads"))
+        .header(header::ORIGIN, ORIGIN)
+        .header("x-checklist-web-csrf", &csrf);
+    let bad_post_resp = json_post(bad_post, json!({"args": {}})).send().await.unwrap();
+    assert!(bad_post_resp.status().is_client_error(), "expected >512B POST refusal, got {}", bad_post_resp.status());
 
     let created = gateway
         .submit_method(
@@ -46,7 +57,7 @@ async fn real_gateway_covers_auth_admin_query_decoding_work_vault_and_long_selec
     .await;
     assert!(queried.to_string().contains(tid), "expected decoded query match for {tid}: {queried}");
 
-    check_auth_enroll_and_host(&f, &gateway, &csrf).await;
+    check_auth_enroll_and_host(&f, &gateway, &long_id, &long_sel, &csrf).await;
     check_gateway_work_claim_vault(&gateway, tid, &csrf).await;
 }
 
@@ -66,7 +77,7 @@ async fn check_gateway_work_claim_vault(gateway: &Gateway, tid: &str, csrf: &str
     assert_eq!(rel["result"]["id"], tid);
 }
 
-async fn check_auth_enroll_and_host(f: &Fixture, gateway: &Gateway, csrf: &str) {
+async fn check_auth_enroll_and_host(f: &Fixture, gateway: &Gateway, long_id: &str, long_sel: &str, csrf: &str) {
     let owner_enroll = gateway
         .post_owner_json(
             "/v1/auth/owner/enrollments", None,
@@ -77,12 +88,36 @@ async fn check_auth_enroll_and_host(f: &Fixture, gateway: &Gateway, csrf: &str) 
     assert_eq!(owner_enroll["proof_kind"], "browser_authelia_session");
     assert!(owner_enroll["result"]["approval_id"].is_string());
 
+    let mut enroll_approval = fixtures::machine_approval(Permission::Write);
+    enroll_approval.workspaces[0].id = "gw-enroll-ws".into();
+    enroll_approval.workspaces[0].root_ref = "gw-enroll-root".into();
+    enroll_approval.workspaces[0].root_fingerprint = Digest::hash(b"gw-enroll-root");
+    enroll_approval.workspaces[0].capabilities = ["task_create".into(), "task_edit".into()].into();
+    let mach_enroll = gateway
+        .post_owner_json(
+            "/v1/auth/machines/enrollments", None,
+            &json!({"purpose": "machine_enroll", "target": {"issuer_id": "web-machine-2", "fingerprint": "b".repeat(64), "purpose": "machine_attestation"}, "machine": enroll_approval}),
+            csrf,
+        )
+        .await;
+    assert_eq!(mach_enroll["proof_kind"], "browser_authelia_session");
+    assert!(mach_enroll["result"]["approval_id"].is_string());
+
     let key = Key::new();
     let mut approval = fixtures::machine_approval(Permission::Write);
     approval.workspaces[0].id = "gw-admin-workspace".into();
     approval.workspaces[0].root_ref = "gw-admin-root".into();
     approval.workspaces[0].root_fingerprint = Digest::hash(b"gw-admin-root");
     let machine = f.enroll_approved_machine("gw-admin-machine", &key, approval).await;
+    sqlx::query(
+        "INSERT INTO checklist.project_grants (project_id, issuer_id, generation, capabilities)
+         VALUES ($1, $2, 1, '[\"task_edit\"]'::jsonb)",
+    )
+    .bind(long_id)
+    .bind(&machine.issuer_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
     let computer_id = Uuid::new_v4();
     let host = MachineHost { computer_id, name: "Studio Box".into(), platform: MachinePlatform::Linux };
     let assoc = gateway
@@ -93,10 +128,15 @@ async fn check_auth_enroll_and_host(f: &Fixture, gateway: &Gateway, csrf: &str) 
         .post_owner_json(&format!("/v1/auth/computers/{computer_id}/rename"), None, &json!({"name": "Studio Box 2"}), csrf)
         .await;
     assert_eq!(renamed["result"]["host"]["name"], "Studio Box 2");
-    check_auth_grants_and_revoke(gateway, &machine.issuer_id, csrf).await;
+    check_auth_grants_and_revoke(gateway, &machine.issuer_id, long_id, long_sel, csrf).await;
 }
 
-async fn check_auth_grants_and_revoke(gateway: &Gateway, issuer_id: &str, csrf: &str) {
+async fn check_auth_grants_and_revoke(gateway: &Gateway, issuer_id: &str, long_id: &str, long_sel: &str, csrf: &str) {
+    let unicode_grant = gateway
+        .post_owner_json(&format!("/v1/auth/project-grants/{long_sel}/{issuer_id}/revoke"), Some(long_id), &json!({}), csrf)
+        .await;
+    assert_eq!(unicode_grant["result"]["issuer_id"], issuer_id);
+    assert_eq!(unicode_grant["result"]["project_id"], long_id);
     let grants = gateway
         .post_owner_json(
             &format!("/v1/auth/issuers/{issuer_id}/grants"), None,
@@ -164,6 +204,51 @@ async fn real_gateway_and_transfer_edge_complete_browser_upload_reissue_and_comm
     let state: String = sqlx::query_scalar("SELECT state FROM checklist.uploads WHERE id=$1")
         .bind(Uuid::parse_str(&upload_id).unwrap()).fetch_one(&f.pool).await.unwrap();
     assert_eq!(state, "published");
+    check_unicode_upload_selectors(&f, &gateway, payload.len(), &sha, &csrf).await;
+}
+
+async fn check_unicode_upload_selectors(
+    f: &Fixture, gateway: &Gateway, len: usize, sha: &str, csrf: &str,
+) {
+    // 255-byte Unicode project ID (max S3 locator segment, 513-byte p1_ selector -> 259-byte
+    // percent-encoded segment) succeeds on upload reserve POST through real gateway & ingress.
+    let uni_id = format!("up-u-{}\u{00e9}", "q".repeat(248));
+    assert_eq!(uni_id.len(), 255);
+    seed_long_project(f, &uni_id).await;
+    let uni_sel = browser_selector::encode(&uni_id).unwrap();
+    assert_eq!(uni_sel.len(), 513);
+    let uni_reserve = gateway
+        .post_owner_json(
+            &format!("/v1/projects/{uni_sel}/uploads"), Some(&uni_id),
+            &json!({"kind": "project_icon", "name": "icon.png", "size": len, "sha256": sha}),
+            csrf,
+        )
+        .await;
+    assert_eq!(uni_reserve["proof_kind"], "browser_authelia_session");
+    assert!(uni_reserve["result"]["upload_id"].is_string());
+
+    // 512-byte Unicode project ID (1027-byte p1_ selector -> 516-byte percent-encoded segment)
+    // passes gateway & private ingress dispatch cleanly (reaching the native upload handler
+    // rather than failing with 401/403 route refusal).
+    let max_uni_id = format!("up-m-{}\u{00e9}", "r".repeat(505));
+    assert_eq!(max_uni_id.len(), 512);
+    seed_long_project(f, &max_uni_id).await;
+    let max_uni_sel = browser_selector::encode(&max_uni_id).unwrap();
+    assert_eq!(max_uni_sel.len(), 1027);
+    let max_req = gateway
+        .request(Method::POST, &format!("/v1/projects/{max_uni_sel}/uploads"))
+        .header(header::ORIGIN, ORIGIN)
+        .header("x-checklist-web-csrf", csrf);
+    let max_resp = json_post(max_req, json!({
+        "project_id": max_uni_id,
+        "args": {"kind": "project_icon", "name": "icon.png", "size": len, "sha256": sha}
+    }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(max_resp.status(), StatusCode::BAD_REQUEST);
+    let max_body: Value = serde_json::from_slice(&max_resp.bytes().await.unwrap()).unwrap();
+    assert_eq!(max_body["error"]["code"], "INVALID_INPUT");
 }
 
 fn assert_proxy_only_transfer(transfer: &Value, upload_id: &str) {
