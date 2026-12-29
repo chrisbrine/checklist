@@ -83,8 +83,8 @@ struct Keyboard {
         try await Task.sleep(for: .milliseconds(500))
     }
 
-    func scroll(_ distance: Int) async throws {
-        let page = try XCTUnwrap(window.page), spot = page.convert(CGPoint(x: page.bounds.maxX - 60, y: page.bounds.midY), to: nil)
+    func scroll(_ distance: Int, x: CGFloat? = nil) async throws {
+        let page = try XCTUnwrap(window.page), spot = page.convert(CGPoint(x: x ?? page.bounds.maxX - 60, y: page.bounds.midY), to: nil)
         let top = try XCTUnwrap(NSScreen.screens.first).frame.maxY
         for _ in 0..<12 {
             let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-distance / 12), wheel2: 0, wheel3: 0))

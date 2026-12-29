@@ -29,6 +29,9 @@ export class Sight {
   #heard = "0";
   /** The last question to the app. A scroll after it makes the answer old. */
   #question = null;
+  /** Details of another take opens in the same step in which that one becomes the current one. */
+  isOpening = false;
+  #hasDetails = false;
 
   constructor(page) { this.page = page; }
 
@@ -125,6 +128,24 @@ export class Sight {
     this.look();
   }
 
+  /** After a drawing. The strip decides the current take, and the owner reads about one in Details, so both are always the same one. When another take becomes the
+   * current one, by a key, a decision, a press or a live change, Details of the one before goes away, and the focus goes to the heading of the new one. The closing
+   * draws the page again, and only that drawing tells the app of the new take. */
+  closesDetails() {
+    const {app: {detail}, rounds: {currentId}} = this.page;
+    if (this.isOpening || !desktop().can("strip") || detail.view?.kind !== "item" || detail.view.id === currentId) return false;
+    detail.trigger = `card:${currentId}`;
+    detail.close();
+    return true;
+  }
+
+  /** After a drawing. Details has just closed. The takes stand where they were, and there another one than that of the strip shows more of itself. */
+  isLeftBehind() {
+    const hadDetails = this.#hasDetails;
+    this.#hasDetails = Boolean(this.page.app.detail.view);
+    return hadDetails && !this.#hasDetails && this.#isOn && Boolean(this.page.rounds.currentId) && this.#next() !== this.page.rounds.currentId;
+  }
+
   #stay() {
     this.#own = this.#place();
     this.page.place.keep();
@@ -139,10 +160,11 @@ export class Sight {
   /** The current take rests on the screen or away from it, or the page moves and the take still goes along or has left the screen. */
   #state() { return this.#isStirred ? (this.#isInView ? "moving" : "leaving") : this.#isInView ? "shown" : "away"; }
 
-  /** In the list with a third of its pictures or more, or alone in Details. */
+  /** In the list with a third of its pictures or more, or alone in Details. Beside Details of another take nobody could tell which one is meant. */
   get #isInView() {
     const {app: {detail: {view}}, isCovered, rounds: {currentId}} = this.page;
-    if (isCovered) return view?.kind === "item" && view.id === currentId;
+    if (view?.kind === "item" && view.id !== currentId) return false;
+    if (isCovered) return view?.kind === "item";
     const node = partOf(currentId);
     return Boolean(node) && shareOf(boxOf(node), viewOf()) >= least;
   }
@@ -173,8 +195,8 @@ export class Sight {
   }
 
   #isBusy() {
-    const {isCovered, keys, rounds} = this.page;
-    return isCovered || keys.hasMenu || Boolean(rounds.visit) || rounds.header.summary.id !== rounds.roundId;
+    const {app: {detail}, isCovered, keys, rounds} = this.page;
+    return isCovered || Boolean(detail.view) || keys.hasMenu || Boolean(rounds.visit) || rounds.header.summary.id !== rounds.roundId;
   }
 
   /** The take that the owner looks at now. How it became the current one matters only among whole takes. */
@@ -189,7 +211,7 @@ export class Sight {
     const {rounds} = this.page, question = this.#question = {}, answer = await this.#send(this.#state(), item);
     if (this.#question !== question || !this.#isOn) return;
     this.#question = null;
-    if (answer?.follow === "yes") return rounds.follow(item);
+    if (answer?.follow === "yes" && !this.#isBusy()) return rounds.follow(item);
     this.look(true);
     this.#owed = answer?.follow === "no" ? "app" : null;
     if (answer?.follow !== "later") return;
@@ -218,7 +240,7 @@ export class Sight {
   clear() {
     clearTimeout(this.#timer);
     this.#own = this.#told = this.#question = this.#item = null;
-    this.#isStirred = this.#isPressed = false;
+    this.#isStirred = this.#isPressed = this.#hasDetails = false;
     this.#owed = null;
   }
 }

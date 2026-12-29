@@ -54,7 +54,7 @@ package final class MediaBrowser: WKWebView {
         guard isGuest != isUsed(holder) else { return }
         isGuest.toggle()
         // The switch of WebKit for this. It has no public name, and the public ways come too late: the field has lost the keyboard then.
-        guard responds(to: Self.quiet) else { return Self.log.notice("This macOS cannot keep the keyboard out of a page") }
+        guard responds(to: Self.quiet) else { return Self.missing }
         setValue(isGuest, forKey: "shouldSuppressFirstResponderChanges")
     }
 
@@ -72,6 +72,8 @@ package final class MediaBrowser: WKWebView {
 
     private static let quiet = NSSelectorFromString("_setShouldSuppressFirstResponderChanges:")
     private static let log = Logger(subsystem: "org.checklist.app", category: "SharedPage")
+    /// One line for the whole run of the app.
+    private static let missing: Void = log.notice("This macOS cannot keep the keyboard out of a page")
 
     package override func mouseDown(with event: NSEvent) { press.began(event); stirred(); super.mouseDown(with: event) }
     package override func mouseUp(with event: NSEvent) { press.ended(event); stirred(); super.mouseUp(with: event) }

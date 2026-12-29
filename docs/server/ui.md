@@ -102,6 +102,12 @@ closes as soon as you have scrolled on to another take. A scroll inside
 it moves only the window. While a decision is being
 sent, the page waits, and then goes on from where you are.
 
+**Details** and the strip always name the same take. A scroll of the takes
+beside **Details** selects nothing. When another take becomes the selected
+one, by a key, the ribbon, a press or the step after a decision, **Details**
+closes. After **Close** the takes stay where they are. If another take shows
+more of itself there than the selected one, the page goes back to that.
+
 The buttons and their keys work only while the selected take is on the
 screen, with a third of its pictures or more, or alone in **Details**.
 Otherwise the strip says **Not on the screen.** and **Show** brings the
