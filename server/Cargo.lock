@@ -1424,6 +1424,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-desktop-core"
+version = "0.1.0"
+dependencies = [
+ "checklist-client-transport",
+ "checklist-domain",
+ "checklist-wire",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-dev-features"
 version = "0.1.0"
 dependencies = [

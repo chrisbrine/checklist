@@ -169,6 +169,22 @@ final class DesktopProtocolTests: XCTestCase {
         XCTAssertEqual(peak, 2)
     }
 
+    func testSharedAdapterBootstrapLoadsVerifiedBundleModule() {
+        let view = UUID()
+        let plain = DesktopAdapter.source(view: view, script: nil)
+        XCTAssertTrue(plain.contains(#"import("checklist-app://localhost/desktop-adapter.js")"#))
+        XCTAssertTrue(plain.contains("installDesktopAdapter"))
+        XCTAssertTrue(plain.contains(#"modifier: "⌘""#))
+        XCTAssertTrue(plain.contains("readOnly: true"))
+        XCTAssertTrue(plain.contains("configure: null"))
+        XCTAssertTrue(plain.contains(view.uuidString))
+        XCTAssertFalse(plain.contains("new ReadableStream"))
+
+        let custom = DesktopAdapter.source(view: view, script: "window.customReady = true;")
+        XCTAssertTrue(custom.contains("configure: ({capabilities, request}) => {"))
+        XCTAssertTrue(custom.contains("window.customReady = true;"))
+    }
+
     func testStraightRGBAAndTimeBounds() throws {
         let image = CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 3, height: 2))
         let frame = try DesktopFrame.render(image, time: .zero, duration: .init(value: 1, timescale: 8))

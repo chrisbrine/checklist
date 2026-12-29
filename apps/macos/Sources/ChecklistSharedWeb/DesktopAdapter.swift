@@ -5,11 +5,11 @@ import Foundation
 typealias MediaBrowser = ChecklistPageBrowser.MediaBrowser
 typealias PagePress = ChecklistPageBrowser.PagePress
 
-/// The reviewed host.js module exports useHost. Install the portable adapter before
-/// releasing main.js. Only this outer binding knows about the WebKit message port.
+/// The shared `apps/web/desktop-adapter.js` module installs the portable protocol v1 bridge via `useHost`.
+/// Only this thin macOS bootstrap knows about the WKWebView message handler and the Media review page script.
 enum DesktopAdapter {
-    /// Only an actual ticket can name a row. Other records, wildcards and IDs that cannot
-    /// be sent in the comma-separated list require a refresh of the whole projection.
+    /// Only an actual ticket can name a row. Retained for `ChecklistSharedTicketsTests` (`TicketEventTests`),
+    /// which exercises change formatting in a bare `WKWebView` without bundle URLs.
     static let change = #"""
         function change(frame) {
           const {project, classes, kind, id} = frame;
@@ -22,93 +22,28 @@ enum DesktopAdapter {
         }
         """#
 
-    static let adapter = """
-        (async (port, view) => {
-          let number = 0, stream = null, generation = 0;
-          \(change)
-          async function request(operation, fields = {}) {
-            const id = String(++number);
-            const reply = await port({operation, version: "1", view, number: id, ...fields});
-            if (reply.view !== view || reply.number !== id || reply.version !== "1") throw Error("Page changed");
-            return reply;
-          }
-          function event(frame) {
-            if (frame.view !== view || !stream) return;
-            const cursor = "view_" + frame.sequence;
-            // The reviewed Wasm SSE decoder accepts only gateway projection fields.
-            // Preserve the full reconciled identity for desktop record subscribers.
-            if (frame.type === "change") window.dispatchEvent(new CustomEvent("checklistChange", {detail: Object.freeze(frame)}));
-            const payload = frame.type === "change" ? "data: " + JSON.stringify(change(frame)) + "\\n" : "";
-            const text = "event: " + frame.type + "\\nid: " + cursor + "\\n" + payload + "\\n";
-            stream.enqueue(new TextEncoder().encode(text));
-          }
-          async function events({headers, signal}) {
-            const epoch = ++generation;
-            const stop = () => {
-              if (generation !== epoch || !stream) return;
-              const previous = stream;
-              stream = null;
-              try { previous.close(); } catch { /* Already cancelled by the reader. */ }
-              void request("unsubscribe");
-            };
-            const body = new ReadableStream({start(c) { stream = c; }, cancel: stop});
-            signal?.addEventListener("abort", stop, {once: true});
-            await request("subscribe", {after: headers["Last-Event-ID"] ?? "view_0"});
-            return new Response(body, {headers: {"Content-Type": "text/event-stream"}});
-          }
+    private static let bootstrap = """
+        (async (view) => {
+          const post = message => window.webkit.messageHandlers.desktop.postMessage(message);
           try {
-            const {useHost} = await import("checklist-app://localhost/host.js");
-            const host = useHost({
-              kind: "desktop",
-              openSession: async () => null,
-              async fetch(path, options = {}) {
-                options.signal?.throwIfAborted();
-                if ((options.method ?? "GET") !== "GET" || options.body != null) throw Error("Read only");
-                if (path === "/v1/events") return events(options);
-                const validator = new Headers(options.headers).get("If-None-Match") ?? "";
-                const result = await request("read", {path, validator});
-                options.signal?.throwIfAborted();
-                const headers = {"Content-Type": result.type ?? "application/json"};
-                if (result.etag) headers.ETag = result.etag;
-                return new Response(result.body ?? null, {status: result.status, headers});
-              }
+            const {installDesktopAdapter} = await import("checklist-app://localhost/desktop-adapter.js");
+            await installDesktopAdapter({
+              view,
+              modifier: "⌘",
+              readOnly: true,
+              transport: post,
+              configure: __CONFIGURE__,
             });
-            const capabilities = await request("open");
-            if (capabilities.chrome !== "host" || capabilities.actions.length) throw Error("Wrong host");
-            host.capabilities = Object.freeze(capabilities);
-            host.request = request;
-            host.forgot = after => request("forgot", {after}).catch(() => {});
-            Object.freeze(host);
-            if (capabilities.start?.surface === "overview") {
-              // Load only the pinned decoder. The ordinary entry awaits the same result and reports any failure.
-              void import("checklist-app://localhost/read.js").then(module => module.loadWebCore()).catch(() => {});
-            }
-            __SCRIPT__
-            const nav = new URLSearchParams(Object.entries(capabilities.start).sort());
-            history.replaceState(null, "", "#" + nav);
-            Object.defineProperty(globalThis, "checklistDesktop", {value: Object.freeze({event, request, capabilities})});
-          } catch { void request("failed"); }
-        })(message => window.webkit.messageHandlers.desktop.postMessage(message), "__VIEW__");
-        """
-
-    /// For a page of another module. The rules of the surface are checked natively, so this only shapes a request.
-    static let port = """
-        const portRequest = async (kind, args = {}) => {
-          if (kind !== "place" && !capabilities.requests.includes(kind)) throw Error("Unknown request");
-          const fields = {};
-          for (const [name, value] of Object.entries(args)) {
-            if (value !== null && typeof value !== "string") throw Error("Invalid field");
-            fields[name] = value ?? "";
+          } catch {
+            try { void post({operation: "failed", version: "1", view, number: "1"}); } catch {}
           }
-          return request(kind, fields);
-        };
-        Object.defineProperty(window, "__checklistHost", {value: Object.freeze({
-          version: 1, modifier: "⌘", place: capabilities.place, request: portRequest,
-          capabilities: Object.freeze([...new Set(["chrome", "place", ...capabilities.capabilities])])
-        })});
+        })("__VIEW__");
         """
 
     static func source(view: UUID, script: String?) -> String {
-        adapter.replacingOccurrences(of: "__SCRIPT__", with: script ?? port).replacingOccurrences(of: "__VIEW__", with: view.uuidString)
+        let configure = script.map { "({capabilities, request}) => {\n\($0)\n}" } ?? "null"
+        return bootstrap
+            .replacingOccurrences(of: "__CONFIGURE__", with: configure)
+            .replacingOccurrences(of: "__VIEW__", with: view.uuidString)
     }
 }
