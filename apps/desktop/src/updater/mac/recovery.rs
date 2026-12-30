@@ -167,7 +167,9 @@ fn birth(meta: &Metadata) -> Result<f64> {
 }
 
 fn restored(path: &Path, meta: &Metadata, intent: &Intent) -> Result<bool> {
-    if path.file_name() != intent.source.path.file_name() || (!meta.is_dir() && meta.nlink() != 1) {
+    if path.file_name() != Path::new(&intent.source.path).file_name()
+        || (!meta.is_dir() && meta.nlink() != 1)
+    {
         return Ok(false);
     }
     let parent = path

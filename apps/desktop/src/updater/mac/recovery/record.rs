@@ -8,9 +8,11 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 pub(super) type Parent = (u64, u64, f64);
 pub(super) type Identity = (u64, u64, u32, Option<f64>);
 
+// Settlement keys and prepared receipt destinations compare exact JSON strings.
+// Path equality would merge different spellings (e.g. /a/./b and /a/b).
 #[derive(PartialEq)]
 pub(super) struct Source {
-    pub path: PathBuf,
+    pub path: String,
     pub identity: Identity,
     pub parent: Option<Parent>,
 }
@@ -18,17 +20,17 @@ pub(super) struct Source {
 pub(super) struct Intent {
     pub source: Source,
     pub stage: Option<PathBuf>,
-    destination: Option<(PathBuf, Option<Parent>)>,
+    destination: Option<(String, Option<Parent>)>,
 }
 
-fn absolute(value: &Value) -> Result<&Path> {
+fn absolute(value: &Value) -> Result<&str> {
     let raw = value.as_str().context("missing recovery path")?;
     let path = Path::new(raw);
     ensure!(
         path.is_absolute() && !raw.contains('\0'),
         "invalid recovery path"
     );
-    Ok(path)
+    Ok(raw)
 }
 
 fn parent(value: &Value) -> Result<Option<Parent>> {
@@ -40,7 +42,7 @@ fn parent(value: &Value) -> Result<Option<Parent>> {
     Ok(id)
 }
 
-fn destination(row: &Value) -> Result<(PathBuf, Option<Parent>)> {
+fn destination(row: &Value) -> Result<(String, Option<Parent>)> {
     let path = absolute(&row["destination"])?;
     let id = parent(
         row.get("destination_parent")
@@ -51,7 +53,8 @@ fn destination(row: &Value) -> Result<(PathBuf, Option<Parent>)> {
 
 impl Intent {
     pub fn parse(row: &Value, scratch: bool) -> Result<Self> {
-        let path = absolute(&row["source"])?.to_owned();
+        let raw = absolute(&row["source"])?;
+        let path = Path::new(raw);
         let identity: Identity = serde_json::from_value(row["identity"].clone())?;
         let parent = parent(row.get("source_parent").context("missing source parent")?)?;
         ensure!(
@@ -59,15 +62,15 @@ impl Intent {
             "invalid recovery birth"
         );
         let stage = if scratch {
-            Some(scratch_path(row, &path)?)
+            Some(scratch_path(row, path)?)
         } else {
             ensure!(parent.is_some(), "missing Trash source parent");
-            trash_path(row, &path)?
+            trash_path(row, path)?
         };
-        let target = prepared(row, scratch, &path, stage.as_deref())?;
+        let target = prepared(row, scratch, path, stage.as_deref())?;
         Ok(Self {
             source: Source {
-                path,
+                path: raw.to_owned(),
                 identity,
                 parent,
             },
@@ -124,7 +127,7 @@ fn trash_path(row: &Value, source: &Path) -> Result<Option<PathBuf>> {
     let Some(stage) = row.get("staged") else {
         return Ok(None);
     };
-    let path = absolute(stage)?;
+    let path = Path::new(absolute(stage)?);
     let name = path
         .file_name()
         .and_then(|v| v.to_str())
@@ -147,12 +150,13 @@ fn prepared(
     scratch: bool,
     path: &Path,
     stage: Option<&Path>,
-) -> Result<Option<(PathBuf, Option<Parent>)>> {
+) -> Result<Option<(String, Option<Parent>)>> {
     let mut target = None;
     if row.get("destination").is_some() || row.get("destination_parent").is_some() {
         let dest = destination(row)?;
+        let candidate = Path::new(&dest.0);
         ensure!(
-            scratch || (dest.0 != path && Some(dest.0.as_path()) != stage),
+            scratch || (candidate != path && Some(candidate) != stage),
             "invalid destination"
         );
         target = Some(dest);

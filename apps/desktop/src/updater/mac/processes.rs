@@ -64,7 +64,7 @@ fn argument(word: &str) -> &str {
 
 // Resolve aliases even for arguments naming a future file. Keep unreadable
 // system paths as observed, as resolved_process_paths does for EACCES.
-fn resolve(path: &Path) -> Result<PathBuf> {
+pub(super) fn resolve(path: &Path) -> Result<PathBuf> {
     let mut resolved = PathBuf::new();
     for part in path.components() {
         if part == std::path::Component::ParentDir {

@@ -81,6 +81,8 @@ pub(super) fn recovery(store: &Store, tx: &Transaction) {
     assert_eq!(assert_held(store, tx), "partial scratch append");
     fs::rename(&scratch, dir.join("partial")).unwrap();
     fs::rename(invalid, scratch).unwrap();
+    exact_records(store, tx, &trash);
+    incomplete_scan(store, tx, &dir);
     eprintln!(
         "Recovery holds passed for directory, file, parent, links, ancestor and incomplete journal"
     );
@@ -133,4 +135,55 @@ pub(super) fn process(store: &Store, tx: &Transaction) {
     assert_eq!(held, "transaction in process arguments");
     assert_eq!(fs::read(&file).unwrap(), b"between reads");
     eprintln!("Live --input argument held retirement without an open descriptor, child exited");
+}
+
+fn moved(row: &Value, dest: &str) -> Value {
+    json!({"version":1,"id":row["id"],"state":"moved","destination":dest,
+        "destination_parent":null,"logical_bytes":0})
+}
+
+fn exact_records(store: &Store, tx: &Transaction, journal: &Path) {
+    let path = tx.work().join("unsettled");
+    fs::create_dir(&path).unwrap();
+    let mut original = intent(&path, false);
+    original["destination"] = json!("/Trash/a");
+    original["destination_parent"] = Value::Null;
+    append(journal, &original);
+    fs::rename(&path, tx.work().join("renamed")).unwrap();
+    let saved = journal.with_extension("saved");
+    fs::copy(journal, &saved).unwrap();
+    append(journal, &moved(&original, "/Trash/./a"));
+    assert_eq!(assert_held(store, tx), "Trash receipt mismatch");
+    fs::rename(journal, journal.with_extension("invalid")).unwrap();
+    fs::rename(saved, journal).unwrap();
+
+    let mut retry = original.clone();
+    retry["id"] = json!(uuid::Uuid::new_v4().simple().to_string());
+    retry["source"] = json!(format!("{}//unsettled", tx.work().display()));
+    append(journal, &retry);
+    append(journal, &moved(&retry, "/Trash/a"));
+    assert_eq!(assert_held(store, tx), "unresolved recovery intent");
+
+    // Only a later moved intent with the identical source text settles it.
+    original["id"] = json!(uuid::Uuid::new_v4().simple().to_string());
+    append(journal, &original);
+    append(journal, &moved(&original, "/Trash/a"));
+    eprintln!("Non-exact receipt and settlement held the queue and work directory");
+}
+
+fn incomplete_scan(store: &Store, tx: &Transaction, dir: &Path) {
+    let scan = dir.join("lsof");
+    for diagnostic in [
+        "region info error: Operation timed out",
+        "vnode: Input/output error",
+    ] {
+        fs::write(&scan, format!("p4242\0\nftxt\0n{diagnostic}\0\n")).unwrap();
+        assert_eq!(assert_held(store, tx), "unread lsof record");
+    }
+    fs::write(
+        scan,
+        b"p4242\0\nf3\0nvnode: FD unavailable\0\nf4\0nvnode: process unavailable\0\n",
+    )
+    .unwrap();
+    eprintln!("Unread mapping and file held the queue and work directory");
 }

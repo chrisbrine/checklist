@@ -1,3 +1,4 @@
+mod open_files;
 mod processes;
 mod recovery;
 
@@ -267,14 +268,7 @@ pub fn retire(item: &super::storage::Retirement) -> Result<()> {
         .context("unverified retirement identities")?;
     let before = snapshot(work, expected)?;
     processes::check(work)?;
-    let open = Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-F", "p", "+D"])
-        .arg(work)
-        .output()?;
-    ensure!(
-        open.status.code() == Some(1) && open.stdout.is_empty() && open.stderr.is_empty(),
-        "transaction may be in use"
-    );
+    open_files::check(work, &before)?;
     ensure!(
         before == snapshot(work, expected)?,
         "transaction changed during retirement"
