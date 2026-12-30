@@ -180,6 +180,7 @@ test("Chromium submits current parsed tests, measures and all playtest roles, th
   assert.equal(sent.length, 0);
   await submit(tab, {...evidence, playtest_bundle: JSON.stringify(bundle)});
   assert.equal(Object.hasOwn(sent.at(-1).args, "final_report"), false);
+  assert.equal(sent.at(-1).args.direction_cursor, "directions");
   const manifest = sent.at(-1).args.evidence_manifest;
   assert.deepEqual(manifest.playtest_bundle, bundle);
   assert.deepEqual(manifest.measures, measures);
@@ -187,6 +188,7 @@ test("Chromium submits current parsed tests, measures and all playtest roles, th
   await start(tab, "Submit recorded decision", "work_submit");
   await submit(tab, {decision: "Use blue", acceptance_evidence: '[{"item":0,"observation":"owner"}]'});
   assert.equal(Object.hasOwn(sent.at(-1).args, "final_report"), false);
+  assert.equal(sent.at(-1).args.direction_cursor, "directions");
   assert.deepEqual(sent.at(-1).args.evidence_manifest, {kind: "decision", decision: {text: "Use blue"}});
 });
 
@@ -230,13 +232,20 @@ test("Chromium reads host diagnostics and confirms each exact connection generat
 test("Chromium joins paged verdicts, findings and reviewed evidence only within this ticket", {skip}, async t => {
   const {tab, media, context} = await setup(t);
   let pages = 0;
-  media.readOwner = () => ++pages === 1 ? {...context, next_history_cursor: "next", collections: {
-    reviews: [{...scope, id: "v1", gate: "review", manifest_id: "m1", reason: "Clipping", final_report: "Chrome check", verdict: "reject"}],
-  }} : {...context, collections: {
-    findings: [{...scope, id: "f1", first_review_id: "v1", severity: "major", description: "Button clipped", state: "open"},
-      {...scope, task_id: "different", id: "f2", first_review_id: "v1", description: "Foreign"}],
-    manifests: [{...scope, id: "m1", digest: "a".repeat(64), evidence: {checks: [{name: "Layout"}], direction_cursor: "hidden"}}],
-  }};
+  media.readOwner = (name, params) => {
+    if (name !== "task_context" || params?.get("detail_level") !== "full") return context;
+    if (++pages === 1) {
+      return {...context, next_history_cursor: "next", collections: {
+        reviews: [{...scope, id: "v1", gate: "review", manifest_id: "m1", reason: "Clipping", final_report: "Chrome check", verdict: "reject"}],
+      }};
+    }
+    assert.equal(params.get("history_cursor"), "next");
+    return {...context, collections: {
+      findings: [{...scope, id: "f1", first_review_id: "v1", severity: "major", description: "Button clipped", state: "open"},
+        {...scope, task_id: "different", id: "f2", first_review_id: "v1", description: "Foreign"}],
+      manifests: [{...scope, id: "m1", digest: "a".repeat(64), evidence: {checks: [{name: "Layout"}], direction_cursor: "hidden"}}],
+    }};
+  };
   await press(tab, "Review history…");
   await tab.until("reviewed evidence", () => document.querySelector("dialog[open] article details"));
   await tab.run(() => document.querySelector("dialog[open] article details").open = true);

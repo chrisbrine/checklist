@@ -207,7 +207,11 @@ async fn query(
         | "external_item_get"
         | "media_intake_get"
         | "policy_get"
-        | "session_list" => method.as_str(),
+        | "session_list"
+        | "human_request_get"
+        | "work_health_get"
+        | "review_prepare"
+        | "triage_overview" => method.as_str(),
         _ => "other",
     };
     let span = tracing::info_span!(

@@ -41,8 +41,16 @@ function validateBundle(bundle) {
   }
 }
 
+function baseManifest(decision, manifest) {
+  if (decision) return {kind: "decision", decision: {text: decision}};
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    throw new Error("Check the JSON in Current source or artifact manifest.");
+  }
+  return {...manifest};
+}
+
 export function manifestFor({evidence_manifest, decision, test_report, measures, playtest_bundle}) {
-  const manifest = decision ? {kind: "decision", decision: {text: decision}} : {...evidence_manifest};
+  const manifest = baseManifest(decision, evidence_manifest);
   if (test_report) {
     const report = parseTestResults(test_report);
     const check = {name: report.format, result: reportCheck(report),
@@ -76,7 +84,7 @@ function evidenceForm(context, decision) {
     attempt_id, expected_revision: exactRevision(task.revision), acceptance_revision: exactRevision(task.acceptance_revision),
     direction_cursor, evidence_manifest: manifestFor(input), acceptance_evidence,
   }), {prepare: decision ? undefined : previewReport,
-    hint: task.acceptance.map((item, i) => i + " · " + (item.text ?? item)).join(" • ")});
+    hint: (task.acceptance ?? []).map((item, i) => i + " · " + (item.text ?? item)).join(" • ")});
 }
 
 export function evidenceStep(row, decision) {

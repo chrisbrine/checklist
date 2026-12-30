@@ -72,8 +72,10 @@ test("Chromium checks review revision and exact manifest before sending inspecte
   await tab.run(({identity, target}) => {
     const real = window.fetch, scope = {project_id: "alpha", task_id: "tick-1"};
     window.revision = 906;
+    window.queryUrls = [];
     window.fetch = (url, init) => {
       if (!String(url).includes("/v1/queries/")) return real(url, init);
+      window.queryUrls.push(String(url));
       const data = String(url).includes("human_request_get") ? {...scope, id: "req-review", state: "pending",
         revision: window.revision, form_revision: 731, form_identity: identity, target_manifest_id: "man-1", review_request_id: "r",
         target_attachment_id: target.attachment_id, target_sha256: target.sha256} :
@@ -92,6 +94,7 @@ test("Chromium checks review revision and exact manifest before sending inspecte
   await bench.press("action:answer");
   await tab.until("sent", () => document.querySelector(".ask-empty"));
   const [{args}] = state.commands;
+  assert.ok((await tab.run(() => window.queryUrls)).includes("/v1/queries/human_request_get?project_id=alpha&request_id=req-review"));
   assert.deepEqual(args.inspected_evidence, [{attachment_id: "att-start-page.png", object_version: 8841, sha256: digest("start-page.png")}]);
   assert.deepEqual([args.expected_task_revision, args.review_request_id, args.expected_review_request_revision,
     args.target_manifest_id, args.target_manifest_sha256, args.direction_cursor], [10, "r", 3, "man-1", "a".repeat(64), "cursor"]);

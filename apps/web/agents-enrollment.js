@@ -13,11 +13,11 @@ const uuid = value => /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value) 
 const exact = (value, keys) => value && Object.keys(value).sort().join(" ") === keys;
 const sorted = values => values.every((v, i) => !i || v > values[i - 1]);
 
-export function validateCapabilities(list, legacy = false) {
+export function validateCapabilities(list) {
   if (!Array.isArray(list) || !list.length || !distinct(list) || (list.includes("full") && list.length !== 1)) {
     throw new Error("Choose full access alone or a distinct list of allowed capabilities.");
   }
-  if (list[0] === "full" || (legacy && list.every(name => ["read", "write"].includes(name)))) return;
+  if (list[0] === "full") return;
   if (list.some(name => !workerCapabilities.has(name))) throw new Error("Unsupported capability. Native dispatch is unavailable here.");
 }
 

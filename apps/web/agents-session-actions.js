@@ -83,7 +83,7 @@ function triagePrompt(panel, agent, item) {
       const target = {project_id: agent.project_id, triage_id: item.id};
       const reply = await work.readFresh("triage_overview", target);
       checkSession(panel, agent);
-      if (reply.triage?.id !== item.id || reply.triage.project_id !== agent.project_id ||
+      if (reply.project_id !== agent.project_id || reply.triage?.id !== item.id ||
           !panel.agent.work.some(row => row.kind === "triage" && row.id === item.id)) throw new Error("The Triage changed.");
       return {provider: agent.provider, instruction: "Read triage_overview with " + JSON.stringify(target) +
         ". Check the current orchestrator, claims, open reviews and blockers before coordinating the next step. Preserve independent review."};

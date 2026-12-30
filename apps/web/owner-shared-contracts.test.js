@@ -12,6 +12,7 @@ import {header, mediaFixture, row as take} from "./testing/owner-media-fixture.j
 import {roundForms} from "./owner-media-actions.js";
 import {manageFile, messageForm, ticketForms} from "./owner-ticket-forms.js";
 import {workForms} from "./owner-work.js";
+import {workActions} from "./work-actions.js";
 
 const fixture = name => JSON.parse(readFileSync(new URL("../macos/Tests/Shared/" + name + ".json", import.meta.url)));
 const summary = {id: "t1", project_id: "p", revision: 5, active_attempt_id: "current", acceptance_revision: 2};
@@ -158,7 +159,7 @@ test("note-cases.json carries note bodies, exact recipients, owner direction, Tr
   }
 });
 
-test("owner submission, waiver, implementation claim, release and completion bind current identifiers and reasons", () => {
+test("owner submission, waiver, implementation claim, release and completion bind current identifiers and reasons", async () => {
   const find = method => byMethod(workForms(summary), method);
   const claim = find("work_claim");
   assert.deepEqual(claim.fields.map(item => item.name), ["phase"]);
@@ -166,12 +167,26 @@ test("owner submission, waiver, implementation claim, release and completion bin
   assert.deepEqual(claim.build({phase: "implementation"}), {...bound, phase: "implementation"});
   assert.equal(find("work_release").fields[0].value, "current");
   assert.ok(find("work_release").fields.at(-1).type.includes("review"));
-  const submit = find("work_submit");
-  assert.equal(submit.fields[1].value, 2);
-  assert.equal(submit.fields.some(item => item.name === "final_report"), false);
-  const input = {attempt_id: "current", acceptance_revision: 2,
-    evidence_manifest: {source: "capture"}, acceptance_evidence: [{id: "criterion"}]};
-  assert.deepEqual(submit.build(input), {...bound, ...input});
+  assert.equal(find("work_submit"), undefined);
+  assert.deepEqual(workActions({summary}, {}).filter(item => item.method === "work_submit").map(item => item.label),
+    ["Submit current evidence", "Submit recorded decision"]);
+  const context = {project_id: "p", task: {...summary, acceptance: [{text: "Check"}]},
+    collections: {attempts: [{project_id: "p", task_id: "t1", id: "current", phase: "implementation", state: "active", revision: 1}]}};
+  const [step] = workActions({summary}, {form: "submit"});
+  await assert.rejects(step.next({readOwner: async () => structuredClone(context)}, {}, "p"), /active owner claim/);
+  const form = await step.next({readOwner: async () => ({...structuredClone(context), direction_cursor: "cursor-1"})}, {}, "p");
+  assert.equal(form.fields.some(item => item.name === "final_report"), false);
+  const input = {evidence_manifest: {kind: "artifact"}, acceptance_evidence: [{item: 0, observation: "owner"}]};
+  assert.deepEqual(form.build(input), {attempt_id: "current", expected_revision: 5, acceptance_revision: 2,
+    direction_cursor: "cursor-1", ...input});
+  const file = artifact_id => ({artifact_id, sha256: "a".repeat(64)});
+  const bundle = {build: {...file("b"), version: "1", platform: "linux", build_id: "b1"}, log: file("l"),
+    scenario: file("s"), screenshots: [file("p")], state_files: [file("f")]};
+  for (const field of ["state_files", "screenshots"]) {
+    assert.throws(() => form.build({...input, playtest_bundle: {...bundle, [field]: []}}), /state file and one screenshot/);
+    assert.throws(() => form.build({...input, evidence_manifest: {kind: "artifact", playtest_bundle: {...bundle, [field]: []}}}),
+      /state file and one screenshot/);
+  }
   const waive = find("finding_waive");
   assert.throws(() => valueOf({value: " "}, waive.fields.at(-1)), /reason/);
   const reason = {finding_id: "finding", expected_revision: 4, reason: "Superseded"};
@@ -188,7 +203,12 @@ test("machine enrollment and issuer changes retain the exact host, Gemini provid
   assert.deepEqual(find("enroll_machine").build({...keys, ...grants}), {
     purpose: "machine_enroll", target: {...keys, purpose: "machine_attestation"}, machine: grants});
   const sent = [];
-  for (const [method, args] of [["issuer_grants", {capabilities: ["read"], all_projects: true}], ["revoke_grant", {}], ["revoke_issuer", {}]]) {
+  for (const capabilities of [["read"], ["write"], ["read", "write"]]) {
+    assert.throws(() => find("issuer_grants").run({send: (...values) => sent.push(values)},
+      {issuer_id: "machine", capabilities, all_projects: false}, "p"), /Unsupported capability/);
+  }
+  assert.equal(sent.length, 0);
+  for (const [method, args] of [["issuer_grants", {capabilities: ["task_list", "task_get"], all_projects: true}], ["revoke_grant", {}], ["revoke_issuer", {}]]) {
     await find(method).run({send: (...values) => sent.push(values)}, {issuer_id: "machine", ...args}, "p");
     assert.deepEqual(sent.at(-1), [method, method === "revoke_grant" ? "p" : null, args,
       method === "revoke_issuer" ? {id: "machine"} : {issuer_id: "machine"}]);

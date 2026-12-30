@@ -26,7 +26,7 @@ function enroll(machine) {
 function manage(label, method, fields, key = "issuer_id") {
   return action(label, method, [issuer, ...fields], undefined, {
     run: (work, {issuer_id, ...args}, project) => {
-      if (method === "issuer_grants") validateCapabilities(args.capabilities, true);
+      if (method === "issuer_grants") validateCapabilities(args.capabilities);
       return work.send(method, method === "revoke_grant" ? project : null, args, {[key]: issuer_id});
     },
   });

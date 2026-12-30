@@ -250,6 +250,10 @@ const CLIENT_GET_PATHS: &[&str] = &[
     "/v1/queries/task_context",
     "/v1/queries/policy_get",
     "/v1/queries/session_list",
+    "/v1/queries/human_request_get",
+    "/v1/queries/work_health_get",
+    "/v1/queries/review_prepare",
+    "/v1/queries/triage_overview",
     checklist_api::review::REVIEW_CONTEXT,
     "/v1/projects/{project_id}/review-requests/{review_request_id}",
     checklist_api::review::BATCH_LIST,
@@ -423,6 +427,10 @@ mod route_tests {
             "/v1/owner/workspace",
             "/v1/queries/policy_get",
             "/v1/queries/session_list",
+            "/v1/queries/human_request_get",
+            "/v1/queries/work_health_get",
+            "/v1/queries/review_prepare",
+            "/v1/queries/triage_overview",
         ] {
             assert!(
                 routes

@@ -79,7 +79,9 @@ export async function prepareReview(context, work) {
         target_manifest_id: row.manifest_id, gate: row.gate, expected_revision: exactRevision(row.revision), provider};
       const reply = await work.readFresh("review_prepare", args);
       if (reply.provider !== provider || reply.review_request?.id !== request || reply.review_request.manifest_id !== row.manifest_id ||
-          reply.task?.id !== args.task_id || !reply.instruction) throw new Error("The review target changed.");
+          reply.task?.id !== args.task_id || reply.task?.project_id !== args.project_id || !reply.instruction) {
+        throw new Error("The review target changed.");
+      }
       return {instruction: reply.instruction, provider};
     },
   });

@@ -113,7 +113,7 @@ test("Chromium prepares a selected continuation, independent review and Triage i
   const queries = {task_context: {...status, open_review_requests: [gate]},
     policy_get: {policy: {allowed_providers: ["gemini"], roles: {implementer: {providers: ["gemini"]}, reviewer: {providers: ["gemini"]}}}},
     review_prepare: {provider: "gemini", task: status.task, review_request: gate, instruction: "Review independently."},
-    triage_overview: {triage: {project_id: project, id: "triage-main"}}};
+    triage_overview: {project_id: project, triage: {id: "triage-main"}}};
   media.readOwner = name => queries[name];
   await select(tab);
   for (const [label, text] of [["Prepare continuation", "task_context"], ["Prepare independent review", "Review independently."],
@@ -125,6 +125,10 @@ test("Chromium prepares a selected continuation, independent review and Triage i
     await tab.until(text, word => document.querySelector("dialog[open] pre")?.innerText.includes(word), text);
     await press(tab, "Close");
   }
+  queries.triage_overview = {project_id: "other-project", triage: {id: "triage-main"}};
+  await press(tab, "Conversation actions…");
+  await tab.until("foreign triage refused", () => document.querySelector("dialog[open] [role=alert]")?.innerText.includes("Triage changed"));
+  await press(tab, "Close");
   assert.equal(sent.length, 0);
 });
 
@@ -182,7 +186,8 @@ test("Chromium confirms CLI proposals and pairs a verified Mac only within its a
 test("Explicit grants include the current worker reads and refuse native dispatch", () => {
   const reads = ["human_request_get", "work_wait_list", "triage_overview", "task_find_related", "integration_list"];
   assert.doesNotThrow(() => validateCapabilities(reads));
-  for (const method of ["t3_thread_start", "codex_thread_start", "agent_message_send"]) {
+  for (const method of ["t3_thread_start", "codex_thread_start", "agent_message_send", "read", "write"]) {
     assert.throws(() => validateCapabilities([method]), /Unsupported capability/);
   }
+  assert.throws(() => validateCapabilities(["read", "write"]), /Unsupported capability/);
 });

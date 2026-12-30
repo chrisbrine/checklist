@@ -61,14 +61,67 @@ test("Chromium binds stopped work recovery to observations, file checks and the 
   assert.deepEqual(args.file_state_refs, ["check"]);
 });
 
+function submitContext(direction_cursor) {
+  return {
+    project_id: project,
+    ...(direction_cursor ? {direction_cursor} : {}),
+    task: {id: "ticket-one", project_id: project, revision: 1, acceptance_revision: 4,
+      active_attempt_id: "impl", acceptance: [{text: "Check item"}]},
+    open_review_requests: [],
+    collections: {attempts: [{project_id: project, task_id: "ticket-one", id: "impl",
+      phase: "implementation", state: "active", revision: 2}]},
+  };
+}
+
+function emptyPlaytestBundle(emptyField) {
+  const file = artifact_id => ({artifact_id, sha256: "a".repeat(64)});
+  return {
+    build: {...file("build"), version: "1", platform: "linux", build_id: "b1"},
+    log: file("log"), scenario: file("scenario"),
+    screenshots: [file("shot")], state_files: [file("state")],
+    [emptyField]: [],
+  };
+}
+
+async function openValidatedSubmit(session) {
+  const {tab} = session;
+  await press(tab, "Work and review actions…");
+  const labels = await tab.run(() => [...document.querySelectorAll("dialog[open] button")].map(b => b.textContent));
+  assert.equal(labels.includes("Submit work"), false);
+  assert.equal(labels.includes("Submit current evidence"), true);
+  await press(tab, "Submit current evidence");
+}
+
 test("Chromium submits acceptance evidence without final_report, requests review and omits owner review claims", {skip}, async t => {
   const session = await ticket(t);
-  const submitted = await perform(session, "Submit work", "work_submit", {attempt_id: "impl", acceptance_revision: 4,
-    evidence_manifest: '{"source":"src"}', acceptance_evidence: '[{"id":"item"}]'});
-  assert.equal(submitted.task_id, "ticket-one");
+  const {tab, sent, media} = session;
+  media.values.task_context = submitContext(null);
+  await openValidatedSubmit(session);
+  await tab.until("missing cursor", () => document.querySelector("dialog[open] [role=alert]")?.innerText.includes("active owner claim"));
+  assert.equal(sent.length, 0);
+  await press(tab, "Close");
+  media.values.task_context = submitContext("cursor-1");
+  await openValidatedSubmit(session);
+  await tab.until("submit form", () => Boolean(document.querySelector('dialog[open] form[data-owner="work_submit"] fieldset:not(:disabled) [name]:enabled')));
+  const base = {evidence_manifest: '{"kind":"artifact"}', acceptance_evidence: '[{"item":0,"observation":"owner"}]'};
+  for (const field of ["state_files", "screenshots"]) {
+    await fill(tab, {...base, playtest_bundle: JSON.stringify(emptyPlaytestBundle(field))});
+    await tab.until("empty playtest", () => document.querySelector("dialog[open] [role=alert]")?.innerText.includes("state file and one screenshot"));
+    assert.equal(sent.length, 0);
+  }
+  await fill(tab, {playtest_bundle: "", evidence_manifest: JSON.stringify({kind: "artifact", playtest_bundle: emptyPlaytestBundle("state_files")}), acceptance_evidence: base.acceptance_evidence});
+  await tab.until("embedded playtest", () => document.querySelector("dialog[open] [role=alert]")?.innerText.includes("state file and one screenshot"));
+  assert.equal(sent.length, 0);
+  await submit(tab, {...base, playtest_bundle: ""});
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, "/v1/commands/work_submit");
+  const submitted = sent[0].args;
+  assert.equal(submitted.attempt_id, "impl");
+  assert.equal(submitted.direction_cursor, "cursor-1");
   assert.equal(submitted.acceptance_revision, 4);
   assert.equal("final_report" in submitted, false);
-  assert.deepEqual(submitted.acceptance_evidence, [{id: "item"}]);
+  assert.equal("task_id" in submitted, false);
+  assert.deepEqual(submitted.acceptance_evidence, [{item: 0, observation: "owner"}]);
   const target = {target_manifest_id: "package", gate: "review"};
   const review = await perform(session, "Request review", "review_request", target);
   assert.equal(review.expected_revision, submitted.expected_revision);
@@ -77,7 +130,7 @@ test("Chromium submits acceptance evidence without final_report, requests review
   assert.equal(claim.phase, "implementation");
   const release = {attempt_id: "created", reason: "Conflict", continuation: "review"};
   assert.deepEqual(await perform(session, "Release work", "work_release", release), release);
-  assert.ok(!session.sent.some(row => row.url.includes("review_record")));
+  assert.ok(!sent.some(row => row.url.includes("review_record")));
 });
 
 test("Chromium waiver and completion send separate finding and ticket revisions with exact passing review IDs", {skip}, async t => {
@@ -106,9 +159,18 @@ test("Chromium application settings dismiss with Escape and return focus to the 
 test("Chromium scopes machine grants and revocation to the selected issuer and checks the confirmation receipt", {skip}, async t => {
   const {tab, sent} = await openPage(t, "tickets");
   const issuer_id = "verified-issuer";
+  await press(tab, "Settings");
+  await press(tab, "Devices and access");
+  await press(tab, "Change issuer grants");
+  for (const capabilities of ["read", "write", "read,write"]) {
+    await fill(tab, {issuer_id, capabilities, all_projects: false});
+    await tab.until("refused capability", () => document.querySelector("dialog[open] [role=alert]")?.innerText.includes("Unsupported capability"));
+    assert.equal(sent.length, 0);
+  }
+  await press(tab, "Close");
   for (const [label, method, args] of [
-    ["Change issuer grants", "grants", {capabilities: "read,write", all_projects: false}],
-    ["Change issuer grants", "grants", {capabilities: "read,write", all_projects: true}],
+    ["Change issuer grants", "grants", {capabilities: "task_list,task_get", all_projects: false}],
+    ["Change issuer grants", "grants", {capabilities: "task_list,task_get", all_projects: true}],
     ["Revoke issuer", "revoke", {}],
   ]) {
     await press(tab, "Settings");
@@ -116,7 +178,7 @@ test("Chromium scopes machine grants and revocation to the selected issuer and c
     await press(tab, label);
     await submit(tab, {issuer_id, ...args});
     assert.equal(sent.at(-1).url, "/v1/auth/issuers/" + issuer_id + "/" + method);
-    assert.deepEqual(sent.at(-1).args, method === "grants" ? {...args, capabilities: ["read", "write"]} : {});
+    assert.deepEqual(sent.at(-1).args, method === "grants" ? {...args, capabilities: ["task_list", "task_get"]} : {});
   }
   assert.equal(new Set(sent.map(item => item.command_id)).size, 3);
   assert.deepEqual(tab.problems, []);
