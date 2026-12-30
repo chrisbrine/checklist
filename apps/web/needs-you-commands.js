@@ -7,6 +7,8 @@ import {textField} from "./needs-you-fields.js";
 import {totalOf} from "./needs-you-files.js";
 import {actionOf, browserActions, commandFor, isFileField, isOpen, missingLabels, quoted, rulesOf, valueTexts} from "./needs-you-model.js";
 import {ownerAllowed} from "./owner-actions.js";
+import {bindReferences} from "./needs-you-reference.js";
+import {verifyAnswer} from "./needs-you-verification.js";
 import {bindEvidence} from "./owner-request-files.js";
 import {Popover, menuRow} from "./popover.js";
 import {draftEvents, draftWarning, requestKey} from "./owner-drafts.js";
@@ -19,6 +21,7 @@ const modeWords = {
 const tooLong = "One text is too long. At most 16,000 characters fit into an answer.";
 /** The server cannot prove the file of a protected request any more. A review has no such file, only what was submitted for it. */
 const hasLostFile = detail => !detail.target && detail.summary.purpose !== "review" && !totalOf(detail, "submitted");
+const needsVerification = (detail, action) => action === "answer" && (detail.summary.purpose === "review" || detail.target?.manifest_id);
 const nameOf = summary => summary.requester ?? "the agent";
 
 const keysOf = ({project_id: project, id}) => ({answer: `request:${project}:${id}:answer`, manage: `request:${project}:${id}:manage`});
@@ -28,6 +31,7 @@ export const isUncertain = (writes, row) => Object.values(keysOf(row)).map(key =
 export class PageCommands {
   /** The owner pressed Send while something was missing. From then on the page says what. */
   isAsking = false;
+  #checking = null;
 
   constructor(pane) {
     this.pane = pane;
@@ -37,7 +41,7 @@ export class PageCommands {
   get writes() { return this.pane.app.writes; }
   get keys() { return keysOf(this.pane.row); }
   #stateOf(part) { return this.writes.forms.get(this.keys[part]); }
-  get isBusy() { return !this.pane.host.hasStrip && ["answer", "manage"].some(part => this.#stateOf(part)?.busy); }
+  get isBusy() { return Boolean(this.#checking && this.#checking === this.pane.detail) || !this.pane.host.hasStrip && ["answer", "manage"].some(part => this.#stateOf(part)?.busy); }
 
   get full() { return ownerAllowed(this.pane.app, this.pane.row.project_id); }
   can(action) { return !this.pane.host.hasStrip && browserActions(this.pane.detail, grant => this.writes.allowed(this.pane.row.project_id, grant), this.full).has(action); }
@@ -49,10 +53,25 @@ export class PageCommands {
     if (this.isBusy || pane.newer || !this.can(action)) return;
     const rules = this.rules, reason = rules.actions[action], {part, method, args} = commandFor(action, detail, rules.answers, pane.draft.note);
     if (reason) return this.#explain(rules, reason);
-    if (this.full && method === "human_request_answer") bindEvidence(pane, args);
+    if (this.full && method === "human_request_answer") {
+      bindEvidence(pane, args);
+      bindReferences(pane, args);
+      if (needsVerification(detail, action) && !await this.#verify(args)) return;
+    }
     if (this.writes.unresolved(keys[part])) return;
     const left = action === "partial" ? missingLabels(detail, rules.missing) : [];
     await this.#run(keys[part], action, left, render => this.writes.submit(keys[part], method, detail.summary.project_id, args, render));
+  }
+
+  async #verify(args) {
+    const {pane} = this, {detail} = pane;
+    this.#checking = detail;
+    pane.draw();
+    try { return await verifyAnswer(pane, args); }
+    finally {
+      if (this.#checking === detail) this.#checking = null;
+      if (pane.detail === detail) pane.draw();
+    }
   }
 
   #explain({missing}, reason) {

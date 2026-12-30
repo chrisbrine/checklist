@@ -247,6 +247,7 @@ const CLIENT_GET_PATHS: &[&str] = &[
     "/v1/queries/storage_status",
     "/v1/projects/{project_id}/tickets/{task_id}/context",
     "/v1/queries/task_context",
+    "/v1/queries/session_list",
     checklist_api::review::REVIEW_CONTEXT,
     "/v1/projects/{project_id}/review-requests/{review_request_id}",
     checklist_api::review::BATCH_LIST,

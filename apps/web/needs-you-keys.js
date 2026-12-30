@@ -38,6 +38,7 @@ export class PageKeys {
 
   /** The keys that rest while somebody types. */
   #plain(key, target) {
+    if (key === " " && target.matches?.(".ask-look, [data-key^='look:']")) return () => target.click();
     if (key === "ArrowDown" || key === "ArrowUp") return this.#step(target, key === "ArrowDown" ? 1 : -1);
     return this.#settings.hasKeys ? this.#single(key) : null;
   }

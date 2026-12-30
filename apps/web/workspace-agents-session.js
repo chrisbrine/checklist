@@ -1,4 +1,7 @@
 /* One session beside the list: its current work and what it received, together after one press. What is verified, reported or unknown stands under Details. */
+import {grantControl, sendToSession, sessionActions} from "./agents-session-actions.js";
+import {ownerAllowed} from "./owner-actions.js";
+import {providerLabel} from "./conversations-view.js";
 import {button, el, note} from "./dom.js";
 import {showDetail, ui} from "./layout.js";
 import {Lane, interrupted} from "./loader.js";
@@ -41,12 +44,13 @@ export function knownFacts(agent, computer) {
   ];
 }
 
-function workRow(work, {ports}) {
+function workRow(work, panel) {
+  const {ports} = panel.page;
   const open = {ticket: ports.openTicket, triage: ports.openTriage}[work.kind], key = `work:${work.kind}:${scopedKey(work.project_id, work.id)}`;
   const lines = [el("span", {className: "key", text: work.key}), el("span", {className: "title", text: work.title}),
     el("span", {className: "small work-facts"}, el("span", {text: [roles[work.role] ?? words(work.role), words(work.state)].filter(Boolean).join(" · ")}), timeMark(work.since))];
   const row = open ? el("button", {className: "work-row", attrs: {type: "button"}, data: {key}, on: {click: () => open(work.project_id, work.id)}}, ...lines) : el("div", {className: "work-row"}, ...lines);
-  return el("li", {data: {item: key}}, row);
+  return el("li", {data: {item: key}}, row, sessionActions(panel, work));
 }
 
 export class SessionPanel {
@@ -183,6 +187,11 @@ export class SessionPanel {
   /** The app has a composer of its own. In a browser the one that this browser may use opens here. */
   #sendButton(composer) {
     const {agent, page: {ports}} = this;
+    if (!ports.sendNote && this.canChange(agent.project_id) && this.isListed && isCurrent(agent) && ownerAllowed(this.page.app, agent.project_id)) {
+      return button("Send note", () => {
+        if (this.agent?.id === agent.id && this.canChange(agent.project_id)) sendToSession(this, null);
+      }, {data: {key: "session:send"}});
+    }
     if (!this.canChange(agent.project_id) || !isCurrent(agent) || !(ports.sendNote || composer)) return null;
     const press = () => {
       if (this.agent?.id !== agent.id || !this.canChange(agent.project_id)) return;
@@ -200,12 +209,12 @@ export class SessionPanel {
     const {agent, page} = this, {ports} = page, work = workOf(agent);
     const composer = ports.sendNote || !this.canChange(agent.project_id) ? null : ports.composer?.(agent);
     return [
-      el("div", {className: "session-head", data: {item: "part:head"}}, el("span", {className: "session-state"}, mark(stateOf(agent)), el("span", {className: "small", text: words(agent.provider)}), contactMark(agent.last_contact)), this.#sendButton(composer)),
+      el("div", {className: "session-head", data: {item: "part:head"}}, el("span", {className: "session-state"}, mark(stateOf(agent)), el("span", {className: "small", text: providerLabel(agent.provider)}), contactMark(agent.last_contact)), this.#sendButton(composer)),
       this.isListed ? null : note("This session is not in the list any more. What you see here is the last known state.", "part-note"),
       composer && this.isOpen("compose") ? el("div", {data: {item: "part:composer"}}, composer) : null,
       el("section", {className: "panel-part", data: {item: "part:work"}}, el("div", {className: "group-head"}, el("h3", {text: "Current work", attrs: {tabindex: -1}}),
         work.length && ports.openWork ? button("Show in Tickets", () => ports.openWork(agent.project_id, agent.id), {className: "link", data: {key: "work:list"}}) : null),
-      work.length ? el("ul", {className: "sheet"}, ...work.map(item => workRow(item, page))) : note("No current work.", "part-note")),
+      work.length ? el("ul", {className: "sheet"}, ...work.map(item => workRow(item, this))) : note("No current work.", "part-note")),
       receivedNodes(this),
       fold({key: "session:details", level: 3, className: "panel-part", name: el("span", {text: "Details"}), isOpen: this.isOpen("session:details"), onToggle: () => this.toggle("session:details"), content: () => this.#details()}),
     ];
@@ -230,7 +239,7 @@ export class SessionPanel {
     const {agent, page} = this, computer = page.computerOf(agent), target = this.#changeable();
     const known = knownFacts(agent, computer).map(([name, value, proof]) => el("div", {}, el("dt", {text: name}), value && el("dd", {text: value}), el("dd", {className: "proof"}, mark(proofs[proof]))));
     const isDoubted = !target && this.canChange(agent.project_id) && page.ports.changeComputer && agent.machine_id && computer && this.isListed;
-    return [el("dl", {className: "proofs"}, ...known), target ? el("div", {className: "computer-changes"}, ...computerChanges.map(([kind, text]) =>
+    return [el("dl", {className: "proofs"}, ...known), grantControl(this, computer), target ? el("div", {className: "computer-changes"}, ...computerChanges.map(([kind, text]) =>
       button(text, () => this.#changeComputer(kind, target), {className: kind === "revoke" ? "danger" : "", data: {key: `computer:${kind}:${scopedKey(target.project, target.machine)}`}})))
       : isDoubted && note("This computer is not confirmed right now. Refresh to check it again before you change it.", "part-note")];
   }

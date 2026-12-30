@@ -66,6 +66,11 @@ export class PageDraft {
   mark() { return null; }
   files(id) { return {seen: 0, items: this.#parts.uploads[id] ?? []}; }
   add(id, items) { this.#parts.uploads[id] = items; }
+  bindInspection(files) {
+    const exact = JSON.stringify(files.map(file => [file.attachment_id, file.version, file.sha256, file.kept]));
+    if (this.#parts.inspectionTarget !== exact) this.#parts.inspected = [];
+    this.#parts.inspectionTarget = exact;
+  }
   inspect(id, checked) {
     const rest = this.#parts.inspected.filter(item => item !== id);
     this.#parts.inspected = checked ? [...rest, id] : rest;

@@ -137,8 +137,15 @@ export class RequestPane {
     }
     this.draft = new PageDraft(this.app.writes.form(this.commands.keys.answer));
     const lost = this.draft.begin(formOf(this.detail), fields);
+    this.#bindFiles(before);
     if (isNew && lost) this.before = lost;
     this.hasNote ||= Boolean(this.draft.note.trim());
+  }
+
+  #bindFiles(before) {
+    const files = this.detail.files ?? [];
+    this.draft.bindInspection(files);
+    if (before && JSON.stringify(before.files) !== JSON.stringify(files)) this.viewer.clear();
   }
 
   /** Asks the app to show this request on its strip. Without its answer nothing can be written here. */

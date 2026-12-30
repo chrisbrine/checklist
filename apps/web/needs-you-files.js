@@ -23,17 +23,30 @@ export const totalOf = (detail, kind) => Number(detail.file_totals?.[kind] ?? 0)
 const rowsOf = (pane, list) => (list === "target" ? pane.detail.files ?? [] : pane.lists.get(`file:${list}`)?.rows ?? []);
 const failedLook = pane => () => pane.app.notify("The app did not open this file. Try once more.");
 
+function inspection(pane, file) {
+  if (!pane.commands.full || pane.host.hasStrip || !file.kept || !file.version || !file.sha256) return null;
+  const request = pane.key;
+  return () => {
+    if (pane.key !== request || pane.newer || pane.commands.isBusy || !pane.commands.can("answer")) return false;
+    const current = pane.detail.files?.find(row => row.attachment_id === file.attachment_id);
+    if (!current?.kept || current.version !== file.version || current.sha256 !== file.sha256) return false;
+    pane.draft.inspect(file.attachment_id, true);
+    pane.draw();
+    return true;
+  };
+}
+
 function look(pane, list, at, trigger) {
   const file = rowsOf(pane, list)[at];
   if (pane.host.can("look")) return pane.host.ask("look", {presentation: pane.draft.presentation, list, file: at}).catch(failedLook(pane));
-  return file && pane.viewer.show([{label: null, item: pane.item(file)}], trigger);
+  return file && pane.viewer.show([{label: null, item: pane.item(file), inspect: list === "target" ? inspection(pane, file) : null}], trigger);
 }
 
 /** The file of the request beside an earlier version, at the same size. */
 function compare(pane, list, at, trigger) {
   const now = pane.detail.files?.[0], before = rowsOf(pane, list)[at];
   if (pane.host.can("compare")) return pane.host.ask("compare", {presentation: pane.draft.presentation, list, file: at}).catch(failedLook(pane));
-  return now && before && pane.viewer.show([{label: "Now", item: pane.item(now)}, {label: "Before", item: pane.item(before)}], trigger);
+  return now && before && pane.viewer.show([{label: "Now", item: pane.item(now), inspect: inspection(pane, now)}, {label: "Before", item: pane.item(before)}], trigger);
 }
 
 /** One press compares with the newest earlier version. An app wants a fresh press for that, so there the list opens first and has the button. */

@@ -90,14 +90,15 @@ function choiceWords(value, field) {
 }
 
 /** What was answered to one question, in the words of its own form. An own answer stands in the field of before too, and is said once. */
-export const valueTexts = (value, field) => [value.text, ...choiceWords(value, field), value.result && resultWords[value.result], value.custom_text === value.text ? null : value.custom_text].filter(Boolean);
+export const valueTexts = (value, field) => [value.text, ...choiceWords(value, field), value.result && (field?.options?.find(option => option.id === value.result)?.label || resultWords[value.result]), value.custom_text === value.text ? null : value.custom_text].filter(Boolean);
 
 const answerWords = {clarify: "Question to the agent", clarification: "Question to the agent", cannot_do: "Cannot do"};
 export const answerWord = ({action, complete}) => answerWords[action] ?? (complete === false ? "Part of an answer" : "Answered");
 /** What the words beside an answer are for. */
 export const noteWord = ({action}) => (action === "cannot_do" ? "Reason" : answerWords[action] ? "Question" : "Note");
 
-const deliveries = {saved_for_pickup: "Saved for pickup", queued: "Queued", acknowledged: "Acknowledged", addressed: "Addressed", delivered: "Delivered"};
+const deliveries = {held: "Held", relayed: "Relayed", refused: "Refused", expired: "Expired", delivery_uncertain: "Delivery uncertain",
+  not_delivered_binding_stale: "Connection changed", definitively_refused: "Refused", quarantined: "Earlier connection", saved_for_pickup: "Saved for pickup", queued: "Queued", acknowledged: "Acknowledged", addressed: "Addressed", delivered: "Delivered"};
 /** Only a recorded acknowledgment counts as one, so no two of these words stand for each other. */
 export const deliveryWord = state => deliveries[state] ?? "Delivery unavailable";
 

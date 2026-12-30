@@ -17,7 +17,7 @@ function valuePairs(value, answer, title) {
   return texts.length ? pair(field?.label ?? "Answer", texts, !field || isEqualText(field.label, title)) : [];
 }
 
-const receiver = row => el("li", {}, el("span", {text: row.name ?? "A receiver"}), el("span", {className: "quiet", text: ` · ${deliveryWord(row.state)}`}));
+const receiver = row => el("li", {attrs: {"aria-label": "Receiver " + row.place + " · " + (row.name ?? "Unknown") + " · " + deliveryWord(row.state)}}, el("span", {text: row.name ?? "A receiver"}), el("span", {className: "quiet", text: ` · ${deliveryWord(row.state)}`}));
 
 /** The first receivers stand with the answer. All of them are read when somebody asks, for this answer only. */
 function receivers(pane, answer) {

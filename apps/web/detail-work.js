@@ -1,3 +1,4 @@
+import {reviewPanel} from "./review-panel.js";
 /* Shared Work panel (CL-864 T7: rows 139-156), registering into T0's `detailSegments` for `ticket:work`.
  * Orchestrates health/attempts, submissions/sources, reviews/findings, and conversations/handoffs with strict secret scrubbing. */
 import {renderAttemptsSection} from "./attempts-view.js";
@@ -143,6 +144,7 @@ export function renderWorkPanel(ctx = {}) {
       expanded: data.expanded, onToggle: ctx.onToggle, onAsk: ctx.onAsk,
       onMore: moreHandler(ctx.onMoreReview, ctx.onMore, "review"), onOpenRequest: ctx.onOpenRequest,
     }),
+    reviewPanel(data, ctx.onSelectSubmission),
     renderConversationsSection({
       projectId: data.projectId, taskId: data.taskId, conversations: data.health?.conversations ?? ctx.conversations ?? [],
       host: data.host, canCodexDraft: Boolean(ctx.canCodexDraft), onAsk: ctx.onAsk,

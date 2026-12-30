@@ -1,4 +1,6 @@
 /* The notes that a session received, by ticket. One press shows the exact text of a note. Reading one never acknowledges it, and nothing here writes. */
+import {ownerAllowed} from "./owner-actions.js";
+import {sendToSession} from "./agents-session-actions.js";
 import {button, el, facts, note} from "./dom.js";
 import {purposeLabel} from "./detail-view.js";
 import {failureText} from "./loader.js";
@@ -59,10 +61,12 @@ function noteItem(row, panel) {
 
 function groupHead(group, panel, level) {
   const {ports} = panel.page, {project, ticket, name, title} = group, text = ticket ? [name, title].filter(Boolean).join(" · ") || "A ticket" : "No ticket";
-  const session = panel.agent.id, canSend = ports.sendNote && panel.canChange(project) && isCurrent(panel.agent) && takesNotes(group);
+  const session = panel.agent.id, canSend = panel.canChange(project) && (ports.sendNote || ownerAllowed(panel.page.app, project)) && isCurrent(panel.agent) && takesNotes(group);
   const key = `group:${group.key}`;
   const send = () => {
-    if (panel.agent?.id === session && panel.canChange(project)) ports.sendNote({project, session, ticket});
+    if (panel.agent?.id !== session || !panel.canChange(project)) return;
+    const current = noteGroups(panel.notes.rows, panel.agent).open.find(item => item.key === group.key);
+    if (current && takesNotes(current)) sendToSession(panel, ticket);
   };
   const label = ticket && ports.openTicket ? button(text, () => ports.openTicket(project, ticket), {className: "link", data: {key}}) : el("span", {text});
   return el("div", {className: "group-head"}, el(`h${level}`, {attrs: {tabindex: -1}}, label), el("span", {className: "tally", text: counted(group.rows.length, "note")}),

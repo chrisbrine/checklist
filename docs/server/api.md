@@ -1126,7 +1126,7 @@ Acknowledgment retains its separate recipient receipt.
 | `service_info` | `GET /v1/service` | Catalog, App |
 | `session_attach_task` | `POST /v1/commands/session_attach_task`. Attach the enrolled worker's own conversation to an exact open ticket. | Catalog |
 | `session_inbox` | `GET /v1/projects/{project_id}/inbox` or `GET /v1/queries/session_inbox` for current eligible projects | Catalog |
-| `session_list` | `GET /v1/projects/{project_id}/sessions` | Catalog |
+| `session_list` | `GET /v1/projects/{project_id}/sessions` or `GET /v1/queries/session_list` | Catalog, App |
 | `session_register` | Use POST /v1/auth/agents/enroll. A signed host proof is required; the MCP compatibility input never supplies authority. Resolve binding first and retain the registration reply. | Catalog |
 | `session_update` | `POST /v1/commands/session_update`. Optional `roles` records the calling agent's statements. | Catalog |
 

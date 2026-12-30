@@ -1,5 +1,7 @@
 import {action, field, required} from "./owner-dialog.js";
 
+import {enrollmentForms, validateCapabilities, validateMachine} from "./agents-enrollment.js";
+
 const issuer = required("issuer_id", "Issuer ID");
 const target = [issuer, required("fingerprint", "Key fingerprint")];
 
@@ -14,19 +16,25 @@ function enroll(machine) {
       purpose, target: {...keys, purpose: machine ? "machine_attestation" : "owner_signing"},
       ...(machine ? {machine: {providers, workspaces, host, all_projects}} : {}),
     }),
-    {global: true, http: {}, show: result => result.result});
+    {global: true, http: {}, show: result => result.result,
+      run(work, args) {
+        if (machine) validateMachine(args.machine);
+        return work.send(method, null, args, {});
+      }});
 }
 
 function manage(label, method, fields, key = "issuer_id") {
   return action(label, method, [issuer, ...fields], undefined, {
-    run: (work, {issuer_id, ...args}, project) =>
-      work.send(method, method === "revoke_grant" ? project : null, args, {[key]: issuer_id}),
+    run: (work, {issuer_id, ...args}, project) => {
+      if (method === "issuer_grants") validateCapabilities(args.capabilities, true);
+      return work.send(method, method === "revoke_grant" ? project : null, args, {[key]: issuer_id});
+    },
   });
 }
 
 export function deviceForms() {
   return [
-    enroll(false), enroll(true),
+    enroll(false), enroll(true), ...enrollmentForms(),
     manage("Change issuer grants", "issuer_grants", [required("capabilities", "Capabilities", "list"),
       field("all_projects", "All projects", "checkbox")]),
     manage("Revoke project access", "revoke_grant", []),

@@ -63,7 +63,11 @@ export function ticketList(app, onCount, onDenied) {
 }
 
 const partPath = ({project, id}, part, values) => `${paths.request(project, id)}/${part}${query(values)}`;
-const formOf = (forms, answer) => (answer.form === "kept" ? forms.find(form => form.revision === answer.form_revision)?.fields ?? null : null);
+function formOf(forms, answer) {
+  if (answer.form !== "kept") return null;
+  const matching = forms.filter(form => form.revision === answer.form_revision);
+  return matching.length === 1 ? matching[0].fields : null;
+}
 
 /** Each answer with the questions that it answered. Answers of one form share them, and an answer never gets those of another form. */
 export const withForms = (answers, forms) => answers.map(answer => ({...answer, fields: formOf(forms ?? [], answer)}));

@@ -107,7 +107,11 @@ function handoffActions({projectId, taskId, host, canCodexDraft, onAsk}) {
   if (host.can("handoff_form")) {
     actions.push(button("Continue…", ask("handoff_form", {project_id: projectId, task_id: taskId, form: "manual"}),
       {className: "work-btn", data: {key: "work:handoff:manual"}}));
-    if (canCodexDraft) {
+    if (host.owner?.active) {
+      actions.push(button("Delivery readiness…", ask("work_form", {project_id: projectId, task_id: taskId, form: "readiness"}),
+        {className: "work-btn", data: {key: "work:handoff:readiness"}}));
+    }
+    if (canCodexDraft || host.owner?.active) {
       actions.push(button("Codex draft…", ask("handoff_form", {project_id: projectId, task_id: taskId, form: "codex"}),
         {className: "work-btn", data: {key: "work:handoff:codex"}}));
     }

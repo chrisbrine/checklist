@@ -5,10 +5,10 @@ import {openActions} from "./owner-dialog.js";
 import {groupForms, newGroup} from "./owner-group-forms.js";
 import {capture, manageFile, messageForm, priorityEditor, ticketForms} from "./owner-ticket-forms.js";
 import {addFile} from "./owner-uploads.js";
-import {workForms} from "./owner-work.js";
+import {workActions} from "./work-actions.js";
 
 const shared = new Set(["ticket_change", "ticket_form", "new_ticket", "group_form", "note",
-  "note_correct", "files_add", "file_manage", "bulk_form", "work_form", "review_form"]);
+  "note_correct", "files_add", "file_manage", "bulk_form", "work_form", "review_form", "handoff_form"]);
 
 function forGroup(app, args) {
   if (args.form === "new") return [newGroup(args.group)];
@@ -20,8 +20,8 @@ function forGroup(app, args) {
 
 function forTicket(app, kind, args) {
   const data = app.detail.data;
-  if (data?.summary?.id !== args.task_id) throw new Error("Open the ticket again.");
-  if (kind === "work_form" || kind === "review_form") return workForms(data.summary);
+  if (data?.summary?.id !== args.task_id || data.summary.project_id !== args.project_id) throw new Error("Open the ticket again.");
+  if (["work_form", "review_form", "handoff_form"].includes(kind)) return workActions(data, args);
   const forms = ticketForms(data);
   const name = args.what ?? args.form;
   if (name === "links") return [forms.links, forms.unlink];

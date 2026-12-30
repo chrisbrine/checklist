@@ -205,7 +205,8 @@ async fn query(
         | "task_find_related"
         | "work_impact_preview"
         | "external_item_get"
-        | "media_intake_get" => method.as_str(),
+        | "media_intake_get"
+        | "session_list" => method.as_str(),
         _ => "other",
     };
     let span = tracing::info_span!(
@@ -230,7 +231,7 @@ async fn run_query(
 ) -> Result<Value, ReadError> {
     let mut decoder = QueryJson::new(&parts.extensions);
     let args = validation::query_arguments(&parts.uri, method, &mut decoder)?;
-    if matches!(method, "policy_preview" | "session_list") {
+    if method == "policy_preview" {
         return Err(Error::NotFound.into());
     }
     dispatch

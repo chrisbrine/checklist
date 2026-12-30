@@ -30,6 +30,9 @@ export class AgentsPage {
   /** Lists that are read once more, because the number of sessions did not fit them. */
   #again = null;
   #stopClock = null;
+  #activated = () => {
+    if (!document.hidden && !this.list.isRunning) void this.#ask(this.load("enter"), () => {});
+  };
   #listTop = 0;
 
   /**
@@ -58,6 +61,7 @@ export class AgentsPage {
     this.scope = {...this.scope, project};
     this.#forget();
     if (!this.#stopClock) document.getElementById("detail").addEventListener("keydown", this.escape);
+    globalThis.window?.addEventListener?.("focus", this.#activated);
     this.#stopClock ??= everyMinute(() => updateRelativeTimes([ui.list, ui.detailBody], ago));
     return this.load("enter");
   }
@@ -71,6 +75,7 @@ export class AgentsPage {
   /** Leaves the page. Nothing that was read stays on the screen or in memory. */
   clear() {
     this.scope = {...this.scope, project: null};
+    globalThis.window?.removeEventListener?.("focus", this.#activated);
     this.#stopClock?.(); this.#stopClock = null;
     document.getElementById("detail").removeEventListener("keydown", this.escape);
     this.#forget(); ui.toolbar.replaceChildren();

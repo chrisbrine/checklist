@@ -1,7 +1,8 @@
 import {requestAlias} from "./desktop-restored.js";
 /* The form of a request: one part for each question, with its choices or its text. In a desktop app each part also says whether the text is safe. */
 import {button, el, note} from "./dom.js";
-import {inspection, requestPicker} from "./owner-request-files.js";
+import {referencePicker} from "./needs-you-reference.js";
+import {inspection} from "./owner-request-files.js";
 import {draftEvents, draftWarning, requestKey} from "./owner-drafts.js";
 import {choiceField, textField} from "./needs-you-fields.js";
 import {isEqualText, isFileField, optionsOf, sizeText} from "./needs-you-model.js";
@@ -64,7 +65,7 @@ function chosenFile(pane, field, file, at) {
 }
 
 function filePart(pane, field, describedBy) {
-  if (pane.commands.full) return [requestPicker(pane, field), field.explains_file ? textArea(pane, field, {label: field.label, rows: 2, describedBy}) : null];
+  if (pane.commands.full) return [referencePicker(pane, field), field.explains_file ? textArea(pane, field, {label: field.label, rows: 2, describedBy}) : null];
   if (field.kind === "directory" && !pane.host.can("relink_file")) return [note("This needs a folder. An uploaded copy cannot hold one.", "small quiet")];
   const {items} = pane.draft.files(field.id);
   const label = field.kind === "directory" ? "Choose folder on this Mac…" : "Choose file…";

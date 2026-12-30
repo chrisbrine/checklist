@@ -169,6 +169,7 @@ async fn check_sessions(fixture: &Fixture, token: &str) {
         )
         .await;
     assert_eq!(sessions["sessions"].as_array().unwrap().len(), 2);
+    check_session_list_query(fixture, token).await;
     let (status, updated) = write(
         fixture,
         token,
@@ -187,4 +188,36 @@ async fn check_sessions(fixture: &Fixture, token: &str) {
     )
     .await;
     assert_eq!(status, 403, "{refused}");
+}
+
+async fn check_session_list_query(fixture: &Fixture, token: &str) {
+    let (status, query_reply) = fixture
+        .request(
+            &format!(
+                "GET /v1/queries/session_list?project_id={PROJECT} HTTP/1.1\r\nAuthorization: Bearer {token}"
+            ),
+            "",
+        )
+        .await;
+    assert_eq!(status, 200, "{query_reply}");
+    let query_json: Value = serde_json::from_str(&query_reply).unwrap();
+    assert_eq!(query_json["data"]["sessions"].as_array().unwrap().len(), 2);
+    let (status, invalid_reply) = fixture
+        .request(
+            &format!(
+                "GET /v1/queries/session_list?project_id={PROJECT}&extra=1 HTTP/1.1\r\nAuthorization: Bearer {token}"
+            ),
+            "",
+        )
+        .await;
+    assert_eq!(status, 400, "{invalid_reply}");
+    let (status, preview_reply) = fixture
+        .request(
+            &format!(
+                "GET /v1/queries/policy_preview?project_id={PROJECT} HTTP/1.1\r\nAuthorization: Bearer {token}"
+            ),
+            "",
+        )
+        .await;
+    assert_eq!(status, 404, "{preview_reply}");
 }

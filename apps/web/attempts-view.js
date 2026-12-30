@@ -48,7 +48,7 @@ function healthStrip(health, {now, holderName, canCheckStopped, onWorkAction}) {
   if (!clean) return null;
   const clock = evaluateHealthClock(clean, {now, holderName});
   const items = warningNodes(clean, clock);
-  if (!items.length && !clean.last_sign_at) return null;
+  if (!items.length && !clean.last_sign_at && !canCheckStopped) return null;
   const attention = Boolean(clean.warnings?.length) || clock.quiet;
   const sign = attention ? "change" : "accept";
   const checkBtn = canCheckStopped
@@ -76,7 +76,7 @@ function completionAndStoppedButtons({detail, currentAttempt, isOwnerActive, onW
   const btns = [];
   const step = detail.step ?? {};
   const closed = detail.summary.status_category === "done" || detail.summary.status_category === "canceled";
-  if (detail.pending_rules) {
+  if (detail.pending_rules || detail.summary.pending_policy_revision) {
     btns.push(button("Acknowledge review rules…", () => onWorkAction("acknowledge"), {className: "work-btn", data: {key: "work:acknowledge"}}));
   }
   if (!step.release_hold && !closed) {
