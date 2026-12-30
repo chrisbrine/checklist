@@ -1,6 +1,8 @@
 /* The cards of a review round: the pictures first, then what an agent advises, then what helps to judge them. */
 import {choiceWord, glyph, stateMark} from "./glyphs.js";
 import {button, el, note} from "./dom.js";
+import {playhead} from "./media-playback.js";
+import {reviewControls} from "./owner-media-card.js";
 import {desktop} from "./media-host.js";
 import {arrangement, documentsOf, pictureSlot, smallSlot, soundsOf} from "./media-pieces.js";
 import {downloadLink, originalItem} from "./media-view.js";
@@ -161,7 +163,7 @@ function decided({disposition, decision}, shown) {
 
 /** A press on a control or a picture belongs to that part. Beside the strip of a desktop app it also makes the item the current one, or the strip
  * would name another one than the owner just touched. */
-export const takesPress = ({target}) => desktop().can("strip") || !target.closest("button, a, audio, .opens");
+export const takesPress = ({target}) => desktop().can("strip") || !target.closest("button, a, audio, input, video, .opens");
 
 /** One item of the round. The card of the current one is marked, and a press on any other makes it the current one. */
 export function itemCard(row, ctx) {
@@ -173,8 +175,8 @@ export function itemCard(row, ctx) {
   el("header", {}, el(`h${level}`, {attrs: {id, tabindex: -1}, data: {key: `card:${row.id}`}},
     button(shown.label, event => { event.preventDefault(); ctx.quickDetails(row); }, {className: "link quick-title",
       data: {key: `quick:${row.id}`}, attrs: {"aria-haspopup": "dialog", title: "Quick details"}})), stateMark(row.disposition, decided(row, shown)), links(row, shown, ctx)),
-  el("div", {className: "body"}, el("div", {className: "main"}, pictures,
+  el("div", {className: "body"}, el("div", {className: "main"}, pictures, playhead(shown, layout),
     sounds.length ? el("ul", {className: "sounds"}, ...sounds.map(file => soundRow(row, file, ctx))) : null, textColumns(row), files(row, shown, ctx),
     !pictures && !row.originals.length && !row.texts.length ? note("No originals are available for this review target.", "warning") : null),
-  notes.length ? el("div", {className: "notes"}, ...notes) : null), examples(row, ctx));
+  notes.length ? el("div", {className: "notes"}, ...notes) : null), reviewControls(ctx, row, shown), examples(row, ctx));
 }

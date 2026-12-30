@@ -202,6 +202,41 @@ async fn non_200_error_responses_strip_etag_and_record_bytes() {
 }
 
 #[tokio::test]
+async fn owner_read_admits_410_expired_command_while_projection_reads_reject_it() {
+    let (_, session) = Sessions::default().establish(None, "test", false).unwrap();
+    let payload = r#"{"error":{"code":"COMMAND_RESULT_EXPIRED"}}"#;
+    let owner_reply = axum::http::Response::builder()
+        .status(StatusCode::GONE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ETAG, "\"ignored\"")
+        .body(payload)
+        .unwrap();
+    let mut owner_req = read(None, 256);
+    owner_req.route = Route::OwnerRead;
+    owner_req.path = "/v1/commands/11111111-2222-4333-8444-555555555555";
+    let mut receipt = Receipt::new();
+    let out = response(&owner_req, &session, &mut receipt, owner_reply.into())
+        .await
+        .unwrap();
+    assert_eq!(out.status(), StatusCode::GONE);
+    assert!(out.headers().get(header::ETAG).is_none());
+    assert_eq!(receipt.bytes, payload.len());
+    assert!(!session.revoked.is_cancelled());
+
+    let read_reply = axum::http::Response::builder()
+        .status(StatusCode::GONE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(payload)
+        .unwrap();
+    assert_eq!(
+        response(&read(None, 256), &session, &mut Receipt::new(), read_reply.into())
+            .await
+            .err(),
+        Some(BAD_GATEWAY)
+    );
+}
+
+#[tokio::test]
 async fn verify_upstream_drains_healthz_body_so_keep_alive_is_reused() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::TcpListener;

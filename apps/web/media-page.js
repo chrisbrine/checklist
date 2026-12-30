@@ -1,10 +1,13 @@
-/* The Media review page: puts the head, the chosen view and the line below it together, and answers keys and presses. It decides nothing:
- * decisions are signed in the desktop app, and no control for one exists here. */
+/* The shared Media review page. Owner controls require a writable project. */
 import {button, el, note, replace} from "./dom.js";
 import {glyph} from "./glyphs.js";
 import {announce, ui} from "./layout.js";
 import {failureText} from "./loader.js";
 import {ownerAllowed} from "./owner-actions.js";
+import {followDecisions} from "./owner-media-desk.js";
+import {reviewControls} from "./owner-media-card.js";
+import {followPlayheads, restorePlayheads} from "./media-playback.js";
+import {StillSight} from "./sight-stills.js";
 import {decisionStrip} from "./owner-media-actions.js";
 import {itemCard, quickDetails} from "./media-cards.js";
 import {desktop, isDesktop} from "./media-host.js";
@@ -25,6 +28,7 @@ const searchWords = "Looking for the place that you had open…";
 
 export class MediaPage {
   sounds = new Sounds();
+  stills = new StillSight();
   #end = null;
   #resizeRaf = null;
   #keysHelp = null;
@@ -47,6 +51,9 @@ export class MediaPage {
   observe() {
     document.addEventListener("keydown", event => this.keys.press(event));
     for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) window.addEventListener(type, () => { this.#entryTop = false; }, {capture: true, passive: true});
+    this.stills.observe();
+    followPlayheads(ui.list);
+    window.addEventListener("checklistChange", event => followDecisions(this.app, event.detail?.project));
     this.place.observe();
     this.sight.observe();
     const onResize = () => {
@@ -80,6 +87,7 @@ export class MediaPage {
     this.quick.clear();
     this.#quickItem = null;
     this.place.clear();
+    this.stills.clear();
     this.sight.clear();
     this.sounds.clear();
     this.#keysHelp?.remove();
@@ -176,6 +184,9 @@ export class MediaPage {
   placed() {
     const {place, rounds} = this;
     if (this.sight.closesDetails()) return;
+    this.app.inspector?.refreshReview?.();
+    this.stills.placed(rounds, ui.list);
+    restorePlayheads(ui.list);
     growGroups(ui.toolbar, rounds);
     this.#measure();
     place.drawn();
@@ -215,7 +226,7 @@ export class MediaPage {
     place.release();
     this.sight.arrived();
     const part = landing === "top" ? null : ui.list.querySelector(`[data-item="${CSS.escape(landing)}"]`);
-    this.#entryTop = landing === "top";
+    this.#entryTop = landing === "top" && rounds.header?.layout.loops;
     if (part) part.scrollIntoView({block: rounds.view === "cards" ? "start" : "nearest"});
     else if (landing === "top") { this.#top(); this.#fitEntry(); }
   }
@@ -262,7 +273,14 @@ export class MediaPage {
     }
     const ordered = [...shown.main, ...shown.others].filter(one => one.file).map(one => one.file), files = [...ordered, ...row.originals.filter(file => !ordered.includes(file))];
     const items = files.map(file => originalItem(row, file, this.rounds.selector)).filter(item => item.kind), at = files.filter(file => originalItem(row, file, this.rounds.selector).kind).findIndex(file => file.reference_id === piece?.target?.reference_id);
-    if (items.length) return this.app.inspector.show(items, Math.max(0, at), document.activeElement);
+    if (items.length) {
+      const actions = () => {
+        const current = this.rounds.rows.find(item => item.id === row.id && item.round_id === row.round_id);
+        if (!this.rounds.header || current?.target_id !== row.target_id || current?.revision !== row.revision) return null;
+        return reviewControls(this.context(), current, shown);
+      };
+      return this.app.inspector.show(items, Math.max(0, at), document.activeElement, "single", actions);
+    }
     return this.openDetails(row, null);
   }
 
@@ -298,7 +316,7 @@ export class MediaPage {
     this.menus.options.close();
     this.#keysHelp?.remove();
     const close = button("Close", () => help.close(), {data: {key: "keys:close"}});
-    const help = this.#keysHelp = el("dialog", {className: "keys-help", attrs: {"aria-labelledby": "keys-title"}, on: {close: () => help.remove()}}, el("h2", {text: "Keys", attrs: {id: "keys-title"}}), keyList(), close);
+    const help = this.#keysHelp = el("dialog", {className: "keys-help", attrs: {"aria-labelledby": "keys-title"}, on: {close: () => help.remove()}}, el("h2", {text: "Keys", attrs: {id: "keys-title"}}), keyList(ownerAllowed(this.app, this.rounds.project)), close);
     document.body.append(help);
     help.showModal();
   }

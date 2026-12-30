@@ -223,7 +223,8 @@ test("Chromium shows the winning and local draft and resolves only the displayed
 });
 
 test("Chromium dismisses only current suggestions and withdraws only the selected published decision", {skip}, async t => {
-  const {tab, sent} = await openPage(t, "media", "app");
+  const {tab, sent, media} = await openPage(t, "media", "app");
+  media.item.agent_suggestions[0].disposition = "needs_look";
   await press(tab, "Decide selected item");
   await press(tab, "Dismiss suggestion");
   await fill(tab, {suggestion_id: "old"});
@@ -232,11 +233,12 @@ test("Chromium dismisses only current suggestions and withdraws only the selecte
   await submit(tab, {suggestion_id: "s"});
   assert.match(sent[0].url, /media_suggestion_dismiss$/);
   assert.deepEqual(sent[0].args, {round_id: "r-1", suggestion_id: "s"});
+  Object.assign(media.item, {disposition: "accepted", last_decision_id: "decision", decision: {id: "decision"}});
   await press(tab, "Decide selected item");
   await press(tab, "Withdraw decision");
   await submit(tab, {});
   assert.match(sent[1].url, /media_decision_withdraw$/);
-  assert.equal(sent[1].args.items[0].target_id, "t-i1");
+  assert.equal(sent[1].args.items[0].decision_id, "decision");
   assert.equal(sent[1].args.manifest_id, "published");
   assert.equal(sent.length, 2);
 });

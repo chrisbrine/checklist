@@ -1980,6 +1980,7 @@ independent enrolled reviewer. The mode is `copy_instruction`.
 | `media_item_get` | `GET /v1/queries/media_item_get` | App |
 | `media_item_link_task` | `POST /v1/commands/media_item_link_task` | Catalog, App |
 | `media_item_page` | `GET /v1/queries/media_item_page` | App |
+| `media_item_update` | `POST /v1/commands/media_item_update` | App |
 | `media_material_reference_adopt` | `POST /v1/commands/media_material_reference_adopt` |  |
 | `media_navigation` | `GET /v1/queries/media_navigation` | App |
 | `media_original_read` | POST /v1/commands/media_original_read. Grants a short-lived authorized handle. | App |

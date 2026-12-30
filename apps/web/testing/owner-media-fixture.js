@@ -43,7 +43,10 @@ export function mediaFixture() {
     readOwner(name) { return structuredClone(values[name]); },
     command(name, args) {
       if (name === "media_bulk_prepare") return values.media_bulk_get = operation(args);
-      if (name === "media_bulk_apply") return {chunk: {state: "committed"}};
+      if (name === "media_bulk_apply") {
+        return {chunk: {state: "committed", id: args.chunk_id, operation_id: args.operation_id,
+          command_id: reserved, round_id: header.id, selected_item_ids: values.media_bulk_get.selection.map(i => i.item_id)}};
+      }
       return null;
     }};
 }

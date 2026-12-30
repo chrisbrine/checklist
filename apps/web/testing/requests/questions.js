@@ -195,6 +195,7 @@ export const questions = {
     ...[...app["host.js"].writeMethods, "task_create"].map(method => ({page: "owner commands", path: `/v1/commands/${method}`, way: "write"})),
     {page: "owner queries", path: "/v1/queries/integration_providers", way: "read"},
     {page: "owner queries", path: "/v1/queries/integration_providers?project_id=p1_61", way: "read"},
+    {page: "owner queries", path: "/v1/commands/11111111-2222-4333-8444-555555555555?project_id=p1_61", way: "read"},
   ],
 };
 

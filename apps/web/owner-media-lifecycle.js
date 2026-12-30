@@ -1,5 +1,6 @@
 import {action, field, required} from "./owner-dialog.js";
-import {groupAction} from "./owner-media-bulk.js";
+import {groupAction, groupPreview, keepAll} from "./owner-media-bulk.js";
+import {groupReceipts} from "./owner-media-operation.js";
 import {check, checkFence, digest, filterParams, manifest, readItem, readRound, reviewRows, same} from "./owner-media-snapshot.js";
 import {paths} from "./routes.js";
 
@@ -176,9 +177,9 @@ export function lifecycleForms(header) {
       context("Reconcile context", "media_context_reconcile", [required("action", "Action", [["", "Choose"], "keep", "migrate"]),
         required("reason", "Reason", "area")], reconcile));
   }
-  if (header.state === "open") forms.push(groupAction(choose), choose("Rework", "media_rework_create", [], rework));
+  if (header.state === "open") forms.push(groupAction(choose), keepAll(header), choose("Rework", "media_rework_create", [], rework));
   if (["open", "closed"].includes(header.state)) {
-    forms.push(choose("Follow-up round", "media_round_successor", [required("title", "New title")], successor));
+    forms.push(groupReceipts(header, groupPreview), choose("Follow-up round", "media_round_successor", [required("title", "New title")], successor));
   }
   return forms;
 }

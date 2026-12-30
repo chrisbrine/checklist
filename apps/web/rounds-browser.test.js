@@ -15,14 +15,14 @@ const fifty = () => R.round("fifty", {title: "Fifty cards", type: R.stillType, t
 const titles = () => page.texts(".card > header :is(h2, h3), .table-frame .item-name"), pressed = () => page.texts(".pill[aria-pressed=true]");
 const settled = (what, count) => tab.until(what, wanted => document.querySelectorAll(".card, tbody tr[data-item]").length === wanted, count);
 
-test("a round of 50 items opens at its first waiting item, and every state has its count", {skip}, async () => {
+test("a picture round starts at the top with its first waiting item selected and every state counted", {skip}, async () => {
   await page.openRounds([fifty()]);
   assert.equal((await titles()).length, 50);
   assert.equal(await page.current(), "i03");
   assert.deepEqual(await page.texts(".pill"), ["All50", "Waiting10", "Accepted10", "Changes requested10", "Needs look10", "Out of date10"]);
   assert.match((await page.texts(".round-facts"))[0], /^Open30 of 50 decidedLAN-9/);
-  const top = await tab.run(() => document.querySelector("[aria-current=true].card").getBoundingClientRect().top - document.querySelector(".list-pane > .pane-head").getBoundingClientRect().bottom);
-  assert.ok(top >= 0 && top < 40, `the waiting card is ${top} px below the head`);
+  const top = await tab.run(() => document.querySelector(".card[data-item=i00]").getBoundingClientRect().top - document.querySelector(".list-pane > .pane-head").getBoundingClientRect().bottom);
+  assert.ok(top >= 0 && top < 40, `the first card is ${top} px below the head`);
   assert.equal(state.reads.filter(path => path.startsWith("rounds/fifty/items?")).length, 1, "one read for the page and none for each card");
   assert.deepEqual([tab.problems, state.refused], [[], []]);
 });

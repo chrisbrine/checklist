@@ -1,5 +1,6 @@
 import {el} from "./dom.js";
 import {applicationFetch, host} from "./host.js";
+import {editChoice, mediaState, sendDecision} from "./owner-media-desk.js";
 import {action, field, required} from "./owner-dialog.js";
 import {check, digest, manifest, readItem, readRound, same} from "./owner-media-snapshot.js";
 import {readBoundedBytes} from "./read.js";
@@ -148,8 +149,9 @@ function suggestionFields(item) {
   return [required("suggestion_id", "Suggestion", [["", "Choose a suggestion"], ...options])];
 }
 
-function decisionArgs({item, candidates, args}, values, adopt) {
+export function decisionArgs({item, candidates, args}, values, adopt) {
   const suggestion = adopt && item.agent_suggestions.find(row => row.id === values.suggestion_id);
+  check(!adopt || suggestion);
   const {disposition, note} = adopt ? suggestion : values;
   check(item.owner_dispositions.includes(disposition));
   const selection = choice({disposition, note, winner_id: values.winner_id}, candidates);
@@ -161,7 +163,92 @@ function decisionArgs({item, candidates, args}, values, adopt) {
   return {...args, suggestion_id: suggestion.id};
 }
 
-export function decisionForm(header, row, adopt = false) {
+export function dismissFlag(header, row, id) {
+  const method = "media_suggestion_dismiss";
+  return action(id ? "Clear flags" : "Dismiss suggestion", method, id ? [] : [required("suggestion_id", "Flag ID")], undefined, {
+    hint: "This clears all flags for this take. Other suggestions stay.",
+    async run(work, values, project) {
+      const {item} = await decisionBasis(work, header, row);
+      const suggestion_id = id ?? values.suggestion_id;
+      const flag = item.agent_suggestions.find(entry => entry.id === suggestion_id);
+      check(["needs_look", "changes_requested"].includes(flag?.disposition));
+      return work.send(method, project, {round_id: row.round_id, suggestion_id});
+    },
+  });
+}
+
+function restoreChoice(form, basis, preset, app) {
+  const state = mediaState(app, basis.item);
+  const {draft} = state;
+  const {disposition, winner_id, note, suggestion_id} = form.elements;
+  if (disposition) disposition.value = preset.disposition ?? "";
+  if (suggestion_id && preset.suggestion) {
+    suggestion_id.value = preset.suggestion;
+    check(suggestion_id.value === preset.suggestion);
+  }
+  if (note) {
+    const advice = basis.item.agent_suggestions.find(entry => entry.id === preset.advice);
+    note.value = draft.note ?? advice?.note ?? "";
+    note.addEventListener("input", () => editChoice(state, "note", note.value));
+  }
+  if (winner_id) restoreWinner(winner_id, basis, preset, state, suggestion_id);
+  if (preset.focusNote) queueMicrotask(() => note.focus());
+  form.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing) return;
+    event.preventDefault();
+    form.querySelector("[type=submit]").focus();
+  });
+}
+
+function restoreWinner(winner_id, basis, preset, state, suggestion_id) {
+  const {draft} = state;
+  const advised = basis.item.suggestions.find(entry => entry.id === preset.suggestion)?.winner_id;
+  const pick = preset.place ? basis.candidates[preset.place - 1] : draft.winner_id;
+  winner_id.value = advised ?? pick ?? "";
+  if (preset.place) editChoice(state, "winner_id", winner_id.value);
+  if (suggestion_id) {
+    suggestion_id.addEventListener("change", () => {
+      winner_id.value = basis.item.suggestions.find(entry => entry.id === suggestion_id.value)?.winner_id ?? "";
+    });
+  } else winner_id.addEventListener("change", () => {
+    editChoice(state, "winner_id", winner_id.value);
+    if (preset.advice && state.draft.note == null) winner_id.form.elements.note.value = "";
+  });
+}
+
+function decisionPreview(work, basis, preset, form) {
+  const prepare = form.prepare;
+  form.prepare = (node, dialog) => {
+    prepare(node, dialog);
+    restoreChoice(node, basis, preset, work.app);
+  };
+  return form;
+}
+
+function suggestionPreset(work, basis, preset) {
+  const {item} = basis;
+  const advice = item.agent_suggestions.find(entry => entry.id === (preset.advice || preset.suggestion));
+  if (preset.advice || preset.suggestion) check(advice);
+  if (preset.advice) {
+    const current = item.suggestions.find(entry => entry.id === preset.advice);
+    check(advice.disposition === "accepted" && current?.winner_id === basis.candidates[preset.place - 1]);
+  }
+  if (!preset.next) return preset;
+  const state = mediaState(work.app, item);
+  const index = item.agent_suggestions.findIndex(entry => entry.id === (state.lastAdvice ?? advice.id));
+  state.lastAdvice = item.agent_suggestions[(index + 1) % item.agent_suggestions.length].id;
+  return {...preset, suggestion: state.lastAdvice};
+}
+
+function suggestedPick(writer, basis, preset, values) {
+  if (!preset.advice || values.disposition !== "accepted") return false;
+  if (mediaState(writer.app, basis.item).draft.note != null) return false;
+  const suggestion = basis.item.suggestions.find(entry => entry.id === preset.advice);
+  const current = basis.item.agent_suggestions.find(entry => entry.id === preset.advice);
+  return suggestion?.winner_id === values.winner_id && (values.note ?? "") === (current.note ?? "").trim();
+}
+
+export function decisionForm(header, row, adopt = false, preset = {}) {
   const method = adopt ? "media_adopt_suggestion" : "media_decide";
   const label = adopt ? "Adopt suggestion" : "Record decision";
   return action(label, method, [], undefined, {inspect: true, async next(work) {
@@ -171,10 +258,15 @@ export function decisionForm(header, row, adopt = false) {
     const fields = adopt ? suggestionFields(item) : [
       required("disposition", "Decision", [["", "Choose a decision"], ...options]), field("note", "Note", "area")];
     if (candidates.length > 1) fields.push(winnerField(candidates));
-    return inspectedForm(label, method, fields, await evidence(work, item), async (writer, values) => {
-      const args = decisionArgs(basis, values, adopt);
+    const initial = suggestionPreset(work, basis, preset);
+    if (preset.place) check(candidates.length === row.review.candidates && candidates[preset.place - 1]);
+    const form = inspectedForm(label, method, fields, await evidence(work, item), async (writer, values) => {
+      const keep = suggestedPick(writer, basis, preset, values);
+      const choice = keep ? {...values, suggestion_id: preset.advice} : values;
+      const args = decisionArgs(basis, choice, adopt || keep);
       same(basis, await decisionBasis(writer, header, row));
-      return writer.send(method, row.project_id, args);
+      return sendDecision(writer, basis, keep ? "media_adopt_suggestion" : method, args);
     });
+    return decisionPreview(work, basis, initial, form);
   }});
 }

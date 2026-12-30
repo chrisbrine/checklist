@@ -124,14 +124,36 @@ test("Chromium scopes machine grants and revocation to the selected issuer and c
 
 test("Chromium sends the selected round result at the displayed revision and archives that same round", {skip}, async t => {
   const {tab, sent} = await openPage(t, "media", "app");
-  for (const [label, method] of [["Send round result", "media_round_send_result"], ["Archive round", "media_round_archive"]]) {
-    await press(tab, "Manage rounds");
-    await press(tab, label);
-    await submit(tab, {});
-    assert.equal(sent.at(-1).url, "/v1/commands/" + method);
-    assert.deepEqual(sent.at(-1).args, {round_id: "r-1", expected_revision: 1});
-    assert.equal(sent.at(-1).project_id, project);
-  }
+  await press(tab, "Manage rounds");
+  await tab.until("send result button", () => document.querySelector("dialog[open]")?.innerText.includes("Send round result"));
+  assert.equal(await tab.run(() => document.querySelector("dialog[open]").innerText.includes("Archive round")), false);
+  await press(tab, "Send round result");
+  await submit(tab, {});
+  assert.equal(sent.at(-1).url, "/v1/commands/media_round_send_result");
+  assert.deepEqual(sent.at(-1).args, {round_id: "r-1", expected_revision: 1});
+  assert.equal(sent.at(-1).project_id, project);
+  await tab.run(() => {
+    const next = window.fetch;
+    window.fetch = async (url, init) => {
+      const response = await next(url, init);
+      const path = new URL(String(url), location.origin).pathname;
+      if (!path.endsWith("/media/rounds/r-1")) return response;
+      const body = await response.json();
+      const summary = body.data?.item?.summary ?? body.item?.summary ?? body.data?.summary;
+      if (summary) Object.assign(summary, {state: "closed", waiting_count: "0"});
+      const headers = new Headers(response.headers);
+      headers.set("ETag", '"closed-1"');
+      return new Response(JSON.stringify(body), {status: response.status, headers});
+    };
+  });
+  await press(tab, "Refresh");
+  await tab.until("closed round", () => document.body.innerText.includes("Closed"));
+  await press(tab, "Manage rounds");
+  await press(tab, "Archive round");
+  await submit(tab, {});
+  assert.equal(sent.at(-1).url, "/v1/commands/media_round_archive");
+  assert.deepEqual(sent.at(-1).args, {round_id: "r-1", expected_revision: 1});
+  assert.equal(sent.at(-1).project_id, project);
 });
 
 test("Chromium enrolls the exact machine target with one Gemini provider and 32 distinct container bindings", {skip}, async t => {

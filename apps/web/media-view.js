@@ -229,12 +229,14 @@ export class MediaInspector {
   #dialog = null;
   #trigger = null;
   #onError;
+  #review;
 
   constructor(onError = () => {}) { this.#onError = onError; }
   get open() { return this.#dialog !== null; }
 
-  show(items, index, trigger, mode = "single") {
+  show(items, index, trigger, mode = "single", review = null) {
     this.teardown();
+    this.#review = review;
     this.model.open(items, index, mode);
     this.#trigger = {node: trigger ?? null, key: trigger?.dataset?.key ?? null};
     this.#dialog = el("dialog", {className: "inspector", attrs: {role: "dialog", "aria-modal": "true", "aria-labelledby": "inspector-title"},
@@ -248,7 +250,19 @@ export class MediaInspector {
   #render(focusKey) {
     releaseMedia(this.#dialog);
     this.#dialog.replaceChildren(this.#header(), this.#body());
+    this.refreshReview();
     this.#dialog.querySelector(`[data-key="${focusKey}"]`)?.focus();
+  }
+
+  refreshReview() {
+    if (!this.#review) return;
+    const header = this.#dialog.querySelector(".inspector-head");
+    const previous = header.querySelector(".review-actions");
+    const active = previous?.contains(document.activeElement) && document.activeElement.dataset.key;
+    previous?.remove();
+    const review = this.#review();
+    if (review) header.append(review);
+    if (active) review?.querySelector(`[data-key="${CSS.escape(active)}"]`)?.focus({preventScroll: true});
   }
 
   #header() {
@@ -291,7 +305,7 @@ export class MediaInspector {
 
   #replace(slot, item) { const old = this.#dialog.querySelector(`[data-slot="${slot}"]`); releaseMedia(old); old.replaceWith(stage(item, slot, this.#onError)); }
   close() { const trigger = this.#trigger; this.teardown(); restoreInspectorFocus(trigger); }
-  teardown() { const dialog = this.#dialog; this.#dialog = this.#trigger = null; this.model.close(); dismissInspectorDialog(dialog, true); }
+  teardown() { const dialog = this.#dialog; this.#dialog = this.#trigger = this.#review = null; this.model.close(); dismissInspectorDialog(dialog, true); }
 }
 
 const matchAttachment = (pane, ref) => (pane.sections.get("attachments")?.rows ?? [])
