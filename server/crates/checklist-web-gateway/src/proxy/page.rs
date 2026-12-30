@@ -2,11 +2,9 @@ use super::*;
 
 impl Gateway {
     pub(super) async fn verify_upstream(&self) -> Result<(), StatusCode> {
-        let access = self
-            .identity
-            .access(&self.api)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
+        let Ok(access) = self.identity.access(&self.api).await else {
+            return Err(UNAVAILABLE);
+        };
         let probe_id = crate::wire::random::<16>().map_err(|_| UNAVAILABLE)?;
         let read = ReadRequest {
             route: Route::Projects,
@@ -34,15 +32,9 @@ impl Gateway {
 }
 
 fn strong_etag(reply: &reqwest::Response) -> Option<HeaderValue> {
-    reply
-        .headers()
-        .get(header::ETAG)
-        .filter(|value| {
-            value
-                .to_str()
-                .is_ok_and(crate::browser_protocol::strong_etag)
-        })
-        .cloned()
+    let value = reply.headers().get(header::ETAG)?;
+    let raw = value.to_str().ok()?;
+    crate::browser_protocol::strong_etag(raw).then(|| value.clone())
 }
 
 pub(super) async fn response(
@@ -65,10 +57,10 @@ pub(super) async fn response(
         receipt.bytes = CAPABILITY_FORBIDDEN_BYTES;
         return Ok(refused);
     }
-    let mime = if read.received_text && status == StatusCode::OK {
-        "text/plain"
+    let (mime, content_type) = if read.received_text && status == StatusCode::OK {
+        ("text/plain", "text/plain; charset=utf-8")
     } else {
-        "application/json"
+        ("application/json", "application/json")
     };
     if !upstream::content_type(reply.headers(), mime) {
         return Err(BAD_GATEWAY);
@@ -78,11 +70,6 @@ pub(super) async fn response(
         .map_err(|_| BAD_GATEWAY)?;
     std::str::from_utf8(&body).map_err(|_| BAD_GATEWAY)?;
     receipt.bytes = body.len();
-    let content_type = if mime == "text/plain" {
-        "text/plain; charset=utf-8"
-    } else {
-        mime
-    };
     let mut response = typed_response(content_type, Body::from(body), false);
     *response.status_mut() = status;
     if let Some(tag) = tag.filter(|_| status == StatusCode::OK) {
@@ -95,8 +82,7 @@ const CAPABILITY_FORBIDDEN_BODY: &str = r#"{"error":{"code":"CAPABILITY_FORBIDDE
 pub(super) const CAPABILITY_FORBIDDEN_BYTES: usize = CAPABILITY_FORBIDDEN_BODY.len();
 
 pub(super) fn capability_forbidden() -> Response {
-    let body = Body::from(CAPABILITY_FORBIDDEN_BODY);
-    let mut response = typed_response("application/json", body, false);
+    let mut response = typed_response("application/json", CAPABILITY_FORBIDDEN_BODY.into(), false);
     *response.status_mut() = StatusCode::FORBIDDEN;
     response
 }
@@ -107,13 +93,10 @@ fn admit_status(
     status: StatusCode,
 ) -> Result<Option<Response>, StatusCode> {
     match (status, route) {
-        (StatusCode::FORBIDDEN, Route::Read(_) | Route::OwnerRead) => Ok(Some(capability_forbidden())),
-        (
-            StatusCode::GONE
-            | StatusCode::PRECONDITION_FAILED
-            | StatusCode::PRECONDITION_REQUIRED,
-            Route::OwnerRead,
-        ) => Ok(None),
+        (StatusCode::FORBIDDEN, Route::Read(_) | Route::OwnerRead) => {
+            Ok(Some(capability_forbidden()))
+        }
+        (status, Route::OwnerRead) if matches!(status.as_u16(), 410 | 412 | 428) => Ok(None),
         (status, _) if matches!(status.as_u16(), 200 | 400 | 404 | 409 | 413) => Ok(None),
         _ => Err(failure(session, status)),
     }
