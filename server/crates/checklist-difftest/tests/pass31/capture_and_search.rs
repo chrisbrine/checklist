@@ -5,7 +5,7 @@ use super::harness::{EPIC_A, Pass31Env, SEED_TASK_A, SEED_TASK_B, TRIAGE_A};
 use crate::identity_fixture::{OTHER_PROJECT, PROJECT};
 use serde_json::json;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_705_multibyte_text_limit_and_filtered_cursor_reset_recovery() {
     let env = Pass31Env::new().await;
     let mut mcp = env.mcp(&env.worker_a);
@@ -66,7 +66,7 @@ async fn cl_705_multibyte_text_limit_and_filtered_cursor_reset_recovery() {
     assert_eq!(recovered["tasks"], fresh["tasks"]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_641_one_call_ready_ticket_with_epic_triage_and_atomic_links() {
     let env = Pass31Env::new().await;
     let mut mcp = env.mcp(&env.worker_a);
@@ -127,7 +127,7 @@ async fn cl_641_one_call_ready_ticket_with_epic_triage_and_atomic_links() {
     assert_eq!(ordering["data"]["epic_membership"]["revision"], 3, "{ordering}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_641_atomic_rollback_idempotency_duplicates_and_cross_project_isolation() {
     let env = Pass31Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);

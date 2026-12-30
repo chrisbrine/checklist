@@ -32,7 +32,14 @@ mod results;
 mod selected;
 mod snapshot;
 
-#[tokio::test]
+async fn start_media_server() -> (Assembly, Value) {
+    let server = Assembly::start().await;
+    seed_project(&server).await;
+    let authoring: Value = serde_json::from_str(AUTHORING).unwrap();
+    (server, authoring)
+}
+
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires two live project deletion operations on the assembled worker"
@@ -41,7 +48,7 @@ async fn two_projects_reach_their_own_round_deletion_receipts() {
     deletion::run().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the deferred media page save and project removal fence"
@@ -50,7 +57,7 @@ async fn deferred_snapshot_save_rejects_an_advanced_removal_fence() {
     snapshot::run().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires signed media decisions and ordinary ticket message routing"
@@ -59,7 +66,7 @@ async fn linked_media_results_follow_each_ticket_and_send_only_changes() {
     results::run().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled ordinary/document media routes"
@@ -68,7 +75,7 @@ async fn authoring_draft_scope_etag_and_exact_immutable_candidate() {
     authoring::run().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled media authoring, intake and decision routes"
@@ -77,7 +84,7 @@ async fn frozen_intake_refuses_unconfirmed_selection_then_publishes_exact_owner_
     frozen::run().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires verified selected-file intake through the assembled storage worker"

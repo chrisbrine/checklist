@@ -2,5 +2,4 @@
 
 #[path = "native_t3/gate.rs"]
 mod gate;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;

@@ -18,7 +18,7 @@ use time::{Duration, OffsetDateTime};
 use super::fake_builders::{FakeActionSpec, apply_fake_outbox_action, make_comment, sample_item};
 use super::fixture::{ActivityFixture, PROJECT_ID, expect_posted};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn normal_label_change_refreshes_snapshot_and_prevents_stale_diffs() {
     let fx = ActivityFixture::open().await;
     let (conn_id, link) = fx.seed_link("github", "github.com", "acme/lbl", true).await;
@@ -86,7 +86,7 @@ async fn normal_label_change_refreshes_snapshot_and_prevents_stale_diffs() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn pg_details_snapshot_store_persists_summaries_and_handles_over_16kib_without_s3() {
     let fx = ActivityFixture::open().await;
     let (_, link) = fx

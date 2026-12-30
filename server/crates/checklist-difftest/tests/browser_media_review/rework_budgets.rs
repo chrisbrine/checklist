@@ -12,11 +12,10 @@ use serde_json::json;
 use sqlx::PgConnection;
 use std::slice;
 
-pub(super) async fn run_rework_budgets() {
-    let m = MeasuredFixture::new().await;
-    check_batched_retained_draft_readiness(&m).await;
-    check_65_hop_and_cycle_parity(&m).await;
-    check_examples_edge_windows(&m).await;
+pub(super) async fn run_rework_budgets(m: &MeasuredFixture) {
+    check_batched_retained_draft_readiness(m).await;
+    check_65_hop_and_cycle_parity(m).await;
+    check_examples_edge_windows(m).await;
 }
 
 async fn check_batched_retained_draft_readiness(m: &MeasuredFixture) {

@@ -96,7 +96,7 @@ impl Case {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_children_require_verified_parent_lineage_for_every_provider() {
     for provider in ["claude", "codex", "gemini"] {
         let case = Case::new(provider, false, false).await;
@@ -139,7 +139,7 @@ async fn assert_challenge_refused(case: &Case, machine: &Credentials, binding: &
     assert!(result.is_err());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn sibling_projects_support_reads_writes_and_object_authority() {
     let mut case = Case::new("codex", true, false).await;
     let unrelated = case.http.create_project(&case.fixture).await;
@@ -181,7 +181,7 @@ async fn assert_sessions(case: &Case, project: &str) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn approval_all_projects_grants_existing_and_new_projects_without_archived_projects() {
     let mut case = Case::new("claude", false, true).await;
     case.assert_projects(&[PROJECT, OTHER_PROJECT]).await;
@@ -197,7 +197,7 @@ async fn approval_all_projects_grants_existing_and_new_projects_without_archived
     case.assert_refused(&future).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn signed_scope_replacement_grants_and_revokes_only_wildcard_projects() {
     let case = Case::new("claude", true, false).await;
     let existing = case.http.create_project(&case.fixture).await;
@@ -257,12 +257,12 @@ async fn assert_ordinals(case: &Case) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn small_settled_batch_review_receipt_returns_the_full_result() {
     batch_receipt::small_batch_receipt_returns_the_full_result().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn large_settled_batch_review_receipt_is_bounded_on_every_route() {
     batch_receipt::large_batch_receipt_is_bounded_on_every_route().await;
 }

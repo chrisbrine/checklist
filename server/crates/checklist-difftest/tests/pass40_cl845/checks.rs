@@ -3,7 +3,7 @@
 
 use super::s3::{MANAGED_BUCKET, TestS3};
 use super::support::{ELIGIBLE_BYTES, SeededObjects};
-use crate::identity_fixture::{Fixture, PROJECT, sign_command};
+use crate::suite_pass40_cl845::identity_fixture::{Fixture, PROJECT, sign_command};
 use checklist_api::retention_records as api;
 use checklist_domain::retention_records::Method;
 use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};

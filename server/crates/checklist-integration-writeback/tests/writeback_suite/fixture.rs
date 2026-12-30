@@ -6,47 +6,37 @@ use checklist_integration_core::{
     TicketPriority,
 };
 use checklist_integration_writeback::{ExternalItemCardView, WriteBackConfig};
-use checklist_store_core::{Identity, InitialMode, Primary};
+use checklist_store_core::{Identity, Primary};
 use checklist_store_integrations::{
     AtomicIntakeInput, ConnectionState, CreateConnectionInput, CreateLinkInput, CredentialStorage,
     EpicMode, IntakeOutcome, IntegrationStore,
 };
-use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
+use checklist_test_pg::IntegrationTempDb;
+use sqlx::PgPool;
 use time::OffsetDateTime;
-use uuid::Uuid;
 
 pub(crate) struct PgFixture {
     pub(crate) identity: Identity,
     pub(crate) store: IntegrationStore,
     pub(crate) pool: PgPool,
-    admin_dsn: String,
-    schema_db: String,
+    temp_db: IntegrationTempDb,
 }
 
 impl PgFixture {
     pub(crate) async fn open() -> Self {
-        let admin_dsn = std::env::var("CHECKLIST_STORE_TEST_DATABASE_URL")
-            .expect("CHECKLIST_STORE_TEST_DATABASE_URL must point to loopback PG 19");
-        let port = parse_loopback_port(&admin_dsn);
-        let schema_db = format!("wb749_{}", Uuid::new_v4().simple());
-        create_disposable_db(&admin_dsn, &schema_db).await;
-
-        let target_dsn =
-            format!("postgresql://postgres@127.0.0.1:{port}/{schema_db}?sslmode=disable");
-        let pool = PgPoolOptions::new()
-            .max_connections(6)
-            .connect(&target_dsn)
+        let _ = tokio::runtime::Handle::current();
+        let temp_db = IntegrationTempDb::try_open("wb749", 6, true)
             .await
-            .unwrap();
-        let identity = bootstrap_schema(&pool).await;
+            .expect("CHECKLIST_STORE_TEST_DATABASE_URL must point to loopback PG 19");
+        let identity = temp_db.identity;
+        let pool = temp_db.pool.clone();
         let primary = Primary::for_verified_primary(pool.clone(), identity);
         let store = IntegrationStore::from_primary(&primary);
         let fixture = Self {
             identity,
             store,
             pool,
-            admin_dsn,
-            schema_db,
+            temp_db,
         };
         fixture
             .insert_project_with_statuses("proj-a", "Alpha", "ALP")
@@ -202,76 +192,8 @@ impl PgFixture {
 
     pub(crate) async fn teardown(self) {
         self.store.pool().close().await;
-        self.pool.close().await;
-        let admin = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&self.admin_dsn)
-            .await
-            .unwrap();
-        sqlx::raw_sql(AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-            self.schema_db
-        )))
-        .execute(&admin)
-        .await
-        .unwrap();
-        admin.close().await;
+        self.temp_db.teardown().await;
     }
-}
-
-fn parse_loopback_port(dsn: &str) -> String {
-    dsn.strip_prefix("postgresql://postgres@127.0.0.1:")
-        .and_then(|rest| rest.strip_suffix("/checklist_2b?sslmode=disable"))
-        .filter(|p| p.parse::<u16>().is_ok())
-        .expect("expected loopback checklist_2b URL")
-        .to_owned()
-}
-
-async fn create_disposable_db(admin_dsn: &str, db_name: &str) {
-    let admin = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(admin_dsn)
-        .await
-        .expect("connect to disposable PG 19");
-    let major: i32 =
-        sqlx::query_scalar("SELECT current_setting('server_version_num')::int / 10000")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    assert_eq!(major, 19, "PostgreSQL 19 required");
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {db_name}")))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-}
-
-async fn bootstrap_schema(pool: &PgPool) -> Identity {
-    let identity = Identity {
-        server_id: Uuid::new_v4(),
-        incarnation: Uuid::new_v4(),
-    };
-    let migrator = checklist_store_migrations::migrator();
-    checklist_store_core::migrate(pool, migrator).await.unwrap();
-    checklist_store_core::initialize(pool, identity, InitialMode::Writable)
-        .await
-        .unwrap();
-    sqlx::query(
-        "SELECT
-             checklist.maintain_event_partition(
-                 date_trunc('month', now() AT TIME ZONE 'UTC')::date, true, $1, $2, NULL, NULL
-             ),
-             checklist.maintain_event_partition(
-                 (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month')::date,
-                 true, $1, $2, NULL, NULL
-             )",
-    )
-    .bind(identity.server_id)
-    .bind(identity.incarnation)
-    .execute(pool)
-    .await
-    .unwrap();
-    identity
 }
 
 pub(crate) fn assert_single_open_github_card(cards: &[ExternalItemCardView]) {

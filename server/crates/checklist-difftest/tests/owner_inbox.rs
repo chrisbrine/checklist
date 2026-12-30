@@ -1,7 +1,6 @@
 //! Needs You against the real owner credentials and a disposable PostgreSQL store.
 
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "owner_inbox/manifest.rs"]
 mod manifest;
 #[path = "owner_inbox/request.rs"]
@@ -24,7 +23,7 @@ fn reply(_: &Extensions, value: &Value) -> Response {
     Json(value).into_response()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn pages_count_only_actionable_rows_and_fence_scope() {
     let fixture = Fixture::new().await;
     fixture.store.prepare_event_window().await.unwrap();

@@ -1,11 +1,9 @@
-#[path = "assembly/mod.rs"]
-pub mod assembly;
+pub use checklist_difftest_support::assembly as assembly;
 #[path = "catalog/attachment_fixture.rs"]
 mod attachment_fixture;
 #[path = "catalog/disabled_contact.rs"]
 mod disabled_contact;
-#[path = "identity_support/core.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "catalog/owner_proof.rs"]
 mod owner_proof;
 #[path = "catalog/projects.rs"]

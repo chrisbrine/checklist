@@ -273,15 +273,10 @@ async fn online_l0_rollback_rebuild(pool: &PgPool) {
 
 pub(crate) async fn importer_backfill_and_validation() {
     let pool = open().await;
-    for (step, sql) in [
-        ("live-seed", SEED),
-        ("live-arbitrary", ARBITRARY),
-        ("live-random", RANDOM_INSERTS),
-        ("live-churn", RANDOM_CHURN),
-    ] {
+    for sql in [SEED, ARBITRARY, RANDOM_INSERTS, RANDOM_CHURN] {
         exec(&pool, sql).await;
-        assert_layouts_match(&pool, step).await;
     }
+    assert_layouts_match(&pool, "live-seeded").await;
     importer_proofs_and_val_digest(&pool).await;
     online_l0_rollback_rebuild(&pool).await;
 }

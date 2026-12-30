@@ -3,7 +3,7 @@
 //! explicit queue & cross-project discovery, and cold vs warm MCP client measurements.
 
 use super::env::{Cl719Env, TASK_OTHER, TASK_PLANNED, TASK_WORK, TRIAGE_ACTIVE, TRIAGE_ARCHIVED};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass39_cl719::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 

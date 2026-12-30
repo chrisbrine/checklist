@@ -1,7 +1,7 @@
 //! Real loopback routes: MCP, `GET /v1/host/deliveries/hints` and the host receipt route.
 
-use crate::fixtures::Fixture;
-use crate::loopback::{mcp_rpc, read_json};
+use crate::suite_pass36_host_delivery::fixtures::Fixture;
+use crate::suite_pass36_host_delivery::loopback::{mcp_rpc, read_json};
 use checklist_client_transport::sse::Sse;
 use checklist_domain::identity::Audience;
 use checklist_store_activity_service::activity::CursorKey;

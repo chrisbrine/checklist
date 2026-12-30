@@ -1,7 +1,7 @@
 //! CL-1034 full Web/Desktop owner parity difftests over private TLS.
 use super::*;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn browser_owner_executes_general_owner_commands_and_reads_over_private_tls() {
     let (f, reader, http, _server) = writer_http_fixture().await;
     let browser = Browser(&http, &reader);

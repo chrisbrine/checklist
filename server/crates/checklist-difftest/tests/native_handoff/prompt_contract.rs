@@ -240,7 +240,7 @@ pub(super) async fn seed_work(fixture: &Fixture) {
     .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn generated_triage_prompt_executes_via_live_mcp_without_client_command_id() {
     let live = LiveServer::start("codex", false).await;
     seed_work(&live.fixture).await;
@@ -264,7 +264,7 @@ async fn generated_triage_prompt_executes_via_live_mcp_without_client_command_id
     .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn generated_ticket_prompt_attaches_context_only_and_recovers_via_command_status() {
     let live = LiveServer::start("codex", false).await;
     seed_work(&live.fixture).await;
@@ -311,7 +311,7 @@ async fn generated_ticket_prompt_attaches_context_only_and_recovers_via_command_
     assert_eq!(claims, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn resumable_triage_recovery_step_omits_command_id_and_executes_via_live_mcp() {
     let live = LiveServer::start("codex", false).await;
     seed_work(&live.fixture).await;

@@ -70,7 +70,7 @@ async fn create_triage(m: &MeasuredFixture, name: &str) -> String {
     id
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn s2_native_projects_invalidates_on_task_epic_and_triage_create() {
     let m = MeasuredFixture::new().await;
     let (data0, tag0) = read_native_projects(&m, &json!({}), None).await;
@@ -138,7 +138,7 @@ async fn bind_owner_workspace(m: &MeasuredFixture, machine_id: &str, label: &str
     .execute(&m.f.pool).await.unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn s3_owner_projects_and_tickets_invalidate_on_machine_and_grant_revocation() {
     let m = MeasuredFixture::new().await;
     bind_owner_workspace(&m, &m.machine_issuer, "Mac Alpha").await;
@@ -181,7 +181,7 @@ async fn s3_owner_projects_and_tickets_invalidate_on_machine_and_grant_revocatio
     assert!(t3.get("tickets_page").is_some(), "S3: machine issuer revocation must invalidate owner Read::Tickets");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn s4_browser_triages_invalidates_on_tag_edit_and_tag_retire() {
     let m = MeasuredFixture::new().await;
     let key = CursorKey::new(1, [77; 32]);
@@ -211,7 +211,7 @@ async fn s4_browser_triages_invalidates_on_tag_edit_and_tag_retire() {
     assert!(!r2.not_modified, "S4: tag_retire must invalidate browser_rich(Triages)");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn s5_browser_relations_invalidates_on_relation_import() {
     let m = MeasuredFixture::new().await;
     let key = CursorKey::new(1, [77; 32]);
@@ -243,7 +243,7 @@ async fn s5_browser_relations_invalidates_on_relation_import() {
     assert_eq!(body_json(&r1.body)["data"]["rows"].as_array().unwrap().len(), 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn s7_cursor_key_rotation_invalidates_cursor_bearing_browser_routes() {
     let m = MeasuredFixture::new().await;
     owner_write(&m, "task_create", &json!({"title": "Page two ticket", "kind": "work", "epic_id": "epic-cache-1"})).await;
@@ -342,7 +342,7 @@ async fn read_received(
         .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn s8_session_label_update_invalidates_history_received_and_ticket_detail() {
     let m = MeasuredFixture::new().await;
     let key = CursorKey::new(1, [77; 32]);

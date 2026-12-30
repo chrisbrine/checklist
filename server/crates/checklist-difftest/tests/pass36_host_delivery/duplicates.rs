@@ -3,11 +3,11 @@
 
 use super::env::{Env, TASK_ACTIVE};
 use super::flow::{self, Sent};
-use crate::fixtures::PROJECT;
+use crate::suite_pass36_host_delivery::fixtures::PROJECT;
 use checklist_store_admission::Admission;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn overlapping_roles_get_one_copy_and_replays_never_duplicate() {
     let env = Env::new().await;
     // Claude is the Triage orchestrator, the ticket holder and an attached session at once.

@@ -1,7 +1,7 @@
 use super::*;
 use sqlx::PgConnection;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn documented_edge_role_admits_primary_sibling_and_wildcard_objects() {
     let case = Case::new("codex", true, true).await;
     let wildcard = case.http.create_project(&case.fixture).await;

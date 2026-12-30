@@ -11,7 +11,7 @@ use super::{
     },
     offline_schema::validate_packaged_examples,
 };
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl730::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -212,7 +212,9 @@ async fn measure_task_list(
     rows: &mut Vec<Measurement>,
 ) {
     let vars = BTreeMap::from([("<proj>", PROJECT), ("EX-T4", TRIAGE_MAIN)]);
-    let tl_ex = find_example(examples, "task_list", "selected fields", |_| true);
+    let tl_ex = find_example(examples, "task_list", "selected fields", |v| {
+        v.get("triage_id").is_some()
+    });
     let (_, full_b, _) = env
         .call_measured(
             worker,

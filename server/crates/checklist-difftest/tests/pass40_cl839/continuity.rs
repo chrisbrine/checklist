@@ -1,7 +1,7 @@
 //! Live PostgreSQL 19 verification of Claude compaction continuity and session isolation (CL-839).
 
 use super::env::{Cl839Env, EPIC_ID, TASK_KEEP, TRIAGE_ID, assert_secrets_absent};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl839::identity_fixture::PROJECT;
 use checklist_domain::identity::Audience;
 use serde_json::json;
 

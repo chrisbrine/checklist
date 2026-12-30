@@ -18,7 +18,7 @@ use tokio::{
 
 const ROUTE: &str = "/v1/queries/media_bulk_selection";
 
-#[test]
+#[checklist_test_pg::pg_test]
 fn bulk_selection_is_registered_as_client_get() {
     let routes = deployment_routes().unwrap();
     assert!(

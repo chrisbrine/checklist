@@ -28,7 +28,7 @@ fn bind_payload(project: &str, session: &Credentials) -> Value {
     })
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn project_create_and_explicit_folder_binding_avoid_duplicate_creation() {
     let live = LiveServer::start("codex", false).await;
     let args = json!({
@@ -112,7 +112,7 @@ async fn assert_fresh_conversation_resolves_bound_folder(live: &LiveServer, proj
     assert_eq!(seen["projects"][0]["id"], project_id, "{seen}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn copied_prompts_refuse_ambiguous_project_and_changed_revision() {
     let live = LiveServer::start("codex", true).await;
     seed_work(&live.fixture).await;
@@ -163,7 +163,7 @@ async fn copied_prompts_refuse_ambiguous_project_and_changed_revision() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn unavailable_native_route_and_unsent_composer_never_start_or_claim_a_session() {
     let case = Case::with_reporter("codex_desktop", false).await;
     let handoff = success(

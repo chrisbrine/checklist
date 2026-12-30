@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::fixture::TestHarness;
 use super::fixture_edge::{ROTATED_GH_TOKEN, VALID_GH_TOKEN, VALID_GITEA_TOKEN};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn raw_tokens_in_mcp_or_http_args_are_refused_without_echo_or_storage() {
     let h = TestHarness::open().await;
     let raw_secrets = [
@@ -54,12 +54,12 @@ async fn raw_tokens_in_mcp_or_http_args_are_refused_without_echo_or_storage() {
     h.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn cli_stdin_connect_and_edit_stage_via_handle_and_leave_zero_plaintext_in_pg() {
     check_stdin_rotation(None).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn cli_stdin_app_installation_connect_and_rotation_preserve_the_kind() {
     check_stdin_rotation(Some(CredentialKind::GithubAppInstallation)).await;
 }
@@ -153,7 +153,7 @@ async fn run_cli_stdin(h: &TestHarness, stdin_text: String, target: StdinTarget)
         .expect("cli stdin with automatic /v1/command-admissions minting")
 }
 
-#[test]
+#[checklist_test_pg::integration_test]
 fn read_token_from_reader_trims_redacts_and_enforces_bounds() {
     let mut cur = Cursor::new(b"ghp_sampleTokenValue1234567890\r\n".to_vec());
     let sec = read_token_from_reader(&mut cur).unwrap();

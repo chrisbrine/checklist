@@ -1,7 +1,7 @@
 //! Disposable PostgreSQL 19 store with one session per enrolled host class (CL-664).
 
 use super::net::Net;
-use crate::fixtures::{Fixture, Key, PROJECT, approve_bound_workspace, native_binding};
+use crate::suite_pass36_host_delivery::fixtures::{Fixture, Key, PROJECT, approve_bound_workspace, native_binding};
 use checklist_domain::identity::{BrokerBinding, Digest, KeyPurpose, Permission};
 use checklist_store_identity::Credentials;
 use serde_json::{Value, json};

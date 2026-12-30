@@ -4,7 +4,7 @@
 //!    reviewer session, plus HEIR-912 post-claim `review_context` and `history_list`.
 
 use super::env::{Cl806Env, SubmittedTarget};
-use crate::identity_fixture::{OTHER_PROJECT, PROJECT};
+use crate::suite_pass40_cl806::identity_fixture::{OTHER_PROJECT, PROJECT};
 use checklist_client::commands::mcp::Mcp;
 use reqwest::StatusCode;
 use serde_json::{Value, json};

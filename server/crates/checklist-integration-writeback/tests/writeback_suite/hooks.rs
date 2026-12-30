@@ -12,7 +12,7 @@ use sqlx::PgConnection;
 use super::fake_edge::{build_test_harness, test_scope};
 use super::fixture::{PgFixture, assert_single_open_github_card};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn hooks_project_review_context_and_enqueue_done_cancel_reopen() {
     let fx = PgFixture::open().await;
     let (_, link_id) = fx
@@ -105,7 +105,7 @@ async fn assert_cancel_and_reopen_hooks(tx: &mut PgConnection, task_id: &str) {
     assert_eq!(reopen_count, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn hooks_fast_path_for_tickets_without_external_items() {
     let fx = PgFixture::open().await;
     let mut tx = fx.pool.begin().await.unwrap();
@@ -134,7 +134,7 @@ async fn hooks_fast_path_for_tickets_without_external_items() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn native_base_revision_manifest_drives_fixed_in_sha_and_sentry_in_commit() {
     let fx = PgFixture::open().await;
     let (_, exec, worker) =
@@ -242,7 +242,7 @@ async fn assert_native_sha_delivered(exec: &super::fake_edge::FakeEdgeExecutor) 
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn human_approval_done_tx_enqueues_writeback_atomically() {
     let fx = PgFixture::open().await;
     let (_, exec, worker) = build_test_harness(&fx, "acme/human", &["801"], "acme/s", &[]);
@@ -305,7 +305,7 @@ async fn human_approval_done_tx_enqueues_writeback_atomically() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn stale_provider_link_does_not_block_done_or_authorize_a_write() {
     let fx = PgFixture::open().await;
     let (_, link) = fx

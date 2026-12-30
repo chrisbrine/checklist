@@ -11,7 +11,7 @@ pub(super) struct SubmittedTarget {
     pub(super) request_id: String,
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn changed_triage_and_release_set_membership_updates_suggestions() {
     let h = EligibilityHarness::new().await;
     let (triage_id, task, submit_args) = start_triage_with_saved_draft(&h).await;

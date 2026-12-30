@@ -60,3 +60,6 @@ fn hidden_arguments_explain_only_an_ignored_field_that_is_gone() {
     );
     assert_eq!(kept, None);
 }
+
+#[path = "pass40_cl729/mod.rs"]
+mod suite_pass40_cl729;

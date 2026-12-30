@@ -4,12 +4,12 @@
 
 use super::env::{Agent, Env, TASK_CHANGE};
 use super::flow::{self, Sent};
-use crate::fixtures::PROJECT;
+use crate::suite_pass36_host_delivery::fixtures::PROJECT;
 use serde_json::{Value, json};
 
 const BODY: &str = "Dependency ready: the schema migration landed.";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn changed_holder_refuses_stale_preview_then_delivers_once_to_new_holder() {
     let env = Env::new().await;
     let claim = env.claim(&env.claude, TASK_CHANGE).await;

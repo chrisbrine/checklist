@@ -5,7 +5,7 @@ use checklist_store_runtime::identity::fixture::credentials;
 use serde_json::json;
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn review_expired_owner_challenge_cannot_admit_a_write() {
     let fixture = Fixture::new().await;
     let method = "human_request_answer";
@@ -34,7 +34,7 @@ async fn review_expired_owner_challenge_cannot_admit_a_write() {
     assert_eq!(fixture.count_responses().await, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn review_concurrent_valid_refreshes_fence_the_winning_family() {
     let fixture = Fixture::new().await;
     let service = &fixture.service;
@@ -83,7 +83,7 @@ async fn review_concurrent_valid_refreshes_fence_the_winning_family() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn review_owner_recovery_serializes_with_an_approved_pair() {
     let fixture = Fixture::new().await;
     let pending = prepare_pending_owner_pair(&fixture).await;

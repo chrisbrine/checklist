@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from affected import WorkspaceRoutes, plan
-from affected_web import web_tests
+from affected_web import affected_web_tests, web_tests
 from test_affected import PACKAGES, ROOT, UNI, package
 
 WEB_FOLDER = Path(__file__).resolve().parents[2] / "apps/web"
@@ -125,6 +125,82 @@ class AffectedWebTests(unittest.TestCase):
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "browser_reader_m2", *UNI],
             commands,
         )
+
+    def test_leaf_web_module_routes_only_affected_subset(self):
+        routes = web_routes()
+        _, commands, gates = plan(ROOT, {"apps/web/release-notice.js"}, "test", routes=routes)
+        self.assertEqual(gates, set())
+        runs = [cmd for cmd in commands if cmd[:2] == RUNNER]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0][2], "--subset")
+        selected = {path.removeprefix("../apps/web/") for path in runs[0][3:]}
+        self.assertIn("release-notice-browser.test.js", selected)
+        self.assertLess(len(selected), 15, f"expected tight leaf subset, got {len(selected)}")
+
+    def test_leaf_web_test_edit_runs_only_itself_and_importers(self):
+        routes = web_routes()
+        _, commands, _ = plan(ROOT, {"apps/web/write.test.js"}, "test", routes=routes)
+        runs = [cmd for cmd in commands if cmd[:2] == RUNNER]
+        self.assertEqual(runs, [[*RUNNER, "--subset", "../apps/web/write.test.js"]])
+
+    def test_dependency_graph_follows_static_dynamic_css_and_html_edges(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / "leaf.js").write_text("export const x = 1;\n")
+            (folder / "mid.js").write_text("export {x} from './leaf.js';\n")
+            (folder / "dyn.js").write_text("export const load = () => import('./mid.js');\n")
+            (folder / "other.js").write_text("export const y = 2;\n")
+            (folder / "part.css").write_text(".a { color: red; }\n")
+            (folder / "theme.css").write_text("@import './part.css';\n")
+            (folder / "widget.html").write_text("<link rel='stylesheet' href='./theme.css'><script src='./other.js'></script>\n")
+            (folder / "dyn.test.js").write_text("import {load} from './dyn.js';\n")
+            (folder / "other.test.js").write_text("import {y} from './other.js';\n")
+            (folder / "widget.test.js").write_text("const u = new URL('./widget.html', import.meta.url);\n")
+            (folder / "leaf-browser.test.js").write_text("// browser test for leaf\n")
+            (folder / "unreferenced.js").write_text("export const z = 3;\n")
+
+            self.assertEqual(
+                affected_web_tests({"apps/web/leaf.js"}, folder),
+                (False, ["dyn.test.js", "leaf-browser.test.js"]),
+            )
+            self.assertEqual(
+                affected_web_tests({"apps/web/part.css"}, folder),
+                (False, ["widget.test.js"]),
+            )
+            self.assertEqual(
+                affected_web_tests({"apps/web/other.test.js"}, folder),
+                (False, ["other.test.js"]),
+            )
+            # Unreferenced or deleted files fall back safely to the full suite.
+            self.assertTrue(affected_web_tests({"apps/web/unreferenced.js"}, folder)[0])
+            self.assertTrue(affected_web_tests({"apps/web/deleted.js"}, folder)[0])
+            self.assertTrue(affected_web_tests({"apps/web/testing/browser.js"}, folder)[0])
+
+    def test_shared_web_infra_and_wasm_core_keep_full_suite_fallback(self):
+        routes = web_routes()
+        for path in (
+            "apps/web/asset_manifest.py",
+            "apps/web/testing/browser.js",
+            "apps/web/testing/browser-pool.js",
+            "apps/web/testing/every-test.js",
+            "crates/checklist-web-core/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                _, commands, _ = plan(ROOT, {path}, "test", routes=routes)
+                self.assert_runs_every_web_test(commands)
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_every_test_subset_mode_runs_selected_and_still_rejects_skips(self):
+        runner = Path(__file__).resolve().parents[2] / "apps/web/testing/every-test.js"
+        target = Path(__file__).resolve().parents[2] / "apps/web/write.test.js"
+        run = subprocess.run(["node", runner, "--subset", target], capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        with tempfile.TemporaryDirectory() as folder:
+            skipped = Path(folder) / "skip.test.js"
+            skipped.write_text("import {test} from 'node:test';\ntest('s', t => { t.skip('nope'); });\n")
+            bad = subprocess.run(["node", runner, "--subset", skipped], capture_output=True, text=True, check=False)
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("- s: nope", bad.stderr)
 
 
 if __name__ == "__main__":

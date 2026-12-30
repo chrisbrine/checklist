@@ -1,7 +1,7 @@
 //! CL-647 (structured message semantics & non-authority) and CL-649 (expected responses).
 
 use super::harness::{Pass32Env, TASK_A1, TASK_A2, TRIAGE_A};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass32::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use serde_json::json;
 
@@ -19,7 +19,7 @@ const PURPOSES: &[&str] = &[
     "action_required",
 ];
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn structured_semantics_render_consistently_and_agent_notes_never_grant_authority() {
     let env = Pass32Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);
@@ -125,7 +125,7 @@ async fn assert_ticket_and_triage_projections(env: &Pass32Env, mcp_a: &mut Mcp, 
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn expected_replies_track_multi_recipient_handoffs_and_stay_separate_from_ack() {
     let env = Pass32Env::new().await;
     let (mut mcp_a, mut mcp_b, mut mcp_c) = env.mcps();

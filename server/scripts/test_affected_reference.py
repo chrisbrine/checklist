@@ -25,8 +25,8 @@ REFERENCE = "efa9a1e9a6ceef390f5db3f1a14638fdcaee7772"
 MODES = ("build", "test", "check")
 STORE = "checklist-store"
 EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
-# object_lifecycle reads the same fixture file as the others. Until CL-822 a Cargo run of its own hid that.
-EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention", "object_lifecycle", "backup_capture", "incremental_backups", "upload_reconcile"}
+# object_lifecycle and media_intake read the same fixture file as the others. Until CL-822 / CL-1017 a Cargo run of their own hid that.
+EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention", "object_lifecycle", "media_intake", "backup_capture", "incremental_backups", "upload_reconcile"}
 
 
 def git(repo, *args):
@@ -450,7 +450,7 @@ class ReferencePlannerTests(unittest.TestCase):
         samples = [set(random.sample(self.inputs, random.randint(2, 6))) for _ in range(320)]
         fixture = EDGE_FIXTURES + "cases/exact.rs"
         samples.append({fixture, "crates/checklist-transfer-edge/src/transfer_edge/mod.rs"})
-        samples.append({fixture, "crates/checklist-difftest/tests/identity/fixtures.rs"})
+        samples.append({fixture, "crates/checklist-difftest-support/src/identity/core.rs"})
         environments = prerequisite_configurations()
         for env in environments:
             with patch.dict(os.environ, env, clear=True):

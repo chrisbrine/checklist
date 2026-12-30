@@ -13,7 +13,7 @@ use crate::{
 use axum::http::StatusCode;
 use serde_json::Value;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn agents_work_view_parity_boundaries_unknown_computer_and_ticket_gate() {
     let (f, http, _running) = start_people_fixture().await;
     let (full, _) = enroll_agent_pair(&f, 51).await;

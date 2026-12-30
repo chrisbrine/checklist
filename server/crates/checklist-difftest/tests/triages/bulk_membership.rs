@@ -58,7 +58,7 @@ async fn check_members(server: &Server, group: &Value, tickets: &[&Value]) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn bulk_triage_add_remove_and_undo_removal() {
     let server = Server::start().await;
     let (key, machine, binding) = server.machine().await;
@@ -128,7 +128,7 @@ async fn check_undo_bulk_removal(
     check_members(server, plan, &[&first, &second]).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn bulk_triage_reports_membership_guards_and_is_atomic() {
     let server = Server::start().await;
     let (key, machine, binding) = server.machine().await;
@@ -178,7 +178,7 @@ async fn bulk_triage_reports_membership_guards_and_is_atomic() {
     assert_eq!(server.list(&plan).await["revision"], plan["revision"]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn bulk_triage_undo_restores_each_prior_membership() {
     let server = Server::start().await;
     let (key, machine, binding) = server.machine().await;
@@ -213,7 +213,7 @@ async fn bulk_triage_undo_restores_each_prior_membership() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn bulk_triage_undo_preserves_later_membership_and_plan_edits() {
     let server = Server::start().await;
     let (key, machine, binding) = server.machine().await;
@@ -248,7 +248,7 @@ async fn bulk_triage_undo_preserves_later_membership_and_plan_edits() {
     assert_eq!(server.list(&source).await["archived"], true);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn bulk_triage_undo_restores_membership_in_an_already_archived_plan() {
     let server = Server::start().await;
     let (key, machine, binding) = server.machine().await;
@@ -281,7 +281,7 @@ async fn bulk_triage_undo_restores_membership_in_an_already_archived_plan() {
     check_members(&server, &target, &[]).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn bulk_triage_rejects_a_membership_move_after_preview() {
     let server = Server::start().await;
     let (key, machine, binding) = server.machine().await;
@@ -331,7 +331,7 @@ async fn bulk_triage_rejects_a_membership_move_after_preview() {
     assert_eq!(server.list(&plan).await["archived"], true);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn bulk_triage_apply_requires_the_preview_snapshot() {
     let server = Server::start().await;
     let (key, machine, binding) = server.machine().await;
@@ -363,7 +363,7 @@ async fn bulk_triage_apply_requires_the_preview_snapshot() {
     assert_eq!(server.task_now(&task).await["revision"], task["revision"]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn group_membership_leaves_the_ticket_revision_unchanged() {
     let server = Server::start().await;
     let epic = server.epic("Primary Epic").await;

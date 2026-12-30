@@ -21,7 +21,7 @@ fn source_cfg(scope: &str, items: Vec<FakeItemRecord>) -> FakeSourceConfig {
     cfg
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn stale_open_listing_cannot_import_a_resolved_or_ignored_issue() {
     use NormalizedExternalState::{Ignored, Open, Resolved};
     let scope = "acme/stale-open";
@@ -55,7 +55,7 @@ async fn stale_open_listing_cannot_import_a_resolved_or_ignored_issue() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn incremental_check_emits_close_elsewhere_for_linked_item_and_skips_unlinked_closed() {
     let t0 = OffsetDateTime::now_utc() - Duration::hours(1);
     let scope = "acme/inc-closed-repo";

@@ -214,27 +214,27 @@ async fn newest_eight_of_a_burst(c: &Case, holder: (&str, i64)) {
     assert_eq!(pending["has_more"], true);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn claude_session_sees_only_its_own_queued_notes() {
     let c = Case::new("claude", "fixture-namespace").await;
     scope_and_acknowledgment(&c).await;
     bounded_read(&c).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_session_sees_only_its_own_queued_notes() {
     let c = Case::new("claude", "claude_container").await;
     scope_and_acknowledgment(&c).await;
     bounded_read(&c).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_container_session_sees_its_notes() {
     let c = Case::new("codex", "codex_container").await;
     scope_and_acknowledgment(&c).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn pending_notes_and_inbox_exclude_unknown_recipient_fences() {
     use checklist_store_runtime::identity::{CommunicationProjection, CommunicationRead};
 
@@ -276,7 +276,7 @@ async fn pending_notes_and_inbox_exclude_unknown_recipient_fences() {
     assert_eq!(rows[0]["id"], valid[0]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn unreadable_candidates_can_reach_the_pending_scan_bound() {
     let c = Case::new("claude", "claude:local").await;
     let session = c.holder.issuer_id.as_str();
@@ -301,7 +301,7 @@ async fn unreadable_candidates_can_reach_the_pending_scan_bound() {
     assert_eq!(pending["count_system"], 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn pending_lookup_error_preserves_the_successful_reply() {
     let c = Case::new("claude", "claude:local").await;
     let mut lock = c.f.pool.begin().await.unwrap();

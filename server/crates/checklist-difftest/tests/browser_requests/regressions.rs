@@ -4,7 +4,7 @@ async fn update(f: &Fixture, sql: &'static str) {
     sqlx::raw_sql(sql).execute(&f.pool).await.unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn review_attachment_has_its_own_digest() {
     let m = review_fixture().await;
     let f = &m.f;
@@ -39,7 +39,7 @@ async fn review_attachment_has_its_own_digest() {
     unavailable(&p, "changed manifest").await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn search_with_null_text_options() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
@@ -56,7 +56,7 @@ async fn search_with_null_text_options() {
     assert_eq!(p.data(path).await["open_count"], "1");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn file_questions_keep_browser_actions() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 0).await;
@@ -86,7 +86,7 @@ async fn file_questions_keep_browser_actions() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn command_reason_is_public_and_directory_is_private() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
@@ -103,7 +103,7 @@ async fn command_reason_is_public_and_directory_is_private() {
     assert!(!item.to_string().contains("working_directory"));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn media_validators_include_files_for_unified_reader() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
@@ -128,7 +128,7 @@ async fn media_filters(f: &Fixture, p: &Page<'_>) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn removal_publication_preserves_database_error() {
     use checklist_store_events::{PublishError, publish_transaction};
     let m = MeasuredFixture::with_connections(5).await;
@@ -150,7 +150,7 @@ async fn removal_publication_preserves_database_error() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn stored_delivery_states_on_all_three_reads() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
@@ -180,7 +180,7 @@ async fn stored_delivery_states_on_all_three_reads() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn the_mac_app_knows_every_name_of_needs_you() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;

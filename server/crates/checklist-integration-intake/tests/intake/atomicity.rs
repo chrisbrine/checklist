@@ -18,7 +18,7 @@ use super::builders::{fake_edge_credential, fake_manifest, make_github_item, val
 use super::driver::{IntakeLinkRequest, IntakeTestService};
 use super::fixture::IntakeFixture;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn injected_failure_between_ticket_and_external_item_write_rolls_back_cleanly() {
     let fx = IntakeFixture::open().await;
     let (_, link_id, service, _, _) =
@@ -48,7 +48,7 @@ async fn injected_failure_between_ticket_and_external_item_write_rolls_back_clea
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn rollback_after_commit_prepared_in_tx_leaves_nothing_and_retry_creates_one() {
     let fx = IntakeFixture::open().await;
     let (conn_id, link_id, service, manifest, item) =

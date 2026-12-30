@@ -8,7 +8,7 @@ use checklist_store_integrations::{
 
 use super::fixture::{PgFixture, sample_connection_input, sample_link_input};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn over_200_connections_and_remove_leased_and_observer_idempotent() {
     let fx = PgFixture::open().await;
     let (active_conn_id, link_id, link_rev) = assert_over_200_connections(&fx).await;

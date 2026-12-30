@@ -1,7 +1,7 @@
 //! Shared PostgreSQL 19 + live HTTPS MCP fixture for Pass 39 CL-719 tests.
 
 use super::server;
-use crate::identity_fixture::{
+use crate::suite_pass39_cl719::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, add_other_project_workspace, machine_approval,
     native_binding,
 };

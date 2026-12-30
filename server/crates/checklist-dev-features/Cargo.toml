@@ -31,6 +31,8 @@ difftest-fixture = [
     "checklist-store-project-service/difftest-fixture",
     "checklist-store-runtime/difftest-fixture",
     "checklist-store-runtime/media-intake-test-support",
+    "checklist-test-pg/difftest-fixture",
+    "checklist-difftest-support/difftest-fixture",
     "checklist-transfer-edge/difftest-fixture",
     # External dev, quality, gateway and client feature roots not covered above
     "hashbrown/allocator-api2",
@@ -73,6 +75,8 @@ checklist-object-recovery = { path = "../checklist-object-recovery", optional = 
 checklist-server = { path = "../checklist-server", optional = true }
 checklist-store-project-service = { path = "../checklist-store-project-service", optional = true }
 checklist-store-runtime = { path = "../checklist-store-runtime", optional = true }
+checklist-test-pg = { path = "../checklist-test-pg", optional = true }
+checklist-difftest-support = { path = "../checklist-difftest-support", optional = true }
 checklist-transfer-edge = { path = "../checklist-transfer-edge", optional = true }
 hashbrown = { version = "=0.17.2", optional = true }
 num-traits = { version = "=0.2.19", optional = true }

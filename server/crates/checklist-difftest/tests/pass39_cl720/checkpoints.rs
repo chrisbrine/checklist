@@ -7,7 +7,7 @@ use super::harness::{
     Cl720Env, SeedCheckpoint, TimedEvent, append_timed_event, expect_rule_err, seed_attempt,
     seed_checkpoint, seed_ticket,
 };
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass39_cl720::identity_fixture::PROJECT;
 use checklist_store_activity_service::activity::ChangesReadQuery;
 use serde_json::json;
 

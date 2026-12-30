@@ -14,7 +14,7 @@ use serde_json::json;
 
 use super::fixture::{PgFixture, owner_actor, sample_connection_input, sample_link_input};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn connection_crud_vault_validation_and_revocation_cascade() {
     let fx = PgFixture::open().await;
     let conn = fx
@@ -206,7 +206,7 @@ async fn assert_connection_revoke_erases_credentials(fx: &PgFixture, conn_id: &s
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn link_scope_uniqueness_epic_protection_and_secret_masking() {
     let fx = PgFixture::open().await;
     let epic_id = fx.seed_epic("proj-a", "Seed Epic").await;
@@ -378,7 +378,7 @@ async fn assert_link_remove_and_relink(fx: &PgFixture, conn_id: &str, link_id: &
     assert_eq!(relinked.initial_cutoff_at, Some(relinked.created_at));
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn oauth_rotation_replaces_method_and_expiry_together() {
     let fx = PgFixture::open().await;
     let mut input = sample_connection_input("github", "api.github.com");

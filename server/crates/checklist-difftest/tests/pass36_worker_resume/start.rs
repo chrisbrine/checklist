@@ -1,8 +1,8 @@
 //! Startup with only the project reference, one-call Ready ticket creation, a claim taken
 //! straight from one `my_work` read, and a structured checkpoint (CL-663 steps a to c).
 
-use crate::agent::Agent;
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass36_worker_resume::agent::Agent;
+use crate::suite_pass36_worker_resume::identity_fixture::PROJECT;
 use serde_json::{Value, json};
 
 /// What the test (not the worker) keeps to check later phases.

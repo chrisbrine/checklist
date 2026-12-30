@@ -92,7 +92,7 @@ setsid docker run -d --pull never "${caps[@]}" --label "$label" --name "$run" \
     --network "${CHECKLIST_PG_NETWORK:-none}" \
     --mount "type=bind,src=$bulk/pgdata,dst=/fixture-pg" -e PGDATA=/fixture-pg/data \
     -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=checklist_2b \
-    postgres:19.0-alpine -c listen_addresses=127.0.0.1 "${settings[@]}" >/dev/null
+    postgres:19.0-alpine -c listen_addresses=127.0.0.1 -c max_connections=300 "${settings[@]}" >/dev/null
 creating=false
 for attempt in {1..60}; do
     if docker exec "$run" pg_isready -q -h 127.0.0.1 -U postgres -d checklist_2b; then

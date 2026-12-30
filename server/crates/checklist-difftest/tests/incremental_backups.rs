@@ -5,8 +5,7 @@ mod backup_identity;
 mod gate_env;
 #[path = "incremental_backups/gear.rs"]
 mod gear;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "incremental_backups/pg19_grants.rs"]
 mod pg19_grants;
 #[path = "incremental_backups/pg19_wal.rs"]
@@ -18,7 +17,7 @@ mod retirement;
 #[path = "incremental_backups/staged_publish.rs"]
 mod staged_publish;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn b1_reseal_during_retirement_never_loses_object() {
     if gate_env::require_env(
         "b1_reseal_during_retirement_never_loses_object",
@@ -29,7 +28,7 @@ async fn b1_reseal_during_retirement_never_loses_object() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn b2_retirement_crash_before_batch0_resumes_cleanly() {
     if gate_env::require_env(
         "b2_retirement_crash_before_batch0_resumes_cleanly",
@@ -40,7 +39,7 @@ async fn b2_retirement_crash_before_batch0_resumes_cleanly() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn nb1_draining_barrier_and_nb2_preseal_orphan_sweep() {
     if gate_env::require_env(
         "nb1_draining_barrier_and_nb2_preseal_orphan_sweep",
@@ -51,7 +50,7 @@ async fn nb1_draining_barrier_and_nb2_preseal_orphan_sweep() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn b3_wal_snapshot_exact_under_concurrent_writes() {
     if gate_env::require_env(
         "b3_wal_snapshot_exact_under_concurrent_writes",
@@ -62,7 +61,7 @@ async fn b3_wal_snapshot_exact_under_concurrent_writes() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn b4_restore_preview_and_create_wal_vs_logical() {
     if gate_env::require_env(
         "b4_restore_preview_and_create_wal_vs_logical",
@@ -73,7 +72,7 @@ async fn b4_restore_preview_and_create_wal_vs_logical() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn b5_nalgrove_role_grants_allow_wal_checkpoint_and_block_api_writes() {
     if gate_env::require_env(
         "b5_nalgrove_role_grants_allow_wal_checkpoint_and_block_api_writes",

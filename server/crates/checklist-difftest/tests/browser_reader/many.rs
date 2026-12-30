@@ -72,7 +72,7 @@ fn change(project: &str) -> EventDraft {
 
 /// Forty granted projects: the list, bootstrap, the cross-project ticket page
 /// and the live stream all include the 41st project the reader sees.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn reader_with_more_than_32_projects_reads_every_surface() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
@@ -114,7 +114,7 @@ async fn reader_with_more_than_32_projects_reads_every_surface() {
 /// A reader holding the full bound (2,048 projects) with the longest IDs and
 /// names reads them all over byte-bounded pages; a list that changes between
 /// pages answers CURSOR_RESET instead of skipping or repeating projects.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn reader_at_the_bound_pages_its_whole_project_list() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();

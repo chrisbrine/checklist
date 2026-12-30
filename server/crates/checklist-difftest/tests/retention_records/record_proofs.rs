@@ -58,7 +58,7 @@ fn all_current(rows: &Proofs) -> bool {
     rows.values().all(|(_, version)| *version == 1)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn stored_proofs_follow_every_change_like_a_full_scan() {
     let f = corpus().await;
     cold_and_warm_rounds(&f).await;
@@ -232,7 +232,7 @@ async fn set_part(f: &Fixture, sql: &str, byte: i32) {
 
 /// Concurrent first plans both prove and store, a record published while a plan waits
 /// for the fence is proved under the fence, and a restarted store reuses the proofs.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn concurrent_plans_publication_and_restart_match_a_full_scan() {
     let f = corpus().await;
     concurrent_first_plans(&f).await;

@@ -2,20 +2,16 @@
 mod archive;
 #[path = "browser_reader_m3/drafts.rs"]
 mod drafts;
-#[path = "identity_support/core.rs"]
-pub mod fixtures;
-#[path = "browser_reader/net.rs"]
-pub mod net;
+pub use checklist_difftest_support::identity as fixtures;
+pub use checklist_difftest_support::browser::net as net;
 #[path = "browser_reader_m3/objects.rs"]
 mod objects;
-#[path = "browser_reader/reader.rs"]
-pub mod reader;
+pub use checklist_difftest_support::browser::reader as reader;
 #[path = "browser_reader_m3/review.rs"]
 mod review;
 #[path = "browser_reader_m3/roles.rs"]
 mod roles;
-#[path = "browser_reader/seed.rs"]
-pub mod seed;
+pub use checklist_difftest_support::browser::seed as seed;
 #[path = "browser_reader_m3/watch.rs"]
 mod watch;
 
@@ -41,7 +37,7 @@ async fn setup() -> (Fixture, Assets, BytesFixture, Reader, Http, net::Running, 
     (f, assets, origin, reader, http, running, profile, edge)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn exact_browser_sources_and_revocation_through_private_tls() {
     let (f, assets, origin, reader, http, _running, profile, edge) = setup().await;
     let browser = Browser {
@@ -263,7 +259,7 @@ async fn assert_status(request: RequestBuilder, status: StatusCode) {
     assert_eq!(actual, status, "{}", response.text().await.unwrap());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn earlier_request_original_survives_replacement() {
     let (f, assets, _origin, reader, http, _running, _profile, edge) = setup().await;
     let browser = Browser { http: &http, reader: &reader };

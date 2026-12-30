@@ -1,12 +1,12 @@
 //! CL-646 (actionable deduplicated session_inbox) and CL-650 (exact notification pointer read).
 
 use super::harness::{Pass32Env, TASK_A1, TASK_B1, TRIAGE_A};
-use crate::identity_fixture::{OTHER_PROJECT, PROJECT};
+use crate::suite_pass32::identity_fixture::{OTHER_PROJECT, PROJECT};
 use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn actionable_inbox_deduplicates_skips_old_history_and_handles_expired_cursor() {
     let env = Pass32Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);
@@ -131,7 +131,7 @@ async fn assert_history_and_cursor_reset(env: &Pass32Env, mcp_a: &mut Mcp) {
     assert!(next.get("since_cursor").is_none());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn notification_pointer_opens_exact_message_across_same_key_projects_and_revalidates_scope() {
     let env = Pass32Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);

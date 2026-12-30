@@ -1,16 +1,13 @@
 use super::{
-    AUTHORING, Assembly, Credentials, PROJECT, agent, binding, failure, id, json_response,
-    owner_data, queued_data, queued_ticket, seed_project, step,
+    Assembly, Credentials, PROJECT, agent, binding, failure, id, json_response, owner_data,
+    queued_data, queued_ticket, start_media_server, step,
 };
 use crate::assembly::sign;
 use reqwest::{StatusCode, header};
 use serde_json::{Value, json};
 
 pub(super) async fn run() {
-    let swift = crate::assembly::reference::paired("3Gc-linked-results");
-    let server = Assembly::start().await;
-    seed_project(&server).await;
-    let authoring: Value = serde_json::from_str(AUTHORING).unwrap();
+    let (server, authoring) = start_media_server().await;
     let first = queued_ticket(&server, "Round destination").await;
     let second = queued_ticket(&server, "Item destination").await;
     let holder = claim_result_ticket(&server, &first).await;
@@ -19,10 +16,10 @@ pub(super) async fn run() {
     let open = publish_linked_items(&server, round_id).await;
     let decided = decide_linked_items(&server, round_id, &open, &alpha, &beta).await;
     let sent = send_initial_result(&server, round_id).await;
-    assert_initial_delivery(&server, &sent, &first, &second, &holder, swift.as_ref()).await;
-    refuse_unchanged_result(&server, round_id, swift.as_ref()).await;
+    assert_initial_delivery(&server, &sent, &first, &second, &holder).await;
+    refuse_unchanged_result(&server, round_id).await;
     withdraw_linked_item(&server, round_id, &open, &beta, &decided).await;
-    assert_withdrawn_results(&server, round_id, &second, swift.as_ref()).await;
+    assert_withdrawn_results(&server, round_id, &second).await;
 }
 
 async fn claim_result_ticket(server: &Assembly, first: &str) -> Credentials {
@@ -181,9 +178,7 @@ async fn assert_initial_delivery(
     first: &str,
     second: &str,
     holder: &Credentials,
-    swift: Option<&Value>,
 ) {
-    let mut initial = Vec::new();
     for (task, own, other) in [
         (first, "First selection", "Second selection"),
         (second, "Second selection", "First selection"),
@@ -209,14 +204,6 @@ async fn assert_initial_delivery(
         assert!(body.contains(own));
         assert!(!body.contains(other));
         assert!(trusted);
-        initial.push(
-            json!({"state":row["delivery_state"],"items":row["item_count"],
-            "own_only":body.contains(own) && !body.contains(other),"owner_origin":trusted}),
-        );
-    }
-    if let Some(swift) = swift {
-        assert_eq!(json!(initial), swift["initial"]);
-        assert_eq!(sent["changed_only"], swift["changed_only_initial"]);
     }
 }
 
@@ -240,7 +227,7 @@ async fn assert_result_route(server: &Assembly, row: &Value, holder: Option<&Cre
     }
 }
 
-async fn refuse_unchanged_result(server: &Assembly, round_id: &str, swift: Option<&Value>) {
+async fn refuse_unchanged_result(server: &Assembly, round_id: &str) {
     let (_, current) = round_header(server, round_id).await;
     let repeat = server
         .owner_command(
@@ -251,8 +238,7 @@ async fn refuse_unchanged_result(server: &Assembly, round_id: &str, swift: Optio
             }),
         )
         .await;
-    let empty = json!("MEDIA_ROUND_NOTHING_NEW");
-    failure(repeat, swift.map_or(&empty, |value| &value["repeat"])).await;
+    failure(repeat, &json!("MEDIA_ROUND_NOTHING_NEW")).await;
 }
 
 async fn withdraw_linked_item(
@@ -293,12 +279,7 @@ async fn withdraw_linked_item(
     })).await;
 }
 
-async fn assert_withdrawn_results(
-    server: &Assembly,
-    round_id: &str,
-    second: &str,
-    swift: Option<&Value>,
-) {
+async fn assert_withdrawn_results(server: &Assembly, round_id: &str, second: &str) {
     let sent = send_result(server, round_id).await;
     assert_eq!(sent["changed_only"], true);
     assert_eq!(sent["sends"].as_array().unwrap().len(), 1);
@@ -313,13 +294,6 @@ async fn assert_withdrawn_results(
     .await
     .unwrap();
     assert!(body.contains("Second selection: Pending — decision withdrawn"));
-    if let Some(swift) = swift {
-        assert_eq!(sent["changed_only"], swift["changed_only_after_withdrawal"]);
-        assert_eq!(
-            json!(body.contains("Second selection: Pending — decision withdrawn")),
-            swift["withdrawn_text"]
-        );
-    }
 }
 
 async fn apply_reserved_bulk(server: &Assembly, decision: &Value) -> Value {

@@ -47,7 +47,7 @@ pub(super) async fn approve_machine_target(
     approval.expect("new synthetic machine approval")
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cli_scopes_use_the_existing_single_use_attestation_and_canonical_session() {
     let fixture = Fixture::new().await;
     for provider in ["claude", "codex"] {

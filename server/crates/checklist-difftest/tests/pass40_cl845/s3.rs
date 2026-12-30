@@ -31,7 +31,7 @@ impl TestS3 {
         let app = axum::Router::new()
             .fallback(handle_s3)
             .with_state(objects.clone());
-        let (origin, handle) = crate::s3_loopback::serve(app).await;
+        let (origin, handle) = crate::suite_pass40_cl845::s3_loopback::serve(app).await;
         Self {
             origin,
             objects,

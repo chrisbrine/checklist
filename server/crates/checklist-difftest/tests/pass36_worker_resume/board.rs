@@ -1,10 +1,10 @@
 //! A disposable PostgreSQL 19 board served over loopback HTTPS with the ObjectStack transfer
 //! edge, and the enrolled container sessions that work on it (CL-663).
 
-use crate::agent::{Agent, Trace};
-use crate::identity_fixture::{Fixture, Key, PROJECT, approve_bound_workspace, native_binding};
-use crate::pass36_https::{make_tls, spawn_https, wait_transfer_closed};
-use crate::s3_stub::ObjectStack;
+use crate::suite_pass36_worker_resume::agent::{Agent, Trace};
+use crate::suite_pass36_worker_resume::identity_fixture::{Fixture, Key, PROJECT, approve_bound_workspace, native_binding};
+use crate::suite_pass36_worker_resume::pass36_https::{make_tls, spawn_https, wait_transfer_closed};
+use crate::suite_pass36_worker_resume::s3_stub::ObjectStack;
 use checklist_client::commands::{Server, mcp::Mcp};
 use checklist_client::transport::Trust;
 use checklist_domain::identity::{BrokerBinding, Digest, KeyPurpose, Permission};

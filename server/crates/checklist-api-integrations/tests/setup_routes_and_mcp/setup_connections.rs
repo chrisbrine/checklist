@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::fixture::TestHarness;
 use super::fixture_edge::{INSTALL_MISSING_TOKEN, ROTATED_GH_TOKEN, VALID_GH_TOKEN};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn owner_staging_connect_edit_and_disconnect_lifecycle() {
     let h = TestHarness::open().await;
 
@@ -206,7 +206,7 @@ async fn assert_integration_events(h: &TestHarness, expected: &[&str]) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn pre_admission_command_refusals_emit_command_id_rejected_outcome_and_error_details() {
     let h = TestHarness::open().await;
 

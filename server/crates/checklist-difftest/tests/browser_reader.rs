@@ -1,5 +1,4 @@
-#[path = "identity_support/core.rs"]
-pub mod fixtures;
+pub use checklist_difftest_support::identity as fixtures;
 #[path = "browser_reader/ingress.rs"]
 mod ingress;
 #[path = "browser_reader/many.rs"]
@@ -11,12 +10,9 @@ mod parity_race;
 #[path = "browser_reader/partial.rs"]
 mod partial;
 
-#[path = "browser_reader/net.rs"]
-pub mod net;
-#[path = "browser_reader/reader.rs"]
-pub mod reader;
-#[path = "browser_reader/seed.rs"]
-pub mod seed;
+pub use checklist_difftest_support::browser::net as net;
+pub use checklist_difftest_support::browser::reader as reader;
+pub use checklist_difftest_support::browser::seed as seed;
 use reader::{LOGIN, ORIGIN, Reader, approve, enroll, pair};
 
 use checklist_domain::identity::{Audience, BrowserCapability, encode_secret};
@@ -26,7 +22,7 @@ use checklist_store_runtime::identity::{BrowserPeer, Credentials, RefreshFinish}
 use fixtures::{Fixture, Key, OWNER_ID, PROJECT};
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn browser_pairing_rotation_spent_refresh_and_native_separation() {
     let f = Fixture::new().await;
     let reader = enroll(&f).await;
@@ -120,7 +116,7 @@ async fn refresh(f: &Fixture, reader: &Reader) -> Credentials {
         .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn browser_scope_revoke_and_authority_epoch_fence_credentials() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();

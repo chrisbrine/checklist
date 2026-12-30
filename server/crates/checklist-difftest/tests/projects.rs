@@ -3,22 +3,22 @@
 mod epic_reference_lifecycle;
 #[path = "projects/epic_reference_trigger.rs"]
 mod epic_reference_trigger;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "projects/scenarios.rs"]
 mod scenarios;
+use checklist_test_pg::pg_test;
 
-#[tokio::test]
+#[pg_test]
 async fn taxonomy_contract() {
     scenarios::taxonomy_contract::check().await;
 }
 
-#[tokio::test]
+#[pg_test]
 async fn project_schema_settings() {
     scenarios::project_schema::settings().await;
 }
 
-#[tokio::test]
+#[pg_test]
 async fn project_schema_policy() {
     scenarios::project_schema::policy().await;
 }
@@ -73,6 +73,9 @@ macro_rules! postgres_case {
     ($test:ident,$n:literal) => {
         #[tokio::test]
         async fn $test() {
+    if !checklist_test_pg::has_disposable_db(module_path!()) {
+        return;
+    }
             let (name, script) = CASES[$n];
             let start = std::time::Instant::now();
             scenarios::run(name, script).await;
@@ -95,7 +98,7 @@ postgres_case!(guards, 10);
 postgres_case!(reads_and_import, 11);
 postgres_case!(worker_authority, 12);
 
-#[test]
+#[checklist_test_pg::pg_test]
 fn paired_gate_expects_rust_key_lookup_details() {
     let (_, script) = CASES[11];
     let swift = serde_json::json!({"code":"NOT_FOUND","details":{}});
@@ -115,73 +118,73 @@ async fn authority_and_conditionals() {
     scenarios::authority_and_conditionals().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[ignore = "scale measurement on disposable PostgreSQL"]
 async fn measure_project_writes() {
     scenarios::measure_project_writes().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_delete_resets_event_cursor() {
     scenarios::epic_delete_resets_event_cursor().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn event_page_boundaries() {
     scenarios::event_page_boundaries().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn remap_boundaries() {
     scenarios::remap_boundaries().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn triage_member_ordering() {
     scenarios::triage_member_ordering().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticket_contract_create() {
     scenarios::ticket_contract::capture().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticket_contract_saved_view() {
     scenarios::ticket_contract::saved_view().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticket_contract_key_lookup_refusals() {
     scenarios::ticket_contract::key_lookup_refusals().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_reference_trigger_parity_and_edge_cases() {
     epic_reference_trigger::parity_and_edge_cases().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_reference_trigger_reduces_update_churn() {
     epic_reference_trigger::reduces_update_churn().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_reference_lifecycle_columns_leave_every_reference_indexed() {
     epic_reference_lifecycle::lifecycle_columns_leave_every_reference_indexed().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_reference_closing_a_ticket_skips_its_objects_index() {
     epic_reference_lifecycle::closing_a_ticket_skips_its_objects_index().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_reference_hold_fence_reads_only_covered_objects() {
     epic_reference_lifecycle::hold_fence_reads_only_covered_objects().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_reference_policy_save_rewrites_only_changed_retain_until() {
     epic_reference_lifecycle::policy_save_rewrites_only_changed_retain_until().await;
 }

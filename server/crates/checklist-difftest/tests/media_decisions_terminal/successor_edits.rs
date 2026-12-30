@@ -155,7 +155,7 @@ async fn assert_standalone_draft_drop(worker: &Deletions) {
 /// Editing a successor item (title-only or subset of borrowed picture takes) retains active
 /// object_references on the new target, releases unpublished Draft targets, protects published
 /// targets, and publishes and deletes cleanly.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn editing_a_successor_with_pictures_keeps_refs_releases_drafts_and_protects_published() {
     let worker = worker().await;
     seed_pictures(&worker).await;
@@ -227,7 +227,7 @@ async fn set_ref_ticket(worker: &Deletions, target: &Value, object: Uuid, ticket
 
 /// Publishing a successor refuses when a borrowed file's ticket is trashed or its reference
 /// ticket_id disagrees with objects.ticket_id, and succeeds once live and matching.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn publishing_refuses_borrowed_file_on_trashed_or_mismatched_ticket() {
     let worker = worker().await;
     seed_pictures(&worker).await;

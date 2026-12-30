@@ -1,9 +1,9 @@
 //! End-to-end PostgreSQL 19 + live MCP schema coverage for `active_reviews` and
 //! single-role phase authorization (`worker`-only and `reviewer`-only) (CL-722).
 
-use crate::env::{Cl722Env, EPIC_A, TASK_A2};
-use crate::identity_fixture::PROJECT;
-use crate::schema::{
+use crate::suite_pass39_cl722::env::{Cl722Env, EPIC_A, TASK_A2};
+use crate::suite_pass39_cl722::identity_fixture::PROJECT;
+use crate::suite_pass39_cl722::schema::{
     ToolCatalog, missing_field_names, missing_source, validate_and_execute_my_work,
 };
 use checklist_client::commands::mcp::Mcp;

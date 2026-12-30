@@ -967,10 +967,10 @@ dependencies = [
  "checklist-store-identity",
  "checklist-store-identity-access",
  "checklist-store-integrations",
- "checklist-store-migrations",
  "checklist-store-projects",
  "checklist-store-routing",
  "checklist-store-runtime",
+ "checklist-test-pg",
  "reqwest",
  "ring",
  "serde",
@@ -1411,12 +1411,14 @@ dependencies = [
  "checklist-api-registry",
  "checklist-api-registry-core",
  "checklist-client-session",
+ "checklist-difftest-support",
  "checklist-domain",
  "checklist-object-operations",
  "checklist-object-recovery",
  "checklist-server",
  "checklist-store-project-service",
  "checklist-store-runtime",
+ "checklist-test-pg",
  "checklist-transfer-edge",
  "hashbrown 0.17.2",
  "num-traits",
@@ -1445,6 +1447,7 @@ dependencies = [
  "checklist-client",
  "checklist-client-transport",
  "checklist-container-folder",
+ "checklist-difftest-support",
  "checklist-domain",
  "checklist-object-delta",
  "checklist-object-operations",
@@ -1479,6 +1482,7 @@ dependencies = [
  "checklist-store-retention",
  "checklist-store-runtime",
  "checklist-store-triage",
+ "checklist-test-pg",
  "checklist-transfer-edge",
  "checklist-web-core",
  "futures-util",
@@ -1493,6 +1497,37 @@ dependencies = [
  "sqlx",
  "tikv-jemallocator",
  "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-difftest-support"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "axum-server",
+ "checklist-api",
+ "checklist-api-registry",
+ "checklist-client",
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-server",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-identity",
+ "checklist-store-media-service",
+ "checklist-store-runtime",
+ "checklist-test-pg",
+ "checklist-transfer-edge",
+ "futures-util",
+ "rcgen",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde_json",
+ "sqlx",
  "tokio",
  "uuid",
 ]
@@ -1521,9 +1556,9 @@ dependencies = [
  "checklist-store-events",
  "checklist-store-identity",
  "checklist-store-integrations",
- "checklist-store-migrations",
  "checklist-store-projects",
  "checklist-store-routing",
+ "checklist-test-pg",
  "ring",
  "serde",
  "serde_json",
@@ -1634,9 +1669,9 @@ dependencies = [
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-integrations",
- "checklist-store-migrations",
  "checklist-store-projects",
  "checklist-store-tickets",
+ "checklist-test-pg",
  "ring",
  "serde",
  "serde_json",
@@ -1658,7 +1693,7 @@ dependencies = [
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-integrations",
- "checklist-store-migrations",
+ "checklist-test-pg",
  "futures-util",
  "ring",
  "serde",
@@ -1695,9 +1730,9 @@ dependencies = [
  "checklist-integration-edge",
  "checklist-store-core",
  "checklist-store-integrations",
- "checklist-store-migrations",
  "checklist-store-projects",
  "checklist-store-review",
+ "checklist-test-pg",
  "futures-util",
  "ring",
  "serde",
@@ -2125,12 +2160,12 @@ dependencies = [
  "checklist-store-admission",
  "checklist-store-core",
  "checklist-store-events",
- "checklist-store-migrations",
  "checklist-store-project-transfer",
  "checklist-store-projects",
  "checklist-store-retention",
  "checklist-store-tickets",
  "checklist-store-triage",
+ "checklist-test-pg",
  "ring",
  "serde",
  "serde_json",
@@ -2718,6 +2753,22 @@ dependencies = [
  "serde_json",
  "sqlx",
 ]
+
+[[package]]
+name = "checklist-test-pg"
+version = "0.1.0"
+dependencies = [
+ "checklist-store-core",
+ "checklist-store-migrations",
+ "checklist-test-pg-macros",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-test-pg-macros"
+version = "0.1.0"
 
 [[package]]
 name = "checklist-transfer-edge"

@@ -1,7 +1,7 @@
 //! End-to-end runtime tests wiring `my_work`, `task_context`, and `work_resume` continuations (CL-720).
 
 use super::harness::{Cl720Env, TimedEvent, append_timed_event, seed_attempt, seed_ticket};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass39_cl720::identity_fixture::PROJECT;
 use checklist_store_activity_service::activity::ChangesReadQuery;
 use serde_json::{Value, json};
 

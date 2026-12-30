@@ -13,7 +13,7 @@ async fn job(db: &PgPool, operation: Uuid) -> (String, Option<String>) {
         .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn two_deletions_in_a_row_both_finish() {
     let deletions = Deletions::new(SLICE).await;
     let first = deletions.canceled_round("First of two").await;
@@ -31,7 +31,7 @@ async fn two_deletions_in_a_row_both_finish() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_deletion_ends_with_the_code_of_its_failed_job() {
     let deletions = Deletions::new(SLICE).await;
     let db = deletions.pool();
@@ -81,7 +81,7 @@ async fn strand(db: &PgPool, operation: Uuid, state: &str, code: &str) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn maintenance_ends_a_deletion_that_was_left_open() {
     let deletions = Deletions::new(SLICE).await;
     let db = deletions.pool();

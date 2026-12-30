@@ -4,10 +4,7 @@ use checklist_store_identity::Credentials;
 use reqwest::RequestBuilder;
 
 pub(super) async fn run() {
-    let baseline = crate::assembly::reference::fixture(
-        "3E",
-        include_str!("../../../fixtures/3E/scenarios.json"),
-    );
+    let baseline = serde_json::from_str(include_str!("../../../fixtures/3E/scenarios.json")).expect("checked-in baseline fixture");
     let server = Assembly::start().await;
     seed_project(&server).await;
     let ticket = queued_ticket(&server, "Desktop delivery outcomes").await;

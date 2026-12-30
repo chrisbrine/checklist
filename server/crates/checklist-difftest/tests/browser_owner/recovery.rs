@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn receipt_retry_requires_the_original_reader_issuer() {
     let (f, reader, http, _server) = writer_http_fixture().await;
     let browser = Browser(&http, &reader);
@@ -29,7 +29,7 @@ async fn receipt_retry_requires_the_original_reader_issuer() {
 
 /// Pre-CL-1032 proofs recorded at a historical grant generation >= 2 stay intact
 /// and fail closed with IDEMPOTENCY_CONFLICT on retry under unified generation 1.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn legacy_pre_cutover_generation_receipt_retry_returns_idempotency_conflict() {
     let (f, reader, http, _server) = writer_http_fixture().await;
     let browser = Browser(&http, &reader);

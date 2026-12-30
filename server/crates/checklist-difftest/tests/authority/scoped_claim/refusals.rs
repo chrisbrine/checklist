@@ -4,7 +4,7 @@ use super::*;
 use checklist_domain::authority::FileScopeBinding;
 use checklist_store_admission::Admission;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn signed_scope_refuses_stale_binding_foreign_session_and_path_escape() {
     let case = Case::build(|n| format!("scope-refusal-{n}"), "codex_container").await;
     case.fixture.store.prepare_event_window().await.unwrap();
@@ -37,7 +37,7 @@ async fn signed_scope_refuses_stale_binding_foreign_session_and_path_escape() {
     assert_revoked_grant_refused(&case).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn signed_scope_batch_enforces_absent_proof_overlap_and_foreign_session() {
     let case = Case::build(|n| format!("scope-batch-refusal-{n}"), "codex_container").await;
     case.fixture.store.prepare_event_window().await.unwrap();

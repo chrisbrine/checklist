@@ -1,4 +1,4 @@
-"""Per-surface difftest ownership for routed API and identity crates (CL-1016).
+"""Per-surface difftest ownership for routed API and identity crates (CL-1016 / CL-1017).
 
 Each crate listed here is in ROUTED_AREA_CRATES / STORE_GATE_UMBRELLAS so edits
 select only the differential gates that exercise that surface instead of fanning
@@ -13,6 +13,8 @@ STORE_GATE_UMBRELLAS = frozenset({
     "checklist-api-reads", "checklist-api-mcp", "checklist-api", "checklist-api-registry",
     # External integrations HTTP/MCP API surface (umbrella; CLI uses checklist-integration-bridge).
     "checklist-api-integrations", "checklist-server", "checklist-difftest",
+    # Shared test-support crates (CL-1017): route via explicit GATE_PATHS / GATE_PACKAGES.
+    "checklist-test-pg", "checklist-test-pg-macros", "checklist-difftest-support",
 })
 ROUTED_AREA_CRATES = frozenset({
     "checklist-council",
@@ -27,121 +29,144 @@ _PARITY = (
     "parity_storage_access", "parity_streams", "parity_workflow",
 )
 _PASS_36 = (
-    "pass36_host_delivery", "pass36_skill_catalog", "pass36_triage_handoff", "pass36_worker_resume",
+    "pass36_delivery_resume", "pass36_skill_catalog", "pass36_triage_handoff",
 )
-_PASS_39_CORE = ("pass39_cl719", "pass39_cl720", "pass39_cl722", "pass39_cl723", "pass39_cl724")
-_PASS_39_ALL = (*_PASS_39_CORE, "pass39_cl725", "pass39_cl726")
-_PASS_40_CORE = ("pass40_cl730", "pass40_cl731", "pass40_cl806")
-_PASS_40_MCP = (*_PASS_40_CORE, "pass40_cl821", "pass40_cl839")
-_PASS_31_35 = ("pass31", "pass32", "pass33", "pass34", "pass35")
-_MEDIA_API = (
-    "media_authoring", "media_decisions", "media_example_read_parity", "media_intake",
-    "media_projection_parity", "media_schema_contract",
+_PASS_39_ALL = ("pass39_startup_feeds", "pass39_reads_bounds", "pass39_related_impact")
+_PASS_40_ALL = ("pass40_context_recovery", "pass43_cl888")
+_PASS_31_35 = ("pass31", "pass32_33", "pass34", "pass35")
+_MEDIA_API = ("media_authoring", "media_decisions", "media_intake")
+_IDENTITY_FIXTURE_GATES = (
+    "activity", "backup_records", "cl1006_batch_and_keyset", "communication",
+    "container_folder", "identity", "large_board", "mcp_recovery_roles",
+    "media_decisions", "media_intake", "native_container", "native_desktop",
+    "native_handoff", "owner_agents", "owner_inbox", "owner_slice",
+    "pass31", "pass32_33", "pass34", "pass35", "pass36_delivery_resume",
+    "pass36_skill_catalog", "pass36_triage_handoff", "pass39_reads_bounds",
+    "pass39_related_impact", "pass39_startup_feeds", "pass40_context_recovery",
+    "pass43_cl888", "project_transfer", "reference_layout", "retention_job_scope",
+    "retention_records", "review", "ticket_context_parity", "workload_budgets",
 )
+_DB_ONLY_SERVICE_GATES = (
+    "cl1006_batch_and_keyset", "container_folder", "integrations_pg", "job_wakeups",
+    "large_board", "mcp_recovery_roles", "native_container", "pass31", "pass32_33",
+    "pass34", "pass35", "pass36_delivery_resume", "pass36_skill_catalog",
+    "pass36_triage_handoff", "pass39_reads_bounds", "pass39_related_impact",
+    "pass39_startup_feeds", "pass40_context_recovery", "pass43_cl888",
+    "project_transfer", "projects", "reference_layout", "retention_job_scope",
+    "review", "ticket_context_parity", "workflow_effort_compare", "workload_budgets",
+)
+_HTTPS_SUPPORT_GATES = (
+    "container_folder", "mcp_recovery_roles", "native_container", "pass31", "pass32_33",
+    "pass34", "pass35", "pass36_delivery_resume", "pass36_skill_catalog",
+    "pass36_triage_handoff", "pass39_reads_bounds", "pass39_related_impact",
+    "pass39_startup_feeds", "pass40_context_recovery", "workflow_effort_compare",
+)
+
+
+def register_support_routing(gate_packages, gate_paths, service_gates, database_url, identity_fixture):
+    for gate in _IDENTITY_FIXTURE_GATES:
+        existing = gate_paths.get(gate, ())
+        gate_paths[gate] = existing if identity_fixture in existing else (identity_fixture, *existing)
+    for gate in _DB_ONLY_SERVICE_GATES:
+        service_gates.setdefault(gate, (database_url,))
+    for gate, inputs in service_gates.items():
+        if database_url in inputs and gate in gate_packages:
+            gate_packages[gate].update(("checklist-test-pg", "checklist-test-pg-macros"))
+        gate_paths[gate] = (*gate_paths.get(gate, ()), "crates/checklist-difftest-support/src/lib.rs")
+    for gate in _HTTPS_SUPPORT_GATES:
+        gate_paths[gate] = (*gate_paths.get(gate, ()), "crates/checklist-difftest-support/src/https.rs")
+
+
 _BROWSER_READERS = (
     "browser_media_review", "browser_owner_writes", "browser_reader", "browser_reader_m2",
     "browser_reader_m3", "browser_requests", "browser_ticket_records", "browser_tickets",
     "browser_workspace_overview", "browser_workspace_people",
 )
 _WORKFLOW_TAIL = (
-    "projects", "provider_operability", "review", "review_prepare_parity", "scenarios",
-    "storage_projection_parity", "ticket_context_parity", "ticket_search", "triages",
-    "workflow_effort", "workflow_effort_compare",
+    "owner_agents", "project_transfer", "projects", "review", "scenarios",
+    "ticket_context_parity", "triages", "workflow_effort_compare",
 )
 _API_MCP_COMMAND_GATES = (
-    "assembly", "authority", "browser_media_review", "browser_owner_writes", "browser_reader",
-    "browser_tickets", "catalog_discovery", "client_protocol", "communication", "compact_lists",
-    "container_folder", "conversation_proof", "harness", "mcp_error_recovery", *_MEDIA_API,
+    "authority", "browser_media_review", "browser_owner_writes", "browser_reader",
+    "browser_tickets", "catalog_discovery", "client_protocol", "communication",
+    "container_folder", "mcp_recovery_roles", *_MEDIA_API,
     "native_cli", "native_container", "native_desktop", "native_handoff",
-    "owner_attempt_policy_parity", "owner_slice", "owner_workspace_binding", *_PARITY,
-    *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_MCP, *_WORKFLOW_TAIL,
+    "owner_slice", *_PARITY, *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_ALL,
+    *_WORKFLOW_TAIL,
 )
 
 SURFACE_GATES = {
     "checklist-api-backup": (
-        "activity", "backup_capture", "backup_records", "event_fences", "incremental_backups",
-        "job_wakeups", "mcp_error_recovery", "object_retention", *_PARITY,
-        "pass36_skill_catalog", "pass39_cl723", "pass40_cl806", "project_transfer", "projects",
+        "activity", "backup_capture", "backup_records", "incremental_backups",
+        "job_wakeups", "large_board", "mcp_recovery_roles", "object_retention", *_PARITY,
+        "pass36_skill_catalog", "project_transfer", "projects",
         "retention_job_scope", "scenarios", "store_admission", "triages", "workload_budgets",
     ),
     "checklist-api-catalog": _API_MCP_COMMAND_GATES,
     "checklist-api-commands": _API_MCP_COMMAND_GATES,
     "checklist-api-identity": (
-        "activity", "assembly", "authority", "automatic_machine_host", "backup_records",
+        "activity", "authority", "backup_records",
         *_BROWSER_READERS, "client_protocol", "communication", "container_folder",
-        "conversation_proof", "event_fences", "existing_machine_grants", "existing_machine_host",
-        "harness", "identity", "large_board", "native_capture", "native_cli", "native_container",
+        "identity", "large_board", "native_capture", "native_cli", "native_container",
         "native_desktop", "native_handoff", "native_t3", "object_lifecycle", "owner_agents",
-        "owner_attempt_policy_parity", "owner_inbox", "owner_slice", *_PARITY,
-        "pass36_host_delivery", "pass36_skill_catalog", "physical_host_enrollment",
-        "project_transfer", "projects", "scenarios", "triages", "workspace_projection_parity",
-        "workspace_routes",
+        "owner_inbox", "owner_slice", *_PARITY,
+        "pass36_delivery_resume", "pass36_skill_catalog",
+        "project_transfer", "projects", "scenarios", "triages", "workspace_routes",
     ),
     "checklist-api-integrations": (
         "authority", "browser_owner_writes", "browser_reader_m2", "client_protocol",
-        "communication", "compact_lists", "conversation_proof", "media_schema_contract",
-        "native_cli", *_PARITY, "pass31", "pass36_skill_catalog", "pass39_cl720", "pass39_cl722",
-        "pass39_cl723", *_PASS_40_CORE, "projects", "scenarios", "store_admission", "triages",
-        "workflow_effort", "workflow_effort_compare",
+        "communication", "integrations_pg", "mcp_recovery_roles", "media_authoring",
+        "native_cli", "native_handoff", *_PARITY, "pass31", "pass36_skill_catalog",
+        "pass39_startup_feeds", "pass39_reads_bounds", "pass40_context_recovery",
+        "projects", "scenarios", "store_admission", "triages", "workflow_effort_compare",
     ),
     "checklist-api-mcp": (
         "authority", "browser_owner_writes", "catalog_discovery", "client_protocol",
-        "communication", "compact_lists", "container_folder", "conversation_proof", "harness",
-        "mcp_error_recovery", "media_authoring", "media_schema_contract", "native_cli",
-        "native_container", "native_desktop", "native_handoff", *_PARITY, *_PASS_31_35, *_PASS_36,
-        *_PASS_39_ALL, *_PASS_40_MCP, "projects", "scenarios", "ticket_context_parity",
-        "ticket_search", "triages", "workflow_effort", "workflow_effort_compare",
+        "communication", "container_folder", "mcp_recovery_roles", "media_authoring",
+        "native_cli", "native_container", "native_desktop", "native_handoff",
+        *_PARITY, *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_ALL,
+        "projects", "scenarios", "ticket_context_parity", "triages", "workflow_effort_compare",
     ),
     "checklist-api-objects": (
-        "attachment_read_replay", "backup_capture", "browser_owner_writes", "browser_reader_m2",
+        "backup_capture", "browser_owner_writes", "browser_reader_m2",
         "browser_tickets", "client_protocol", "container_folder", "identity",
-        "incremental_backups", "native_capture", "native_container", "object_lifecycle",
-        "object_retention", *_PARITY, "pass34", "pass35", "pass36_skill_catalog",
-        "pass36_triage_handoff", "pass36_worker_resume", "pass40_cl731", "pass40_cl806",
-        "projects", "retention_job_scope", "scenarios", "storage_catalog_settlement",
-        "ticket_context_parity", "triages", "upload_reissue_parity", "workflow_effort",
+        "incremental_backups", "mcp_recovery_roles", "native_capture", "native_container",
+        "object_lifecycle", "object_retention", *_PARITY, "pass34", "pass35",
+        "pass36_delivery_resume", "pass36_skill_catalog", "pass36_triage_handoff",
+        "pass40_context_recovery", "project_transfer", "projects", "retention_job_scope",
+        "scenarios", "ticket_context_parity", "triages", "upload_reconcile",
         "workflow_effort_compare", "workload_budgets",
     ),
     "checklist-api-reads": (
-        "authority", "automatic_machine_host", *_BROWSER_READERS, "catalog_discovery",
-        "client_protocol", "communication", "compact_lists", "container_folder",
-        "conversation_proof", "existing_machine_grants", "existing_machine_host", "harness",
-        "large_board", "mcp_error_recovery", "media_authoring", "media_intake",
-        "media_projection_parity", "media_schema_contract", "native_cli", "native_container",
-        "native_desktop", "native_handoff", "object_lifecycle", "owner_inbox", "owner_slice",
-        *_PARITY, *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_MCP, "projects",
-        "provider_operability", "review_prepare_parity", "scenarios", "storage_projection_parity",
-        "ticket_context_parity", "ticket_search", "triages", "upload_reissue_parity",
-        "workflow_effort", "workflow_effort_compare", "workspace_projection_parity",
-        "workspace_routes",
+        "authority", *_BROWSER_READERS, "catalog_discovery",
+        "client_protocol", "communication", "container_folder", "identity",
+        "large_board", "mcp_recovery_roles", "media_authoring", "media_intake",
+        "native_cli", "native_container", "native_desktop", "native_handoff",
+        "object_lifecycle", "owner_agents", "owner_inbox", "owner_slice",
+        *_PARITY, *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_ALL,
+        "project_transfer", "projects", "review", "scenarios",
+        "ticket_context_parity", "triages", "upload_reconcile",
+        "workflow_effort_compare", "workspace_routes",
     ),
     "checklist-store-identity-access": (
-        "activity", "assembly", "attachment_read_replay", "authority", "automatic_machine_host",
-        "backup_attention_parity", "backup_capture", "backup_records", *_BROWSER_READERS,
-        "cl1006_batch_and_keyset", "communication", "compact_lists", "container_folder",
-        "conversation_proof", "event_fences", "existing_machine_grants", "existing_machine_host",
-        "harness", "identity", "incremental_backups", "job_wakeups", "large_board",
-        "mcp_error_recovery", *_MEDIA_API, "media_decisions_terminal", "native_capture",
-        "native_cli", "native_container", "native_desktop", "native_handoff", "native_proof_level",
-        "native_t3", "object_lifecycle", "object_retention", "owner_agent_roster", "owner_agents",
-        "owner_attempt_policy_parity", "owner_inbox", "owner_slice", "owner_workspace_binding",
-        *_PARITY, *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, "pass40_cl729", *_PASS_40_MCP,
-        "pass40_cl834", "pass40_cl845", "pass40_cl869", "pass43_cl888", "physical_host_enrollment",
-        "project_transfer", "proof_fix8_machine_fence", "proof_fix8_sender_notice",
-        "reference_layout", "retention_job_scope", "retention_measure", "retention_records",
-        "storage_catalog_settlement", "storage_incomplete_retirement", "store_admission",
-        "upload_reconcile", "upload_reissue_parity", "workload_budgets",
-        "workspace_projection_parity", "workspace_routes", *_WORKFLOW_TAIL,
+        "activity", "authority", "backup_capture", "backup_records", *_BROWSER_READERS,
+        "catalog_discovery", "cl1006_batch_and_keyset", "communication", "container_folder",
+        "identity", "incremental_backups", "job_wakeups", "large_board",
+        "mcp_recovery_roles", *_MEDIA_API, "media_decisions_terminal", "native_capture",
+        "native_cli", "native_container", "native_desktop", "native_handoff", "native_t3",
+        "object_lifecycle", "object_retention", "owner_agents", "owner_inbox", "owner_slice",
+        *_PARITY, *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_ALL,
+        "project_transfer", "reference_layout", "retention_job_scope", "retention_records",
+        "store_admission", "upload_reconcile", "workload_budgets", "workspace_routes",
+        *_WORKFLOW_TAIL,
     ),
     "checklist-store-identity-service": (
-        "activity", "assembly", "authority", "automatic_machine_host", "backup_capture",
+        "activity", "authority", "backup_capture",
         "browser_media_review", "browser_owner_writes", "browser_reader", "browser_reader_m2",
         "browser_requests", "browser_tickets", "catalog_discovery", "cl1006_batch_and_keyset",
-        "communication", "compact_lists", "container_folder", "conversation_proof", "harness",
-        "identity", "mcp_error_recovery", *_MEDIA_API, "native_capture", "native_cli",
-        "native_container", "native_desktop", "native_handoff", "owner_agents",
-        "owner_attempt_policy_parity", "owner_inbox", "owner_slice", "owner_workspace_binding",
-        *_PARITY, *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_MCP,
-        "proof_fix8_machine_fence", "proof_fix8_sender_notice", "workload_budgets", *_WORKFLOW_TAIL,
+        "communication", "container_folder", "identity", "mcp_recovery_roles", *_MEDIA_API,
+        "native_capture", "native_cli", "native_container", "native_desktop", "native_handoff",
+        "owner_agents", "owner_inbox", "owner_slice", *_PARITY, *_PASS_31_35, *_PASS_36,
+        *_PASS_39_ALL, *_PASS_40_ALL, "workload_budgets", *_WORKFLOW_TAIL,
     ),
 }

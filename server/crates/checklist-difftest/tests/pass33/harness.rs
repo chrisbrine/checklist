@@ -1,8 +1,8 @@
 //! Shared PostgreSQL 19 + MCP fixture for Pass 33 parallel coordination tests.
 
 use super::server;
-pub(crate) use crate::identity_fixture::{OTHER_PROJECT, PROJECT};
-use crate::identity_fixture::{
+pub(crate) use crate::suite_pass33::identity_fixture::{OTHER_PROJECT, PROJECT};
+use crate::suite_pass33::identity_fixture::{
     Fixture, Key, add_other_project_workspace, machine_approval, native_binding,
 };
 pub(crate) use checklist_client::commands::mcp::Mcp;

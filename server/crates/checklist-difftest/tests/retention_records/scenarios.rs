@@ -306,144 +306,144 @@ async fn confirm_purge(f: &Fixture, service: &Retention, preview: &Value) -> Rec
     .await
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn closed_ticket_with_unknown_change_time_is_kept() {
     archive_regression::closed_ticket_with_unknown_change_time_is_kept().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn archive_preview_and_cleanup_succeed_after_an_unrelated_commit() {
     archive_regression::archive_preview_and_cleanup_succeed_after_an_unrelated_commit().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn archive_preview_and_admission_use_the_active_attachment() {
     archive_regression::archive_preview_and_admission_use_the_active_attachment().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn unknown_delivery_blocks_purge_with_or_without_attempt_evidence() {
     purge_admission::unknown_delivery_blocks_purge_with_or_without_attempt_evidence().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn current_archive_preview_remains_usable_after_thirty_minutes() {
     purge_admission::current_archive_preview_remains_usable_after_thirty_minutes().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn stale_and_day_old_native_previews_remain_unusable() {
     purge_admission::stale_and_day_old_native_previews_remain_unusable().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn purge_review_covers_cleanup_preview_content_and_shared_references() {
     purge_admission::purge_review_covers_cleanup_preview_content_and_shared_references().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn purge_keeps_previews_referenced_by_another_tickets_preview() {
     preview_references::purge_keeps_previews_referenced_by_another_tickets_preview().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn purge_keeps_previews_referenced_by_another_project() {
     preview_references::purge_keeps_previews_referenced_by_another_project().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn purge_preserves_another_tickets_inline_note_reference() {
     preview_references::purge_preserves_another_tickets_inline_note_reference().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn purge_preserves_another_tickets_detached_note_reference() {
     preview_references::purge_preserves_another_tickets_detached_note_reference().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_preview_writer_that_wins_the_corpus_fence_invalidates_confirmation() {
     preview_references::a_preview_writer_that_wins_the_corpus_fence_invalidates_confirmation()
         .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn routine_expiry_keeps_previews_named_by_a_foreign_retained_body() {
     preview_references::routine_expiry_keeps_previews_named_by_a_foreign_retained_body().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn retained_preview_protects_an_archive_page_job_and_item_dependency() {
     preview_references::retained_preview_protects_an_archive_page_job_and_item_dependency().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn retained_preview_protects_an_attachment_through_a_large_detached_manifest() {
     retained_previews::retained_preview_protects_an_attachment_through_a_large_detached_manifest()
         .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn purge_and_routine_expiry_reclaim_only_unowned_preview_payloads() {
     retained_previews::purge_and_routine_expiry_reclaim_only_unowned_preview_payloads().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn retention_migration_keeps_preview_with_retired_event_token() {
     retained_previews::retention_migration_keeps_preview_with_retired_event_token().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn large_detached_preview_only_keeps_its_exact_targets() {
     detached_preview::large_detached_preview_only_keeps_its_exact_targets().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn oversized_detached_preview_validates_surrogate_pairs() {
     detached_preview::oversized_detached_preview_validates_surrogate_pairs().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn nested_detached_preview_only_keeps_its_exact_targets() {
     detached_preview::nested_detached_preview_only_keeps_its_exact_targets().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn purge_succeeds_with_no_cleanup_previews() {
     detached_preview::purge_succeeds_with_no_cleanup_previews().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn automatic_purge_retires_unreferenced_stale_and_historical_previews() {
     detached_preview::automatic_purge_retires_unreferenced_stale_and_historical_previews().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn automatic_purge_keeps_only_referenced_owned_records() {
     detached_preview::automatic_purge_keeps_only_referenced_owned_records().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cancel_archive_settles_held_and_suspended_items_and_preserves_outcomes() {
     writer_order::cancel_archive_settles_held_and_suspended_items_and_preserves_outcomes().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn closed_purge_rechecks_writers_in_commit_order() {
     writer_order::closed_purge_rechecks_writers_in_commit_order().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn closed_purge_keeps_a_new_live_link_to_an_old_object() {
     writer_order::closed_purge_keeps_a_new_live_link_to_an_old_object().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn done_evidence_succeeds_after_an_unrelated_commit() {
     writer_order::done_evidence_succeeds_after_an_unrelated_commit().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn done_evidence_and_reopen_share_lock_order() {
     writer_order::done_evidence_and_reopen_share_lock_order().await;
 }

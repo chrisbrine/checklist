@@ -157,16 +157,50 @@ def _record_runtime_delegations(dependencies, target, code, required):
         required["checklist-store-communication-service"].add(target)
 
 
+_SUPPORT_IMPORT_RULES = (
+    (
+        ("checklist_difftest_support::browser::net", "checklist_difftest_support::browser::{"),
+        ("checklist-api", "checklist-api-registry", "checklist-server",
+         "checklist-store-runtime", "checklist-store-activity-service"),
+    ),
+    (
+        ("checklist_difftest_support::assembly",),
+        ("checklist-api", "checklist-api-registry", "checklist-server"),
+    ),
+    (
+        ("checklist_difftest_support::https", "checklist_difftest_support::browser::caching_fixture"),
+        ("checklist-api", "checklist-api-registry"),
+    ),
+)
+_IDENTITY_ACCESS_HINTS = ("identity", "caching_fixture", "browser", "assembly")
+
+
+def _add_present(required, dependencies, target, crates):
+    for crate in crates:
+        if crate in dependencies:
+            required[crate].add(target)
+
+
+def _record_support_requirements(dependencies, target, text, required):
+    if "checklist_test_pg" in text:
+        _add_present(required, dependencies, target, ("checklist-test-pg", "checklist-test-pg-macros"))
+    if "checklist_difftest_support" not in text or target in NON_STORE_TARGETS:
+        return
+    if any(h in text for h in _IDENTITY_ACCESS_HINTS):
+        _add_present(required, dependencies, target, ("checklist-store-identity-access",))
+    for needles, crates in _SUPPORT_IMPORT_RULES:
+        if any(needle in text for needle in needles):
+            _add_present(required, dependencies, target, crates)
+            break
+
+
 def _record_file_requirements(checkout, dependencies, target, rel, required):
     text = (checkout / rel).read_text(encoding="utf-8", errors="ignore")
     stream = " ".join(affected_inputs.rust_tokens(text))
     for tok in set(CRATE_TOKEN_RE.findall(stream)):
         if (crate := tok.replace("_", "-")) in dependencies:
             required[crate].add(target)
-    if rel.endswith("identity/fixtures.rs") or "/identity_support/" in rel:
-        if "checklist-store-identity-access" in dependencies:
-            required["checklist-store-identity-access"].add(target)
-        return None
+    _record_support_requirements(dependencies, target, text, required)
     parts = ["\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))]
     for inc in INCLUDE_STR_RE.findall(text):
         if not inc.endswith(".json"):

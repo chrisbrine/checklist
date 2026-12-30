@@ -1,5 +1,5 @@
 //! CL-570: the bounded matcher must return exactly the original ICU LIKE result.
-use crate::fixtures::disposable_pool;
+use crate::suite_ticket_search::fixtures::disposable_pool;
 use sqlx::PgPool;
 
 /// A disposable database migrated through the latest migration.
@@ -74,7 +74,7 @@ FROM cases
 CROSS JOIN LATERAL (SELECT '%' || q || '%' AS p) pattern
 CROSS JOIN LATERAL checklist.ticket_search_plan(q, 'en-US') plan"#;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticket_matches_equals_ticket_contains_on_crafted_texts() {
     let pool = open_db().await;
     let (pairs, matches, mismatches, phrases): (i64, i64, i64, i64) =
@@ -133,7 +133,7 @@ const LONG_QUERIES: [LongQuery; 15] = [
     ("az", "x", "I\u{307}", 1330, "\u{e40}\u{e01}", None),
 ];
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ascii_equivalent_of_long_queries_is_fast_and_exact() {
     let pool = open_db().await;
     for (locale, head, unit, times, tail, folded) in LONG_QUERIES {

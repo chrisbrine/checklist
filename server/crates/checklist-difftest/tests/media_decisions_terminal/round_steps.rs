@@ -292,7 +292,7 @@ async fn differences(worker: &Deletions, round: &Value, item: &Value, state: &st
     wrong
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn each_command_names_the_step_that_is_right_in_each_state() {
     let worker = Deletions::new(SLICE).await;
     let h = &worker.h;

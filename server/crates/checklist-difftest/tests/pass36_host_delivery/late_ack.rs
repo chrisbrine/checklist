@@ -4,12 +4,12 @@
 
 use super::env::{Env, TASK_LATE};
 use super::flow::{self, Sent};
-use crate::fixtures::PROJECT;
+use crate::suite_pass36_host_delivery::fixtures::PROJECT;
 use serde_json::json;
 
 const BODY: &str = "Question: is the retention window still seven days?";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn reply_reads_and_transport_never_acknowledge_until_late_explicit_ack() {
     let env = Env::new().await;
     env.claim(&env.claude, TASK_LATE).await;

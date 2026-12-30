@@ -19,7 +19,7 @@ use super::fake_builders::{
 };
 use super::fixture::{ActivityFixture, PROJECT_ID, expect_posted};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn comment_close_and_label_change_produce_one_bounded_note_without_mutating_ticket() {
     let fx = ActivityFixture::open().await;
     let (_conn_id, link) = fx.seed_link("github", "github.com", "acme/app", true).await;
@@ -57,7 +57,7 @@ async fn comment_close_and_label_change_produce_one_bounded_note_without_mutatin
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn oversized_update_truncates_at_16kib_and_links_refreshed_snapshot_attachment() {
     let fx = ActivityFixture::open().await;
     let (_conn_id, link) = fx.seed_link("github", "github.com", "acme/big", true).await;
@@ -95,7 +95,7 @@ async fn oversized_update_truncates_at_16kib_and_links_refreshed_snapshot_attach
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn sentry_significant_count_jump_posts_note_while_small_bump_posts_none() {
     let fx = ActivityFixture::open().await;
     let (_conn_id, link) = fx.seed_link("sentry", "sentry.io", "acme/web", true).await;
@@ -140,7 +140,7 @@ async fn sentry_significant_count_jump_posts_note_while_small_bump_posts_none() 
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn multiple_linked_items_on_same_open_ticket_produce_single_note_per_check() {
     let fx = ActivityFixture::open().await;
     let (_, link1) = fx.seed_link("github", "github.com", "acme/one", true).await;

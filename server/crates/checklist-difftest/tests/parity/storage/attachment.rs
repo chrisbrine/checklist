@@ -11,11 +11,7 @@ use serde_json::{Value, json};
 pub(super) async fn published_object_serves_the_exact_paired_range_then_releases_hold() {
     let server = Assembly::start().await;
     seed_project(&server).await;
-    let mut fixture: Value = serde_json::from_str(OBJECT).unwrap();
-    if let Some(swift) = crate::assembly::reference::paired("4A") {
-        fixture["expected"] = swift.get("range").expect("observed Swift range").clone();
-        assert_eq!(swift["hold_state"], "released");
-    }
+    let fixture: Value = serde_json::from_str(OBJECT).unwrap();
     let ticket = queued_ticket(&server, "Exact range").await;
     let bytes = fixture["body"].as_str().unwrap().as_bytes();
     let name = "paired-range.txt";

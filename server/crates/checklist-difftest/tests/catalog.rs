@@ -1,5 +1,4 @@
-#[path = "assembly/mod.rs"]
-pub mod assembly;
+pub use checklist_difftest_support::assembly as assembly;
 #[path = "catalog/attachment_fixture.rs"]
 mod attachment_fixture;
 #[path = "catalog/broker_wire.rs"]
@@ -8,8 +7,7 @@ mod broker_wire;
 mod communication;
 #[path = "catalog/exceptions.rs"]
 mod exceptions;
-#[path = "identity_support/core.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "catalog/stdio.rs"]
 mod stdio;
 #[path = "catalog/storage.rs"]
@@ -69,7 +67,7 @@ include!("catalog/deployment.rs");
 include!("catalog/scope.rs");
 include!("catalog/receipt_recovery.rs");
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled MCP command admission"
@@ -158,7 +156,7 @@ async fn assert_one_metadata_command(server: &Assembly, ids: [uuid::Uuid; 3]) {
     assert_eq!(count, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the assembled HTTPS event stream"
@@ -196,7 +194,7 @@ async fn quiet_https_event_stream_delivers_two_heartbeats() {
     assert!(wire.starts_with(b"event: ready\n"));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled project reads"
@@ -229,7 +227,7 @@ async fn global_project_reads_refuse_unbounded_grant_coverage() {
 }
 
 include!("catalog/transport.rs");
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the assembled broker challenge and enroll routes"
@@ -289,7 +287,7 @@ async fn modern_catalog(mcp: &mut Mcp) -> BTreeMap<String, Value> {
     panic!("modern catalog exceeds 16 pages");
 }
 
-include!("catalog/comparison.rs");
+include!("catalog/broker_compare.rs");
 
 #[test]
 fn catalog_pages_preserve_case_sensitive_names_and_complete_tool_schema() {

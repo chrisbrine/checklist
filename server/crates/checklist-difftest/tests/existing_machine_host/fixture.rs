@@ -1,4 +1,4 @@
-use crate::identity_fixture::{
+use crate::suite_existing_machine_host::identity_fixture::{
     self, Key, PROJECT, Signed, machine_approval, native_binding, sign_command,
 };
 use axum::{

@@ -54,7 +54,7 @@ async fn seed_two_project_links(fx: &TestHarness) {
         .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn automatic_global_check_respects_interval_rolls_all_projects_and_starts_zero_agent_turns() {
     let t0 = OffsetDateTime::now_utc();
     let fx = TestHarness::start(build_registry(two_project_config(t0))).await;
@@ -173,7 +173,7 @@ async fn assert_failed_auto_retry_wait(
     assert!(matches!(after_cooldown, ScheduledCheckOutcome::Enqueued(_)));
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn on_demand_global_and_project_join_in_flight_settle_with_project_filtered_receipts() {
     let t0 = OffsetDateTime::now_utc();
     let fx = TestHarness::start(build_registry(two_project_config(t0))).await;

@@ -1,13 +1,13 @@
 //! Missing scope, mismatched revision, and conflicting claim recovery tests (CL-636).
 
-use crate::harness::{
+use crate::suite_mcp_error_recovery::harness::{
     FOREIGN_TASK, RecoveryEnv, TASK, assert_no_leaks, assert_recovery, assert_server_text_synced,
 };
-use crate::identity_fixture::{OTHER_PROJECT, PROJECT};
+use crate::suite_mcp_error_recovery::identity_fixture::{OTHER_PROJECT, PROJECT};
 use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn missing_scope_and_auth_denial_omit_inaccessible_ids_and_cannot_broaden_authority() {
     let env = RecoveryEnv::new().await;
     let mut worker = env.mcp_client(&env.worker_a);
@@ -113,7 +113,7 @@ async fn check_observer_cannot_escalate(env: &RecoveryEnv) {
     assert_eq!(env.command_count("task_edit").await, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn mismatched_revision_exposes_current_revision_and_prevents_mutated_replay() {
     let env = RecoveryEnv::new().await;
     let mut worker = env.mcp_client(&env.worker_a);
@@ -196,7 +196,7 @@ async fn edit_task(env: &RecoveryEnv, worker: &mut Mcp, rev: i64, title: &str) -
     env.call(worker, "task_edit", args).await
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn conflicting_claim_hides_claim_token_and_blocks_authority_escalation() {
     let env = RecoveryEnv::new().await;
     let mut worker_a = env.mcp_client(&env.worker_a);

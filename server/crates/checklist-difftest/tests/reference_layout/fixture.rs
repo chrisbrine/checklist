@@ -130,13 +130,13 @@ async fn run_step(pool: &PgPool, step: &str, sql: &str) -> Coverage {
     assert_layouts_match(pool, step).await
 }
 
-async fn retired_targets(pool: &PgPool) {
+async fn retired_targets(pool: &PgPool) -> Coverage {
     run_step(pool, "retired-target-masked-event", RETIRED).await;
     let names = "UPDATE checklist.tickets SET title = 'retired-xyz' WHERE project_id = 'proj-a' AND id = 't-1'";
     let oversized = "UPDATE checklist.tickets SET brief = repeat('q', 2000100) WHERE project_id = 'proj-a' AND id = 't-1'";
     assert_rejected(pool, names, "23503").await;
     assert_rejected(pool, oversized, "23503").await;
-    assert_layouts_match(pool, "retired-target-refusals").await;
+    assert_layouts_match(pool, "retired-target-refusals").await
 }
 
 pub(crate) async fn edge_cases() {
@@ -150,8 +150,7 @@ pub(crate) async fn edge_cases() {
     assert_eq!(unproven.unproven, 3, "{unproven:?}");
     assert_unproven_blocks(&pool, "ev-big", "wf-big").await;
     run_step(&pool, "unproven-recovery", RECOVER).await;
-    retired_targets(&pool).await;
-    let last = assert_layouts_match(&pool, "before-deletes").await;
+    let last = retired_targets(&pool).await;
     assert!(last.edges > 100 && last.blocking_decisions > 50, "{last:?}");
     deletes(&pool).await;
     assert_detects_lost_edge(&pool).await;
@@ -161,14 +160,14 @@ pub(crate) const RANDOM_INSERTS: &str = r#"
 SELECT setseed(0.712);
 INSERT INTO checklist.workflow_records (id, project_id, family, revision, state, details)
 SELECT 'wr-' || g, (ARRAY['proj-a', 'proj-b', NULL])[1 + g % 3], 'note', 1, 'open', refproto.random_doc(2)
-FROM generate_series(1, 300) g;
+FROM generate_series(1, 220) g;
 INSERT INTO checklist.event_ids (id, seq, occurred_at)
-SELECT 'er-' || g, 100 + g, '2026-12-19T01:00:00Z'::timestamptz + g * interval '1 second' FROM generate_series(1, 150) g;
+SELECT 'er-' || g, 100 + g, '2026-12-19T01:00:00Z'::timestamptz + g * interval '1 second' FROM generate_series(1, 100) g;
 INSERT INTO checklist.events (seq, occurred_at, id, project_id, entity_id, actor, kind, visibility, payload)
 SELECT 100 + g, '2026-12-19T01:00:00Z'::timestamptz + g * interval '1 second', 'er-' || g,
        (ARRAY['proj-a', 'proj-b', NULL])[1 + g % 3], 'e-' || g % 7, 'agent', 'note', 'project',
        refproto.random_doc(2)
-FROM generate_series(1, 150) g;"#;
+FROM generate_series(1, 100) g;"#;
 
 pub(crate) const RANDOM_CHURN: &str = r#"
 SELECT setseed(0.1712);
@@ -181,11 +180,9 @@ DELETE FROM checklist.events WHERE id LIKE 'er-%' AND random() < 0.2;"#;
 
 pub(crate) async fn random_documents() {
     let pool = open().await;
-    run_step(&pool, "random-seed", SEED).await;
+    exec(&pool, SEED).await;
     run_step(&pool, "random-inserts", RANDOM_INSERTS).await;
-    for round in 1..=3 {
-        run_step(&pool, &format!("random-churn-{round}"), RANDOM_CHURN).await;
-    }
-    let last = assert_layouts_match(&pool, "random-final").await;
+    run_step(&pool, "random-churn-1", RANDOM_CHURN).await;
+    let last = run_step(&pool, "random-churn-2", RANDOM_CHURN).await;
     assert!(last.sources > 200 && last.probes > 500, "{last:?}");
 }

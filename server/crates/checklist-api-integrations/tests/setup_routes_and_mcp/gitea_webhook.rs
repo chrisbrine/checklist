@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::fixture::TestHarness;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn gitea_webhook_secret_provisions_rotates_disables_without_persisting_plaintext() {
     let h = TestHarness::open().await;
     let gh_conn = h.connect_github_vault().await;
@@ -181,7 +181,7 @@ async fn assert_no_plaintext_webhook_in_pg(h: &TestHarness, secrets: &[&str]) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn unauthorized_webhook_link_create_and_edit_refuse_before_edge_provision() {
     use std::sync::atomic::Ordering;
 

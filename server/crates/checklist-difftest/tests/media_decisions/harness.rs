@@ -1,7 +1,7 @@
 use crate::identity_fixture::{PROJECT, RECOVERY_TEST_KEY, sign_command};
 use crate::round_fixture::RoundFixture;
 pub(crate) use crate::round_fixture::{fault, success};
-use checklist_domain::identity::{Audience, Permission, encode_secret};
+use checklist_domain::identity::{Audience, Permission};
 use checklist_store_admission::queues::{Lease, WorkerLane};
 use checklist_store_admission::{
     Caller, IssuerKind, OperationRun, Receipt, ReceiptBody, ReceiptOutcome, Scope,
@@ -19,8 +19,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
 
-#[path = "../identity_support/permit.rs"]
-mod permit;
+pub(crate) use checklist_difftest_support::identity::permit as permit;
 pub(crate) use permit::Permit;
 
 pub(crate) struct Harness {
@@ -208,21 +207,12 @@ impl Harness {
     ) -> Result<Value, String> {
         let mut body = args.clone();
         body["project_id"] = json!(PROJECT);
-        let mutation = signed.mutation();
-        let headers = mutation.signature.unwrap();
-        let response = self
+        let req = self
             .client
             .post(format!("{}/v1/commands/{}", self.url, method.name()))
             .bearer_auth(&self.fixture.owner.access_token)
-            .header("content-type", "application/json")
-            .header("checklist-command-id", mutation.command_id)
-            .header("checklist-command-admission", mutation.admission.unwrap())
-            .header("checklist-device-id", &headers.device_id)
-            .header("checklist-challenge-id", headers.challenge_id.to_string())
-            .header(
-                "checklist-signature",
-                encode_secret(headers.signature.as_bytes()),
-            )
+            .header("content-type", "application/json");
+        let response = checklist_difftest_support::identity::apply_signed_headers(req, signed)
             .body(body.to_string())
             .send()
             .await

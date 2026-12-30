@@ -4,10 +4,7 @@ use checklist_store_identity::Credentials;
 use reqwest::RequestBuilder;
 
 pub(super) async fn check_admission_replay() {
-    let baseline = crate::assembly::reference::fixture(
-        "3E",
-        include_str!("../../../fixtures/3E/scenarios.json"),
-    );
+    let baseline = serde_json::from_str(include_str!("../../../fixtures/3E/scenarios.json")).expect("checked-in baseline fixture");
     let server = Assembly::start().await;
     seed_project(&server).await;
     let machine = server.machine(CAPS).await;
@@ -287,7 +284,6 @@ pub(super) async fn check_chart_numbers() {
     let target = enroll_worker(&server, &machine, "chart-recipient", CAPS).await;
     let fixture: Value =
         serde_json::from_str(include_str!("../../../fixtures/3E/chart-numbers.json")).unwrap();
-    let swift = crate::assembly::reference::paired("3E");
     for name in ["unsigned_overflow", "signed_underflow", "long_fraction"] {
         let number = fixture["numbers"][name]
             .as_str()
@@ -302,34 +298,14 @@ pub(super) async fn check_chart_numbers() {
             body.contains(&format!("\"y\":{number}")),
             "rich number {name} changed"
         );
-        if let Some(swift) = &swift {
-            assert_chart_reference(&body, &swift["chart_numbers"][name]);
-        }
         let body = send_mcp_chart(&server, &sender, &target, &original).await;
         assert!(
             body.contains(&format!("\"y\":{number}")),
             "MCP rich number {name} changed"
         );
-        if let Some(swift) = &swift {
-            assert_chart_reference(&body, &swift["chart_numbers"][name]);
-        }
     }
 }
 
-fn assert_chart_reference(wire: &str, expected: &Value) {
-    let content = expected["content"].as_str().expect("Swift chart bytes");
-    let digest = expected["content_digest"]
-        .as_str()
-        .expect("Swift chart digest");
-    assert!(
-        wire.contains(&format!("\"content\":{content}")),
-        "canonical chart bytes differ from Swift"
-    );
-    assert!(
-        wire.contains(&format!("\"content_digest\":\"{digest}\"")),
-        "chart digest differs from Swift"
-    );
-}
 
 async fn send_http_chart(
     server: &Assembly,

@@ -16,7 +16,7 @@ use tokio::time::{sleep, timeout};
 
 const BYTES: &[u8] = b"W2 exact managed attachment";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: assembled HTTPS, PostgreSQL, Garage and private backup worker"

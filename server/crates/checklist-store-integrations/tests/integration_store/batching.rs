@@ -7,9 +7,10 @@ use checklist_store_integrations::{
 };
 use time::OffsetDateTime;
 
+use checklist_test_pg::integration_test;
 use super::fixture::{PgFixture, sample_connection_input, sample_link_input};
 
-#[tokio::test]
+#[integration_test]
 async fn batched_links_external_items_and_maintenance_snapshot() {
     let fx = PgFixture::open().await;
     assert_batched_links(&fx).await;

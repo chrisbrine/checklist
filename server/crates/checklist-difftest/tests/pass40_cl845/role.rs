@@ -1,7 +1,7 @@
 //! Restricted `checklist_recovery` PostgreSQL role fixture matching live
 //! production grants before and after migration `070262_recovery_work_fence_grant.sql`.
 
-use crate::identity_fixture::disposable_endpoint;
+use crate::suite_pass40_cl845::identity_fixture::disposable_endpoint;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
 

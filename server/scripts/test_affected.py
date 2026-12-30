@@ -366,7 +366,7 @@ class AffectedTests(unittest.TestCase):
                 self.assertTrue(targets <= self.fixture_targets(path))
 
     def test_native_assembly_fixture_scripts_keep_the_prior_targets(self):
-        path = f"{DIFF_ROOT}/tests/assembly/run_service_cases.py"
+        path = "crates/checklist-difftest-support/src/assembly/launch.rs"
         self.assertTrue({"native_capture", "native_cli"} <= self.fixture_targets(path, "build"))
 
     def test_test_edits_are_linted_and_run_as_named_targets(self):
@@ -405,9 +405,9 @@ class AffectedTests(unittest.TestCase):
         ])
 
     def test_identity_fixture_selects_consuming_gates(self):
-        self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/identity/fixtures.rs"), [
+        self.assertEqual(self.planned("crates/checklist-difftest-support/src/identity/core.rs"), [
             ["cargo", "test", "--locked", "-p", "checklist-difftest",
-             "--test", "catalog", "--test", "harness", "--test", "identity", "--test", "media_decisions_terminal",
+             "--test", "catalog", "--test", "identity", "--test", "media_decisions_terminal",
              "--test", "object_lifecycle", "--test", "owner_slice", *PARITY_FLAGS,
              "--test", "retention_records", *UNI],
         ])

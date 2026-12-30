@@ -17,7 +17,7 @@ use std::{net::SocketAddr, sync::Arc};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[ignore = "needs a disposable PostgreSQL 19 fixture, no object server required"]
 async fn icon_lease_issuance_fences_exact_reference_and_grant() {
     let fixture = Fixture::new().await;
@@ -155,7 +155,7 @@ async fn seed_icon_reference(fixture: &Fixture) -> SeededIcon {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2 assembled icon lease"
@@ -178,7 +178,7 @@ async fn icon_lease_owner_and_agent_read_exact_managed_bytes() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2 assembled icon lease"
@@ -225,7 +225,7 @@ async fn icon_lease_stale_or_foreign_identity_is_refused() {
     assert_transfer_refused(&server, &old).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2 assembled icon lease"

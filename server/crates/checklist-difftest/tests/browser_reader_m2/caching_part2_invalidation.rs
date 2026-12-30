@@ -5,7 +5,7 @@ use super::caching_fixture::MeasuredFixture;
 use super::caching_part2::{body_json, owner_write, read_rich, rich_spec, send_owner_note};
 use super::fixtures::PROJECT;
 use super::net::Http;
-use super::start_m2_http;
+use super::{shared_ro_http, shared_rt};
 use axum::http::{StatusCode, header};
 use checklist_domain::browser_selector;
 use checklist_domain::identity::BrowserCapability;
@@ -23,7 +23,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl694_part2_exact_invalidation_never_stale_304() {
     let m = MeasuredFixture::new().await;
     let key = CursorKey::new(1, [77; 32]);
@@ -198,28 +198,30 @@ async fn assert_native_http_304(http: &Http, token: &str, path: &str) {
     assert!(ok1 && ok2, "native {path}");
 }
 
-#[tokio::test]
-async fn cl694_part2_gateway_and_native_http_304_passthrough() {
-    let (f, reader, http, _running) = start_m2_http().await;
-    let p = browser_selector::encode(PROJECT).unwrap();
+#[checklist_test_pg::pg_test]
+fn cl694_part2_gateway_and_native_http_304_passthrough() {
+    shared_rt().block_on(async {
+        let (f, reader, http, _running) = shared_ro_http().await;
+        let p = browser_selector::encode(PROJECT).unwrap();
 
-    for path in [
-        "/v1/projects".to_owned(),
-        "/v1/workspace/bootstrap".to_owned(),
-        format!("/v1/projects/{p}/tickets"),
-        format!("/v1/projects/{p}/epics"),
-        format!("/v1/projects/{p}/policy"),
-        format!("/v1/projects/{p}/taxonomy"),
-    ] {
-        assert_browser_http_304(&http, &reader, &path).await;
-    }
-    for path in [
-        "/v1/projects".to_owned(),
-        format!("/v1/projects/{PROJECT}/tickets"),
-        format!("/v1/projects/{PROJECT}/epics"),
-        format!("/v1/projects/{PROJECT}/policy"),
-        format!("/v1/projects/{PROJECT}/taxonomy"),
-    ] {
-        assert_native_http_304(&http, &f.owner.access_token, &path).await;
-    }
+        for path in [
+            "/v1/projects".to_owned(),
+            "/v1/workspace/bootstrap".to_owned(),
+            format!("/v1/projects/{p}/tickets"),
+            format!("/v1/projects/{p}/epics"),
+            format!("/v1/projects/{p}/policy"),
+            format!("/v1/projects/{p}/taxonomy"),
+        ] {
+            assert_browser_http_304(http, reader, &path).await;
+        }
+        for path in [
+            "/v1/projects".to_owned(),
+            format!("/v1/projects/{PROJECT}/tickets"),
+            format!("/v1/projects/{PROJECT}/epics"),
+            format!("/v1/projects/{PROJECT}/policy"),
+            format!("/v1/projects/{PROJECT}/taxonomy"),
+        ] {
+            assert_native_http_304(http, &f.owner.access_token, &path).await;
+        }
+    });
 }

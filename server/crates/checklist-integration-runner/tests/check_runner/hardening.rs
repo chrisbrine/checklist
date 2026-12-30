@@ -42,7 +42,7 @@ impl EdgeExecutor for CountingEdge {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn initial_backfill_breaks_early_after_carry_over_and_dedup_avoids_item_probes() {
     let t0 = OffsetDateTime::now_utc();
     let fx = TestHarness::start(build_registry(multi_page_config(t0))).await;

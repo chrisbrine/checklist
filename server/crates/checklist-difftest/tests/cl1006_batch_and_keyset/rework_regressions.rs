@@ -295,7 +295,7 @@ async fn assert_verdict_cases(
     env.run_cmd(1, "review_record", &ok).await.unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl1006_rework_selected_refs_rejects_trailing_invalid_ref() {
     let env = ReviewEnv::new().await;
     let (claim, contract, good) = env.setup_claim("Trailing ref check").await;
@@ -309,7 +309,7 @@ async fn cl1006_rework_selected_refs_rejects_trailing_invalid_ref() {
     assert_verdict_cases(&env, (&claim, &contract, &good), "pass", &cases).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl1006_rework_optional_reject_assessment_validates_evidence_refs() {
     let env = ReviewEnv::new().await;
     let (claim, contract, good) = env.setup_claim("Optional reject assessment").await;
@@ -374,7 +374,7 @@ async fn record_bulk_receipt(conn: &mut PgConnection, cid: &str, receipt: &Value
         .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl1006_rework_bulk_duplicate_canonical_task_aborts_invalid_input() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();

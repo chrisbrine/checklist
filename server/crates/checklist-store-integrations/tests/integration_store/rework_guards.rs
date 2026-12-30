@@ -17,7 +17,7 @@ use time::OffsetDateTime;
 
 use super::fixture::{PgFixture, sample_connection_input, sample_intake_input, sample_link_input};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn unlink_blocks_duplicate_intake_and_relink_reattaches_in_place() {
     let fx = PgFixture::open().await;
     let (_conn_id, link_id) = fx.seed_github_link("acme/relink-repo").await;
@@ -152,7 +152,7 @@ async fn assert_relink_skipped_and_purged_refusal(
     assert_eq!(err.code(), "CONFLICT");
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn lazy_source_tag_advances_taxonomy_revision_snapshot_and_event() {
     let fx = PgFixture::open().await;
     let (_conn_id, link_id) = fx.seed_github_link("acme/taxonomy-repo").await;
@@ -225,7 +225,7 @@ async fn assert_taxonomy_state(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn host_normalization_lowercases_connections_links_and_items() {
     let fx = PgFixture::open().await;
     let conn = fx

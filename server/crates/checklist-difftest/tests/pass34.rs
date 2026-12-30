@@ -1,10 +1,6 @@
 //! Pass 34 (CL-T160) proof, evidence, ranged read, rubric, preflight and closeout suite over PostgreSQL 19.
-#![cfg(feature = "assembled-3i")]
-
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
-#[path = "workflow_effort/s3_stub.rs"]
-mod s3_stub;
+pub use checklist_difftest_support::identity as identity_fixture;
+pub(crate) use checklist_difftest_support::s3_stub as s3_stub;
 
 #[path = "pass34/harness.rs"]
 mod harness;
@@ -27,55 +23,55 @@ mod cl660_validate;
 #[path = "pass34/cl707_rubric_cite.rs"]
 mod cl707_rubric_cite;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_439_required_proof_types_and_enforcement() {
     let (env, mut mcp_a, mut mcp_b) = harness::Pass34Env::new_pair().await;
     cl439_proofs::run(&env, &mut mcp_a, &mut mcp_b).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_325_attempt_evidence_workspace_and_warnings() {
     let (env, mut mcp_a, mut mcp_b) = harness::Pass34Env::new_pair().await;
     cl325_evidence_dir::run(&env, &mut mcp_a, &mut mcp_b).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_562_ranged_reads_integrity_and_failure_context() {
     let (env, mut mcp_a, mut mcp_b) = harness::Pass34Env::new_pair().await;
     cl562_ranged_reads::run(&env, &mut mcp_a, &mut mcp_b).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_607_external_reference_sparse_file_inspection_and_retention() {
     let (env, mut mcp_a, mut mcp_b) = harness::Pass34Env::new_pair().await;
     cl607_external_ref::run(&env, &mut mcp_a, &mut mcp_b).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_707_rubric_check_runner_citation_and_ambiguity() {
     let (env, mut mcp_a, mut mcp_b) = harness::Pass34Env::new_pair().await;
     cl707_rubric_cite::run(&env, &mut mcp_a, &mut mcp_b).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_658_work_submit_prepare_round_trip_and_blockers() {
     let (env, mut mcp_a, mut mcp_b) = harness::Pass34Env::new_pair().await;
     cl658_submit_prepare::run(&env, &mut mcp_a, &mut mcp_b).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_659_review_prepare_assessment_template_and_invalidation() {
     let (env, mut mcp_a, mut mcp_b) = harness::Pass34Env::new_pair().await;
     cl659_review_prepare::run(&env, &mut mcp_a, &mut mcp_b).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_660_work_validate_preflight_zero_mutation_and_batches() {
     let (env, mut mcp_a, mut mcp_b) = harness::Pass34Env::new_pair().await;
     cl660_validate::run(&env, &mut mcp_a, &mut mcp_b).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_326_ticket_closeout_obligations_sessions_and_notes() {
     let (env, mut mcp_a, mut mcp_b) = harness::Pass34Env::new_pair().await;
     cl326_closeout::run(&env, &mut mcp_a, &mut mcp_b).await;

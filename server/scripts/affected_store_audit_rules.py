@@ -4,10 +4,9 @@ import re
 
 SUB_HARNESS_ENTRIES = {
     "object_lifecycle": "server/crates/checklist-difftest/tests/object_lifecycle/gate.rs",
-    "media_intake": "server/crates/checklist-difftest/tests/media_intake/selected.rs",
 }
 NON_STORE_TARGETS = frozenset({
-    "client_protocol", "deployed_edge", "mac_supervisor", "s3_backend", "server_base",
+    "client_protocol", "deployed_edge", "integrations_pg", "mac_supervisor", "s3_backend", "server_base",
 })
 CRATE_TOKEN_RE = re.compile(r"\b(checklist_[a-z0-9_]+)\b")
 GROUPED_USE_RE = re.compile(

@@ -144,7 +144,7 @@ fn check_rows(route: Route, page: &Value, expected: &[Count], offset: usize, lim
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn project_rank_at_preview_boundary_survives_archive_and_reset() {
     let (reads, mut expected) = Reads::start(21).await;
     let cursors = reads.check_pages(&expected, 20).await;
@@ -164,7 +164,7 @@ async fn project_rank_at_preview_boundary_survives_archive_and_reset() {
     reads.check_pages(&expected, 10).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn project_rank_at_fifty_uses_natural_names_storage_order_and_updated_counts() {
     let (reads, mut expected) = Reads::start(51).await;
     let cursors = reads.check_pages(&expected, 50).await;

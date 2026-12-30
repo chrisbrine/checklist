@@ -1,6 +1,6 @@
 //! Shared HTTPS + PostgreSQL MCP harness for CL-636 error-recovery tests.
 
-use crate::identity_fixture::{
+use crate::suite_mcp_error_recovery::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, machine_approval, native_binding,
 };
 use axum::{

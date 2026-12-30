@@ -16,7 +16,7 @@ const EDGE_HOST: &str = "checklist-objects.nalgrove.home.arpa";
 const EDGE_ADDR: &str = "127.0.0.91:9443";
 const README_DOCS: &str = include_str!("../../../../../deploy/nalgrove/README.md");
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn real_gateway_covers_auth_admin_query_decoding_work_vault_and_long_selector() {
     let (f, _) = seed_write_fixture().await;
     seed_work_statuses(&f).await;
@@ -155,7 +155,7 @@ async fn check_auth_grants_and_revoke(gateway: &Gateway, issuer_id: &str, long_i
     assert_eq!(revoked_issuer["result"]["issuer_id"], issuer_id);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn real_gateway_and_transfer_edge_complete_browser_upload_reissue_and_commit() {
     let (f, _) = seed_write_fixture().await;
     let s3 = MockS3Server::start().await;

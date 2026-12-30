@@ -1,7 +1,7 @@
 use super::*;
 use checklist_client::commands::mcp::PROTOCOL;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn mcp_inbox_pages_attempt_subjects_and_rejects_cursor_scope_changes() {
     let c = Case::new().await;
     let messages = send_group_notes(&c).await;
@@ -108,7 +108,7 @@ async fn inbox_call(url: &str, access: &str, arguments: &Value) -> Value {
     result.clone()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn triage_checkpoint_pages_recovery_receipts_and_takeover_notifies_prior_session() {
     let c = Case::with_capabilities(&["triage_orchestrate"]).await;
     seed_checkpoint_messages(&c).await;
@@ -127,7 +127,7 @@ async fn triage_checkpoint_pages_recovery_receipts_and_takeover_notifies_prior_s
 /// After a verified closure the orchestration keeps its earlier generation
 /// until `resume` rebinds it. The same conversation enrolls again, and another
 /// session takes over first: the notice reaches its current generation.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn takeover_notifies_a_prior_orchestrator_that_enrolled_again_before_resuming() {
     let mut c = Case::with_capabilities(&["triage_orchestrate"]).await;
     let binding = &c.bindings[ORCHESTRATOR];

@@ -13,7 +13,7 @@ use checklist_store_tickets::{
 use super::harness::{Cl755Fixture, PROJ, github_manifest};
 use crate::common::fake_manifest;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn ticket_projection_hydrates_source_facet_and_filters_by_provider_and_state() {
     let fx = Cl755Fixture::open().await;
     register_test_providers();

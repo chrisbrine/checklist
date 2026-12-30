@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn freshness_validator_families_sse_deltas_and_over_20_prereqs() {
     let f = setup_seeded().await;
     seed_freshness_records(&f).await;

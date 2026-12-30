@@ -1,6 +1,6 @@
 use axum::{Json, response::IntoResponse};
 use checklist_api_registry::registry::{Config, Registry};
-use checklist_domain::identity::{Audience, BrokerBinding, Origin, Permission, encode_secret};
+use checklist_domain::identity::{Audience, BrokerBinding, Origin, Permission};
 use checklist_store_events::{EventDraft, finish_transaction};
 use checklist_store_identity::Credentials;
 use checklist_store_runtime::identity::{AgentEnroll, AuthError};
@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 use uuid::Uuid;
 
-use crate::identity_fixture::{
+use crate::suite_provider_operability::identity_fixture::{
     Fixture, Key, MACHINE_ID, OTHER_PROJECT, PROJECT, RECOVERY_TEST_KEY, Signed, machine_approval,
     native_binding, sign_command,
 };
@@ -133,24 +133,14 @@ impl Scenario {
             .endpoint
             .join(&format!("/v1/commands/{method}"))
             .unwrap();
-        let mutation = signed.mutation();
         let mut args = address.clone();
         args["project_id"] = json!(project);
+        let req = self
+            .client
+            .post(url)
+            .bearer_auth(&self.fixture.owner.access_token);
         response(
-            self.client
-                .post(url)
-                .bearer_auth(&self.fixture.owner.access_token)
-                .header("checklist-command-id", mutation.command_id)
-                .header("checklist-command-admission", mutation.admission.unwrap())
-                .header("checklist-device-id", &signed.headers.device_id)
-                .header(
-                    "checklist-challenge-id",
-                    signed.headers.challenge_id.to_string(),
-                )
-                .header(
-                    "checklist-signature",
-                    encode_secret(signed.headers.signature.as_bytes()),
-                )
+            checklist_difftest_support::identity::apply_signed_headers(req, &signed)
                 .header("content-type", "application/json")
                 .body(args.to_string()),
         )

@@ -117,7 +117,7 @@ async fn signed_request_cmd(case: &Case, method: &str, project: &str, args: &Val
     reply
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn route_conflict_keeps_one_owner_notice_per_project_with_valid_owner_actions() {
     let case = Case::new("claude", false, false).await;
     let (_, peer_machine, peer_binding, _) =
@@ -217,7 +217,7 @@ async fn record_linked(case: &Case, machine: &Credentials, binding: &BrokerBindi
     record_with(case, machine, &body).await
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn two_project_conflict_scopes_notices_per_project_without_leak_or_suppression() {
     let case = Case::new("claude", false, false).await;
     let (_, machine_b, binding_b, agent_b) = enroll_peer_machine(
@@ -263,7 +263,7 @@ async fn two_project_conflict_scopes_notices_per_project_without_leak_or_suppres
     assert_eq!(dup_b["recorded"], false);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn route_conflict_rejects_uninvolved_machines_and_bad_bounds() {
     let case = Case::new("claude", false, false).await;
     let (_, third_machine, third_binding, _) = enroll_peer_machine(
@@ -312,7 +312,7 @@ async fn route_conflict_rejects_uninvolved_machines_and_bad_bounds() {
     assert_eq!(count, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn route_conflict_caps_open_notices_per_project() {
     let case = Case::new("claude", false, false).await;
     for index in 0..64 {

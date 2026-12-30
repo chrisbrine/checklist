@@ -192,7 +192,7 @@ fn inbox_message_for_request<'a>(inbox: &'a Value, request_id: &str) -> &'a Valu
         .unwrap_or_else(|| panic!("no delivery for request {request_id} in {inbox}"))
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn choice_multi_custom_free_text_and_revised_form_history_preserve_exact_answers() {
     let c = Case::with_capabilities(FULL_CAPS).await;
     let server = TestServer::start(&c).await;

@@ -1,16 +1,9 @@
 //! Fresh database and scoped reader setup shared by browser integration suites.
 
-#[path = "../identity_support/agent.rs"]
-pub mod fixtures;
-#[path = "../browser_reader/net.rs"]
-pub mod net;
-#[path = "../browser_reader/reader.rs"]
-pub mod reader;
-#[path = "../browser_reader/seed.rs"]
-pub mod seed;
+pub use checklist_difftest_support::browser::{net, reader, seed};
+pub use checklist_difftest_support::identity as fixtures;
 
 use fixtures::Fixture;
-use reader::{LOGIN, ORIGIN, Reader};
 
 pub(crate) async fn event_fixture() -> Fixture {
     let f = Fixture::new().await;

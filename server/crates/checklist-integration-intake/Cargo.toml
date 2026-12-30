@@ -20,8 +20,8 @@ time = { workspace = true, features = ["formatting", "serde"] }
 uuid.workspace = true
 
 [dev-dependencies]
-checklist-store-migrations.workspace = true
 checklist-store-tickets = { path = "../checklist-store-tickets" }
+checklist-test-pg = { path = "../checklist-test-pg", features = ["difftest-fixture"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

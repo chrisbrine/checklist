@@ -13,7 +13,7 @@ use super::sessions::{
     assign_handler, orchestrate_triage, read_inbox, seed_live_session, set_ticket_status,
 };
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn checklist_own_outbox_actions_produce_zero_notes_while_mixed_external_comment_posts() {
     let fx = ActivityFixture::open().await;
     let (conn_id, link) = fx
@@ -58,7 +58,7 @@ async fn checklist_own_outbox_actions_produce_zero_notes_while_mixed_external_co
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn done_canceled_and_disabled_links_produce_zero_notes() {
     let fx = ActivityFixture::open().await;
     let (_, active_link) = fx.seed_link("github", "github.com", "acme/ex", true).await;
@@ -92,7 +92,7 @@ async fn done_canceled_and_disabled_links_produce_zero_notes() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn activity_note_routes_to_handler_and_triage_orchestrator_without_granting_authority() {
     let fx = ActivityFixture::open().await;
     let (_, link) = fx

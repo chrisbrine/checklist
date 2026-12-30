@@ -33,7 +33,7 @@ enum Source {
     StrangerEvent,
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_delete_proves_thousands_of_keys_exactly() {
     let server = Server::start().await;
     let project = server.project.clone();
@@ -75,7 +75,7 @@ async fn refuses_planted_edge(server: &Server, (project, foreign): (&str, &str),
     assert_eq!(kept(server, &epic).await, (1, HISTORY + 1));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_delete_proof_of_ten_thousand_keys_fits_the_budget() {
     let server = Server::start().await;
     let project = server.project.clone();

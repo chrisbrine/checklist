@@ -39,14 +39,21 @@ use planner::{
 };
 use seed::load_production_stats;
 
-#[tokio::test]
-async fn production_shaped_sql_plans_pass_guard() {
-    let started = Instant::now();
+async fn open_planned_conn() -> Option<(std::path::PathBuf, sqlx::PgConnection, serde_json::Value, &'static db::SeededDb)> {
     let root = repo_root();
-    let seeded = shared_db().await;
+    let seeded = shared_db().await?;
     let stats = load_production_stats(&root);
     let mut conn = seeded.connect().await;
     apply_planner_settings(&mut conn, &stats["settings"]).await;
+    Some((root, conn, stats, seeded))
+}
+
+#[tokio::test]
+async fn production_shaped_sql_plans_pass_guard() {
+    let started = Instant::now();
+    let Some((root, mut conn, stats, seeded)) = open_planned_conn().await else {
+        return;
+    };
     prepare_temp_tables(&mut conn).await;
 
     let functions = parse_function_file(&root);
@@ -91,11 +98,9 @@ async fn production_shaped_sql_plans_pass_guard() {
 
 #[tokio::test]
 async fn negative_self_test_rejects_bad_plans_and_stale_allowlist() {
-    let root = repo_root();
-    let seeded = shared_db().await;
-    let stats = load_production_stats(&root);
-    let mut conn = seeded.connect().await;
-    apply_planner_settings(&mut conn, &stats["settings"]).await;
+    let Some((_root, mut conn, stats, _seeded)) = open_planned_conn().await else {
+        return;
+    };
     let uuid_cols = load_uuid_columns(&mut conn).await;
     let meta = CatalogMeta::from_stats(&stats, uuid_cols);
 

@@ -3,7 +3,7 @@
 
 use super::*;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn me_132_mixed_answer_delivers_exact_content_and_reads_after_takeover() {
     let c = Case::with_capabilities(FULL_CAPS).await;
     let server = TestServer::start(&c).await;

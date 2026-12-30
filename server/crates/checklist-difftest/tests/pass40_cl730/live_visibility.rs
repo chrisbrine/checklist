@@ -2,7 +2,7 @@
 //! review finding, and attachment evidence) and asserts they stay visible on warm paths.
 
 use super::live_env::{LiveEnv, TASK_MAIN, TASK_TAGGED, TRIAGE_MAIN};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl730::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 

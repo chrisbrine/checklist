@@ -14,8 +14,12 @@ from affected_store import (
     CATALOG_TRIGGER_PACKAGES, FULL_CATALOG_GATES, STORE_CORE, STORE_FACADE, STORE_FOUNDATION, STORE_MIGRATIONS,
     STORE_RUNTIME, gate_dependents, is_store_area, register_store_gates, reverse_dependents,
 )
+from affected_store_surfaces import register_support_routing
 from affected_sql import register_sql_gates, sql_plan_gates
-from affected_web import DEV_FEATURES_FLAG, DEV_FEATURES_PKG, WEB_APP_ROOT, add_web_paths, register_web_gates, unified_cargo_command, web_commands
+from affected_web import (
+    DEV_FEATURES_FLAG, DEV_FEATURES_PKG, WEB_APP_ROOT, WEB_CORE_PACKAGE, add_web_paths,
+    register_web_gates, unified_cargo_command, web_commands,
+)
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,15 +50,15 @@ EDGE_PACKAGE = "checklist-transfer-edge"
 TRANSFER_QUALIFICATION = f"crates/{EDGE_PACKAGE}/src/transfer_edge/qualification"
 OBJECT_OPERATIONS = "checklist-object-operations"
 OBJECT_RECOVERY = "checklist-object-recovery"
-IDENTITY_FIXTURE = "crates/checklist-difftest/tests/identity/fixtures.rs"
+IDENTITY_FIXTURE = "crates/checklist-difftest-support/src/identity"
 IDENTITY_PACKAGES = {"checklist-domain", *STORE_FOUNDATION}
 API_FIXTURE_PACKAGES = IDENTITY_PACKAGES | {"checklist-api"}
 REGISTRY_FIXTURE_PACKAGES = API_FIXTURE_PACKAGES | {"checklist-api-registry"}
 NATIVE_PACKAGES = {"checklist-cli-native", "checklist-cli-host", "checklist-cli-capture"}
 ASSEMBLED_PACKAGES = REGISTRY_FIXTURE_PACKAGES | {"checklist-client", "checklist-server"}
 ASSEMBLED_INPUTS = (
-    "crates/checklist-difftest/tests/assembly",
-    "crates/checklist-difftest/tests/identity/fixtures.rs",
+    "crates/checklist-difftest-support/src/assembly",
+    "crates/checklist-difftest-support/src/identity",
     "docs/server/api.md", "docs/server/architecture.md", "docs/server/auth.md", "docs/server/difftest.md",
 )
 PARITY_EXTERNAL = (
@@ -81,31 +85,18 @@ GATE_PATHS = {
         + PARITY_SHARED_PATHS.get(gate, ())
         for gate in PARITY_GATES
     },
-    "authority": (IDENTITY_FIXTURE, "crates/checklist-difftest/tests/browser_reader/reader.rs"),
+    "authority": (IDENTITY_FIXTURE, "crates/checklist-difftest-support/src/browser/reader.rs"),
     "media_authoring": (IDENTITY_FIXTURE,),
-    "media_decisions_terminal": (
-        IDENTITY_FIXTURE,
-        "crates/checklist-difftest/tests/media_decisions/round_fixture.rs",
-        "crates/checklist-difftest/tests/media_decisions/terminal.rs",
-    ),
+    "media_decisions_terminal": (IDENTITY_FIXTURE, "crates/checklist-difftest/tests/media_decisions/round_fixture.rs", "crates/checklist-difftest/tests/media_decisions/terminal.rs"),
     "projects": (IDENTITY_FIXTURE,),
     "s3_backend": ("edge", TRANSFER_QUALIFICATION, *EDGE_QUALIFICATION_SQL),
     "native_capture": (*ASSEMBLED_INPUTS, TRANSFER_QUALIFICATION),
     "native_cli": ASSEMBLED_INPUTS,
-    "native_t3": (
-        "crates/checklist-difftest/tests/identity/fixtures.rs",
-        "crates/checklist-cli-native/src/providers/tests/t3",
-    ),
-    "object_lifecycle": (
-        IDENTITY_FIXTURE, *STORE_BASELINE_PREFIX, IDENTITY_SQL, OBJECT_LIFECYCLE_SQL,
-    ),
+    "native_t3": (IDENTITY_FIXTURE, "crates/checklist-cli-native/src/providers/tests/t3"),
+    "object_lifecycle": (IDENTITY_FIXTURE, *STORE_BASELINE_PREFIX, IDENTITY_SQL, OBJECT_LIFECYCLE_SQL),
     **dict.fromkeys(("object_retention", "backup_capture", "incremental_backups", "upload_reconcile"), (IDENTITY_FIXTURE, TRANSFER_QUALIFICATION)),
     "triages": (IDENTITY_FIXTURE,),
-    **dict.fromkeys((
-        "activity", "backup_records", "cl1006_batch_and_keyset", "communication", "harness",
-        "media_decisions", "media_intake", "native_desktop", "native_handoff", "owner_agents",
-        "owner_inbox", "owner_slice", "project_transfer", "retention_records", "review",
-    ), (IDENTITY_FIXTURE,)),
+    "workflow_effort_compare": (IDENTITY_FIXTURE, "crates/checklist-difftest-support/src/s3_stub.rs"),
 }
 FIXTURE_GATES = {
     "3A": ("projects", "parity_projects"),
@@ -132,7 +123,7 @@ FIXTURE_GATES = {
 }
 for fixture_path, fixture_gates in FIXTURE_GATES.items():
     for gate in fixture_gates:
-        GATE_PATHS[gate] = (*GATE_PATHS[gate], f"{DIFFTEST_FIXTURES}/{fixture_path}")
+        GATE_PATHS[gate] = (*GATE_PATHS.get(gate, ()), f"{DIFFTEST_FIXTURES}/{fixture_path}")
 
 DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
 ASSEMBLED_SERVICE_GATES = {"catalog", "catalog_scoped", "scenarios"} | PARITY_GATES
@@ -169,7 +160,6 @@ SERVICE_GATES = {
     "owner_inbox": (DATABASE_URL,),
     "owner_agents": (DATABASE_URL,),
     "owner_slice": (DATABASE_URL,),
-    **dict.fromkeys(("cl1006_batch_and_keyset", "project_transfer", "projects", "large_board", "review", "workflow_effort_compare", "job_wakeups", "reference_layout", "workload_budgets", "pass43_cl888"), (DATABASE_URL,)),
     **dict.fromkeys(("s3_backend", "object_lifecycle", "object_retention", "backup_capture", "upload_reconcile"), (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR")),
     "incremental_backups": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR", "CHECKLIST_4B_PG_TOOLS"),
     "triages": (DATABASE_URL,),
@@ -187,6 +177,7 @@ register_store_gates(GATE_PACKAGES, {
     "object_recovery": OBJECT_RECOVERY,
     "edge": EDGE_PACKAGE,
 })
+register_support_routing(GATE_PACKAGES, GATE_PATHS, SERVICE_GATES, DATABASE_URL, IDENTITY_FIXTURE)
 
 
 class WorkspaceRoutes:
@@ -337,6 +328,8 @@ class Selection:
         self.library = False
         self.workspace = False
         self.web_app = False
+        self.web_all = False
+        self.web_paths = set()
         self.script_tests = set()
         self.prerequisite_builds = []
         self.ready = ({gate for gate in ASSEMBLED_SERVICE_GATES if not missing_service_input(gate)}
@@ -354,7 +347,10 @@ class Selection:
         if build_only and any(routes.is_edge_qualification_source(path, include_shared=True) for path in paths):
             self.prerequisite_builds.append(unified_cargo_command("test", ["-p", EDGE_PACKAGE, "--lib", "--no-run"]))
         for path in add_web_paths(self, routes, add_script_paths(self, paths, routes.root), within):
-            self.add(*routes.for_path(path, build_only=build_only))
+            packages, difftest_lib, gates = routes.for_path(path, build_only=build_only)
+            if WEB_CORE_PACKAGE in packages:
+                self.web_all = True
+            self.add(packages, difftest_lib, gates)
 
     def test_commands(self, whole_assembled, assembled_features):
         ready = self.gates & self.ready

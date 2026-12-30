@@ -17,7 +17,7 @@ use super::builders::{fake_manifest, make_github_item, valid_fake_config};
 use super::driver::{ImportedTicketSummary, IntakeLinkRequest, IntakeTestService};
 use super::fixture::IntakeFixture;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn closed_reopened_imported_once_and_sentry_regression_creates_related_draft() {
     let fx = IntakeFixture::open().await;
     verify_closed_then_reopened(&fx).await;

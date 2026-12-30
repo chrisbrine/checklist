@@ -1,12 +1,12 @@
 use super::*;
 use serde_json::Value;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn orchestrator_inherits_holder_duty() {
     check_merge(true).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn holder_inherits_orchestration_duty() {
     check_merge(false).await;
 }
@@ -165,7 +165,7 @@ async fn assert_inbox_and_work(
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn repeated_holder_reply_cannot_answer_for_an_active_child() {
     let env = Pass32Env::new().await;
     let (mut holder, mut child, mut sender) = env.mcps();

@@ -152,19 +152,7 @@ impl Harness {
         }
         if audience == Audience::Owner {
             let signed = sign_command(&self.fixture, method, Some(project), args).await;
-            let mutation = signed.mutation();
-            request
-                .header("checklist-command-id", mutation.command_id)
-                .header("checklist-command-admission", mutation.admission.unwrap())
-                .header("checklist-device-id", &signed.headers.device_id)
-                .header(
-                    "checklist-challenge-id",
-                    signed.headers.challenge_id.to_string(),
-                )
-                .header(
-                    "checklist-signature",
-                    encode_secret(signed.headers.signature.as_bytes()),
-                )
+            checklist_difftest_support::identity::apply_signed_headers(request, &signed)
         } else {
             let admission = self
                 .fixture

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 /// they came first and the timestamp cursor then skipped every dated record.
 const UNDATED: usize = 60;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_context_pages_undated_records_after_dated_ones() {
     let case = WorkerContext::new().await;
     let brief = "Retained project brief";

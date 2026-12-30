@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn mac_delivery_hint_claims_only_its_exact_committed_note() {
     let case = Case::new(DesktopProvider::Codex, true).await;
     assert!(case.lease(json!({"action":"activate"})).await.is_null());
@@ -70,7 +70,7 @@ async fn mac_delivery_hint_claims_only_its_exact_committed_note() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn transport_check_preserves_admission_token_revocation_and_primary_fences() {
     let case = Case::new(DesktopProvider::Codex, true).await;
     let access = &case.machine.access_token;
@@ -138,7 +138,7 @@ async fn assert_desktop_frame(case: &Case, note: &Value, frame: Value) {
     assert_eq!(case.request(&route, body).await.0, 403);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn mac_inactive_hint_never_admits_a_provider_effect() {
     let case = Case::new(DesktopProvider::Claude, true).await;
     let note = case.note(false).await;
@@ -173,7 +173,7 @@ async fn mac_inactive_hint_never_admits_a_provider_effect() {
     assert_eq!(job["delivery_id"], *delivery(&note));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_delivery_hint_reaches_only_its_container_issuer() {
     container_hint(DesktopProvider::Claude, "claude_container", Some(TASK)).await;
     container_hint(DesktopProvider::Codex, "codex_container", None).await;

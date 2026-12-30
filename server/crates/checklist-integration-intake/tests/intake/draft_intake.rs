@@ -18,7 +18,7 @@ use super::builders::{att_ref, fake_manifest, make_github_item, valid_fake_confi
 use super::driver::{ImportedTicketSummary, IntakeLinkRequest};
 use super::fixture::IntakeFixture;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn full_draft_creation_attachments_and_idempotent_second_check() {
     let fx = IntakeFixture::open().await;
     let conn_id = fx
@@ -229,7 +229,7 @@ async fn assert_draft_tags_and_attachments(
     assert_eq!(snap["skipped_attachments"].as_array().unwrap().len(), 3);
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn brief_truncates_at_64k_and_cross_source_ref_creates_related_link() {
     let fx = IntakeFixture::open().await;
     let sentry_conn = fx

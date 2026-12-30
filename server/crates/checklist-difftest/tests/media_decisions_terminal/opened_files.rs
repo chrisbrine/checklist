@@ -70,7 +70,7 @@ async fn opened(worker: &Deletions, title: &str) -> (Opened, Vec<Uuid>) {
     (round, files)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_round_with_opened_files_is_deleted_step_by_step() {
     let worker = Deletions::new(SLICE).await;
     let (round, files) = opened(&worker, "Opened files").await;
@@ -92,7 +92,7 @@ async fn a_round_with_opened_files_is_deleted_step_by_step() {
 
 /// The refusal of the release before: the operation has failed at the last step, every record but
 /// the round is gone, and the leases still name them.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_deletion_stopped_at_the_last_step_finishes_with_one_command() {
     let worker = Deletions::new(SLICE).await;
     let (round, _) = opened(&worker, "Stopped at the end").await;
@@ -134,7 +134,7 @@ const ENDS: &str = "UPDATE checklist.storage_holds SET expires_at=clock_timestam
      WHERE object_id=TG_ARGV[1]::uuid;";
 
 /// Between the plan and the fence that compares the files with it, which is one worker turn.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_lease_that_opens_or_ends_after_the_plan_blocks_nothing() {
     let worker = Deletions::new(SLICE).await;
     // The first file has an ended lease, and the third one a running lease.
@@ -184,7 +184,7 @@ enum Left {
     Round,
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_reference_from_outside_refuses_at_every_step_and_is_named() {
     let worker = Deletions::new(SLICE).await;
     let named = "MEDIA_ROUND_REFERENCED";

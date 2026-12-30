@@ -51,7 +51,7 @@ async fn visible(f: &Fixture, reader: &reader::Reader) -> Vec<(String, Vec<Brows
 
 /// When the installation holds more than 2,048 active projects, the web reads
 /// its newest 2,048 with full owner capabilities and zero separate browser rows.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn reader_with_more_live_projects_than_the_bound_still_reads() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
@@ -69,7 +69,7 @@ async fn reader_with_more_live_projects_than_the_bound_still_reads() {
 /// A project inserted directly or concurrently becomes visible to an already
 /// paired reader as soon as its transaction commits, with zero browser_reader
 /// rows in `checklist.project_grants`.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn newly_committed_project_is_immediately_visible_without_separate_grant() {
     let f = Fixture::new().await;
     let reader = reader::enroll_all(&f).await;
@@ -142,7 +142,7 @@ pub(super) async fn owner_create(f: &Fixture, name: &str) -> String {
 
 /// A project the owner creates appears in an earlier reader's GET /v1/projects
 /// and matches /v1/owner/web/v1/projects identically.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_created_project_appears_in_the_readers_project_list() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
@@ -249,7 +249,7 @@ pub(super) async fn desktop_and_web_active_ids(
 /// CL-1032 AC1: reconciling an existing second live Desktop device missing a
 /// historical project grant brings both Desktop devices and Web into exact parity,
 /// without reviving a revoked Desktop issuer or an explicitly revoked grant.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn two_desktop_devices_upgrade_reconciliation_matches_web() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();

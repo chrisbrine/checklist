@@ -29,9 +29,12 @@ pub(super) fn verify() {
         env::var_os("CHECKLIST_TEST_S3_SCRATCH_DIR").expect("set CHECKLIST_TEST_S3_SCRATCH_DIR");
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let start = Instant::now();
-    let output = edge_cargo_command(&workspace, &database, &garage, &edge, &scratch)
-        .output()
-        .expect("launch linked Garage fixture suite");
+    let mut cmd = if let Some(bin) = env::var_os("CHECKLIST_2C_TEST_BIN") {
+        prebuilt_edge_command(Path::new(&bin), &database, &garage, &edge, &scratch)
+    } else {
+        edge_cargo_command(&workspace, &database, &garage, &edge, &scratch)
+    };
+    let output = cmd.output().expect("launch linked Garage fixture suite");
     let _ = io::stdout().write_all(&output.stdout);
     let _ = io::stderr().write_all(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -42,10 +45,31 @@ pub(super) fn verify() {
             }),
         "expected exactly one passing Garage 2.6.0 component test"
     );
-    println!(
-        "2C linked gate (including incremental build): {:.2}s",
-        start.elapsed().as_secs_f64()
-    );
+    println!("2C linked gate: {:.2}s", start.elapsed().as_secs_f64());
+}
+
+fn prebuilt_edge_command(
+    bin: &Path,
+    database: &OsStr,
+    garage: &OsStr,
+    edge: &OsStr,
+    scratch: &OsStr,
+) -> Command {
+    let mut command = Command::new(bin);
+    command
+        .env("CHECKLIST_2C_DATABASE", database)
+        .env("CHECKLIST_2C_GARAGE", garage)
+        .env("CHECKLIST_2C_EDGE_BIN", edge)
+        .env("CHECKLIST_2C_SCRATCH_DIR", scratch)
+        .args([
+            "transfer_edge::qualification::garage_2c",
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "--format",
+            "terse",
+        ]);
+    command
 }
 
 const DEV_FEATURES_ARGS: [&str; 4] = [

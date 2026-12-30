@@ -4,7 +4,7 @@ use super::harness::{
     ALL_CAPS, EPIC_ID, TASK_MSGS, TASK_PARTIAL, TASK_PASS, TASK_RETURN, TASK_TAKEOVER, TASK_TOKEN,
     TASK_WRITER, TRIAGE_ID,
 };
-use crate::identity_fixture::{
+use crate::suite_pass40_cl731::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, add_other_project_workspace, machine_approval,
     native_binding,
 };

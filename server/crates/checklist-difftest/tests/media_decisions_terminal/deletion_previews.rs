@@ -16,12 +16,12 @@ use checklist_store_media_intake::Method as Intake;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn direct_round_deletion_retires_waiting_and_running_previews_naming_removed_records() {
     verify_preview_retirement(false).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn journaled_round_deletion_retires_waiting_and_running_previews_naming_removed_records() {
     verify_preview_retirement(true).await;
 }

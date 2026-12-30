@@ -1,0 +1,16 @@
+[package]
+name = "checklist-test-pg-macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+difftest-fixture = []
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true

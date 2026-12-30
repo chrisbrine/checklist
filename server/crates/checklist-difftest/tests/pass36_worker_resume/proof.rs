@@ -1,11 +1,11 @@
 //! Proof, preflight and submission by the resumed worker, then an independent review by a
 //! session that never contributed, ending with the ticket Done (CL-663 step f).
 
-use crate::agent::Agent;
-use crate::board::{Board, ProofBytes};
-use crate::identity_fixture::PROJECT;
-use crate::resume::Recovered;
-use crate::start::Ticket;
+use crate::suite_pass36_worker_resume::agent::Agent;
+use crate::suite_pass36_worker_resume::board::{Board, ProofBytes};
+use crate::suite_pass36_worker_resume::identity_fixture::PROJECT;
+use crate::suite_pass36_worker_resume::resume::Recovered;
+use crate::suite_pass36_worker_resume::start::Ticket;
 use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
 

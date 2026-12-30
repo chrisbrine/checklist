@@ -1,7 +1,7 @@
 use super::*;
 use checklist_object_operations::versions::Issuer;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(not(feature = "assembled-3i"), ignore = "needs L2: scoped evidence")]
 async fn storage_reviewer_and_combined_calls_reach_scoped_evidence() {
     for (role, representation) in [("reviewer", "original"), ("combined", "preview")] {
@@ -36,7 +36,7 @@ async fn storage_reviewer_and_combined_calls_reach_scoped_evidence() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: PostgreSQL and broker"
@@ -50,7 +50,7 @@ async fn storage_object_authority_rechecks_each_grant_layer() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: PostgreSQL and broker"

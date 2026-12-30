@@ -4,7 +4,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn agent_create_and_owner_scope_replacement_serialize_before_authority_locks() {
     let case = Case::new("claude", false, false).await;
     let mut gate = case.fixture.pool.begin().await.unwrap();

@@ -7,10 +7,9 @@ use super::eligibility_harness::{
 };
 use super::eligibility_membership::{SubmittedTarget, claim_and_submit_decision, pass_assessment};
 use super::*;
-use checklist_domain::identity::encode_secret;
 use identity_fixture::sign_command;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn held_by_other_and_pending_owner_direction_enforce_live_guards() {
     let h = EligibilityHarness::new().await;
     let task = h.create_ticket("queued", "ready", "Held work").await;
@@ -97,7 +96,7 @@ async fn verify_active_source_execution_blocks_takeover(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn contributor_exclusion_review_completion_and_stale_revision_match_guards() {
     let h = EligibilityHarness::new().await;
     sqlx::query(
@@ -235,25 +234,14 @@ async fn insert_owner_direction(h: &EligibilityHarness, task: &str) -> String {
         "requires_action": true,
     });
     let signed = sign_command(&h.fixture, "message_send", Some(PROJECT), &args).await;
-    let mutation = signed.mutation();
-    let challenge = signed.headers.challenge_id.to_string();
-    let signature = encode_secret(signed.headers.signature.as_bytes());
-    let headers = [
-        ("checklist-command-id", mutation.command_id),
-        ("checklist-command-admission", mutation.admission.unwrap()),
-        ("checklist-device-id", signed.headers.device_id.as_str()),
-        ("checklist-challenge-id", challenge.as_str()),
-        ("checklist-signature", signature.as_str()),
-        ("content-type", "application/json"),
-    ];
     args["project_id"] = json!(PROJECT);
-    let mut req = h
-        .client
-        .post(h.url.join("v1/commands/message_send").unwrap())
-        .bearer_auth(&h.fixture.owner.access_token);
-    for (name, val) in headers {
-        req = req.header(name, val);
-    }
+    let req = checklist_difftest_support::identity::apply_signed_headers(
+        h.client
+            .post(h.url.join("v1/commands/message_send").unwrap())
+            .bearer_auth(&h.fixture.owner.access_token),
+        &signed,
+    )
+    .header("content-type", "application/json");
     let response = req.body(args.to_string()).send().await.unwrap();
     let status = response.status();
     let text = response.text().await.unwrap();

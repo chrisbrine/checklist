@@ -4,7 +4,7 @@
 //! owner directions, and cold full recovery.
 
 use super::env::{Cl719Env, TASK_BUG, TASK_TAGGED, TASK_WORK, TRIAGE_ACTIVE};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass39_cl719::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use checklist_domain::identity::encode_secret;
 use checklist_domain::media_authoring::canonical_query_filter;

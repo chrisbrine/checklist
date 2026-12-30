@@ -2,9 +2,9 @@
 //! fresh owner challenge and sent to `POST /v1/commands/{method}` (CL-663). No agent route
 //! can produce an owner answer, and nothing here writes an answer into the store directly.
 
-use crate::agent::Agent;
-use crate::board::Board;
-use crate::identity_fixture::{PROJECT, sign_command};
+use crate::suite_pass36_worker_resume::agent::Agent;
+use crate::suite_pass36_worker_resume::board::Board;
+use crate::suite_pass36_worker_resume::identity_fixture::{PROJECT, sign_command};
 use checklist_domain::identity::encode_secret;
 use checklist_store_identity::Credentials;
 use reqwest::StatusCode;

@@ -354,7 +354,7 @@ run_gate_groups() {
         groups=()
         for target; do
             case $target in
-                catalog|catalog_scoped|harness|scenarios|parity_*|native_cli|native_desktop|store_admission)
+                catalog|catalog_scoped|scenarios|parity_*|native_cli|native_desktop|store_admission|s3_backend|integrations_pg)
                     groups=("$*")
                     break ;;
             esac

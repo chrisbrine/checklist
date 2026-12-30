@@ -157,7 +157,7 @@ async fn setup(provider: DesktopProvider) -> (Case, Service, Vec<u8>) {
     (case, service, pkcs8)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_dispatch_claims_an_eligible_note_and_shared_closure_stays_unknown() {
     let (case, service, key) = setup(DesktopProvider::Codex).await;
     let action = registration(
@@ -197,7 +197,7 @@ async fn codex_dispatch_claims_an_eligible_note_and_shared_closure_stays_unknown
     broker.finish().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn claude_dispatch_receives_callback_and_closure_releases_claim() {
     let (case, service, key) = setup(DesktopProvider::Claude).await;
     let address = SocketAddr::from_abstract_name(Uuid::new_v4().simple().to_string()).unwrap();
@@ -395,7 +395,7 @@ async fn report(
         .await
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn only_qualified_create_reply_for_the_exact_invocation_settles_the_start() {
     let (case, service, key) = setup(DesktopProvider::Codex).await;
     let (target, binding, start) = start_from_shim(&service, &case, &key, true).await;
@@ -438,7 +438,7 @@ async fn only_qualified_create_reply_for_the_exact_invocation_settles_the_start(
     broker.finish().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn unqualified_create_has_fallback_and_only_correlated_owner_input_marks_send() {
     let (case, service, key) = setup(DesktopProvider::Codex).await;
     let (_, binding, fallback) = start_from_shim(&service, &case, &key, false).await;

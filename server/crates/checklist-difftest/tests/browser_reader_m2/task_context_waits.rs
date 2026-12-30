@@ -176,7 +176,7 @@ fn ids(waits: &Value, direction: &str) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl739_task_context_reads_both_wait_directions_in_one_statement() {
     let m = MeasuredFixture::new().await;
     let (empty, without_waits) = measured_task_context(&m, "task_context(no waits)", 22).await;

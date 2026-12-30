@@ -1,14 +1,14 @@
 //! CL-648 (recipient & delivery capability preview) and CL-440 (readable delivery timeline).
 
 use super::harness::{Pass32Env, TASK_A1, TASK_A2, TRIAGE_A};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass32::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use checklist_domain::communication::container_relay::{Outcome, Reason};
 use checklist_store_native::desktop::HostDeliveryResult;
 use serde_json::json;
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn preview_explains_recipients_dedup_capabilities_and_refuses_stale_route() {
     let env = Pass32Env::new().await;
     let (mut mcp_a, mut mcp_b, mut mcp_c) = env.mcps();
@@ -120,7 +120,7 @@ async fn assert_dedup_and_capabilities(env: &Pass32Env, mcp_a: &mut Mcp) -> Stri
     data["mention_target"].as_str().unwrap().to_owned()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn delivery_timeline_preserves_retries_deduplicates_replays_and_separates_transport_from_ack()
 {
     let env = Pass32Env::new().await;

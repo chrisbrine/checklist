@@ -1,7 +1,7 @@
 //! Live PostgreSQL 19 + HTTPS MCP fixture for CL-730 packaged-example execution.
 
 use super::server;
-use crate::identity_fixture::{Fixture, Key, PROJECT, machine_approval, native_binding};
+use crate::suite_pass40_cl730::identity_fixture::{Fixture, Key, PROJECT, machine_approval, native_binding};
 use checklist_client::{
     commands::{Server, mcp::Mcp},
     transport::Trust,

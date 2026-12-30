@@ -3,7 +3,7 @@
 //! ambiguous home, explicit selection, and revoked bindings.
 
 use super::env::{Cl719Env, FOLDER_WS_ID};
-use crate::identity_fixture::{OTHER_PROJECT, PROJECT};
+use crate::suite_pass39_cl719::identity_fixture::{OTHER_PROJECT, PROJECT};
 use serde_json::{Value, json};
 
 pub(super) async fn run() {

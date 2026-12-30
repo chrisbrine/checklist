@@ -118,7 +118,7 @@ async fn refuses(worker: &Deletions, round: &Value, item: &Value, state: &str, r
     assert_eq!(rounds(worker).await, before, "{state} wrote a round");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_round_that_is_not_open_or_closed_names_its_state_and_the_route() {
     let worker = worker().await;
 
@@ -139,7 +139,7 @@ async fn a_round_that_is_not_open_or_closed_names_its_state_and_the_route() {
     refuses(&worker, &round, &item, "open", "media_round_create").await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_changed_manifest_names_the_current_one() {
     let worker = worker().await;
     let (round, item) = open_round(&worker, "Open").await;

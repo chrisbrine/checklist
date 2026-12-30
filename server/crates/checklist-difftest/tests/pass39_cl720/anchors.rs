@@ -1,7 +1,7 @@
 //! December ticket / October project-history isolation and anchor validation tests (CL-720).
 
 use super::harness::{Cl720Env, TimedEvent, append_timed_event, expect_rule_err, seed_ticket};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass39_cl720::identity_fixture::PROJECT;
 use checklist_store_activity_service::activity::ChangesReadQuery;
 use serde_json::json;
 

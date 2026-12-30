@@ -14,9 +14,8 @@ from affected import SERVICE_GATES
 
 SCRIPTS = Path(__file__).resolve().parent
 RUNNER = SCRIPTS / "service-gates-remote.sh"
-# The runner still accepts the differential harness. affected.py runs it as an
-# ordinary Cargo test target and never selects it as a service gate.
-RUNNER_ONLY = {"harness"}
+# All accepted service gates in service-gates-remote.sh are registered in affected.py (CL-1017).
+RUNNER_ONLY = set()
 # What the runner must start or build for each input a gate reads.
 PROVIDES = {
     "CHECKLIST_TEST_DATABASE_URL": "has_db",

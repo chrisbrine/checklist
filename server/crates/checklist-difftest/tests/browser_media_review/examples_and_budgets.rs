@@ -16,11 +16,10 @@ use checklist_store_runtime::{
 };
 use serde_json::Value;
 
-pub(super) async fn run_examples_and_budgets() {
-    let m = MeasuredFixture::new().await;
-    check_items_constant_statements(&m).await;
-    check_examples_window_and_parity(&m).await;
-    check_examples_heavy_constant_statements(&m).await;
+pub(super) async fn run_examples_and_budgets(m: &MeasuredFixture) {
+    check_items_constant_statements(m).await;
+    check_examples_window_and_parity(m).await;
+    check_examples_heavy_constant_statements(m).await;
 }
 
 pub(super) async fn read_owner(

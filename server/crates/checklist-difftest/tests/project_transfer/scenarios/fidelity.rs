@@ -23,7 +23,7 @@ fn archived<'a>(receipt: &'a Value, family: &str, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing {family}/{id} in the import archive"))["payload"]
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn legacy_prerequisite_survives_a_colliding_task_source_id() {
     const LEGACY_REF: &str = "legacy:prerequisite-42";
     let mut source: Value = serde_json::from_slice(SOURCE).unwrap();
@@ -77,7 +77,7 @@ async fn legacy_prerequisite_survives_a_colliding_task_source_id() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn historical_signatures_survive_preview_receipt_and_export() {
     let c = Case::new().await;
     let doc = json!({"format":"synthetic-media/5", "items":[], "verdict_exports":[{
@@ -117,7 +117,7 @@ async fn historical_signatures_survive_preview_receipt_and_export() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn large_mapping_refusal_commits_and_replays() {
     let c = Case::new().await;
     let mut source: Value = serde_json::from_slice(SOURCE).unwrap();
@@ -165,7 +165,7 @@ async fn portable_fixture() -> Case {
     c
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn portable_families_match_swift_and_survive_reexport() {
     let c = portable_fixture().await;
     let portable = c.successful(Method::Export, &json!({})).await;
@@ -269,7 +269,7 @@ async fn check_inert_reexport(portable: &Value, expected: &Value) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn portable_export_requires_the_media_holds_recorded_original() {
     let c = portable_fixture().await;
     let original = json!({"sha256":"bb".repeat(32), "size":10, "owner_kind":"media_intake"});

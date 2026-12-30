@@ -2,14 +2,13 @@
 
 #[path = "owner_agents/fixture.rs"]
 mod fixture;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 
 use fixture::{Fixture, OTHER_PROJECT, OWNER_ID, PROJECT, TASK};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn invalid_retained_copies_cannot_create_a_roster_link() {
     let f = Fixture::new().await;
     seed_and_check_invalid_copies(&f).await;
@@ -26,16 +25,8 @@ async fn seed_and_check_invalid_copies(f: &Fixture) {
         .execute(&f.identity.pool)
         .await
         .unwrap();
-        f.message(
-            PROJECT,
-            recipient,
-            (None, "note"),
-            "Synthetic retained row",
-            json!({"canonical_record_invalid":invalid_message}),
-        )
-        .await;
-        f.delivery(PROJECT, recipient, recipient, (recipient, 1), "queued")
-            .await;
+        f.message(PROJECT, recipient, (None, "note"), "Synthetic retained row", json!({"canonical_record_invalid":invalid_message})).await;
+        f.delivery(PROJECT, recipient, recipient, (recipient, 1), "queued").await;
         if !invalid_message {
             sqlx::query(
                 "UPDATE checklist.deliveries SET details='{\"canonical_record_invalid\":true}'
@@ -94,7 +85,7 @@ async fn check_invalid_copies_absent_from_roster(f: &Fixture) {
     assert_eq!(unknown["items"], json!([]));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn received_shows_native_status_on_the_same_copy_until_exact_acknowledgment() {
     let f = Fixture::new().await;
     let (machine, agent, target) = f.claude_desktop().await;
@@ -272,7 +263,7 @@ async fn acknowledge_claude_note(f: &Fixture, access: &str, copy: &Value) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn roster_pages_only_covered_machine_and_session_links() {
     let f = Fixture::new().await;
     f.unlinked_machine().await;
@@ -437,12 +428,12 @@ async fn check_current_session_scope(f: &Fixture) {
 #[path = "owner_agents/received.rs"]
 mod received;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn received_preserves_exact_copies_history_and_plain_text() {
     received::received_preserves_exact_copies_history_and_plain_text().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn byte_budget_and_bytewise_ids_use_stable_continuations() {
     received::byte_budget_and_bytewise_ids_use_stable_continuations().await;
 }
@@ -454,12 +445,17 @@ fn cursor(value: &Value) -> &str {
 #[path = "owner_agents/delivery.rs"]
 mod delivery;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn signed_notes_recover_one_receipt_and_exact_ack_invalidates_on_live_and_replay() {
     delivery::signed_notes_recover_one_receipt_and_exact_ack_invalidates_on_live_and_replay().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn one_row_continuations_seek_over_retained_history() {
     delivery::one_row_continuations_seek_over_retained_history().await;
 }
+
+#[path = "owner_agent_roster/mod.rs"]
+mod suite_owner_agent_roster;
+#[path = "provider_operability/mod.rs"]
+mod suite_provider_operability;

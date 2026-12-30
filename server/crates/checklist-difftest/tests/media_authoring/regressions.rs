@@ -48,7 +48,7 @@ async fn round_with_two_items(h: &Harness) -> Value {
     round
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn read_only_media_pages_preserve_existing_cursors_and_storage() {
     let h = Harness::new().await;
     let round = round_with_two_items(&h).await;
@@ -111,7 +111,7 @@ async fn read_only_media_pages_preserve_existing_cursors_and_storage() {
     assert_eq!(inventory().await, before);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn overlapping_snapshot_cleanup_allows_both_first_pages() {
     let h = Harness::new().await;
     let round = round_with_two_items(&h).await;
@@ -181,7 +181,7 @@ async fn wait_for_snapshot_requests(pool: &sqlx::PgPool) {
     .expect("both requests must reach the snapshot table");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn item_cursors_fit_https_and_freeze_100_and_101_items() {
     let h = Harness::new().await;
     let round = new_round(&h, &adopted_type(&h).await).await;
@@ -289,7 +289,7 @@ fn assert_snapshot_items(actual: &[Value], originals: &[Value]) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn documented_media_query_encoding() {
     let h = Harness::new().await;
     let round = new_round(&h, &adopted_type(&h).await).await;
@@ -373,7 +373,7 @@ async fn assert_query_filter_encoding(h: &Harness, round: &Value) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn signed_item_commands_accept_exact_limit_and_reject_one_byte_over() {
     let h = Harness::new().await;
     let round = new_round(&h, &adopted_type(&h).await).await;
@@ -432,7 +432,7 @@ async fn signed_item_commands_accept_exact_limit_and_reject_one_byte_over() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn missing_or_invalid_admission_keeps_original_id_and_unknown_outcome() {
     let h = Harness::new().await;
     for proof in [None, Some("invalid")] {
@@ -472,7 +472,7 @@ async fn missing_or_invalid_admission_keeps_original_id_and_unknown_outcome() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_failed_post_commit_payload_read_is_recoverable_from_the_receipt() {
     let h = Harness::new().await;
     // Make the shared payload parts unavailable at commit in this disposable DB.
@@ -554,7 +554,7 @@ impl Harness {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn adoption_and_retirement_admit_durable_operations_and_replay_original() {
     let h = Harness::new().await;
     let kind = create_type(&h).await;
@@ -614,7 +614,7 @@ async fn adoption_and_retirement_admit_durable_operations_and_replay_original() 
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn applying_a_queued_adoption_rechecks_the_type_head() {
     let h = Harness::new().await;
     let kind = create_type(&h).await;

@@ -11,18 +11,14 @@ use axum::{
     http::{Extensions, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use axum_server::tls_rustls::RustlsConfig;
 use checklist_api::base::{framing::FrameBudget, mcp::wire_format::MCP_RESULT_FORMAT_HEADER};
-use checklist_api_registry::registry::{Config, Registry};
+use checklist_api_registry::registry::Registry;
 use checklist_client_transport::{
     health::Trust,
     http::Clients,
     mcp::{PROTOCOL, post},
 };
-use checklist_domain::identity::{KeyPurpose, Origin, Permission};
-use rcgen::{
-    BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
-};
+use checklist_domain::identity::{KeyPurpose, Permission};
 use serde_json::{Value, json};
 use std::{net::TcpListener, time::Duration};
 use tokio::task::JoinHandle;
@@ -45,30 +41,11 @@ async fn start_pg_server(fixture: &Fixture) -> PgServer {
         "https://localhost:{}",
         listener.local_addr().unwrap().port()
     );
-    let mut ca = CertificateParams::default();
-    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let issuer = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
-    let mut leaf = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    let key = KeyPair::generate().unwrap();
-    let signed = leaf.signed_by(&key, &issuer).unwrap();
-    let tls = RustlsConfig::from_pem(signed.pem().into_bytes(), key.serialize_pem().into_bytes())
-        .await
-        .unwrap();
+    let (ca_pem, tls) = checklist_difftest_support::https::make_tls().await;
     let budget = FrameBudget::default();
     let (_, wakes) = tokio::sync::watch::channel(());
     let registry = Registry::new(
-        Config {
-            objects: None,
-            transfer_origin: None,
-            origin: Origin::parse(&origin).unwrap(),
-            key_version: 1,
-            cursor_key: [72; 32],
-            verifier: [39; 32],
-            identity: fixture.service.clone(),
-            store: fixture.store.clone(),
-            pool: fixture.pool.clone(),
-        },
+        checklist_difftest_support::https::minimal_config(fixture, &origin, [72; 32], [39; 32]),
         wakes,
         project_json,
         project_raw,
@@ -85,7 +62,7 @@ async fn start_pg_server(fixture: &Fixture) -> PgServer {
     });
     PgServer {
         origin,
-        ca_pem: issuer.pem(),
+        ca_pem,
         handle,
     }
 }

@@ -52,12 +52,12 @@ async fn stored_cutoff(fx: &TestHarness, id: &str) -> Option<OffsetDateTime> {
         .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn switching_to_only_new_before_first_check_uses_link_creation() {
     assert_switch_cutoff(false).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn returning_to_only_new_discards_a_stale_all_open_cutoff() {
     assert_switch_cutoff(true).await;
 }
@@ -126,7 +126,7 @@ async fn assert_imported_only_newer(fx: &TestHarness) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn unchanged_only_new_preserves_its_existing_cutoff() {
     let (fx, _, _, id) = TestHarness::start_swappable_runtime(SCOPE, vec![], "cutoff", "bot").await;
     sqlx::query(
@@ -148,7 +148,7 @@ async fn unchanged_only_new_preserves_its_existing_cutoff() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn legacy_missing_cutoff_survives_reads_and_clears_on_all_open() {
     let (fx, _, _, id) = TestHarness::start_swappable_runtime(SCOPE, vec![], "cutoff", "bot").await;
     // Reproduce the stored shape left by older all_open -> only_new edits.

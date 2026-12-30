@@ -9,7 +9,7 @@ use checklist_domain::browser_selector;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn archived_projects_readonly_and_bulk_readiness_with_undo() {
     let env = start_env(setup_seeded().await).await;
 

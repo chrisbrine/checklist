@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(not(feature = "assembled-3i"), ignore = "needs L2: scoped metadata")]
 async fn attachment_metadata_default_does_not_admit_a_byte_read() {
     for role in ["worker", "reviewer", "combined"] {
@@ -27,7 +27,7 @@ async fn attachment_metadata_default_does_not_admit_a_byte_read() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: PostgreSQL and HTTPS"

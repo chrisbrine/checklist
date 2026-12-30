@@ -31,7 +31,7 @@ pub(crate) async fn gates() -> Value {
         "last_status":case.status(&task).await,"required_gates":manifest(&case,&submitted).await["required_gates"]})
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn multi_image_approval_accepts_bound_proof_and_checks_explicit_coverage() {
     let case = Case::new().await;
     sqlx::query(

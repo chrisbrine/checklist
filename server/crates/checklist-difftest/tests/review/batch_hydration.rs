@@ -169,7 +169,7 @@ async fn verify_batch_list(case: &Case, counted: &mut CountedPg) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn review_batch_inputs_and_batch_list_hydration() {
     let case = Case::new().await;
     let (ready, triage) = seed_review_cohort(&case).await;

@@ -2,7 +2,7 @@
 //! on post-submit ticket attachments vs managed reviewer reports (`review_evidence_add`).
 
 use super::env::{Cl806Env, ReviewClaim, SubmittedTarget};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl806::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 

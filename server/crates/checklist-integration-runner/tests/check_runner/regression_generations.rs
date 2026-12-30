@@ -77,7 +77,7 @@ async fn latest_gen_item(
     rec
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn regression_generations_route_activity_to_gen1_and_detect_gen2_regression() {
     let t0 = OffsetDateTime::now_utc() - Duration::hours(1);
     let scope = "acme/reg-repo";
@@ -139,7 +139,7 @@ async fn regression_generations_route_activity_to_gen1_and_detect_gen2_regressio
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn multi_item_ticket_activity_batches_into_single_coalesced_note_per_run() {
     let t0 = OffsetDateTime::now_utc() - Duration::hours(1);
     let scope = "acme/batch-repo";

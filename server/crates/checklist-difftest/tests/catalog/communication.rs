@@ -20,7 +20,7 @@ async fn reviewer_fixture(label: &str) -> (Assembly, Credentials, Value) {
     (server, reviewer, task)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: scoped activity reads"
@@ -53,7 +53,7 @@ async fn reviewer_activity_reads_keep_project_and_subject_scope() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: PostgreSQL and assembled HTTPS"
@@ -110,7 +110,7 @@ fn rich_message_wire(issued: &assembly::Admission, task: &Value, token: &str) ->
         .replace("\"$TOKEN\"", token)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: PostgreSQL and assembled HTTPS"

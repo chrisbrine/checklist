@@ -1,9 +1,8 @@
 //! Isolated live PostgreSQL 19 + HTTPS MCP fixture for CL-839 regression tests.
 
 use crate::{
-    identity_fixture::{Fixture, Key, PROJECT, machine_approval, native_binding},
-    pass36_https, s3_stub,
-};
+    suite_pass40_cl839::identity_fixture::{Fixture, Key, PROJECT, machine_approval, native_binding},
+    suite_pass40_cl839::pass36_https, suite_pass40_cl839::s3_stub};
 use checklist_client::commands::mcp::Mcp;
 use checklist_domain::identity::{BrokerBinding, Digest, KeyPurpose, Permission};
 use checklist_store_identity::Credentials;

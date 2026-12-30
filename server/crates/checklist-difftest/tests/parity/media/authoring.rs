@@ -1,16 +1,12 @@
 use super::{
-    AUTHORING, Assembly, CAPS, Credentials, OTHER_PROJECT, PROJECT, adopt_type, binding,
-    create_round, create_type, failure, id, json_response, queued_owner_data, seed_project, send,
-    step,
+    Assembly, CAPS, Credentials, OTHER_PROJECT, PROJECT, adopt_type, binding, create_round,
+    create_type, failure, id, json_response, queued_owner_data, send, start_media_server, step,
 };
 use reqwest::{StatusCode, header};
 use serde_json::{Value, json};
 
 pub(super) async fn run() {
-    let server = Assembly::start().await;
-    seed_project(&server).await;
-    let fixture: Value = serde_json::from_str(AUTHORING).unwrap();
-    let swift = crate::assembly::reference::paired("3Ga");
+    let (server, fixture) = start_media_server().await;
     let (key, machine) = server.machine(CAPS).await;
     let worker = server
         .enroll(&machine, &key, &binding("worker", "media-authoring", CAPS))
@@ -19,7 +15,7 @@ pub(super) async fn run() {
     let draft = create_type(&server, &fixture).await;
     let type_id = id(&draft);
     let headers = assert_worker_projection(&server, &fixture, &worker, &draft).await;
-    assert_immutable_candidate(&server, &fixture, swift.as_ref(), type_id).await;
+    assert_immutable_candidate(&server, &fixture, type_id).await;
     let foreign = send(
         server
             .get_query(
@@ -72,12 +68,7 @@ async fn assert_worker_projection(
     headers
 }
 
-async fn assert_immutable_candidate(
-    server: &Assembly,
-    fixture: &Value,
-    swift: Option<&Value>,
-    type_id: &str,
-) {
+async fn assert_immutable_candidate(server: &Assembly, fixture: &Value, type_id: &str) {
     let round = create_round(server, type_id, "Synthetic exact-media round").await;
     let mut args = step(fixture, "initial-item")["params"].clone();
     args["round_id"] = json!(id(&round));
@@ -96,10 +87,7 @@ async fn assert_immutable_candidate(
     )
     .await;
     let candidate = &readback["data"]["candidates"][0]["slots"][0];
-    let paired = match swift {
-        Some(observed) => &observed["candidate-exact"]["check"],
-        None => &step(fixture, "candidate-exact")["expect"],
-    };
+    let paired = &step(fixture, "candidate-exact")["expect"];
     assert_eq!(candidate["sha256"], paired["candidates.0.slots.0.sha256"]);
     assert_eq!(candidate["text"], paired["candidates.0.slots.0.text"]);
     assert_eq!(

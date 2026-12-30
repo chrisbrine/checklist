@@ -1,4 +1,4 @@
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the 3I production registry and HTTPS server"

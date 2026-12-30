@@ -1,12 +1,9 @@
 //! Integration checks for CL-865 F workspace read route registration, query
 //! bounds, decoder boundaries, capability refusals and live projections.
 
-#[path = "identity_support/agent.rs"]
-pub mod fixtures;
-#[path = "browser_reader/net.rs"]
-pub mod net;
-#[path = "browser_reader/reader.rs"]
-pub mod reader;
+pub use checklist_difftest_support::identity as fixtures;
+pub use checklist_difftest_support::browser::net as net;
+pub use checklist_difftest_support::browser::reader as reader;
 
 use axum::http::{Method, StatusCode, header};
 use checklist_api_identity::browser::BrowserRoute;
@@ -17,10 +14,10 @@ use checklist_domain::{
 };
 use fixtures::{Fixture, PROJECT};
 use net::Http;
-use reader::{LOGIN, ORIGIN, Reader};
+use reader::Reader;
 use serde_json::json;
 
-#[test]
+#[checklist_test_pg::pg_test]
 fn workspace_routes_register_once_for_browser_and_owner_web() {
     let paths = [
         ("/v1/workspace/activity", ReadKind::WorkspaceActivity),

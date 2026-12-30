@@ -6,17 +6,16 @@ use std::time::Duration;
 
 pub(super) async fn run() {
     const CASE: &str = include_str!("../../fixtures/3A/taxonomy-remap.json");
-    let swift = crate::assembly::reference::paired("scale-history");
     let paired: Value = serde_json::from_str(CASE).unwrap();
     let rows = paired.as_array().unwrap();
     let step = |id| rows.iter().find(|row| row["id"] == id).unwrap();
     for count in [199_i64, 200, 1500] {
         let steps = [step("make-queued"), step("remap-conflict"), step("remap")];
-        check_status_remap(count, steps, swift.as_ref()).await;
+        check_status_remap(count, steps).await;
     }
 }
 
-async fn check_status_remap(count: i64, steps: [&Value; 3], swift: Option<&Value>) {
+async fn check_status_remap(count: i64, steps: [&Value; 3]) {
     let server = Assembly::start().await;
     tickets::seed_project(&server).await;
     let (owner, p) = (&server.db.owner, Some(PROJECT));
@@ -34,12 +33,12 @@ async fn check_status_remap(count: i64, steps: [&Value; 3], swift: Option<&Value
     if count == 1500 {
         check_incomplete_remap(&server, &mut args, &tasks, steps[1], count).await;
     }
-    let receipt = check_remap_receipt(&server, &args, steps[2], swift).await;
+    let receipt = check_remap_receipt(&server, &args, steps[2]).await;
     if count == 199 {
         check_operation_waits(&server, &receipt).await;
     }
     check_remap_rows(&server, target, &tasks).await;
-    check_remap_audit(&server, tasks, head, count, swift).await;
+    check_remap_audit(&server, tasks, head, count).await;
 }
 
 async fn event_head(server: &Assembly) -> i64 {
@@ -49,21 +48,12 @@ async fn event_head(server: &Assembly) -> i64 {
         .unwrap()
 }
 
-async fn check_remap_receipt(
-    server: &Assembly,
-    args: &Value,
-    remap_step: &Value,
-    swift: Option<&Value>,
-) -> Value {
+async fn check_remap_receipt(server: &Assembly, args: &Value, remap_step: &Value) -> Value {
     let p = Some(PROJECT);
     let accepted = server.owner_command("status_retire", p, args).await;
     let (status, receipt) = server.terminal(&server.db.owner, p, accepted).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(receipt["data"]["retired"], remap_step["expect"][0]);
-    if let Some(swift) = swift {
-        assert_eq!(receipt["data"]["retired"], swift["remap-1500"][0]);
-        assert_eq!(receipt["data"]["revision"], swift["remap-1500"][1]);
-    }
     receipt
 }
 
@@ -179,13 +169,7 @@ async fn check_remap_rows(server: &Assembly, target: &str, tasks: &[String]) {
     }
 }
 
-async fn check_remap_audit(
-    server: &Assembly,
-    tasks: Vec<String>,
-    head: i64,
-    count: i64,
-    swift: Option<&Value>,
-) {
+async fn check_remap_audit(server: &Assembly, tasks: Vec<String>, head: i64, count: i64) {
     let q = "SELECT seq,entity_id::text,entity_revision::bigint FROM checklist.events
         WHERE project_id=$1 AND seq>$2 AND kind='status_remapped' ORDER BY seq";
     let history: Vec<(i64, String, i64)> = sqlx::query_as(q)
@@ -195,19 +179,6 @@ async fn check_remap_audit(
         .await
         .unwrap();
     assert_eq!(history.len(), tasks.len());
-    if count == 1500
-        && let Some(swift) = swift
-    {
-        let observed = swift["remap-history"][0]
-            .as_array()
-            .expect("Swift remap audit");
-        let remaps: Vec<_> = observed
-            .iter()
-            .filter(|r| r[0] == "status_remapped")
-            .collect();
-        assert_eq!(remaps.len(), history.len());
-        assert!(remaps.iter().all(|r| r[3] == true && r[4] == true));
-    }
     for (offset, ((seq, changed, revision), expected)) in history.iter().zip(tasks).enumerate() {
         assert_eq!(*seq, head + i64::try_from(offset).unwrap() + 1);
         assert_eq!(changed, &expected);

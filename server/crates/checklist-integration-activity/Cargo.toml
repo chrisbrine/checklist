@@ -22,7 +22,7 @@ uuid.workspace = true
 [dev-dependencies]
 checklist-store-communication-service = { path = "../checklist-store-communication-service" }
 checklist-store-identity = { path = "../checklist-store-identity" }
-checklist-store-migrations.workspace = true
+checklist-test-pg = { path = "../checklist-test-pg", features = ["difftest-fixture"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

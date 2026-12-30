@@ -2,8 +2,8 @@
 //! operation that waits goes on, and one that runs starts again on the records that remain.
 
 use super::identity_fixture::{Fixture, PROJECT};
-use crate::owner_scope::{OWNER_CALLER, PROJECT_SCOPE};
-use crate::permit::Permit;
+use crate::suite_pass40_cl845::owner_scope::{OWNER_CALLER, PROJECT_SCOPE};
+use crate::suite_pass40_cl845::permit::Permit;
 use checklist_domain::identity::Audience;
 use checklist_store_admission::{
     Command, CommandDigest, CommandOutcome, Operation, OperationRun, OperationState, ReceiptBody,
@@ -18,7 +18,7 @@ const DOOMED: &str = "doomed-ticket";
 const NOTE: &str = "doomed-note";
 const PREVIEW: &str = "media_intake_preview";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_purge_ends_only_the_operations_that_name_its_records() {
     let f = doomed_fixture().await;
     let running = submit(&f, PREVIEW, json!({"text":"unrelated, running"})).await;
@@ -58,7 +58,7 @@ async fn a_purge_ends_only_the_operations_that_name_its_records() {
 }
 
 /// Only a preview may be ended. Any other open operation that names a record keeps its ticket.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn an_open_write_keeps_the_ticket_that_it_names() {
     let f = doomed_fixture().await;
     let write = submit(&f, "task_archive", json!({"task_id":DOOMED})).await;

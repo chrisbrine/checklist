@@ -33,7 +33,7 @@ fn too_large_respond(_ext: &Extensions, _body: &Value) -> Response {
     StatusCode::PAYLOAD_TOO_LARGE.into_response()
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn project_response_encodes_every_integration_route_and_preserves_budget_refusals() {
     let h = TestHarness::open().await;
     let svc = h.service.clone().with_respond(marker_respond);
@@ -189,7 +189,7 @@ async fn post_signed(
         .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn non_orchestrator_status_scopes_run_totals_and_browser_cursor_is_gateway_valid() {
     let h = TestHarness::open().await;
     let conn_id = h.connect_github_vault().await;
@@ -275,7 +275,7 @@ async fn verify_gateway_valid_browser_cursor(h: &TestHarness) {
     assert_ne!(p1.body.links[0].id, p2.body.links[0].id);
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn status_and_browser_honor_failed_automatic_cooldown_at_six_minutes() {
     use super::client_alignment::start_scheduled_run;
     use time::format_description::well_known::Rfc3339;

@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::fixture::PgFixture;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn next_due_action_at_tracks_earliest_active_pending_or_leased_action() {
     let fx = PgFixture::open().await;
     let (conn_id, link_id) = fx.seed_github_link("acme/due-repo").await;
@@ -74,7 +74,7 @@ async fn next_due_action_at_tracks_earliest_active_pending_or_leased_action() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn store_mutations_mark_pending_work_for_matching_identity_only() {
     let fx = PgFixture::open().await;
     let flag = Arc::new(AtomicBool::new(false));

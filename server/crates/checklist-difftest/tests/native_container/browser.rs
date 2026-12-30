@@ -77,7 +77,7 @@ async fn create_project(case: &Case, name: &str, key_prefix: &str) -> String {
 }
 
 /// Pairing grants every project with every capability, whatever the approval named.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn paired_reader_sees_every_project_with_every_capability() {
     let case = Case::new("claude", false, false).await;
     let reader = reader::enroll_all(&case.fixture).await;
@@ -106,7 +106,7 @@ async fn paired_reader_sees_every_project_with_every_capability() {
 
 /// A created project joins every live reader, even one an operator narrowed,
 /// and never a revoked reader.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn created_project_joins_live_readers_but_not_revoked_ones() {
     let case = Case::new("claude", false, false).await;
     let narrowed = reader::enroll(&case.fixture).await;
@@ -154,7 +154,7 @@ async fn seed_old_projects(case: &Case, total: usize) {
 
 /// CL-592: a reader with more than 32 projects reads all of them, and a new
 /// project's automatic grant (CL-591) joins them, up to the new bound.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn automatic_grants_reach_a_reader_with_more_than_32_projects() {
     let case = Case::new("claude", false, false).await;
     seed_old_projects(&case, 40).await;
@@ -173,7 +173,7 @@ async fn automatic_grants_reach_a_reader_with_more_than_32_projects() {
 /// Beyond the web's live-project bound (2,048) the reader keeps reading its
 /// newest projects instead of being refused, and the newest is among them.
 /// Agents create at most 1,024 projects (CL-585), so the store is seeded.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn reader_beyond_the_web_bound_reads_its_newest_projects() {
     let case = Case::new("claude", false, false).await;
     seed_old_projects(&case, BROWSER_PROJECT_LIMIT + 8).await;
@@ -216,7 +216,7 @@ async fn reader_beyond_the_web_bound_reads_its_newest_projects() {
 }
 
 /// A restored project joins a live reader that never held a grant for it.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn restored_project_joins_live_readers() {
     let case = Case::new("claude", false, false).await;
     let reader = reader::enroll_all(&case.fixture).await;

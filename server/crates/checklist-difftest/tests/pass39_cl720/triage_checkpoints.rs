@@ -1,8 +1,8 @@
 //! Real `triage_orchestrate` checkpoint anchor tests covering start, checkpoint,
 //! resume, takeover, finish, fenced orchestrations, and retired windows (CL-720).
 
-use crate::harness::{Cl720Env, TimedEvent, append_timed_event, expect_rule_err, seed_ticket};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass39_cl720::harness::{Cl720Env, TimedEvent, append_timed_event, expect_rule_err, seed_ticket};
+use crate::suite_pass39_cl720::identity_fixture::PROJECT;
 use checklist_store_activity_service::activity::ChangesReadQuery;
 use checklist_store_identity::Credentials;
 use checklist_store_project_service::triages;

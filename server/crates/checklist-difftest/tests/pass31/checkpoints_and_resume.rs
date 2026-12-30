@@ -5,7 +5,7 @@ use super::harness::{EPIC_A, Pass31Env, SEED_TASK_A, TRIAGE_A};
 use crate::identity_fixture::PROJECT;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_644_structured_checkpoint_changes_conflicts_wait_clear_and_credential_exclusion() {
     let env = Pass31Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);
@@ -157,7 +157,7 @@ async fn assert_no_change_checkpoint_and_resume(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_645_work_resume_distinguishes_all_states_and_never_mutates_or_acks() {
     let env = Pass31Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);

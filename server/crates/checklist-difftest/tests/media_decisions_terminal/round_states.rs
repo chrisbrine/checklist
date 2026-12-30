@@ -111,7 +111,7 @@ async fn refuses(h: &RoundFixture, round: &Value, item: &Value, state: &str, rou
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn each_command_on_a_round_that_is_not_open_names_the_state_and_the_step() {
     let worker = Deletions::new(SLICE).await;
     let h = &worker.h;
@@ -145,7 +145,7 @@ async fn attention(h: &RoundFixture, round: &Value, item: &Value) {
 
 /// No caller can clear the attention of a round that has ended, so the state comes first. An Open
 /// round still refuses because of the attention.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_round_with_open_attention_names_its_state_unless_it_is_open() {
     let worker = Deletions::new(SLICE).await;
     let h = &worker.h;
@@ -191,7 +191,7 @@ async fn refuses_other_manifests(h: &RoundFixture, method: M, round: &Value, ite
     assert_eq!(written(h).await, before, "{}", method.name());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_changed_manifest_names_the_current_one_for_each_command() {
     let worker = Deletions::new(SLICE).await;
     let (round, item) = open_round(&worker, "Open").await;
@@ -210,7 +210,7 @@ async fn set_state(h: &RoundFixture, round: &Value, state: &str) {
 
 /// The owner prepares a group decision and the round ends before it is sent. The group stays
 /// failed, so the owner can retry it, and is not left as unsent.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_group_decision_that_meets_an_ended_round_is_recorded_as_failed() {
     let worker = Deletions::new(SLICE).await;
     let h = &worker.h;

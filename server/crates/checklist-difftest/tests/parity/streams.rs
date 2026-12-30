@@ -42,7 +42,7 @@ impl CursorForm {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled bootstrap and SSE"
@@ -86,7 +86,7 @@ async fn empty_replay_sends_ready_then_live_changes_for_both_cursor_forms() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled bootstrap and SSE"
@@ -169,7 +169,7 @@ async fn read_paged_frontier(
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled bootstrap and SSE"
@@ -193,7 +193,7 @@ async fn obsolete_window_refuses_both_cursor_forms_before_ready() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled bootstrap and SSE"
@@ -236,7 +236,7 @@ async fn read_expired_replay(stream: &mut OwnerEvents) -> usize {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled event and issuer routes"
@@ -250,7 +250,7 @@ async fn identical_issuer_stops_stream_and_cannot_reopen_after_revocation() {
     ));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled event and project grant routes"
@@ -286,7 +286,7 @@ async fn revoke_stream(server: &Assembly, name: &str, project: Option<&str>) -> 
     (session, cursor)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires a disposable identity and event journal"
@@ -365,7 +365,7 @@ async fn seed_large_event_frames(server: &Assembly) {
     .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled replay across durable event partitions"
@@ -540,7 +540,7 @@ async fn seed_events(server: &Assembly, count: i64, project: &str, notify: bool)
     result
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled projection validators and SSE"
@@ -577,7 +577,7 @@ async fn equal_revision_in_another_incarnation_cannot_reuse_etag_or_event_cursor
     assert!(matches!(next(&mut stream).await, Some(Event::Ready { .. })));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled PostgreSQL wake listener and SSE"
@@ -621,7 +621,7 @@ async fn durable_catchup_after_listener_gap_uses_last_applied_position() {
     ));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires isolated PostgreSQL primary switch and assembled HTTPS"

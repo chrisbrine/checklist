@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::fixture::TestHarness;
 use super::fixture_edge::VALID_GH_TOKEN;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn owner_only_agent_refused_while_rule_allowed_agent_can_setup_with_cross_project_bounds() {
     let h = TestHarness::open().await;
     // 1. Agent whose only project has agent_rule_changes=owner_only is STILL refused everywhere.
@@ -207,7 +207,7 @@ async fn assert_orch_required(h: &TestHarness, calls: &[(&str, Value)]) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn agent_rule_changes_gates_project_link_setup_and_preview() {
     let h = TestHarness::open().await;
     let conn_id = h.connect_github_vault().await;
@@ -256,7 +256,7 @@ async fn agent_rule_changes_gates_project_link_setup_and_preview() {
     h.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn integration_links_resume_is_owner_only_and_resumes_paused_restore_links() {
     let h = TestHarness::open().await;
     let conn_id = h.connect_github_vault().await;
@@ -308,7 +308,7 @@ async fn integration_links_resume_is_owner_only_and_resumes_paused_restore_links
     h.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn browser_token_refused_403_on_every_setup_check_and_credential_route() {
     let h = TestHarness::open().await;
 
@@ -339,7 +339,7 @@ fn assert_browser_forbidden(st: u16, body: &serde_json::Value, path: &str) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn check_start_admits_caller_scoped_observer_and_joins_active_run() {
     let h = TestHarness::open().await;
 

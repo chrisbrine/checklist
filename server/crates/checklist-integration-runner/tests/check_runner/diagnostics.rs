@@ -35,7 +35,7 @@ fn diag_source_config(t0: OffsetDateTime) -> FakeSourceConfig {
     cfg
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn collect_integration_diagnostics_reports_runs_schedule_and_per_link_status() {
     let t0 = OffsetDateTime::now_utc();
     let fx = TestHarness::start(build_registry(diag_source_config(t0))).await;

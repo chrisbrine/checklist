@@ -1,12 +1,9 @@
 //! Pass 36 (CL-665): Prove a multi-agent Triage survives a handoff and partial review
 //! over a disposable PostgreSQL 19 store, real HTTPS MCP routes, and real ObjectStack uploads.
 
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
-#[path = "pass36_support/https.rs"]
-mod pass36_https;
-#[path = "workflow_effort/s3_stub.rs"]
-mod s3_stub;
+pub use checklist_difftest_support::identity as identity_fixture;
+pub(crate) use checklist_difftest_support::https as pass36_https;
+pub(crate) use checklist_difftest_support::s3_stub as s3_stub;
 
 #[path = "pass36_triage_handoff/ac1_bulk.rs"]
 mod ac1_bulk;
@@ -39,7 +36,7 @@ mod env_io;
 /// (`BULK_CONFLICT` / `MEMBERSHIP_CONFLICT`, zero partial assignment), non-orchestrator
 /// guard (`TRIAGE_ORCHESTRATED`), and guarded `task_bulk_undo` (`REVISION_CONFLICT`,
 /// clean restore, and `UNDO_CONFLICT` with zero partial undo).
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl665_ac1_bulk_edit_stale_apply_and_guarded_undo() {
     let Some(env) = env::Env::try_start().await else {
         return;
@@ -49,7 +46,7 @@ async fn cl665_ac1_bulk_edit_stale_apply_and_guarded_undo() {
 
 /// AC 1 + AC 2 + AC 3 end-to-end on one isolated multi-agent Triage with seven separate
 /// enrolled sessions (Coordinator A/B, Workers A/B/B2/C, Independent Reviewer R).
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl665_multi_agent_triage_handoff_and_partial_review() {
     let Some(env) = env::Env::try_start().await else {
         return;
@@ -64,7 +61,7 @@ async fn cl665_multi_agent_triage_handoff_and_partial_review() {
 /// CL-736: Cross-workspace `work_handoff_accept` and `work_child_accept` with active
 /// `file_scopes` succeed with valid signed `FileScopeReport`s while missing, escaping,
 /// invalid, or mismatched scopes refuse and inherited reservations stay enforced.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl736_cross_workspace_handoff_and_child_accept_with_file_scopes() {
     let Some(env) = env::Env::try_start().await else {
         return;

@@ -24,7 +24,7 @@ use crate::support::{
     sources::{build_registry, mock_item, mock_scope, valid_token_behavior},
 };
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn closed_write_admission_waits_holds_zero_locks_during_io_and_resumes_cleanly() {
     let t0 = OffsetDateTime::now_utc();
     let fx = TestHarness::start(build_registry(wait_source_config(t0))).await;

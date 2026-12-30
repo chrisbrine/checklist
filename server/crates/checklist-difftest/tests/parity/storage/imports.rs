@@ -275,10 +275,7 @@ async fn check_retired_import(server: &Assembly, receipt: &str, args: Value, tic
 
 async fn preview_staged_import(server: &Assembly) -> Value {
     let input = include_bytes!("../../../fixtures/3Hc/project.json");
-    let baseline: Value = crate::assembly::reference::fixture(
-        "3Hc",
-        include_str!("../../../fixtures/3Hc/scenarios.json"),
-    );
+    let baseline: Value = serde_json::from_str(include_str!("../../../fixtures/3Hc/scenarios.json")).expect("checked-in baseline fixture");
     let stage = upload(
         server,
         None,

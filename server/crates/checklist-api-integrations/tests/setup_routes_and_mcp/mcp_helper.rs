@@ -15,19 +15,15 @@ use checklist_integration_core::{
     BugStarterFields, ExternalActionKind, ExternalVisibility, NormalizedExternalState, TicketKind,
     TicketPriority,
 };
-use checklist_store_core::{Identity, InitialMode};
 use checklist_store_integrations::{
     ActionTriggerEvent, AtomicIntakeInput, EnqueueActionInput, IntakeOutcome,
 };
 use checklist_store_runtime::identity::Mutation;
+use checklist_test_pg::IntegrationTempDb;
 use serde_json::{Map, Value, json};
-use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, postgres::PgPoolOptions};
 use time::OffsetDateTime;
-use uuid::Uuid;
 
 use super::fixture::TestHarness;
-
-const BASE_URL_ENV: &str = "CHECKLIST_STORE_TEST_DATABASE_URL";
 
 pub(crate) async fn call_mcp_tool(
     service: &IntegrationApiService,
@@ -135,76 +131,10 @@ fn take_opt_str(map: &mut Map<String, Value>, k: &str) -> Result<Option<String>,
     }
 }
 
-pub(crate) async fn open_disposable_db() -> (PgPool, String, String, Identity) {
-    let admin_url = std::env::var(BASE_URL_ENV)
-        .expect("set CHECKLIST_STORE_TEST_DATABASE_URL to disposable loopback PG 19");
-    let db_name = format!("cl751_{}", Uuid::new_v4().simple());
-    let tenant_url = build_tenant_url(&admin_url, &db_name);
-    create_tenant_database(&admin_url, &db_name).await;
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect(&tenant_url)
+pub(crate) async fn open_disposable_db() -> IntegrationTempDb {
+    IntegrationTempDb::try_open("cl751", 8, false)
         .await
-        .expect("connect tenant db");
-    let identity = migrate_and_boot_tenant(&pool).await;
-    (pool, admin_url, db_name, identity)
-}
-
-fn build_tenant_url(admin_url: &str, db_name: &str) -> String {
-    let (prefix, suffix) = admin_url
-        .split_once("/checklist_2b")
-        .expect("expected loopback /checklist_2b URL");
-    assert!(
-        prefix.starts_with("postgresql://postgres@127.0.0.1:")
-            || prefix.starts_with("postgres://postgres@127.0.0.1:"),
-        "expected loopback PG 19 URL, got {admin_url}"
-    );
-    format!("{prefix}/{db_name}{suffix}")
-}
-
-async fn create_tenant_database(admin_url: &str, db_name: &str) {
-    let admin = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(admin_url)
-        .await
-        .expect("connect admin db");
-    let major: i32 =
-        sqlx::query_scalar("SELECT current_setting('server_version_num')::int / 10000")
-            .fetch_one(&admin)
-            .await
-            .expect("read pg major version");
-    assert_eq!(major, 19, "PostgreSQL 19 is required for CL-751 tests");
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {db_name}")))
-        .execute(&admin)
-        .await
-        .expect("create disposable tenant db");
-    admin.close().await;
-}
-
-async fn migrate_and_boot_tenant(pool: &PgPool) -> Identity {
-    let identity = Identity {
-        server_id: Uuid::new_v4(),
-        incarnation: Uuid::new_v4(),
-    };
-    checklist_store_core::migrate(pool, checklist_store_migrations::migrator())
-        .await
-        .expect("apply migrations");
-    checklist_store_core::initialize(pool, identity, InitialMode::Writable)
-        .await
-        .expect("initialize store");
-    identity
-}
-
-pub(crate) async fn drop_disposable_db(admin_url: &str, db_name: &str) {
-    let mut conn = PgConnection::connect(admin_url)
-        .await
-        .expect("connect admin db for teardown");
-    let drop_stmt = format!("DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE)");
-    sqlx::raw_sql(AssertSqlSafe(drop_stmt))
-        .execute(&mut conn)
-        .await
-        .expect("drop disposable tenant db");
-    conn.close().await.expect("close admin db connection");
+        .expect("set CHECKLIST_STORE_TEST_DATABASE_URL to disposable loopback PG 19")
 }
 
 pub(crate) async fn seed_imported_ticket_and_action(

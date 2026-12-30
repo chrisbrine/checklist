@@ -18,7 +18,7 @@ use time::OffsetDateTime;
 
 use super::harness::{Cl755Fixture, PROJ, github_item};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn link_refuses_already_linked_and_unlink_preserves_record_and_cancels_outbox() {
     let fx = Cl755Fixture::open().await;
     fx.insert_ticket("task-a", "EXT-1", "Existing ticket A")

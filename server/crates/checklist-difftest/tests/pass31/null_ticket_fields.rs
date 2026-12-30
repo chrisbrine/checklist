@@ -11,7 +11,7 @@ const NULL_ACTIVE: &str = "cl764-null-active";
 const NULL_REVIEW: &str = "cl764-null-review";
 const NULL_BLOCKED: &str = "cl764-null-blocked";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_764_my_work_and_work_resume_handle_null_priority_and_kind() {
     let env = Pass31Env::new().await;
     seed_null_tickets(&env).await;

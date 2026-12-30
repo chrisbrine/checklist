@@ -1,7 +1,7 @@
 //! Shared PostgreSQL 19 + live HTTPS MCP fixture for CL-722 integration tests.
 
 use super::server;
-use crate::identity_fixture::{Fixture, Key, PROJECT, machine_approval, native_binding};
+use crate::suite_pass39_cl722::identity_fixture::{Fixture, Key, PROJECT, machine_approval, native_binding};
 use checklist_client::{
     commands::{Server, mcp::Mcp},
     transport::Trust,

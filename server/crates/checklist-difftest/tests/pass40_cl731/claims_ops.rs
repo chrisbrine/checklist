@@ -7,7 +7,7 @@
 use super::harness::{
     EPIC_ID, RecoveryEnv, TASK_TAKEOVER, TASK_TOKEN, TASK_WRITER, assert_no_secret_exposure,
 };
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl731::identity_fixture::PROJECT;
 use serde_json::{Value, json};
 use uuid::Uuid;
 

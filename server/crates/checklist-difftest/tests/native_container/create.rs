@@ -59,7 +59,7 @@ async fn assert_agent_event(case: &Case, project: &str) {
     assert_eq!(origin.as_deref(), Some("agent"));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn agent_creates_a_project_without_owner_proof_and_continues_setup() {
     let case = Case::new("claude", false, true).await;
     let admission = case
@@ -110,7 +110,7 @@ async fn agent_creates_a_project_without_owner_proof_and_continues_setup() {
     assert_eq!(edited["name"], "Renamed by its agent", "{edited}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn agent_project_create_keeps_capability_and_root_limits() {
     let case = Case::new("claude", false, true).await;
     let mut narrow = case.binding.clone();
@@ -129,7 +129,7 @@ async fn agent_project_create_keeps_capability_and_root_limits() {
     assert_eq!(count_named(&case).await, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn agent_project_create_stops_at_the_installation_ceiling() {
     let case = Case::new("claude", false, true).await;
     sqlx::query(
@@ -150,7 +150,7 @@ async fn agent_project_create_stops_at_the_installation_ceiling() {
 
 /// Without all_projects, the creator's machine gets a project-only workspace grant,
 /// so the creator and the machine's other live container sessions act there.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn creator_machine_gets_access_without_all_projects() {
     let case = Case::new("claude", false, false).await;
     let (status, reply) = create(&case, &case.root, &create_args()).await;
@@ -169,7 +169,7 @@ async fn creator_machine_gets_access_without_all_projects() {
 
 /// A repeated create never re-grants or discloses an existing project, such as
 /// one whose creator grant the owner revoked: it makes a new project.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn repeated_create_never_regrants_an_existing_project() {
     let case = Case::new("claude", false, false).await;
     let (_, first) = create(&case, &case.root, &create_args()).await;
@@ -194,7 +194,7 @@ async fn repeated_create_never_regrants_an_existing_project() {
 }
 
 /// The creator's machine grant carries the creator's own effective capabilities.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn narrow_creator_gains_nothing_beyond_its_capabilities() {
     let case = Case::new("claude", false, false).await;
     let mut narrow = case.binding.clone();

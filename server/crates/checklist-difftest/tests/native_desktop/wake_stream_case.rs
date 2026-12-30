@@ -66,7 +66,7 @@ async fn serve_hint_router(
     (url, server, client)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn http_hint_stream_preserves_legacy_clients_and_serves_opted_in_context() {
     let case = container_case().await;
     let (wake_tx, wake_rx) = watch::channel(());
@@ -163,7 +163,7 @@ async fn seed_explain_rows(case: &Case) {
     .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn hints_sql_explain_uses_pk_index_lookups_for_wake_context() {
     let case = container_case().await;
     active_claim(&case, "claude_container").await;
@@ -207,7 +207,7 @@ async fn hints_sql_explain_uses_pk_index_lookups_for_wake_context() {
     assert!(!plan.contains("Seq Scan on sessions a"), "{plan}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn http_hint_stream_closes_cleanly_on_shutdown_and_rejects_new_connects() {
     let case = container_case().await;
     let (_wake_tx, wake_rx) = watch::channel(());

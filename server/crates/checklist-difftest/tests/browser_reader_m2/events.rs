@@ -215,7 +215,7 @@ fn integration_events() -> Vec<EventDraft> {
     ]
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn integration_changes_are_scoped_live_and_on_replay() {
     let (f, _, http, _running) = start_m2_http().await;
     seed_links(&f).await;

@@ -10,7 +10,7 @@ use checklist_domain::identity::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn http_identity_routes_use_closed_input_and_no_store() {
     let f = Fixture::new().await;
     let key = Key::new();
@@ -273,7 +273,7 @@ async fn assert_owner_http_reauthentication(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn http_refresh_classifies_the_first_credential_check() {
     let f = Fixture::new().await;
     let (base, client, task) = serve(&f).await;

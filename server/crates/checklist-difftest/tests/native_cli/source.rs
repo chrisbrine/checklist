@@ -32,14 +32,13 @@ use tokio::{
 };
 use uuid::Uuid;
 
-#[path = "../assembly/launch/transfer_profile.rs"]
-mod transfer_profile;
+use checklist_difftest_support::assembly::transfer_profile;
 
 const INSTRUCTIONS: &[u8] = b"Synthetic native capture instructions.\n";
 const MANAGED_BUCKET: &str = "checklist-managed";
 const EXPORT_BUCKET: &str = "checklist-exports";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[ignore = "requires a disposable root Linux gate with private cgroups, PostgreSQL and Garage"]
 async fn pinned_codex_broker_submits_its_source_capture_for_review() {
     let scratch = PathBuf::from(std::env::var_os("CHECKLIST_6A_SCRATCH").unwrap());

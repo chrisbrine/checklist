@@ -27,7 +27,7 @@ fn delivery(note: &Value) -> &Value {
     &note["deliveries"][0]["id"]
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_queue_observation_mcp_pickup_reply_and_explicit_ack() {
     let case = Case::new(DesktopProvider::Codex, true).await;
     let before_activation = case.note(false).await;
@@ -114,7 +114,7 @@ async fn assert_codex_pickup_reply_and_ack(case: &Case, note: &Value) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn claude_transport_held_pickup_and_one_exact_reply_then_ack() {
     let case = Case::new(DesktopProvider::Claude, true).await;
     let note = case.note(true).await;
@@ -198,7 +198,7 @@ async fn assert_uninvited_claude_reply_refused(case: &Case) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn claude_lost_status_records_delivery_uncertain() {
     assert_claude_observation_uncertainty(json!({
         "stage":"host_status_record_failed","failed_write":"delivery_host_status",
@@ -207,7 +207,7 @@ async fn claude_lost_status_records_delivery_uncertain() {
     .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn claude_lost_reply_records_delivery_uncertain() {
     assert_claude_observation_uncertainty(json!({
         "stage":"native_reply_record_failed","failed_write":"native_reply_record",
@@ -216,7 +216,7 @@ async fn claude_lost_reply_records_delivery_uncertain() {
     .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn claude_reply_requires_the_same_send_authority_at_claim_admit_and_reply() {
     for (can_send, revoke_before_admit) in [(false, false), (true, true), (true, false)] {
         let case = Case::with_send(DesktopProvider::Claude, true, can_send).await;
@@ -258,7 +258,7 @@ async fn claude_reply_requires_the_same_send_authority_at_claim_admit_and_reply(
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn refuses_wrong_audience_provider_machine_thread_and_generation() {
     let case = Case::new(DesktopProvider::Codex, true).await;
     let body = json!({"target":case.target,"lease":{"action":"claim"}});
@@ -300,7 +300,7 @@ async fn refuses_wrong_audience_provider_machine_thread_and_generation() {
     assert_eq!(value["error"]["code"], "FORBIDDEN");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_storage_freshness_health_and_durable_open_cooldown() {
     let case = Case::new(DesktopProvider::Codex, true).await;
     assert!(case.lease(json!({"action":"claim"})).await.is_null());
@@ -420,7 +420,7 @@ async fn adjust_prior_codex_open(case: &Case, index: usize) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn unknown_effect_stays_pickup_only_and_is_never_dispatched_again() {
     let case = Case::new(DesktopProvider::Claude, true).await;
     let note = case.note(false).await;
@@ -474,7 +474,7 @@ async fn assert_claim_still_active(case: &Case) {
     assert_eq!(row.3, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn closure_needs_independent_evidence_and_returns_the_exact_claim_for_pickup() {
     let case = Case::new(DesktopProvider::Claude, true).await;
     let note = case.note(false).await;
@@ -534,7 +534,7 @@ async fn closure_needs_independent_evidence_and_returns_the_exact_claim_for_pick
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn shared_codex_host_cannot_release_a_claim_even_with_positive_witness_fields() {
     let case = Case::new(DesktopProvider::Codex, true).await;
     active_claim(&case, "codex_desktop").await;
@@ -549,7 +549,7 @@ async fn shared_codex_host_cannot_release_a_claim_even_with_positive_witness_fie
     assert_claim_still_active(&case).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn stale_grant_at_admit_keeps_pickup_and_creates_no_effect() {
     let case = Case::new(DesktopProvider::Claude, true).await;
     let note = case.note(false).await;

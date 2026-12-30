@@ -9,18 +9,18 @@ use checklist_integration_core::{
     BugStarterFields, CredentialKind, ExternalItem, ExternalVisibility, LinkFilterConfig,
     SetupMethodKind, StartMode, TicketKind, TicketPriority,
 };
-use checklist_store_core::{Identity, InitialMode, Primary};
+use checklist_store_core::{Identity, Primary};
 use checklist_store_integrations::{
     AtomicIntakeInput, ConnectionState, CreateConnectionInput, CreateLinkInput, CredentialStorage,
     EpicMode, ExternalItemRecord, IntakeOutcome, IntegrationLinkRecord, IntegrationStore,
 };
+use checklist_test_pg::IntegrationTempDb;
 use serde_json::{Value, json};
-use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::sessions::TestSnapshotStore;
 
-const BASE_URL_ENV: &str = "CHECKLIST_STORE_TEST_DATABASE_URL";
 pub(crate) const PROJECT_ID: &str = "proj-act";
 
 #[derive(Clone, Debug, Eq, PartialEq, sqlx::FromRow)]
@@ -41,38 +41,21 @@ pub(crate) struct ActivityFixture {
     pub(crate) store: IntegrationStore,
     pub(crate) snapshots: Arc<TestSnapshotStore>,
     pub(crate) service: IntegrationActivityService<TestSnapshotStore>,
-    admin_url: String,
-    db_name: String,
+    temp_db: IntegrationTempDb,
 }
 
 impl ActivityFixture {
     pub(crate) async fn open() -> Self {
-        let admin_url = std::env::var(BASE_URL_ENV)
+        let _ = tokio::runtime::Handle::current();
+        let temp_db = IntegrationTempDb::try_open("cl750", 8, true)
+            .await
             .expect("set CHECKLIST_STORE_TEST_DATABASE_URL to disposable loopback PG 19");
-        let port = parse_loopback_port(&admin_url);
-        let db_name = format!("cl750_{}", Uuid::new_v4().simple());
-        run_admin_sql(&admin_url, &format!("CREATE DATABASE {db_name}")).await;
-        Self::boot(admin_url, &port, db_name).await
-    }
-
-    async fn boot(admin_url: String, port: &str, db_name: String) -> Self {
-        let url = format!("postgresql://postgres@127.0.0.1:{port}/{db_name}?sslmode=disable");
-        let pool = PgPoolOptions::new()
-            .max_connections(8)
-            .connect(&url)
+        let identity = temp_db.identity;
+        let pool = temp_db.pool.clone();
+        sqlx::raw_sql(include_str!("seed.sql"))
+            .execute(&pool)
             .await
-            .unwrap();
-        checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
-            .await
-            .unwrap();
-        let identity = Identity {
-            server_id: Uuid::new_v4(),
-            incarnation: Uuid::new_v4(),
-        };
-        checklist_store_core::initialize(&pool, identity, InitialMode::Writable)
-            .await
-            .unwrap();
-        seed_partitions_and_base(&pool, identity).await;
+            .expect("seed base project");
 
         let primary = Arc::new(Primary::for_verified_primary(pool.clone(), identity));
         let store = IntegrationStore::from_primary(&primary);
@@ -84,8 +67,7 @@ impl ActivityFixture {
             store,
             snapshots,
             service,
-            admin_url,
-            db_name,
+            temp_db,
         }
     }
 
@@ -93,18 +75,13 @@ impl ActivityFixture {
         let Self {
             pool,
             store,
-            admin_url,
-            db_name,
+            temp_db,
             ..
         } = self;
         let integration_pool = store.pool().clone();
         integration_pool.close().await;
         pool.close().await;
-        run_admin_sql(
-            &admin_url,
-            &format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"),
-        )
-        .await;
+        temp_db.teardown().await;
     }
 
     pub(crate) async fn seed_link(
@@ -218,47 +195,6 @@ pub(crate) fn expect_posted(
         ActivityOutcome::Posted(p) => *p,
         other => panic!("expected Posted, got {other:?}"),
     }
-}
-
-fn parse_loopback_port(raw: &str) -> String {
-    let stripped = raw
-        .trim_start_matches("postgresql://postgres@127.0.0.1:")
-        .trim_end_matches("/checklist_2b?sslmode=disable");
-    assert!(
-        stripped.parse::<u16>().is_ok(),
-        "expected loopback checklist_2b URL"
-    );
-    stripped.to_owned()
-}
-
-async fn run_admin_sql(admin_url: &str, sql: &str) {
-    let admin = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(admin_url)
-        .await
-        .expect("admin pg connect");
-    sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
-        .execute(&admin)
-        .await
-        .expect("admin pg exec");
-    admin.close().await;
-}
-
-async fn seed_partitions_and_base(pool: &PgPool, identity: Identity) {
-    let part_sql = "SELECT checklist.maintain_event_partition(
-            (date_trunc('month', now() AT TIME ZONE 'UTC') + (m || ' months')::interval)::date,
-            true, $1, $2, NULL, NULL
-        ) FROM generate_series(0, 1) m";
-    sqlx::query(part_sql)
-        .bind(identity.server_id)
-        .bind(identity.incarnation)
-        .execute(pool)
-        .await
-        .expect("event partition");
-    sqlx::raw_sql(include_str!("seed.sql"))
-        .execute(pool)
-        .await
-        .expect("seed base project");
 }
 
 fn connection_input(provider_id: &str, host: &str) -> CreateConnectionInput {

@@ -1,21 +1,21 @@
 use super::*;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn health_reply_outcome_reaches_the_current_orchestrator_once() {
     check_outcome_delivery(Orchestrator::Other).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn health_reply_to_a_triage_plan_stays_in_history() {
     check_outcome_delivery(Orchestrator::None).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn health_reply_outcome_does_not_echo_to_the_replying_orchestrator() {
     check_outcome_delivery(Orchestrator::Holder).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn outcome_with_zero_recipients_has_a_history_only_receipt() {
     let case = Case::new().await;
     let (holder, _) = enroll_workers(&case).await;

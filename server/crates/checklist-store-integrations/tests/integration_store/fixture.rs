@@ -4,7 +4,7 @@ use checklist_integration_core::{
     BugStarterFields, CredentialKind, ExternalActionKind, ExternalVisibility, LinkFilterConfig,
     NormalizedExternalState, SetupMethodKind, StartMode, TicketKind, TicketPriority,
 };
-use checklist_store_core::{Identity, InitialMode, Primary};
+use checklist_store_core::{Identity, Primary};
 use checklist_store_events::finish_transaction;
 use checklist_store_integrations::{
     ActionTriggerEvent, AtomicIntakeInput, ConnectionState, CreateConnectionInput, CreateLinkInput,
@@ -12,78 +12,27 @@ use checklist_store_integrations::{
     IntegrationStore,
 };
 use checklist_store_projects::{Actor, epics};
+use checklist_test_pg::IntegrationTempDb;
 use serde_json::json;
-use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
+use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-
-const BASE_URL_ENV: &str = "CHECKLIST_STORE_TEST_DATABASE_URL";
 
 pub(crate) struct PgFixture {
     pub(crate) identity: Identity,
     pub(crate) store: IntegrationStore,
     pub(crate) pool: PgPool,
-    admin_url: String,
-    db_name: String,
+    temp_db: IntegrationTempDb,
 }
 
 impl PgFixture {
     pub(crate) async fn open() -> Self {
-        let raw = std::env::var(BASE_URL_ENV)
+        let _ = tokio::runtime::Handle::current();
+        let temp_db = IntegrationTempDb::try_open("cl744", 8, true)
+            .await
             .expect("set CHECKLIST_STORE_TEST_DATABASE_URL to disposable loopback PG 19");
-        let port = raw
-            .strip_prefix("postgresql://postgres@127.0.0.1:")
-            .and_then(|rest| rest.strip_suffix("/checklist_2b?sslmode=disable"))
-            .filter(|p| p.parse::<u16>().is_ok())
-            .expect("expected loopback checklist_2b URL")
-            .to_owned();
-        let admin = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&raw)
-            .await
-            .expect("connect to checklist_2b");
-        let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-        assert_eq!(version / 10000, 19, "require PostgreSQL 19");
-        let db_name = format!("cl744_{}", Uuid::new_v4().simple());
-        sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {db_name}")))
-            .execute(&admin)
-            .await
-            .unwrap();
-        admin.close().await;
-        Self::initialize_db(raw, &port, db_name).await
-    }
-
-    async fn initialize_db(admin_url: String, port: &str, db_name: String) -> Self {
-        let url = format!("postgresql://postgres@127.0.0.1:{port}/{db_name}?sslmode=disable");
-        let pool = PgPoolOptions::new()
-            .max_connections(8)
-            .connect(&url)
-            .await
-            .unwrap();
-        checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
-            .await
-            .unwrap();
-        let identity = Identity {
-            server_id: Uuid::new_v4(),
-            incarnation: Uuid::new_v4(),
-        };
-        checklist_store_core::initialize(&pool, identity, InitialMode::Writable)
-            .await
-            .unwrap();
-        sqlx::query(
-            "SELECT checklist.maintain_event_partition(
-                 (date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') + make_interval(months => m))::date,
-                 true, $1, $2, NULL, NULL
-             ) FROM generate_series(0, 1) AS m",
-        )
-        .bind(identity.server_id)
-        .bind(identity.incarnation)
-        .execute(&pool)
-        .await
-        .unwrap();
+        let identity = temp_db.identity;
+        let pool = temp_db.pool.clone();
         let primary = Primary::for_verified_primary(pool.clone(), identity);
         let store = IntegrationStore::from_primary(&primary);
         assert_eq!(
@@ -94,8 +43,7 @@ impl PgFixture {
             identity,
             store,
             pool,
-            admin_url,
-            db_name,
+            temp_db,
         };
         fixture.seed_project("proj-a", "Alpha", "ALP").await;
         fixture.seed_project("proj-b", "Beta", "BET").await;
@@ -282,19 +230,7 @@ impl PgFixture {
     pub(crate) async fn teardown(self) {
         self.store.pool().close().await;
         self.pool.close().await;
-        let admin = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&self.admin_url)
-            .await
-            .unwrap();
-        sqlx::raw_sql(AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-            self.db_name
-        )))
-        .execute(&admin)
-        .await
-        .unwrap();
-        admin.close().await;
+        self.temp_db.teardown().await;
     }
 }
 

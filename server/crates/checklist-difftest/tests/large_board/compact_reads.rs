@@ -92,7 +92,7 @@ async fn assert_pages(db: &mut PgConnection, filter: &Value, limit: usize) -> us
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn narrow_rows_match_full_rows_across_filters_pages_and_projects() {
     let f = Fixture::new().await;
     seed_board(&f.pool).await;
@@ -170,7 +170,7 @@ pub(crate) async fn traced(meter: &WireMeter, db: &mut PgConnection, args: &Valu
     bytes
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn narrow_reads_receive_no_unrequested_wide_values() {
     let f = Fixture::new().await;
     seed_board(&f.pool).await;

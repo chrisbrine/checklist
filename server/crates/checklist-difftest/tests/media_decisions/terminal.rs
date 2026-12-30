@@ -47,7 +47,7 @@ impl TerminalMediaNotes for Notes {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn terminal_media_waits_for_last_done_and_reuses_only_the_saved_route() {
     let h = RoundFixture::new().await;
     h.seed_type().await;
@@ -338,7 +338,7 @@ impl TerminalMediaNotes for NoInline {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn terminal_media_warning_restarts_after_one_bounded_page() {
     use checklist_store_admission::proof::AdmissionKey;
     use checklist_store_runtime::Store;

@@ -14,7 +14,7 @@ use uuid::Uuid;
 const ADD_OWNER: &str = "POST /v1/auth/owner/enrollments";
 const KEY_APPROVAL: &str = "POST /v1/auth/issuers/{id}/key-approvals";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn store_only_fence_stops_recovery_waiting_for_exclusive_admission() {
     const ADMISSION_LOCK: i64 = 0x434c_4144_4d49_5401;
     let f = Fixture::new().await;
@@ -117,7 +117,7 @@ async fn prepare_pair(
     pair_finish(approval, key, &envelope)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn signed_successor_generation_cannot_float_or_be_changed_after_signing() {
     let f = Fixture::new().await;
     let (_, machine) = f.machine(Permission::Read).await;
@@ -172,7 +172,7 @@ async fn signed_successor_generation_cannot_float_or_be_changed_after_signing() 
         .expect("target authority remains on generation two");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn revoked_approver_voids_pending_challenges_and_finishes_for_other_issuers() {
     let f = Fixture::new().await;
     let reviewer = Key::new();
@@ -269,7 +269,7 @@ async fn assert_revoked_approver_pair_refusals(
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn key_material_is_separated_and_transport_rotation_keeps_the_signing_key() {
     let f = Fixture::new().await;
     let (machine, _) = f.machine(Permission::Read).await;
@@ -437,7 +437,7 @@ async fn assert_historical_signing_key_cannot_pair_as_machine(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn concurrent_registration_cannot_assign_one_key_to_two_purposes() {
     let f = Fixture::new().await;
     let key = Key::new();
@@ -464,7 +464,7 @@ async fn concurrent_registration_cannot_assign_one_key_to_two_purposes() {
     assert_eq!(refusal.code(), "FORBIDDEN");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn reauthentication_replaces_a_lost_family_without_reviving_spent_refresh() {
     let f = Fixture::new().await;
     let old = &f.owner.refresh_token;

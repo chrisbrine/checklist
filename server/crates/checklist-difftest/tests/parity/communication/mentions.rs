@@ -13,16 +13,8 @@ struct MentionCase<'a> {
 struct PreparedMention {
     note: Value,
     selection: Value,
-    literal: Value,
-    refusal: Value,
     first: Value,
     prepared: Value,
-}
-
-struct MentionReceipt {
-    refused: Value,
-    saved: Value,
-    consumed: Value,
 }
 
 pub(super) async fn run() {
@@ -46,8 +38,7 @@ pub(super) async fn run() {
     let prepared = case.prepare().await;
     assert_eq!(case.message_count().await, 0);
     let mut note = prepared.note.clone();
-    let sent = case.send(&mut note, &prepared.prepared).await;
-    prepared.assert_swift(&sent);
+    case.send(&mut note, &prepared.prepared).await;
     case.assert_rebound_target(note, prepared.selection, &machine, &target_binding)
         .await;
 
@@ -106,8 +97,6 @@ impl MentionCase<'_> {
         PreparedMention {
             note,
             selection: prepare,
-            literal,
-            refusal,
             first,
             prepared,
         }
@@ -134,7 +123,7 @@ impl MentionCase<'_> {
         (prepare, exact)
     }
 
-    async fn send(&self, note: &mut Value, prepared: &Value) -> MentionReceipt {
+    async fn send(&self, note: &mut Value, prepared: &Value) {
         let body = BODY;
         note["mention_target"] = prepared["data"]["mention_target"].clone();
         let mut altered = note.clone();
@@ -178,11 +167,6 @@ impl MentionCase<'_> {
             &[(self.target, "mention")],
         )
         .await;
-        MentionReceipt {
-            refused,
-            saved,
-            consumed,
-        }
     }
 
     async fn assert_rebound_target(
@@ -231,25 +215,5 @@ impl MentionCase<'_> {
             duplicate.issuer_id
         );
         assert_eq!(self.message_count().await, 2);
-    }
-}
-
-impl PreparedMention {
-    fn assert_swift(&self, sent: &MentionReceipt) {
-        let token = &self.first["data"]["tokens"][0];
-        let choices = token["candidates"].as_array().unwrap();
-        if let Some(swift) = crate::assembly::reference::paired("3E-mentions") {
-            assert_eq!(
-                json!({
-                    "literal_query":self.literal["data"]["tokens"][0]["query"],
-                    "unprepared":self.refusal["error"]["code"],"ambiguous":self.first["data"]["state"],
-                    "start":token["start"],"end":token["end"],"candidates":choices.len(),
-                    "prepared":self.prepared["data"]["state"],"changed_body":sent.refused["error"]["code"],
-                    "state":sent.saved["data"]["delivery_status"],"ordinary_routing":sent.saved["data"]["ordinary_routing"],
-                    "consumed":sent.consumed["error"]["code"],
-                }),
-                swift
-            );
-        }
     }
 }

@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::fixture::TestHarness;
 use super::fixture_edge::{ROTATED_GH_TOKEN, VALID_GH_TOKEN};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn connect_and_edit_preserve_staged_handles_on_precheck_failures_and_replay() {
     let h = TestHarness::open().await;
     let conn_id = assert_connect_preserves_handle(&h).await;

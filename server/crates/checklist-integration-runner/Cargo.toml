@@ -24,7 +24,7 @@ uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 axum-server.workspace = true
-checklist-store-migrations.workspace = true
+checklist-test-pg = { path = "../checklist-test-pg", features = ["difftest-fixture"] }
 sqlx = { workspace = true, features = ["json", "time", "uuid"] }
 
 [lints]

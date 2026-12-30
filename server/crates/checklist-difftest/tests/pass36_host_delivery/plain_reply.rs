@@ -3,14 +3,14 @@
 
 use super::env::{Agent, Env, TASK_ACTIVE, TASK_LATE};
 use super::flow::{self, Sent};
-use crate::fixtures::PROJECT;
+use crate::suite_pass36_host_delivery::fixtures::PROJECT;
 use serde_json::{Value, json};
 
 const BODY: &str = "Please check the migration order.";
 
 /// The direct note's recipient answers an expected reply with plain `reply_to`; everyone else
 /// stays refused and the single reply allowance is consumed once.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn direct_recipient_answers_expected_reply_with_plain_reply_to() {
     let env = Env::new().await;
     let sent = direct(&env, TASK_LATE, true).await;
@@ -43,7 +43,7 @@ async fn direct_recipient_answers_expected_reply_with_plain_reply_to() {
 
 /// Without `expects_reply`, the direct recipient's plain reply also returns to the sender,
 /// alongside the current handlers; non-recipients and explicit audiences keep ticket routing.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn plain_reply_to_direct_note_returns_to_sender_alongside_handlers() {
     let env = Env::new().await;
     let unheld = direct(&env, TASK_LATE, false).await;

@@ -3,7 +3,7 @@
 //! `retry_cleanup_job` `details.not_before` isolation (CL-845 f-1 & f-3).
 
 use super::checks::read_agent_my_work;
-use crate::identity_fixture::{
+use crate::suite_pass40_cl845::identity_fixture::{
     Fixture, Key, PROJECT, approve_bound_workspace, native_binding, sign_command,
 };
 use checklist_api::retention_records as api;

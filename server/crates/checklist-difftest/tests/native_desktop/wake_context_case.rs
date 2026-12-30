@@ -293,7 +293,7 @@ async fn assert_human_answer_sanitized(case: &Case, cursor: &mut i64) {
     assert!(ctx.body_truncated);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_wake_context_covers_all_routed_note_types_and_sanitizes_body() {
     let case = container_case().await;
     active_claim(&case, "claude_container").await;

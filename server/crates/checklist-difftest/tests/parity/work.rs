@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 const AUTHORITY: &str = include_str!("../../fixtures/3C/scenarios.json");
 const REVIEW: &str = include_str!("../../fixtures/3D/scenarios.json");
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the assembled claim route and shared project work fence"
@@ -71,7 +71,7 @@ async fn claim_rechecks_the_status_category_after_the_remap_writer_commits() {
     assert_eq!(ticket_revision(&server, &ticket).await, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled Triage membership and atomic group transitions"
@@ -80,7 +80,7 @@ async fn stale_group_transition_cannot_apply_after_a_same_caller_move() {
     triage_cases::stale_group_transition_cannot_apply_after_a_same_caller_move().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled authority and project routes"
@@ -88,7 +88,7 @@ async fn stale_group_transition_cannot_apply_after_a_same_caller_move() {
 async fn concurrent_claims_owner_assignment_and_live_token_rotation() {
     let server = Assembly::start().await;
     seed_project(&server).await;
-    let fixture: Value = crate::assembly::reference::fixture("3C", AUTHORITY);
+    let fixture: Value = serde_json::from_str(AUTHORITY).expect("checked-in baseline fixture");
     let (key, machine) = server.machine(CAPS).await;
     let a = server
         .enroll(&machine, &key, &binding("worker", "claim-a", CAPS))
@@ -145,7 +145,7 @@ async fn concurrent_claims_owner_assignment_and_live_token_rotation() {
     assert_eq!(denied["error"]["code"], fixture["claim"]["owner"]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled authority, Triage, submission, review and delivery"
@@ -167,7 +167,7 @@ async fn membership(server: &Assembly, ticket: &str) -> Option<String> {
     .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled Triage, claim, completion and takeover hooks"
@@ -187,7 +187,7 @@ async fn ticket_revision(server: &Assembly, ticket: &str) -> i64 {
     .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires brokered parent and child claims with weighted lane reservations"
@@ -196,7 +196,7 @@ async fn weighted_child_lane_fences_a_sibling_until_the_first_child_releases() {
     children::weighted_child_lane_fences_a_sibling_until_the_first_child_releases().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled work health, history and signed human requests"
@@ -205,7 +205,7 @@ async fn accepted_child_progress_keeps_parent_authority_and_owner_answer_reconci
     children::accepted_child_progress_keeps_parent_authority_and_owner_answer_reconciles_known_wait().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the assembled review batch and Triage commands"
@@ -214,7 +214,7 @@ async fn frozen_review_batch_claims_only_the_original_members() {
     batch::frozen_review_batch_claims_only_the_original_members().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires broker re-enrollment and Triage authority hooks"
@@ -243,7 +243,7 @@ async fn triage(server: &Assembly, endpoint: &str, id: &str) -> Value {
         .clone()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled S3 report staging and removal fences"
@@ -252,7 +252,7 @@ async fn interrupted_report_and_batch_return_unknown_recoverable_receipts() {
     interrupted_ops::interrupted_report_and_batch_return_unknown_recoverable_receipts().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires current broker generation and assembled recovery routes"
@@ -283,7 +283,7 @@ async fn fenced_claim_cannot_checkpoint_or_recover_without_current_evidence() {
     .await;
     assert!(identity.roles.remove("reviewer"));
     let fenced = server.enroll(&machine, &key, &identity).await;
-    let baseline: Value = crate::assembly::reference::fixture("3C", AUTHORITY);
+    let baseline: Value = serde_json::from_str(AUTHORITY).expect("checked-in baseline fixture");
     assert_eq!(fenced.issuer_id, actor.issuer_id);
     assert_ne!(fenced.issuer_generation, carried.issuer_generation);
     checkpoint["progress"] = json!("Role-changed generation must not checkpoint");

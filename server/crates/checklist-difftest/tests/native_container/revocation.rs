@@ -5,7 +5,7 @@ use checklist_store_identity_service::assembly::live_actions::{
     live_agent_actions, live_agent_actions_all,
 };
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_revoked_wildcard_delivery_cannot_reappear_after_reenrollment() {
     let mut case = Case::new("claude", true, true).await;
     let wildcard = case.http.create_project(&case.fixture).await;
@@ -47,7 +47,7 @@ async fn a_revoked_wildcard_delivery_cannot_reappear_after_reenrollment() {
     assert_eq!(retained, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn primary_grant_revocation_fences_sibling_and_wildcard_routes() {
     let case = Case::new("claude", true, true).await;
     let wildcard = case.http.create_project(&case.fixture).await;
@@ -183,7 +183,7 @@ async fn grant_gap(case: &Case, project: &str) -> i64 {
     .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn narrow_subagent_is_not_widened_when_machine_scope_narrows_and_restores() {
     let case = Case::new("claude", true, true).await;
     let wildcard = case.http.create_project(&case.fixture).await;
@@ -247,7 +247,7 @@ async fn narrow_subagent_is_not_widened_when_machine_scope_narrows_and_restores(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cross_project_authorization_locks_target_machine_grant_against_revocation() {
     use checklist_store_identity::CredentialIdentity;
     use checklist_store_identity_service::assembly::authorization::AgentAction;

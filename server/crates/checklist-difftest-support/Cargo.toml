@@ -1,0 +1,75 @@
+[package]
+name = "checklist-difftest-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+difftest-fixture = [
+    "dep:axum",
+    "dep:axum-server",
+    "dep:checklist-api",
+    "dep:checklist-api-registry",
+    "dep:checklist-client",
+    "dep:checklist-domain",
+    "dep:checklist-object-operations",
+    "dep:checklist-server",
+    "dep:checklist-store-activity-service",
+    "dep:checklist-store-admission",
+    "dep:checklist-store-core",
+    "dep:checklist-store-identity",
+    "dep:checklist-store-media-service",
+    "dep:checklist-store-runtime",
+    "dep:checklist-test-pg",
+    "dep:checklist-transfer-edge",
+    "dep:rcgen",
+    "dep:reqwest",
+    "dep:ring",
+    "dep:rustls",
+    "dep:serde_json",
+    "dep:sqlx",
+    "dep:tokio",
+    "dep:uuid",
+    "checklist-api/difftest-fixture",
+    "checklist-api-registry/difftest-fixture",
+    "checklist-domain/difftest-fixture",
+    "checklist-object-operations/difftest-fixture",
+    "checklist-server/difftest-fixture",
+    "checklist-store-runtime/difftest-fixture",
+    "checklist-test-pg/difftest-fixture",
+    "checklist-transfer-edge/difftest-fixture",
+]
+
+[dependencies]
+axum = { workspace = true, optional = true }
+axum-server = { workspace = true, optional = true }
+checklist-api = { path = "../checklist-api-http", optional = true }
+checklist-api-registry = { path = "../checklist-api-registry", optional = true }
+checklist-client = { path = "../checklist-client", optional = true }
+checklist-domain = { path = "../checklist-domain", optional = true }
+checklist-object-operations = { path = "../checklist-object-operations", optional = true }
+checklist-server = { path = "../checklist-server", optional = true }
+checklist-store-activity-service = { path = "../checklist-store-activity-service", optional = true }
+checklist-store-admission = { path = "../checklist-store-admission", optional = true }
+checklist-store-core = { path = "../checklist-store-core", optional = true }
+checklist-store-identity = { path = "../checklist-store-identity", optional = true }
+checklist-store-media-service = { path = "../checklist-store-media-service", optional = true }
+checklist-store-runtime = { path = "../checklist-store-runtime", optional = true }
+checklist-test-pg = { path = "../checklist-test-pg", optional = true }
+checklist-transfer-edge = { path = "../checklist-transfer-edge", optional = true }
+rcgen = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["process"], optional = true }
+uuid = { workspace = true, optional = true }
+
+[dev-dependencies]
+futures-util.workspace = true
+
+[lints]
+workspace = true

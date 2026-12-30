@@ -328,7 +328,7 @@ async fn assert_three_lock_turns(f: &Fixture, first_id: &str) {
 /// `run_no_scan` must keep `t-f4-0-blk` with 0 `commands` reads and break
 /// before `t-f4-1-p2` (`tickets_complete = false`) instead of falling through
 /// into unshared `closed_turn`/`scan_single` for `t-f4-1-p2` and `t-f4-2-p3`.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn partial_blocked_batch_does_not_fall_through_to_unshared_scan() {
     let f = init_purge_fixture().await;
     seed_blocked_ticket(&f.pool, "t-f4-0-blk", "CL-8840", "n-f4-blk", "del-f4-unk").await;

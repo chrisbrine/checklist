@@ -1,7 +1,7 @@
 //! CL-1034 Round 2 regressions over private TLS: F1 long project selectors and F3 browser work-claim vault.
 use super::*;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn browser_owner_work_claim_lifecycle_keeps_claim_token_server_side_and_session_bound() {
     let (f, mut reader, http, _server) = writer_http_fixture().await;
     seed_work_statuses(&f).await;

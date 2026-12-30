@@ -21,7 +21,7 @@ async fn get(h: &TestHarness, token: &str, id: &str, query: &str) -> (u16, Value
     )
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn membership_is_owner_only_and_returns_only_account_labels() {
     let h = TestHarness::open().await;
     let id = h.connect_github_vault().await;
@@ -59,7 +59,7 @@ async fn membership_is_owner_only_and_returns_only_account_labels() {
     h.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn continuation_is_bound_to_request_and_connection_revision() {
     let h = TestHarness::open().await;
     let id = h.connect_github_vault().await;
@@ -145,7 +145,7 @@ async fn import_sentry(h: &TestHarness, link: &str) -> checklist_store_integrati
         .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn regional_and_neutral_sentry_accounts_share_link_and_import_identity() {
     use checklist_store_integrations::IntakeOutcome;
     let h = TestHarness::open().await;

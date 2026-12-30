@@ -33,7 +33,7 @@ uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 axum-server.workspace = true
-checklist-store-migrations.workspace = true
+checklist-test-pg = { path = "../checklist-test-pg", features = ["difftest-fixture"] }
 reqwest.workspace = true
 ring.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }

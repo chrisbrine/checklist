@@ -1,7 +1,9 @@
 //! Isolated PG 19 + loopback MCP live verification for CL-723 across providers,
 //! roles, refresh, and live grant additions/revocations.
 
-use crate::identity_fixture::{Fixture, Key, PROJECT, machine_approval, native_binding};
+use checklist_difftest_support::identity::{
+    Fixture, Key, PROJECT, machine_approval, native_binding,
+};
 use checklist_api_registry::registry::{BOUNDED_RAW_BYTES, catalog_capabilities};
 use checklist_client::commands::mcp::PROTOCOL;
 use checklist_domain::identity::{BrokerBinding, KeyPurpose, MachineApproval, Origin, Permission};

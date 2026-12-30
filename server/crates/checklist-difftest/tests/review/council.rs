@@ -111,7 +111,7 @@ async fn submission(
     args
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn council_reports_are_bound_and_never_replace_a_verdict() {
     let case = Case::with_providers(["codex", "codex", "codex", "claude", "gemini"]).await;
     let task = task(&case).await;

@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::fixture::{PgFixture, sample_connection_input, sample_intake_input, sample_link_input};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn outbox_blocks_purge_until_settled_and_purge_keeps_tombstone() {
     let fx = PgFixture::open().await;
     let (conn_id, link_id) = fx.seed_github_link("acme/purge-repo").await;
@@ -286,7 +286,7 @@ async fn assert_purged_tombstone_state(
     ));
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn credentials_never_appear_in_project_or_portable_exports() {
     let fx = PgFixture::open().await;
     let mut c1 = sample_connection_input("github", "github.com");

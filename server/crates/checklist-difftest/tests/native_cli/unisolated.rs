@@ -11,7 +11,7 @@ use uuid::Uuid;
 #[path = "source_dispatch.rs"]
 mod source_dispatch;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn shared_host_socket_has_no_worker_catalog_or_claim_access() {
     let Some(shim) = std::env::var_os("CHECKLIST_5B_SHIM") else {
         eprintln!("shared-host fixture needs the disposable gate's Checklist executable");

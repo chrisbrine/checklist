@@ -1,7 +1,7 @@
 //! Snapshot continuation binding and gap-free pagination tests (CL-720).
 
 use super::harness::{Cl720Env, TimedEvent, append_timed_event, seed_attempt, seed_ticket};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass39_cl720::identity_fixture::PROJECT;
 use checklist_store_activity_service::activity::{
     ChangesCursorOrigin, ChangesReadQuery, ChangesScopeTarget, mint_changes_continuation,
 };

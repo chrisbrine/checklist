@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 const RECOVER_CLAIM: &str = "work_claim_recover";
 const RECOVER_WORK: &str = "work_recover";
 
-#[test]
+#[checklist_test_pg::pg_test]
 fn owner_claim_recovery_is_registered_as_a_client_command() {
     assert!(deployment_routes().unwrap().iter().any(|route| {
         route.path == "/v1/commands/work_claim_recover"
@@ -47,7 +47,7 @@ async fn same_device_claim_recovery_rotates_and_names_the_new_attempt() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn claim_recovery_refuses_a_second_signed_device_and_foreign_project() {
     let mut scenario = Scenario::new().await;
     let (claim, original) = claim(&scenario, 1).await;
@@ -104,7 +104,7 @@ async fn claim_recovery_refuses_a_second_signed_device_and_foreign_project() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn stopped_work_reports_unproved_native_closure_and_retains_the_claim() {
     let scenario = Scenario::new().await;
     let claim = scenario.start_work().await;
@@ -129,7 +129,7 @@ async fn stopped_work_reports_unproved_native_closure_and_retains_the_claim() {
     assert_eq!(active.as_deref(), claim["id"].as_str());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_work_recovery_reads_the_exact_trusted_completed_closure() {
     let scenario = Scenario::new().await;
     let claim = scenario.start_work().await;

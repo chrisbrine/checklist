@@ -1,10 +1,10 @@
 //! Minimal PostgreSQL 19 + HTTPS MCP harness for CL-726 (`work_impact_preview`) tests.
 
 use super::server;
-use crate::identity_fixture::{
+use crate::suite_pass39_cl726::identity_fixture::{
     Fixture, Key, add_other_project_workspace, machine_approval, native_binding,
 };
-pub(crate) use crate::identity_fixture::{OTHER_PROJECT, PROJECT};
+pub(crate) use crate::suite_pass39_cl726::identity_fixture::{OTHER_PROJECT, PROJECT};
 pub(crate) use checklist_client::commands::mcp::Mcp;
 use checklist_client::{commands::Server, transport::Trust};
 use checklist_domain::identity::{Digest, KeyPurpose, Permission};

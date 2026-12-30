@@ -6,7 +6,7 @@ use crate::consumers::{answers, set_readers};
 use crate::fixture::{ARBITRARY, RANDOM_CHURN, RANDOM_INSERTS, SEED};
 use crate::live::{CHURN, import_proof, rebuild_l0_and_validate};
 use crate::oracle::{
-    assert_layouts_match, assert_rejected, count, exec, open, rebuilt_l0_diff, refresh_probes,
+    assert_layouts_match, assert_rejected, count, exec, rebuilt_l0_diff, refresh_probes,
 };
 use sqlx::PgPool;
 
@@ -20,23 +20,19 @@ const LOSE_EDGE: &str = "DELETE FROM checklist.epic_ref_edges
 const RELEASE_O1: &str = "UPDATE checklist.workflow_records SET details = '{\"keeps\":\"none\"}'
     WHERE id = 'keep-obj-1'";
 
-/// The oracle store, the objects fixture and move-import proofs, all layouts compared.
+/// The oracle store, the objects fixture and move-import proofs, cloned from a
+/// process-wide PostgreSQL `TEMPLATE` database seeded and verified once.
 pub(crate) async fn seeded() -> PgPool {
-    let pool = open().await;
-    for (step, sql) in [
-        ("cut-seed", SEED),
-        ("cut-arbitrary", ARBITRARY),
-        ("cut-random", RANDOM_INSERTS),
-        ("cut-churn", RANDOM_CHURN),
-        ("cut-objects", OBJECTS),
-    ] {
-        exec(&pool, sql).await;
-        assert_layouts_match(&pool, step).await;
-    }
-    import_proof(&pool, ("record", "raw-cut", Some("proj-a")), &["e-1"]).await;
-    import_proof(&pool, ("record", "raw-cut-null", None), &["same-id"]).await;
-    refresh_probes(&pool).await;
-    pool
+    crate::oracle::open_from_template("seeded", |pool| async move {
+        for sql in [SEED, ARBITRARY, RANDOM_INSERTS, RANDOM_CHURN, OBJECTS] {
+            exec(&pool, sql).await;
+        }
+        assert_layouts_match(&pool, "cut-seeded").await;
+        import_proof(&pool, ("record", "raw-cut", Some("proj-a")), &["e-1"]).await;
+        import_proof(&pool, ("record", "raw-cut-null", None), &["same-id"]).await;
+        refresh_probes(&pool).await;
+    })
+    .await
 }
 
 /// Lines in which two answer sets differ, for a readable failure.

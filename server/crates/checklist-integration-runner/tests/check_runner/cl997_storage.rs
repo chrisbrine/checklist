@@ -161,7 +161,7 @@ fn registry_with_attachment(
     )
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn managed_stager_persists_attachments_and_snapshot_read_after_write_and_ordering() {
     let png_bytes = b"REAL-PNG-BINARY-PAYLOAD-CL997".to_vec();
     let registry = registry_with_attachment(OffsetDateTime::now_utc(), png_bytes.clone());

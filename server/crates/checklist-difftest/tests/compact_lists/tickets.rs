@@ -198,7 +198,7 @@ fn assert_fixture_rows(compact: &Value, full: &Value) {
     assert!(seeded.count() == TICKETS - 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn compact_ticket_rows_match_full_rows_and_named_fields() {
     let case = Case::new().await;
     let empty = json!({"project_id":PROJECT});

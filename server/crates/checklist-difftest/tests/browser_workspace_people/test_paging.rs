@@ -45,7 +45,7 @@ async fn ticket_change(f: &Fixture, project: &str, ticket: &str) {
     publish_transaction(tx, vec![update], false).await.unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn unified_reader_resets_cursor_on_visible_work_changes() {
     let (f, http, _running) = start_people_fixture().await;
     let reader = enroll_projects(&f, json!([]), 91).await;
@@ -65,7 +65,7 @@ async fn unified_reader_resets_cursor_on_visible_work_changes() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn quiet_transition_resets_roster_and_sessions_without_an_event() {
     let (f, http, _running) = start_people_fixture().await;
     let (reader, _) = enroll_agent_pair(&f, 93).await;
@@ -113,7 +113,7 @@ async fn trash(f: &Fixture, ticket: &str, trashed: bool) {
         .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn activity_trash_and_restore_reset_both_directions_with_rows_remaining() {
     let (f, http, _running) = start_people_fixture().await;
     let reader = enroll_single(

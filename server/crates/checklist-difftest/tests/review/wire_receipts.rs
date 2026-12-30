@@ -8,7 +8,7 @@ use checklist_domain::identity::{Audience, Origin};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn actual_work_authority_and_batch_review_wire_receipts() {
     let case = Case::new().await;
     let origin = Origin::parse("https://checklist.example").unwrap();

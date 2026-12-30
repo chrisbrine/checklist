@@ -12,7 +12,7 @@ use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_721_owner_direction_and_urgent_work_survive_routine_flood() {
     let env = Pass31Env::new().await;
     let (mut mcp_a, mut mcp_b) = (env.mcp(&env.worker_a), env.mcp(&env.worker_b));
@@ -119,7 +119,7 @@ async fn verify_ordinary_continuation(env: &Pass31Env, mcp: &mut Mcp, first: &Va
     assert_eq!(seen.len(), total);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_721_recipient_generation_role_reply_obligation_and_dedup() {
     let env = Pass31Env::new().await;
     let (mut mcp_a, mut mcp_b) = (env.mcp(&env.worker_a), env.mcp(&env.worker_b));
@@ -201,7 +201,7 @@ fn assert_filtering_and_dedup(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_721_lower_bounds_continuations_never_false_idle_and_bounded_cost() {
     let env = Pass31Env::new().await;
     let mut mcp_b = env.mcp(&env.worker_b);

@@ -54,7 +54,7 @@ fn fault_source_config(t0: OffsetDateTime) -> FakeSourceConfig {
     cfg
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn fault_isolation_marks_account_vs_link_health_accurately_and_continues() {
     let fx = TestHarness::start(build_registry(fault_source_config(
         OffsetDateTime::now_utc(),
@@ -194,7 +194,7 @@ fn cap_overlap_config(cursor_ts: OffsetDateTime) -> FakeSourceConfig {
     cfg
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn per_run_cap_carries_over_and_five_minute_cursor_overlap_deduplicates() {
     let cursor_ts = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
     let fx = TestHarness::start(build_registry(cap_overlap_config(cursor_ts))).await;
@@ -266,7 +266,7 @@ async fn run_project_check(
     runner.execute_run(&admitted.run_id).await.unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn page_limit_resumes_without_skipping_the_tail() {
     let (fx, link) = paged_link().await;
     let runner = fx
@@ -305,7 +305,7 @@ impl LinkItemProcessor for FailFlush {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn failed_activity_flush_preserves_cursor_and_completed_counts() {
     let (fx, link) = paged_link().await;
     let run = fx.admit_owner_global_check().await;

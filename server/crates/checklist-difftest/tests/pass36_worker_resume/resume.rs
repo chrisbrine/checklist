@@ -1,11 +1,11 @@
 //! Complete context loss twice: the same session reconnects with nothing in memory, then a
 //! brand-new session continues. Each recovers from one `work_resume` read (CL-663 step e).
 
-use crate::agent::Agent;
-use crate::board::Board;
-use crate::identity_fixture::PROJECT;
-use crate::question::STRATEGY;
-use crate::start::Ticket;
+use crate::suite_pass36_worker_resume::agent::Agent;
+use crate::suite_pass36_worker_resume::board::Board;
+use crate::suite_pass36_worker_resume::identity_fixture::PROJECT;
+use crate::suite_pass36_worker_resume::question::STRATEGY;
+use crate::suite_pass36_worker_resume::start::Ticket;
 use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
 

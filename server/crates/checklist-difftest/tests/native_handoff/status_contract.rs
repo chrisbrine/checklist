@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 const CLOSURE: &str = "fixture-closure";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn service_info_answers_during_an_exclusive_admission_hold() {
     let case = Case::new("codex_desktop").await;
     seed_triage(&case).await;
@@ -37,7 +37,7 @@ async fn service_info_answers_during_an_exclusive_admission_hold() {
     server.abort();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn recovery_lists_a_verified_resumption_with_notice_bodies() {
     let mut case = Case::new("codex_desktop").await;
     let session = case.starter.issuer_id.clone();
@@ -76,7 +76,7 @@ async fn recovery_lists_a_verified_resumption_with_notice_bodies() {
     server.abort();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn binding_only_reenrollment_reports_the_recovery_required_orchestration() {
     let mut case = Case::new("codex_desktop").await;
     seed_triage(&case).await;
@@ -119,7 +119,7 @@ async fn binding_only_reenrollment_reports_the_recovery_required_orchestration()
     server.abort();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_preparation_guides_an_ungrouped_dispatcher() {
     let case = Case::new("codex_desktop").await;
     let reply = start(&case).await;
@@ -156,7 +156,7 @@ async fn codex_preparation_guides_an_ungrouped_dispatcher() {
     assert_mac_draft_steps(step);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_fallback_names_the_mac_draft_buttons() {
     let case = Case::with_reporter("codex_desktop", false).await;
     let reply = start(&case).await;
@@ -177,7 +177,7 @@ async fn codex_fallback_names_the_mac_draft_buttons() {
     assert!(instruction.contains("work_claim"), "{instruction}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_preparation_gives_a_caller_with_another_triage_its_own_guidance() {
     let case = Case::new("codex_desktop").await;
     seed_triage(&case).await;
@@ -211,7 +211,7 @@ async fn codex_preparation_gives_a_caller_with_another_triage_its_own_guidance()
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_preparation_tells_a_reenrolled_orchestrator_to_resume_not_start() {
     let mut case = Case::new("codex_desktop").await;
     seed_triage(&case).await;
@@ -239,7 +239,7 @@ async fn codex_preparation_tells_a_reenrolled_orchestrator_to_resume_not_start()
     assert_eq!(reply["_checklist"]["notices"], json!([text]));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_preparation_names_resume_for_a_member_of_the_recovering_triage() {
     let mut case = Case::new("codex_desktop").await;
     seed_triage(&case).await;
@@ -253,7 +253,7 @@ async fn codex_preparation_names_resume_for_a_member_of_the_recovering_triage() 
     assert!(membership.get("start_command").is_none(), "{membership}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_preparation_keeps_the_current_orchestrator_text() {
     let case = Case::new("codex_desktop").await;
     seed_triage(&case).await;

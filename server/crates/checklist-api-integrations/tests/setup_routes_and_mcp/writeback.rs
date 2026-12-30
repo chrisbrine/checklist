@@ -97,7 +97,7 @@ async fn call(h: &TestHarness, args: &Value) -> (u16, Value) {
     (status.as_u16(), reply)
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn missed_done_delivers_only_the_selected_issue_once_per_provider() {
     for (provider, expected_kind) in [
         ("sentry", "resolve"),
@@ -147,7 +147,7 @@ async fn missed_done_delivers_only_the_selected_issue_once_per_provider() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn missed_done_refuses_stale_unreviewed_disabled_and_unauthorized_targets() {
     let h = TestHarness::open().await;
     let args = select(&h, "github").await;
@@ -188,7 +188,7 @@ async fn missed_done_refuses_stale_unreviewed_disabled_and_unauthorized_targets(
     h.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn missed_done_accepts_a_new_import_after_regional_sentry_relink() {
     let h = TestHarness::open().await;
     let old = make_link(&h, "sentry").await;
@@ -233,7 +233,7 @@ async fn missed_done_accepts_a_new_import_after_regional_sentry_relink() {
     h.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn missed_done_rejects_wrong_code_hosts_and_untrusted_sentry_hosts() {
     for provider in ["github", "gitea", "sentry"] {
         let h = TestHarness::open().await;

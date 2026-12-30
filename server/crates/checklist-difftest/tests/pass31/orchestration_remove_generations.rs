@@ -12,7 +12,7 @@ use checklist_client::commands::mcp::Mcp;
 use checklist_domain::identity::BrokerBinding;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_780_codex_orchestrated_remove_guard_and_generation_views() {
     let env = Pass31Env::new().await;
     let mut lead = env.mcp(&env.worker_a);
@@ -43,7 +43,7 @@ async fn cl_780_codex_orchestrated_remove_guard_and_generation_views() {
     assert_owner_remove_ok(&env, &owner_task).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_780_claude_t3_orchestrated_remove_guard_and_generation_views() {
     let env = Pass31Env::new().await;
     let (key, machine, binding, _first, mut lead) = start_claude_triage(&env).await;

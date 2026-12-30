@@ -93,7 +93,7 @@ async fn poll_global_op(
     Ok(read)
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn agent_can_poll_own_global_check_operation_while_others_and_store_ops_stay_refused() {
     let h = TestHarness::open().await;
     h.set_project_rule_changes("proj-a", "allowed").await;

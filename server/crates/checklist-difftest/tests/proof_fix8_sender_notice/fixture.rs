@@ -1,4 +1,4 @@
-use crate::fixtures::{Fixture, Key, PROJECT, machine_approval, native_binding};
+use crate::suite_proof_fix8_sender_notice::fixtures::{Fixture, Key, PROJECT, machine_approval, native_binding};
 use checklist_api::communication::{decode_command_args, worker_write_composed};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};

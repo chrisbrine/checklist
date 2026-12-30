@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::fixture::{PgFixture, sample_intake_input};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn check_run_join_observer_scope_isolation_and_interval_settings() {
     let fx = PgFixture::open().await;
     assert_installation_interval_settings(&fx).await;
@@ -196,7 +196,7 @@ async fn assert_fractional_round_trips(fx: &PgFixture) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn restore_and_new_incarnation_pause_links_and_block_outbox_until_confirmed() {
     let fx = PgFixture::open().await;
     let link_id = seed_active_link_with_pending_action(&fx).await;

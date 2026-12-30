@@ -6,7 +6,7 @@ use serde_json::json;
 use super::fixture::TestHarness;
 use super::mcp_helper::seed_imported_ticket_and_action;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn scopes_preview_link_edit_and_remove_preserve_tickets_and_tombstones() {
     let h = TestHarness::open().await;
     let conn_id = h.connect_github_vault().await;

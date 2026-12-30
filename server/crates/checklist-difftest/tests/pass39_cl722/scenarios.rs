@@ -3,7 +3,7 @@
 
 use super::env::{Cl722Env, TASK_A1};
 use super::schema::{ToolCatalog, assert_no_secrets, validate_and_execute_my_work};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass39_cl722::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 

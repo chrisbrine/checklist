@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn setup_and_enrollment_sync_convert_wildcard_rows_to_physical_workspace() {
     let mut case = Case::new("codex", false, true).await;
     let project = case.http.create_project(&case.fixture).await;

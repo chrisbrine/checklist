@@ -2,7 +2,7 @@
 //! `events_scope_newest_idx` and never walk NULL-kind (Swift-era) history. The production statements are included
 //! byte for byte; the pre-CL-690 statements are the result oracle and show
 //! that the buffer budget rejects the old scan.
-use crate::identity_fixture::{create_disposable_database, disposable_endpoint};
+use checklist_difftest_support::identity::{create_disposable_database, disposable_endpoint};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 const FENCE: &str =

@@ -1,4 +1,4 @@
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the assembled production route manifest"
@@ -95,7 +95,7 @@ async fn assert_public_listener_matches_manifest(
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled reauthentication"

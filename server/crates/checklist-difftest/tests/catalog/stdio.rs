@@ -1,4 +1,4 @@
-use super::{CAPS, PRIVATE_HOOKS, append_tools, compare_swift_catalog, modern_catalog, rpc};
+use super::{CAPS, PRIVATE_HOOKS, append_tools, modern_catalog, rpc};
 use crate::assembly::{Assembly, binding};
 use crate::identity_fixture::Key;
 use checklist_client::commands::{
@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 const DESCRIPTOR: i32 = 198;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled native setup admission"
@@ -185,7 +185,7 @@ unsafe extern "C" {
     fn dup2(old: i32, new: i32) -> i32;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the qualified Rust stdio shim and assembled MCP"
@@ -207,17 +207,12 @@ async fn rust_stdio_compares_disconnected_and_enrolled_catalogs() {
     setup_binding.root_ref = "stdio-fresh-native-ref".into();
     setup_binding.root_fingerprint = Digest::hash(b"synthetic stdin workspace");
     let mut setup = Some((setup_machine(&server).await, setup_binding));
-    let swift = super::swift_catalog();
-    let mut differences = 0;
     for scope in ["disconnected", "worker", "setup"] {
         let (mut child, broker) =
             launch_stdio_shim(&server, &worker, &path, scope, &mut setup, workspace);
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let actual = initialize_stdio_catalog(&mut stdin, &mut stdout).await;
-        if let Some(reference) = swift.as_ref().filter(|_| scope != "worker") {
-            differences += compare_swift_catalog(scope, &actual, &reference[scope]["tools_list"]);
-        }
         if scope == "worker" {
             assert_eq!(
                 actual, expected,
@@ -233,10 +228,6 @@ async fn rust_stdio_compares_disconnected_and_enrolled_catalogs() {
         drop(stdin);
         await_stdio_shutdown(child, broker).await;
     }
-    assert_eq!(
-        differences, 0,
-        "unexplained disconnected or setup catalog differences"
-    );
 }
 
 fn launch_stdio_shim(

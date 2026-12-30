@@ -241,7 +241,7 @@ async fn assert_agent_write_counts(m: &MeasuredFixture) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl694_part1_measure_query_counts() {
     let m = MeasuredFixture::new().await;
     assert_primary_begin_counts(&m).await;
@@ -250,7 +250,7 @@ async fn cl694_part1_measure_query_counts() {
     assert_agent_write_counts(&m).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn statement_cache_retains_more_than_100_prepared_statements_on_pg19() {
     let endpoint = disposable_endpoint();
     let db = create_disposable_database(&endpoint).await;
@@ -347,37 +347,39 @@ async fn explain_browser_and_directions(m: &MeasuredFixture) {
     );
 }
 
-#[tokio::test]
-async fn explain_hot_caching_queries() {
-    let m = MeasuredFixture::new().await;
-    explain_plan(
-        &m.f.pool,
-        "check_identity",
-        "SELECT server_id,incarnation,admission_mode,authority_epoch,pg_is_in_recovery(),\
-         EXISTS (SELECT FROM checklist.promotion_boundary WHERE promoted_at IS NULL),\
-         EXISTS (SELECT FROM checklist.events_default) FROM checklist.installation WHERE singleton",
-        &[],
-    )
-    .await;
-    explain_plan(
-        &m.f.pool,
-        "project_actions_lock",
-        include_str!(
-            "../../../checklist-store-native/src/broker_sessions/project_actions_lock.sql"
-        ),
-        &[&m.agent.issuer_id, PROJECT],
-    )
-    .await;
-    let res_sql = include_str!("../../../checklist-store-projects/src/resolution.sql");
-    let res_lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN (ANALYZE, BUFFERS) {res_sql}"
-    )))
-    .bind(&m.agent.issuer_id)
-    .bind(2049_i64)
-    .fetch_all(&m.f.pool)
-    .await
-    .unwrap();
-    assert!(!res_lines.is_empty());
-    eprintln!("EXPLAIN resolution.sql:\n{}", res_lines.join("\n"));
-    explain_browser_and_directions(&m).await;
+#[checklist_test_pg::pg_test]
+fn explain_hot_caching_queries() {
+    crate::shared_rt().block_on(async {
+        let m = crate::shared_ro_measured().await;
+        explain_plan(
+            &m.f.pool,
+            "check_identity",
+            "SELECT server_id,incarnation,admission_mode,authority_epoch,pg_is_in_recovery(),\
+             EXISTS (SELECT FROM checklist.promotion_boundary WHERE promoted_at IS NULL),\
+             EXISTS (SELECT FROM checklist.events_default) FROM checklist.installation WHERE singleton",
+            &[],
+        )
+        .await;
+        explain_plan(
+            &m.f.pool,
+            "project_actions_lock",
+            include_str!(
+                "../../../checklist-store-native/src/broker_sessions/project_actions_lock.sql"
+            ),
+            &[&m.agent.issuer_id, PROJECT],
+        )
+        .await;
+        let res_sql = include_str!("../../../checklist-store-projects/src/resolution.sql");
+        let res_lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, BUFFERS) {res_sql}"
+        )))
+        .bind(&m.agent.issuer_id)
+        .bind(2049_i64)
+        .fetch_all(&m.f.pool)
+        .await
+        .unwrap();
+        assert!(!res_lines.is_empty());
+        eprintln!("EXPLAIN resolution.sql:\n{}", res_lines.join("\n"));
+        explain_browser_and_directions(m).await;
+    });
 }

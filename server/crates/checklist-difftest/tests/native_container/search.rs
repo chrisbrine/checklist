@@ -7,7 +7,7 @@ async fn search(case: &Case, text: &str) -> Value {
         .await
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_search_large_briefs_keep_scope_and_literal_matches() {
     let case = Case::new("codex", true, false).await;
     for project in [PROJECT, OTHER_PROJECT] {
@@ -34,7 +34,7 @@ async fn worker_search_large_briefs_keep_scope_and_literal_matches() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn receipt_read_reports_store_timeout_then_recovers() {
     let case = Case::new("codex", false, false).await;
     let args = json!({"project_id":PROJECT,"action":"start","name":"Test receipt"});
@@ -61,7 +61,7 @@ async fn receipt_read_reports_store_timeout_then_recovers() {
     assert_eq!(receipt["command_outcome"], "succeeded");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn source_attempt_lookup_by_key_returns_the_scoped_internal_id() {
     let case = Case::new("codex", true, false).await;
     let project = PROJECT;

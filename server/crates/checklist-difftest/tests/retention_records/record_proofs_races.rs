@@ -161,7 +161,7 @@ async fn gate(f: &Fixture, lock: &str) -> (sqlx::Transaction<'static, sqlx::Post
 /// the pass reads the part fingerprints (its first `payload_parts` access), so the hash
 /// probe that follows finds no row. The pass must read the body exactly, find the
 /// attachment and keep the original.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_proof_deleted_after_its_page_is_read_exactly() {
     let race = race(2, ATTACHMENT).await;
     let named = &race.records[0];
@@ -196,7 +196,7 @@ async fn a_proof_deleted_after_its_page_is_read_exactly() {
 /// the second must be read again and stored, and that write waits for a gate. The gate
 /// then commits the proof of a page-2 source whose new body names the attachment, as a
 /// concurrent prescan would. Page 2 must use hashes read with its own proofs.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_proof_saved_after_the_first_page_is_probed_with_its_page() {
     let race = race(66, ATTACHMENT).await;
     let (stale, late) = (&race.records[1], &race.records[65]);
@@ -231,7 +231,7 @@ async fn a_proof_saved_after_the_first_page_is_probed_with_its_page() {
 
 /// A body whose stored SHA-256 is right but which is not JSON stores no proof and keeps
 /// every closed ticket with PURGE_LIMIT, plan after plan.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn an_invalid_body_with_a_valid_digest_stores_no_proof() {
     let race = race(1, ATTACHMENT).await;
     let record = &race.records[0];
@@ -269,7 +269,7 @@ async fn an_invalid_body_with_a_valid_digest_stores_no_proof() {
 
 /// The original's object key is over 512 bytes, so no stored hash can answer for it. A
 /// warm proof of a body naming that key must still be read exactly.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_target_outside_the_hashed_domain_reads_a_warm_proof_body() {
     let attachment = format!("long-{}", "k".repeat(470));
     let race = race(1, &attachment).await;

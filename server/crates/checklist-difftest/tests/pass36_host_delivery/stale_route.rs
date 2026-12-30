@@ -4,14 +4,14 @@
 
 use super::env::{Env, TASK_ACTIVE, string};
 use super::flow;
-use crate::fixtures::PROJECT;
+use crate::suite_pass36_host_delivery::fixtures::PROJECT;
 use serde_json::{Value, json};
 
 fn direct(to: &str, body: &str) -> Value {
     json!({"project_id":PROJECT,"body":body,"recipient":{"kind":"session","session_id":to}})
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn uncertain_outcomes_keep_pickup_and_acknowledged_notes_are_never_hinted() {
     let env = Env::new().await;
     env.claim(&env.claude, TASK_ACTIVE).await;
@@ -53,7 +53,7 @@ async fn uncertain_outcomes_keep_pickup_and_acknowledged_notes_are_never_hinted(
     flow::expect_hint(&mut hints, &env.claude, &sentinel).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn superseded_generation_receipt_is_refused_and_pickup_has_one_copy() {
     let env = Env::new().await;
     let mut hints = env.net.hints(env.claude.machine(), true).await;

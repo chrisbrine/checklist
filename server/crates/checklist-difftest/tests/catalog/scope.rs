@@ -1,4 +1,4 @@
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the 3I production registry and HTTPS server"
@@ -150,7 +150,7 @@ async fn assert_worker_scope(server: &Assembly, worker: &Credentials) {
     .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled grant checks"
@@ -241,7 +241,7 @@ async fn assert_owner_switch_refused(server: &Assembly, worker: &Credentials) {
     .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled grant checks"
@@ -374,29 +374,27 @@ async fn assert_revoked_catalog(server: &Assembly, rebound: &Credentials) {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
-    ignore = "requires the paired Swift reference"
+    ignore = "requires assembled role catalogs"
 )]
-async fn paired_enrolled_and_reviewer_catalogs() {
-    let Some(reference) = swift_catalog() else {
-        return;
-    };
+async fn enrolled_and_reviewer_catalogs_omit_private_and_owner_tools() {
     let server = Assembly::start().await;
-    let mut unapproved = 0;
-    for (scope, roles, swift_scope) in [
-        ("enrolled", &["worker"][..], "enrolled"),
-        ("reviewer", &["reviewer"][..], "reviewer"),
-        ("combined", &["worker", "reviewer"][..], "enrolled"),
+    for (scope, roles) in [
+        ("enrolled", &["worker"][..]),
+        ("reviewer", &["reviewer"][..]),
+        ("combined", &["worker", "reviewer"][..]),
     ] {
         let catalog = collect_role_catalog(&server, scope, roles).await;
-        unapproved += compare_swift_catalog(scope, &catalog, &reference[swift_scope]["tools_list"]);
+        assert!(!catalog.is_empty(), "{scope} catalog must not be empty");
+        for hook in PRIVATE_HOOKS {
+            assert!(!catalog.contains_key(*hook), "{scope} exposes {hook}");
+        }
+        for name in OWNER_ONLY {
+            assert!(!catalog.contains_key(*name), "{scope} exposes owner tool {name}");
+        }
     }
-    assert_eq!(
-        unapproved, 0,
-        "unexplained catalog differences across the enrolled scopes"
-    );
 }
 
 async fn collect_role_catalog(

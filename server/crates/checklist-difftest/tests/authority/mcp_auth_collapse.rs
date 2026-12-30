@@ -10,7 +10,7 @@ use reqwest::StatusCode;
 use serde_json::json;
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn live_agent_actions_pushes_project_filter_down() {
     let harness = McpHarness::start().await;
     let (agent, _) = harness.enroll("pushdown").await;
@@ -57,7 +57,7 @@ async fn live_agent_actions_pushes_project_filter_down() {
     harness.stop().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn mcp_auth_collapse_cuts_checkouts_and_enforces_revocation_and_fences() {
     let harness = McpHarness::start().await;
     let (agent, binding) = harness.enroll("collapse").await;
@@ -205,7 +205,7 @@ async fn run_concurrent_pair(
     (ws, wb, rs, rb)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn mcp_scoped_auth_never_bleeds_across_concurrent_sessions() {
     let harness = McpHarness::start().await;
     let (writer, _) = harness.enroll("concurrent-writer").await;

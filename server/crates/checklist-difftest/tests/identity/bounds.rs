@@ -4,7 +4,7 @@ use checklist_store_identity::ReauthenticateFinish;
 use serde_json::json;
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn absent_fresh_owner_proof_creates_no_receipt_or_proof() {
     let f = Fixture::new().await;
     let args = json!({});
@@ -44,7 +44,7 @@ async fn absent_fresh_owner_proof_creates_no_receipt_or_proof() {
     assert_eq!(f.count_owner_proofs().await, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn reauth_four_row_window_reuses_unused_and_retires_expired_rows() {
     let f = Fixture::new().await;
     let mut ids = std::collections::BTreeSet::new();
@@ -96,7 +96,7 @@ async fn reauth_four_row_window_reuses_unused_and_retires_expired_rows() {
     assert_eq!(rows, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn authenticated_transaction_holds_family_until_completion_and_refuses_retirement() {
     let f = Fixture::new().await;
     let (tx, subject) = f
@@ -157,7 +157,7 @@ fn retention_routes(f: &Fixture) -> checklist_api_objects::object_retention::Rou
     )
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn retired_bearer_refuses_every_retention_projection_and_owner_import_receipt() {
     use checklist_object_operations::portable_read::PartRequest;
     use checklist_store_core::AuthError;

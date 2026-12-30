@@ -10,9 +10,6 @@ use axum::{
 };
 use checklist_api_registry::registry::{Config, Registry};
 use checklist_domain::identity::Origin;
-use rcgen::{
-    BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
-};
 use std::{
     io,
     net::TcpListener,
@@ -26,7 +23,7 @@ pub(super) async fn spawn_server(
 ) -> (String, String, JoinHandle<()>) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("https://localhost:{}", socket.local_addr().unwrap().port());
-    let (tls, ca_pem) = localhost_tls().await;
+    let (ca_pem, tls) = checklist_difftest_support::https::make_tls().await;
     let app = pass31_router(fixture, &origin, faults);
     let task = tokio::spawn(async move {
         axum_server::from_tcp_rustls(socket, tls)
@@ -36,23 +33,6 @@ pub(super) async fn spawn_server(
             .unwrap();
     });
     (origin, ca_pem, task)
-}
-
-async fn localhost_tls() -> (axum_server::tls_rustls::RustlsConfig, String) {
-    let mut ca = CertificateParams::default();
-    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let issuer = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
-    let mut leaf = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    let leaf_key = KeyPair::generate().unwrap();
-    let signed = leaf.signed_by(&leaf_key, &issuer).unwrap();
-    let cfg = axum_server::tls_rustls::RustlsConfig::from_pem(
-        signed.pem().into_bytes(),
-        leaf_key.serialize_pem().into_bytes(),
-    )
-    .await
-    .unwrap();
-    (cfg, issuer.pem())
 }
 
 fn pass31_router(fixture: &Fixture, origin: &str, faults: Arc<Faults>) -> axum::Router {

@@ -7,9 +7,7 @@ pub mod case;
 mod cases;
 #[path = "native_container/claim.rs"]
 pub mod claim;
-#[path = "identity/fixtures.rs"]
-pub mod fixtures;
+pub use checklist_difftest_support::identity as fixtures;
 #[path = "native_container/http.rs"]
 pub mod http;
-#[path = "identity/loopback.rs"]
-pub mod loopback;
+pub use checklist_difftest_support::identity::loopback as loopback;

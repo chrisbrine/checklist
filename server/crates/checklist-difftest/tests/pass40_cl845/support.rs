@@ -1,7 +1,7 @@
 //! Done-ticket/backup seeding and worker attempt drivers for Pass 40 (CL-845).
 
 use super::s3::{MANAGED_BUCKET, RECOVERY_BUCKET, TestS3};
-use crate::identity_fixture::{Fixture, OTHER_PROJECT, PROJECT};
+use crate::suite_pass40_cl845::identity_fixture::{Fixture, OTHER_PROJECT, PROJECT};
 use checklist_domain::retention_records::ClosedPolicy;
 use checklist_object_recovery::cleanup::{Cleanup, Error as CleanupError, Step, WorkerPermit};
 use checklist_store_admission::{

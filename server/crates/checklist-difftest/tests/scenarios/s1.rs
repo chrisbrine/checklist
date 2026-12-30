@@ -38,7 +38,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: Linux capture fixture, assembled HTTPS, PostgreSQL and Garage"

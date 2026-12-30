@@ -1,4 +1,4 @@
-use crate::identity_fixture::{self, Key, OWNER_ID, PROJECT};
+use crate::suite_owner_agent_roster::identity_fixture::{self, Key, OWNER_ID, PROJECT};
 use axum::{Json, response::IntoResponse};
 use checklist_domain::identity::{BrokerBinding, MachineHost, MachinePlatform, Permission};
 use checklist_store_identity::Credentials;

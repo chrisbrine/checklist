@@ -268,7 +268,7 @@ fn approved_bindings(
     (binding, other_workspace, approval)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn enrolled_desktop_root_without_reporter_never_prepares_a_native_start() {
     let case = Case::with_reporter("codex_desktop", false).await;
     for _ in 0..2 {
@@ -290,7 +290,7 @@ async fn enrolled_desktop_root_without_reporter_never_prepares_a_native_start() 
     assert_eq!(prepared, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_send_from_another_approved_workspace_does_not_settle() {
     let case = Case::new("codex_desktop").await;
     let pending = case.start().await;
@@ -319,7 +319,7 @@ async fn owner_send_from_another_approved_workspace_does_not_settle() {
     assert_eq!(sent["thread_id"], json!(intended.conversation));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_send_at_a_new_workspace_revision_needs_a_new_preparation() {
     let case = Case::new("codex_cli").await;
     let result = case.start().await;
@@ -350,7 +350,7 @@ async fn owner_send_at_a_new_workspace_revision_needs_a_new_preparation() {
     assert_eq!(sent["thread_id"], json!(current.conversation));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn host_result_and_exact_attested_self_attachment_are_separate() {
     let case = Case::new("codex_desktop").await;
     case.preassign_owner().await;
@@ -490,7 +490,7 @@ async fn assert_attachment_replay(case: &Case, attached: &Credentials) {
     assert_eq!(case.event_count("session_context_attached").await, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn the_three_confirmed_failures_offer_the_app_fallback() {
     let case = Case::new("codex_desktop").await;
     case.preassign_owner().await;
@@ -542,7 +542,7 @@ async fn the_three_confirmed_failures_offer_the_app_fallback() {
     case.unchanged_authority(1).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_send_requires_native_observation_and_current_preparation() {
     let case = Case::new("codex_desktop").await;
     case.preassign_owner().await;
@@ -647,7 +647,7 @@ async fn assert_untrusted_owner_send_refused(
     assert_eq!(case.event_count("codex_owner_send_observed").await, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn unenrolled_host_has_no_start_effect_and_a_closed_ticket_refuses_attachment() {
     let case = Case::new("codex_cli").await;
     case.preassign_owner().await;

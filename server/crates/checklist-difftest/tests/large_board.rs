@@ -17,16 +17,12 @@ mod compact_reads;
 mod compact_seed;
 #[path = "large_board/delta.rs"]
 mod delta;
-#[path = "identity_support/core.rs"]
-pub mod fixtures;
+pub use checklist_difftest_support::identity as fixtures;
 #[path = "scenario_support/generic_plan.rs"]
 mod generic_plan;
-#[path = "browser_reader/net.rs"]
-pub mod net;
-#[path = "browser_reader/reader.rs"]
-pub mod reader;
-#[path = "browser_reader/seed.rs"]
-pub mod seed;
+pub use checklist_difftest_support::browser::net as net;
+pub use checklist_difftest_support::browser::reader as reader;
+pub use checklist_difftest_support::browser::seed as seed;
 #[path = "large_board/wire_meter.rs"]
 mod wire_meter;
 
@@ -77,7 +73,7 @@ async fn assert_counters_exact(pool: &PgPool) {
     assert_eq!(actual, oracle);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticket_category_counters_stay_exact_across_mutations_and_status_changes() {
     let f = Fixture::new().await;
     seed::seed_tickets(&f).await;
@@ -129,7 +125,7 @@ async fn ticket_category_counters_stay_exact_across_mutations_and_status_changes
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn keyset_paging_delta_reads_and_sse_ticket_deltas_work_end_to_end() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
@@ -395,7 +391,7 @@ async fn enroll_browser(f: &Fixture) -> Reader {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl695_plans_use_counter_tables_and_keyset_indexes() {
     let f = Fixture::new().await;
     let mut conn = f.pool.acquire().await.unwrap();
@@ -421,3 +417,6 @@ async fn cl695_plans_use_counter_tables_and_keyset_indexes() {
         "{board_str}"
     );
 }
+
+#[path = "large_board/event_fences.rs"]
+mod suite_event_fences;

@@ -8,7 +8,7 @@ const MIB: u64 = 1024 * 1024;
 const SOURCE_LIMIT: u64 = 1024 * MIB;
 const GENERAL_LIMIT: u64 = 500 * MIB;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn source_capture_size_limit() {
     if !crate::has_4a_services() {
         return;

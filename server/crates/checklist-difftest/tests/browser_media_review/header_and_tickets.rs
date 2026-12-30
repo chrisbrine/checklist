@@ -39,20 +39,18 @@ async fn seed_51_fixture(f: &Fixture) {
     )
     .await;
     let ctx = seed_51_directions(&mut db).await;
-    db.commit().await.unwrap();
-
-    for i in 0..52 {
-        seed::insert_ticket(
-            &f.pool,
-            PROJECT,
-            &format!("tkt-{i:03}"),
-            &format!("MD-{}", i + 1),
-            &format!("Ticket {i}"),
-        )
-        .await;
-    }
-
-    let mut db = f.pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO checklist.tickets
+         (project_id,id,key,revision,epic_id,status_id,title,readiness)
+         SELECT $1, 'tkt-' || lpad(i::text, 3, '0'), 'MD-' || (i + 1), 1,
+                'ep-media', 'st-ready', 'Ticket ' || i, 'ready'
+         FROM generate_series(0, 51) AS i
+         ON CONFLICT (project_id,id) DO NOTHING",
+    )
+    .bind(PROJECT)
+    .execute(&mut *db)
+    .await
+    .unwrap();
     seed_51_items_and_round(&mut db, &def, &ctx).await;
     db.commit().await.unwrap();
 }

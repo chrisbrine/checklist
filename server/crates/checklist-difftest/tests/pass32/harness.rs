@@ -1,7 +1,7 @@
 //! Shared PostgreSQL 19 + MCP fixture for Pass 32 messaging tests.
 
 use super::server;
-use crate::identity_fixture::{
+use crate::suite_pass32::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, add_other_project_workspace, machine_approval,
     native_binding,
 };

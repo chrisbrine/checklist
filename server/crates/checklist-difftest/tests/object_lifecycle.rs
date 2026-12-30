@@ -4,8 +4,7 @@
 mod admission;
 #[path = "object_lifecycle/gate.rs"]
 mod gate;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 
 pub(crate) fn has_4a_services() -> bool {
     match (

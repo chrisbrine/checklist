@@ -9,7 +9,7 @@ use checklist_store_identity::Credentials;
 use identity_fixture::{Key, machine_approval, native_binding};
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn policy_acknowledge_enforces_checkpoint_revision_manifest_and_workspace_guards() {
     let h = EligibilityHarness::new().await;
     let (task, claim) = claim_new_ticket(&h, &h.worker_a, "Pending policy").await;

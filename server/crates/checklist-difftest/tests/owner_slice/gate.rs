@@ -125,7 +125,7 @@ fn sign(request: RequestBuilder, envelope: &Envelope, key: &Key) -> RequestBuild
         .header("Checklist-Signature", key.wire_signature(envelope))
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn extended_settings_take_work_fence_before_grant_and_skip_it_on_replay() {
     let f = fixture().await;
     let routes = Routes::new(&f).await;
@@ -243,12 +243,12 @@ fn expect_settings(reply: &Value, expected: &Value) {
 #[path = "trace.rs"]
 mod trace;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn real_routes_follow_swift_switch_and_revision_sequence() {
     trace::check_rule_switch().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn scoped_if_match_is_signed_and_binds_the_terminal_receipt() {
     let f = fixture().await;
     let (key, machine) = f.machine(Permission::Write).await;
@@ -382,7 +382,7 @@ async fn check_if_match_replay(
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_read_uses_one_authenticated_snapshot() {
     let f = fixture().await;
     let (key, machine) = f.machine(Permission::Read).await;
@@ -400,7 +400,7 @@ async fn worker_read_uses_one_authenticated_snapshot() {
     .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn simultaneous_signed_saves_cannot_share_a_project_revision() {
     let f = fixture().await;
     let routes = Routes::new(&f).await;

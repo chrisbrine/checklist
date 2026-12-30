@@ -22,8 +22,9 @@ use checklist_store_integrations::{
     ConnectionState, CreateConnectionInput, CreateLinkInput, CredentialStorage,
     EditConnectionInput, EpicMode, IntegrationStore,
 };
+use checklist_test_pg::IntegrationTempDb;
 use serde_json::json;
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use sources::{TEST_HOST, TEST_PROVIDER};
@@ -35,21 +36,16 @@ pub(crate) struct TestHarness {
     pub(crate) pool: PgPool,
     pub(crate) edge_client: IntegrationEdgeClient,
     edge_handle: Handle<SocketAddr>,
-    admin_url: String,
-    db_name: String,
+    temp_db: IntegrationTempDb,
 }
 
 impl TestHarness {
     pub(crate) async fn start(registry: Arc<IntegrationProviderRegistry>) -> Self {
-        let admin_url = bootstrap::resolve_pg_url();
-        let (port, db_name) = bootstrap::create_temp_db(&admin_url).await;
-        let db_url = format!("postgresql://postgres@127.0.0.1:{port}/{db_name}?sslmode=disable");
-        let pool = PgPoolOptions::new()
-            .max_connections(8)
-            .connect(&db_url)
+        let temp_db = IntegrationTempDb::try_open("cl747", 8, true)
             .await
-            .expect("connect runner test db");
-        let identity = bootstrap::bootstrap_schema(&pool).await;
+            .expect("set CHECKLIST_STORE_TEST_DATABASE_URL or CHECKLIST_TEST_DATABASE_URL");
+        let identity = temp_db.identity;
+        let pool = temp_db.pool.clone();
         let primary = Arc::new(Primary::for_verified_primary(pool.clone(), identity));
         let store = IntegrationStore::from_primary(&primary);
         let (edge_client, edge_handle) = bootstrap::spawn_loopback_edge(identity, registry).await;
@@ -60,8 +56,7 @@ impl TestHarness {
             pool,
             edge_client,
             edge_handle,
-            admin_url,
-            db_name,
+            temp_db,
         };
         harness.insert_project("proj-alpha", "Alpha", "ALP").await;
         harness.insert_project("proj-beta", "Beta", "BET").await;
@@ -384,6 +379,6 @@ impl TestHarness {
         self.edge_handle.shutdown();
         self.store.pool().close().await;
         self.pool.close().await;
-        bootstrap::drop_temp_db(&self.admin_url, &self.db_name).await;
+        self.temp_db.teardown().await;
     }
 }

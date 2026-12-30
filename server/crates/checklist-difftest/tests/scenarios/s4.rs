@@ -25,7 +25,7 @@ use std::{
 };
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: assembled HTTPS, PostgreSQL and Garage"

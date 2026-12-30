@@ -10,7 +10,7 @@ use super::builders::{make_github_item, valid_fake_config};
 use super::driver::IntakeLinkRequest;
 use super::fixture::IntakeFixture;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn zero_items_creates_no_epic_triage_tag_or_ticket() {
     let fx = IntakeFixture::open().await;
     let conn_id = fx
@@ -49,7 +49,7 @@ async fn zero_items_creates_no_epic_triage_tag_or_ticket() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn lazy_triage_restored_replaced_and_cl780_orchestrated_bypass_unifies_siblings() {
     let fx = IntakeFixture::open().await;
     let conn_id = fx

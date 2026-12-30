@@ -23,7 +23,7 @@ async fn seed_ineligible_prefix(g: &Gear) {
     .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn empty_page_advances_copy_limit_resumes_and_low_ids_wrap() {
     if !require_env(
         "preseal::empty_page_advances_copy_limit_resumes_and_low_ids_wrap",
@@ -59,7 +59,7 @@ async fn empty_page_advances_copy_limit_resumes_and_low_ids_wrap() {
     assert_eq!(g.capture.preseal_batch(1).await.unwrap().garage_reads, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn idle_delay_preserves_orphan_cleanup_and_queued_capture() {
     if !require_env(
         "preseal::idle_delay_preserves_orphan_cleanup_and_queued_capture",
@@ -96,7 +96,7 @@ async fn idle_delay_preserves_orphan_cleanup_and_queued_capture() {
     assert!(captured);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn orphan_sweep_never_removes_the_lookahead_and_reaches_the_tail() {
     if !require_env(
         "preseal::orphan_sweep_never_removes_the_lookahead_and_reaches_the_tail",

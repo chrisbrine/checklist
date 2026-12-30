@@ -5,10 +5,10 @@
 
 use super::env::{Env, TASK_LATE};
 use super::flow;
-use crate::fixtures::PROJECT;
+use crate::suite_pass36_host_delivery::fixtures::PROJECT;
 use serde_json::json;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn mac_desktop_session_uses_pickup_and_never_takes_a_container_wake() {
     let env = Env::new().await;
     let mut legacy = env.net.hints(env.mac.machine(), false).await;

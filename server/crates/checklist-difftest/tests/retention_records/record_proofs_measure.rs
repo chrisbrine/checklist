@@ -43,7 +43,7 @@ const FAMILIES: [(&str, usize); 5] = [
     ("import_records", 4),
 ];
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[ignore = "opt-in CL-713 measurement; run with --ignored stored_proofs_measure --nocapture"]
 async fn stored_proofs_measure() {
     let f = corpus_policy().await;

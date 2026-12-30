@@ -6,7 +6,7 @@ use checklist_store_runtime::native_handoff::START;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn codex_preparation_checks_revision_and_returns_guidance() {
     let case = Case::new("codex_desktop").await;
     seed_triage(&case).await;
@@ -51,7 +51,7 @@ async fn codex_preparation_checks_revision_and_returns_guidance() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn scoped_service_status_shows_writer_and_rejects_foreign_scope() {
     let case = Case::new("codex_desktop").await;
     seed_triage(&case).await;

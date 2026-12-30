@@ -1,6 +1,7 @@
-"""Web client affected-check routing split from affected.py."""
+"""Web client affected-check routing split from affected.py (CL-1017 file-level JS/CSS/HTML graph)."""
 
 from pathlib import Path
+import re
 
 WEB_APP_ROOT = "apps/web"
 # Cases that the web page and the Mac app both run.
@@ -12,6 +13,28 @@ DEV_FEATURES_PKG = "checklist-dev-features"
 DEV_FEATURES_FLAG = f"{DEV_FEATURES_PKG}/difftest-fixture"
 WEB_FOLDER = Path(__file__).resolve().parents[2] / WEB_APP_ROOT
 
+# Shared entrypoints, stylesheet, manifest, packagers, and core browser/Wasm test harnesses
+# safely trigger the entire web test suite.
+FULL_SUITE_WEB_FILES = frozenset({
+    "asset_manifest.py",
+    "build.sh",
+    "bundle_web.py",
+    "index.html",
+    "main.js",
+    "manifest.webmanifest",
+    "style.css",
+    "testing/browser-pool-host.js",
+    "testing/browser-pool.js",
+    "testing/browser.js",
+    "testing/every-test.js",
+    "testing/web-core.js",
+})
+
+_JS_EDGE_RE = re.compile(
+    r"""(?:(?:import|export)\s+(?:[^'"\n;]*?\s+from\s+)?|import\s*\(|new\s+URL\s*\(\s*)['"](\.[^'"]+)['"]"""
+)
+_CSS_IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?['"](\.[^'"]+)['"]""")
+_HTML_ASSET_RE = re.compile(r"""(?:src|href)\s*=\s*['"](\.?/?[^'"#?]+\.(?:js|mjs|css))['"]""")
 
 # These browser and owner-web reads use the server ingress fixture and the
 # gateway contract. TestInputs follows their individual #[path] helpers.
@@ -49,6 +72,109 @@ def web_tests(folder=WEB_FOLDER):
     return names
 
 
+def _resolve_relative_asset(folder, source, spec):
+    clean = spec.split("?", 1)[0].split("#", 1)[0]
+    if not clean or clean.startswith(("http:", "https:", "data:")):
+        return None
+    base = folder if clean.startswith("/") else (folder / source).parent
+    candidate = (base / clean.lstrip("/")).resolve()
+    root = folder.resolve()
+    if candidate.is_relative_to(root) and candidate.is_file():
+        return candidate.relative_to(root).as_posix()
+    return None
+
+
+def _file_dependencies(folder, rel):
+    path = folder / rel
+    if not path.is_file():
+        return set()
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    suffix = path.suffix.lower()
+    if suffix in (".js", ".mjs"):
+        specs = _JS_EDGE_RE.findall(text)
+    elif suffix == ".css":
+        specs = _CSS_IMPORT_RE.findall(text)
+    elif suffix == ".html":
+        specs = _HTML_ASSET_RE.findall(text)
+    else:
+        return set()
+    return {
+        resolved
+        for spec in specs
+        if (resolved := _resolve_relative_asset(folder, rel, spec)) is not None
+    }
+
+
+def _web_reverse_graph(folder):
+    rdeps = {}
+    for path in folder.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in (".js", ".mjs", ".css", ".html"):
+            continue
+        rel = path.relative_to(folder).as_posix()
+        for dep in _file_dependencies(folder, rel):
+            rdeps.setdefault(dep, set()).add(rel)
+    return rdeps
+
+
+def _reverse_closure(start, rdeps):
+    seen, stack = set(), [start]
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        stack.extend(rdeps.get(cur, ()))
+    return seen
+
+
+def _matching_browser_tests(affected_files, browser_tests):
+    stems = {
+        Path(rel).stem
+        for rel in affected_files
+        if rel != "main.js" and not rel.startswith("testing/") and ".test." not in rel
+    }
+    matched = set()
+    for test in browser_tests:
+        bstem = Path(test).name.removesuffix("-browser.test.js")
+        for stem in stems:
+            if stem == bstem or stem.startswith(f"{bstem}-") or bstem.startswith(f"{stem}-"):
+                matched.add(test)
+                break
+    return matched
+
+
+def _tests_for_web_file(rel, rdeps, browser_tests):
+    if rel.endswith(".test.js"):
+        return {node for node in _reverse_closure(rel, rdeps) if node.endswith(".test.js")}
+    if Path(rel).suffix.lower() not in (".js", ".mjs", ".css", ".html") and rel not in rdeps:
+        return None
+    closure = _reverse_closure(rel, rdeps)
+    hits = {node for node in closure if node.endswith(".test.js")}
+    hits.update(_matching_browser_tests(closure, browser_tests))
+    return hits or None
+
+
+def affected_web_tests(changed_paths, folder=WEB_FOLDER):
+    """Return `(is_full_suite, sorted_test_paths)` for changed paths under `apps/web`."""
+    all_tests = web_tests(folder)
+    browser_tests = [name for name in all_tests if name.endswith("-browser.test.js")]
+    prefix = f"{WEB_APP_ROOT}/"
+    rels = [path.removeprefix(prefix) for path in changed_paths]
+    if not rels or any(rel in FULL_SUITE_WEB_FILES or not (folder / rel).is_file() for rel in rels):
+        return True, all_tests
+
+    rdeps = _web_reverse_graph(folder)
+    selected = set()
+    for rel in rels:
+        hits = _tests_for_web_file(rel, rdeps, browser_tests)
+        if hits is None:
+            return True, all_tests
+        selected.update(hits)
+
+    ordered = sorted(selected)
+    return ordered == all_tests, ordered
+
+
 def cargo_command(command, flags):
     args = ["cargo", command, "--locked", *flags]
     if command == "clippy":
@@ -64,10 +190,9 @@ def unified_cargo_command(command, flags, *, workspace=False, extra_features=())
 
 def register_web_gates(assembled_packages, database_url, gate_packages, gate_paths, service_gates):
     shared_paths = (
-        "crates/checklist-difftest/tests/identity_support/core.rs",
-        "crates/checklist-difftest/tests/browser_reader/net.rs",
-        "crates/checklist-difftest/tests/browser_reader/reader.rs",
-        "crates/checklist-difftest/tests/browser_reader/seed.rs",
+        "crates/checklist-difftest-support/src/identity",
+        "crates/checklist-difftest-support/src/browser",
+        "crates/checklist-difftest/tests/browser_support",
     )
     for gate in ("browser_reader", "browser_reader_m2", "browser_reader_m3", "browser_owner_writes"):
         gate_packages[gate] = assembled_packages | {WEB_GATEWAY_PACKAGE}
@@ -77,6 +202,7 @@ def register_web_gates(assembled_packages, database_url, gate_packages, gate_pat
     gate_packages["browser_owner_writes"].add(TRANSFER_EDGE_PACKAGE)
     for gate in BROWSER_GATE_AREAS:
         gate_packages[gate] = (assembled_packages - {"checklist-client"}) | {WEB_GATEWAY_PACKAGE}
+        gate_paths[gate] = shared_paths
         service_gates[gate] = (database_url,)
 
 
@@ -85,8 +211,10 @@ def add_web_paths(selection, routes, paths, within):
     for path in paths:
         if within(path, WEB_SHARED_CASES):
             selection.web_app = True
+            selection.web_all = True
         if within(path, WEB_APP_ROOT):
             selection.web_app = True
+            selection.web_paths.add(path)
             if WEB_CORE_PACKAGE in routes.dependencies:
                 selection.packages.add(WEB_CORE_PACKAGE)
         else:
@@ -94,7 +222,7 @@ def add_web_paths(selection, routes, paths, within):
     return remaining
 
 
-def web_commands(selection):
+def web_commands(selection, folder=WEB_FOLDER):
     if not (selection.web_app or WEB_CORE_PACKAGE in selection.packages):
         return
     if selection.mode in ("build", "check"):
@@ -102,4 +230,11 @@ def web_commands(selection):
     if selection.mode in ("test", "check"):
         # Unlike "node --test", this one fails when a test was skipped.
         runner = f"../{WEB_APP_ROOT}/testing/every-test.js"
-        yield ["node", runner, *(f"../{WEB_APP_ROOT}/{name}" for name in web_tests())]
+        if selection.workspace or selection.web_all or not selection.web_paths:
+            yield ["node", runner, *(f"../{WEB_APP_ROOT}/{name}" for name in web_tests(folder))]
+            return
+        full, tests = affected_web_tests(selection.web_paths, folder)
+        if full:
+            yield ["node", runner, *(f"../{WEB_APP_ROOT}/{name}" for name in tests)]
+        else:
+            yield ["node", runner, "--subset", *(f"../{WEB_APP_ROOT}/{name}" for name in tests)]

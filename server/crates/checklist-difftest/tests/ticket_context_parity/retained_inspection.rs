@@ -14,7 +14,7 @@ use inspection_revision::assert_lease;
 
 const ORIGINAL: &str = "f7bb7e22-ce3c-4d2e-91d3-0208ae60b501";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn historical_ticket_evidence_retains_the_exact_original_or_metadata_only() {
     let fixture = Fixture::new().await;
     seed_inspection(&fixture).await;
@@ -53,7 +53,7 @@ async fn historical_ticket_evidence_retains_the_exact_original_or_metadata_only(
     server.abort();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_request_and_review_separate_prior_images_from_approval_target() {
     let fixture = Fixture::new().await;
     seed_inspection(&fixture).await;
@@ -218,7 +218,7 @@ async fn seed_inspection(fixture: &Fixture) {
     db.commit().await.unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn max_submission_keeps_its_stored_evidence_and_pages_every_inspection() {
     let fixture = Fixture::new().await;
     seed_inspection(&fixture).await;
@@ -337,7 +337,7 @@ async fn inspection_page(
     (code, body["data"].clone())
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_request_create_and_revise_freeze_each_original() {
     let fixture = Fixture::new().await;
     seed_inspection(&fixture).await;

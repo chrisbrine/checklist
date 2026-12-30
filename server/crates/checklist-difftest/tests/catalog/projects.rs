@@ -18,7 +18,7 @@ const READS: &[(&str, &str)] = &[
     ("policy_get", "policy_get"),
 ];
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2 scoped project reads"
@@ -72,7 +72,7 @@ async fn assert_project_read(server: &Assembly, caller: &Credentials, method: &s
     .await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(not(feature = "assembled-3i"), ignore = "needs L2 alias discovery")]
 async fn project_discovery_keeps_typed_aliases_internal() {
     let server = Assembly::start().await;
@@ -103,7 +103,7 @@ async fn project_discovery_keeps_typed_aliases_internal() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: PostgreSQL and HTTPS"
@@ -176,7 +176,7 @@ async fn set_agent_rule_switch(server: &Assembly, rule: &str) {
         .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: scoped command and replay"
@@ -246,7 +246,7 @@ async fn settings_row(server: &Assembly) -> (i64, i64, String) {
     .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: settings work and notices"
@@ -279,7 +279,7 @@ async fn settings_brief_notices_every_active_ticket_across_pages() {
     assert_notice_rows(&server, &caller, expected).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: settings work and notices"
@@ -315,7 +315,7 @@ async fn settings_pins_notify_only_matching_active_tickets_across_pages() {
     assert_notice_rows(&server, &caller, work_notice_ids()).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: settings work and notices"
@@ -518,7 +518,7 @@ async fn settings_notice_fixture(other_active: i32) -> (Assembly, Credentials) {
     (server, caller)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: PostgreSQL and HTTPS"
@@ -575,7 +575,7 @@ async fn retained_source_execution_is_project_scoped_and_redacts_local_paths() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: PostgreSQL and command admission"

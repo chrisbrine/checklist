@@ -1,7 +1,7 @@
 use super::*;
 use identity_fixture::Key;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the assembled signed command path"

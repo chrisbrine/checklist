@@ -1,4 +1,4 @@
-use crate::identity_fixture::{
+use crate::suite_existing_machine_grants::identity_fixture::{
     self, Key, PROJECT, RECOVERY_TEST_KEY, Signed, machine_approval, native_binding, sign_command,
 };
 use axum::{Json, response::IntoResponse};

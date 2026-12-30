@@ -208,10 +208,7 @@ async fn apply_answer(server: &Assembly, worker: &Credentials, args: &Value) {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let expected: Value = crate::assembly::reference::fixture(
-        "3E",
-        include_str!("../../../fixtures/3E/scenarios.json"),
-    );
+    let expected: Value = serde_json::from_str(include_str!("../../../fixtures/3E/scenarios.json")).expect("checked-in baseline fixture");
     assert_eq!(first["data"]["status"], expected["designation"]["applied"]);
     assert_eq!(first["data"]["already_applied"], false);
     let (home, answer): (String, String) = sqlx::query_as(

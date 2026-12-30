@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use checklist_domain::browser_selector;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn trash_browsing_media_compat_and_scope_isolation() {
     let f = setup_seeded().await;
     m2_seed::cross_ticket_references(&f).await;

@@ -4,7 +4,7 @@ use super::stale_claim::{
 };
 use super::*;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn old_claim_submits_after_plain_reenrollment() {
     let mut c = Case::shared_installation().await;
     let task = "continuing-claim";
@@ -36,7 +36,7 @@ async fn old_claim_submits_after_plain_reenrollment() {
     assert_eq!(c.history(&claim).await["state"], "submitted");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn pending_policy_still_gates_the_carried_claim() {
     let mut c = Case::new().await;
     let task = super::stale_claim::TASK;
@@ -54,7 +54,7 @@ async fn pending_policy_still_gates_the_carried_claim() {
     submit_as(&c, 0, task, &claim).await.unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn plain_reenrollment_cannot_carry_a_fenced_generation() {
     let mut c = Case::new().await;
     let task = "changed-role";

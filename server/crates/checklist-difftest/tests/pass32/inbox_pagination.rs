@@ -1,11 +1,11 @@
 //! Regression tests for CL-646 merged-stream horizon and malformed-batch pagination.
 
 use super::harness::{Pass32Env, TASK_A1};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass32::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn actionable_merged_streams_trim_to_capped_horizon_without_skipping() {
     let env = Pass32Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);
@@ -61,7 +61,7 @@ async fn actionable_merged_streams_trim_to_capped_horizon_without_skipping() {
     assert_eq!(page2["has_more"], false, "{page2}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn actionable_advances_cursor_past_capped_malformed_batch() {
     let env = Pass32Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);

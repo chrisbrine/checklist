@@ -3,7 +3,7 @@
 use super::env::{
     Cl839Env, TASK_CONV, TASK_ENDED, TASK_GEN, TASK_OTHER, TASK_TAKEN, assert_secrets_absent,
 };
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl839::identity_fixture::PROJECT;
 use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
 

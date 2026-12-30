@@ -159,7 +159,7 @@ run() {
     fi
     printf '%s: %s\n' "$role" "${selected[*]}"
     if [[ $role == build && $scenario == build-fails ]]; then return 42; fi
-    if [[ $role == test && $scenario == test-fails && ${selected[0]} == activity ]]; then return 101; fi
+    if [[ $role == test && $scenario == test-fails && ${selected[0]} == s3_backend ]]; then return 101; fi
     if [[ $role == build && $scenario == cancel ]]; then
         trap 'echo worker-cancelled; exit 143' TERM
         kill -TERM "$dispatcher_pid"
@@ -178,7 +178,7 @@ run "$@"
         result = self.run_selection("success", "activity", "s3_backend", "projects")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(result.stdout.splitlines(), [
-            "compile: activity s3_backend projects", "build: s3_backend", "test: activity", "test: projects",
+            "compile: activity s3_backend projects", "build: activity", "test: projects", "test: s3_backend",
         ])
 
     def test_existing_single_slot_path(self):
@@ -187,7 +187,7 @@ run "$@"
         self.assertEqual(result.stdout, "single: activity\n")
 
     def test_single_target_with_root_setup_uses_the_prebuilt_dispatcher(self):
-        for gate in ("catalog", "catalog_scoped", "scenarios", "parity_projects", "parity_storage", "store_admission"):
+        for gate in ("catalog", "catalog_scoped", "scenarios", "parity_projects", "parity_storage", "store_admission", "s3_backend", "integrations_pg"):
             with self.subTest(gate=gate):
                 result = self.run_selection("success", gate)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -197,14 +197,14 @@ run "$@"
         result = self.run_selection("success", "s3_backend", "native_capture", "scenarios")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(result.stdout.splitlines(), [
-            "compile: s3_backend native_capture scenarios", "build: s3_backend",
-            "test: native_capture", "test: scenarios",
+            "compile: s3_backend native_capture scenarios", "build: scenarios",
+            "test: native_capture", "test: s3_backend",
         ])
 
     def test_build_failure_starts_no_consumers(self):
         result = self.run_selection("build-fails", "activity", "s3_backend", "projects")
         self.assertEqual(result.returncode, 42, result.stderr)
-        self.assertEqual(result.stdout, "compile: activity s3_backend projects\nbuild: s3_backend\n")
+        self.assertEqual(result.stdout, "compile: activity s3_backend projects\nbuild: activity\n")
 
     def test_failed_group_does_not_cancel_other_groups(self):
         result = self.run_selection("test-fails", "activity", "s3_backend", "projects")
@@ -215,8 +215,8 @@ run "$@"
         result = self.run_selection("slot-busy", "activity", "s3_backend", "projects")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(result.stdout.splitlines(), [
-            "compile: activity s3_backend projects", "build: s3_backend",
-            "busy: activity", "busy: projects", "test: activity", "test: projects",
+            "compile: activity s3_backend projects", "build: activity",
+            "busy: projects", "busy: s3_backend", "test: projects", "test: s3_backend",
         ])
 
     def test_dispatcher_cancellation_reaches_the_compiling_worker(self):

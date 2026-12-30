@@ -12,10 +12,7 @@ pub(super) async fn run() {
     seed_project(&server).await;
     let title = "Synthetic selected source";
     let authoring: Value = serde_json::from_str(AUTHORING).unwrap();
-    let mut intake: Value = serde_json::from_str(INTAKE).unwrap();
-    if let Some(swift) = crate::assembly::reference::paired("3Gb-fence") {
-        intake["trace"] = swift;
-    }
+    let intake: Value = serde_json::from_str(INTAKE).unwrap();
     let input = intake["selected_text"].as_str().unwrap().as_bytes();
     let uploaded =
         super::super::upload::upload(&server, None, "selected.txt", "media", input).await;

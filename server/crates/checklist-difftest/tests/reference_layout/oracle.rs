@@ -1,21 +1,25 @@
-//! CL-712 oracle: every compact layout against `checklist.epic_incoming_refs`,
-//! which the production trigger maintains in the same transaction. CL-769 adds the
-//! production L3 layout (`l3_live`), which the production trigger itself dual writes.
-use crate::identity_fixture::disposable_pool;
-use sqlx::PgPool;
+//! CL-712 / CL-769 / CL-1017 oracle: verifies the production L3 layout (`l3_live`)
+//! against the independent flat shadow oracle (`l0_current`), using process-wide
+//! PostgreSQL `TEMPLATE` databases so each test clones an already-migrated oracle store.
+use crate::identity_fixture::{disposable_endpoint, disposable_pool};
+use sqlx::{
+    Connection, PgConnection, PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use std::{
+    collections::HashMap,
+    future::Future,
+    process,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
-const LAYOUTS: [&str; 4] = ["l1_edges", "l2_arrays", "l3_shape_edges", "l4_shape_arrays"];
-const SHAPED: [&str; 2] = ["l3_shape_edges", "l4_shape_arrays"];
 const CURRENT: &str = "l0_current";
 /// The production L3 tables behind the same interface.
 const LIVE: &str = "l3_live";
-const COMPARED: [&str; 5] = [
-    "l1_edges",
-    "l2_arrays",
-    "l3_shape_edges",
-    "l4_shape_arrays",
-    LIVE,
-];
+const COMPARED: [&str; 1] = [LIVE];
+
+type TemplateSlot = (OnceCell<String>, AsyncMutex<()>);
 
 /// Per-source proof rows in the form of `move_verify/epic_references.py`
 /// REFERENCE_PROOFS: kind, source, project, count, sha256 of sorted hex targets.
@@ -51,7 +55,7 @@ const UNPROVEN_DIFF: &str = r#"SELECT count(*) FROM (
     (SELECT source_kind::text, source_id::text, source_project_id::text, reason::text FROM refproto.unproven_sources
      EXCEPT ALL SELECT source_kind::text, source_id::text, source_project_id::text, reason::text FROM checklist.epic_unproven_sources)) d"#;
 
-/// Every distinct target (current edges, retired targets, every dictionary
+/// Every distinct target (current edges, retired targets, every L3 dictionary
 /// string including orphans, one absent string) in every project scope, plus
 /// each source's whole target set as one multi-key probe.
 const PROBES: &str = r#"ANALYZE l0_current.refs;
@@ -61,8 +65,6 @@ INSERT INTO refproto.probes (project, keys)
 SELECT p.id, ARRAY[t.target] FROM (
     SELECT target FROM l0_current.all_edges
     UNION SELECT target::text FROM checklist.retired_epic_targets
-    UNION SELECT target::text FROM l1_edges.targets UNION SELECT target::text FROM l2_arrays.targets
-    UNION SELECT target::text FROM l3_shape_edges.targets UNION SELECT target::text FROM l4_shape_arrays.targets
     UNION SELECT target::text FROM checklist.epic_ref_targets UNION SELECT 'absent-target') t
 CROSS JOIN (SELECT id::text FROM checklist.projects UNION ALL SELECT NULL) p;
 INSERT INTO refproto.probes (project, keys)
@@ -87,12 +89,73 @@ pub(crate) struct Coverage {
 }
 
 pub(crate) async fn open() -> PgPool {
-    let pool = disposable_pool("reference-layout").await;
-    checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
+    open_from_template("base", |_| async {}).await
+}
+
+pub(crate) async fn open_from_template<F, Fut>(kind: &str, seed: F) -> PgPool
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let endpoint = disposable_endpoint();
+    let db = clone_oracle_template(&endpoint, kind, seed).await;
+    PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(endpoint.database(&db))
         .await
-        .expect("migrate through latest");
+        .expect("connect cloned reference-layout db")
+}
+
+async fn clone_oracle_template<F, Fut>(ep: &PgConnectOptions, kind: &str, seed: F) -> String
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    static TPLS: OnceLock<Mutex<HashMap<String, Arc<TemplateSlot>>>> = OnceLock::new();
+    let key = format!(
+        "{kind}:{}:{}:{}:{}",
+        ep.get_host(),
+        ep.get_port(),
+        ep.get_username(),
+        ep.get_database().unwrap_or_default()
+    );
+    let slot = TPLS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(key)
+        .or_insert_with(|| Arc::new((OnceCell::new(), AsyncMutex::new(()))))
+        .clone();
+    let tpl = slot
+        .0
+        .get_or_init(|| async { build_oracle_template(ep, kind, seed).await })
+        .await;
+    let _guard = slot.1.lock().await;
+    checklist_test_pg::clone_from_template(ep, tpl, &format!("reflayout_{kind}")).await
+}
+
+async fn build_oracle_template<F, Fut>(ep: &PgConnectOptions, kind: &str, seed: F) -> String
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let tpl = checklist_test_pg::clone_migrated_database(
+        ep,
+        &format!("reflayout_tpl_{kind}_{}", process::id()),
+    )
+    .await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(ep.clone().database(&tpl))
+        .await
+        .expect("connect oracle template");
     install(&pool).await;
-    pool
+    seed(pool.clone()).await;
+    pool.close().await;
+    let mut c = PgConnection::connect_with(ep).await.unwrap();
+    checklist_test_pg::wait_for_zero_sessions(&mut c, &tpl).await;
+    let _ = c.close().await;
+    tpl
 }
 
 pub(crate) async fn open_at(version: i64) -> PgPool {
@@ -110,26 +173,8 @@ pub(crate) async fn refresh_probes(pool: &PgPool) {
 }
 
 async fn install(pool: &PgPool) {
-    exec(pool, include_str!("l0_current.sql")).await;
-    for layout in LAYOUTS {
-        exec(
-            pool,
-            &include_str!("dictionary.sql").replace("@schema@", layout),
-        )
-        .await;
-    }
-    for layout in SHAPED {
-        exec(
-            pool,
-            &include_str!("shapes.sql").replace("@schema@", layout),
-        )
-        .await;
-    }
     for body in [
-        include_str!("l1_edges.sql"),
-        include_str!("l2_arrays.sql"),
-        include_str!("l3_shape_edges.sql"),
-        include_str!("l4_shape_arrays.sql"),
+        include_str!("l0_current.sql"),
         include_str!("shadow.sql"),
         include_str!("shadow_trigger.sql"),
         include_str!("random_docs.sql"),
@@ -139,9 +184,6 @@ async fn install(pool: &PgPool) {
     }
     install_decisions(pool, CURRENT, "refproto.unproven_sources").await;
     install_decisions(pool, LIVE, "checklist.epic_unproven_sources").await;
-    for layout in LAYOUTS {
-        install_decisions(pool, layout, "refproto.unproven_sources").await;
-    }
 }
 
 async fn install_decisions(pool: &PgPool, schema: &str, unproven: &str) {
@@ -180,8 +222,8 @@ async fn record_decisions(pool: &PgPool, schema: &str) {
     exec(pool, &sql).await;
 }
 
-/// Compare every layout with the oracle: complete edge sets, per-source proof
-/// digests, both lookup directions, unproven sources and consumer decisions.
+/// Compare production L3 (`l3_live`) with the flat shadow oracle: complete edge sets,
+/// per-source proof digests, both lookup directions, unproven sources and consumer decisions.
 pub(crate) async fn assert_layouts_match(pool: &PgPool, step: &str) -> Coverage {
     exec(pool, PROBES).await;
     record_decisions(pool, CURRENT).await;
@@ -249,22 +291,22 @@ async fn coverage(pool: &PgPool) -> Coverage {
     }
 }
 
-/// Negative control: one compact edge dropped behind the trigger's back must
+/// Negative control: one production L3 edge dropped behind the trigger's back must
 /// show in the edge set, the proof digests and at least one deletion decision.
 pub(crate) async fn assert_detects_lost_edge(pool: &PgPool) {
     exec(
         pool,
-        "DELETE FROM l1_edges.edges WHERE (source, target) IN (
-             SELECT e.source, e.target FROM l1_edges.edges e
-             JOIN l1_edges.targets t ON t.id = e.target WHERE t.target = 'e-1' LIMIT 1)",
+        "DELETE FROM checklist.epic_ref_edges WHERE (source, target) IN (
+             SELECT e.source, e.target FROM checklist.epic_ref_edges e
+             JOIN checklist.epic_ref_targets t ON t.id = e.target WHERE t.target = 'e-1' LIMIT 1)",
     )
     .await;
     exec(pool, PROBES).await;
     record_decisions(pool, CURRENT).await;
-    record_decisions(pool, "l1_edges").await;
-    let edges = count(pool, &EDGE_DIFF.replace("@schema@", "l1_edges")).await;
-    let decided = count(pool, &DECISION_DIFF.replace("@schema@", "l1_edges")).await;
-    let digests_differ = proofs(pool, CURRENT).await != proofs(pool, "l1_edges").await;
+    record_decisions(pool, LIVE).await;
+    let edges = count(pool, &EDGE_DIFF.replace("@schema@", LIVE)).await;
+    let decided = count(pool, &DECISION_DIFF.replace("@schema@", LIVE)).await;
+    let digests_differ = proofs(pool, CURRENT).await != proofs(pool, LIVE).await;
     println!(
         "CL-712 negative control: edge_diff={edges} decision_diff={decided} digests_differ={digests_differ}"
     );
@@ -285,7 +327,7 @@ pub(crate) async fn assert_rejected(pool: &PgPool, sql: &str, code: &str) {
     assert_eq!(got.as_deref(), Some(code), "{sql}: {err}");
 }
 
-/// While any source is unproven, every layout keeps every deletion blocked:
+/// While any source is unproven, both oracle and production L3 keep every deletion blocked:
 /// Epic deletion refuses, and the purge and media proofs name the source.
 pub(crate) async fn assert_unproven_blocks(pool: &PgPool, event: &str, record: &str) {
     for schema in std::iter::once(CURRENT).chain(COMPARED) {

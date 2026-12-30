@@ -40,7 +40,7 @@ async fn unavailable(p: &Page<'_>, label: &str) {
     assert_eq!(p.get("/answers").send().await.unwrap().status(), 200);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn legacy_and_protected_detail() {
     let (m, http, _run) = start_seeded_fixture().await;
     let f = &m.f;
@@ -84,7 +84,7 @@ async fn legacy_and_protected_detail() {
     unavailable(&p, "embedded only").await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn recipient_and_file_cursors_bind_all_selectors() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 62).await;
@@ -129,7 +129,7 @@ fn check_envelope(path: &str, data: &Value) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn all_shared_change_classes() {
     let m = review_fixture().await;
     let f = &m.f;

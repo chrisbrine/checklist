@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 pub(super) use super::net::{Http, body};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn browser_tls_ingress_denies_native_dispatch_and_projects_only_its_scope() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();

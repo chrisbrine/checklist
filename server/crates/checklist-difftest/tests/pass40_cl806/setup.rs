@@ -1,6 +1,6 @@
 //! Project seeding and agent enrollment helpers for CL-806 live regressions.
 
-use crate::identity_fixture::{
+use crate::suite_pass40_cl806::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, machine_approval, native_binding,
 };
 use checklist_api_registry::registry::catalog_capabilities;

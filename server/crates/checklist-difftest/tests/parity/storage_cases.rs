@@ -5,6 +5,9 @@ macro_rules! storage_cases {
             #[tokio::test]
             #[cfg_attr(not(feature = "assembled-3i"), ignore = $reason)]
             async fn $name() {
+    if !checklist_test_pg::has_disposable_db(module_path!()) {
+        return;
+    }
                 $module::$name().await;
             }
         )+

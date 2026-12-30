@@ -3,7 +3,7 @@ use super::{GIB, age, capture, mark_commit_copying, states};
 use checklist_object_operations::versions::lock_series;
 use std::time::{Duration, Instant};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn quota_reclaim_locks_series_before_object_without_deadlocking_commit() {
     let h = Harness::start().await;
     h.seed_ticket().await;

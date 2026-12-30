@@ -3,7 +3,7 @@
 
 use super::*;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn takeover_before_answer_and_saved_for_pickup_deliver_exact_content_to_current_handlers() {
     let c = Case::with_capabilities(FULL_CAPS).await;
     let server = TestServer::start(&c).await;
@@ -162,7 +162,7 @@ async fn assert_saved_for_pickup_answer(c: &Case, server: &TestServer, claimant:
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn human_request_get_enforces_grants_roles_project_ticketless_and_trashed_scope() {
     let c = Case::with_capabilities(FULL_CAPS).await;
     let server = TestServer::start(&c).await;

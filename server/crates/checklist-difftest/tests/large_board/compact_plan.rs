@@ -39,7 +39,7 @@ fn collect(node: &Value, out: &mut Vec<String>) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn narrow_sql_uses_the_ticket_key_and_returns_only_asked_keys() {
     let f = Fixture::new().await;
     seed_board(&f.pool).await;

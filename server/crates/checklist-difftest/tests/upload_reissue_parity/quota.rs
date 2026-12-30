@@ -5,7 +5,7 @@ use super::{Audience, Digest, Harness, PROJECT, StatusCode, Uuid, Value, json, r
 
 pub(super) const GIB: u64 = 1 << 30;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn aged_capture_reservations_release_project_quota_for_changed_bytes() {
     let h = Harness::start().await;
     h.seed_ticket().await;
@@ -32,7 +32,7 @@ async fn aged_capture_reservations_release_project_quota_for_changed_bytes() {
     assert_eq!(h.reservations().await, 6);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn quota_reclaim_waits_an_hour_after_each_put_ends() {
     let h = Harness::start().await;
     h.seed_ticket().await;
@@ -50,7 +50,7 @@ async fn quota_reclaim_waits_an_hour_after_each_put_ends() {
     assert_eq!(states(&h, &[old]).await, vec![expired()]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn refused_owner_reservation_cannot_reclaim_quota() {
     let h = Harness::start().await;
     h.seed_ticket().await;
@@ -74,7 +74,7 @@ async fn refused_owner_reservation_cannot_reclaim_quota() {
     assert_eq!(h.reservations().await, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn active_capture_stays_charged_after_its_grant_expires() {
     let h = Harness::start().await;
     h.seed_ticket().await;
@@ -101,7 +101,7 @@ async fn active_capture_stays_charged_after_its_grant_expires() {
     assert_eq!(states(&h, &[never_admitted]).await, vec![expired()]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn quota_reclaim_skips_the_commit_fence_and_the_claimed_copy() {
     let h = Harness::start().await;
     h.seed_ticket().await;

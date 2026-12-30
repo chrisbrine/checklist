@@ -27,7 +27,8 @@ use super::fixture_seed::{
     VERIFIER_KEY, all_integration_caps, designate_orchestrator, seed_agent, seed_owner_with_key,
     seed_project,
 };
-use super::mcp_helper::{drop_disposable_db, open_disposable_db};
+use super::mcp_helper::open_disposable_db;
+use checklist_test_pg::IntegrationTempDb;
 
 pub(crate) struct TestHarness {
     pub service: IntegrationApiService,
@@ -40,8 +41,7 @@ pub(crate) struct TestHarness {
     pub agent_a_token: String,
     pub orch_token: String,
     pub browser_token: String,
-    admin_url: String,
-    db_name: String,
+    temp_db: IntegrationTempDb,
     edge_handle: Handle<SocketAddr>,
     api_task: JoinHandle<()>,
 }
@@ -54,7 +54,9 @@ impl TestHarness {
     pub(crate) async fn open_with_edge(
         edge_override: Option<Arc<checklist_integration_edge::IntegrationEdgeClient>>,
     ) -> Self {
-        let (pool, admin_url, db_name, identity) = open_disposable_db().await;
+        let temp_db = open_disposable_db().await;
+        let pool = temp_db.pool.clone();
+        let identity = temp_db.identity;
         seed_project(&pool, "proj-a", "Alpha", "ALP", "allowed").await;
         seed_project(&pool, "proj-b", "Beta", "BET", "owner_only").await;
 
@@ -109,8 +111,7 @@ impl TestHarness {
             agent_a_token,
             orch_token,
             browser_token,
-            admin_url,
-            db_name,
+            temp_db,
             edge_handle,
             api_task,
         }
@@ -373,6 +374,6 @@ impl TestHarness {
         self.edge_handle.shutdown();
         self.service.store.integrations().pool().close().await;
         self.pool.close().await;
-        drop_disposable_db(&self.admin_url, &self.db_name).await;
+        self.temp_db.teardown().await;
     }
 }

@@ -8,8 +8,7 @@ mod changes_and_my_work;
 mod checkpoints_and_resume;
 #[path = "pass31/harness.rs"]
 mod harness;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "pass31/my_work_flood.rs"]
 mod my_work_flood;
 #[path = "pass31/my_work_flood_seed.rs"]

@@ -178,7 +178,7 @@ async fn read_needs_you(m: &MeasuredFixture, key: &CursorKey, inm: Option<&str>)
     ).await.unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn s1_real_attachment_add_update_and_settlement_invalidate_all_views() {
     let m = MeasuredFixture::with_connections(8).await;
     let key = CursorKey::new(1, [77; 32]);
@@ -327,7 +327,7 @@ async fn assert_s6_all_invalidated(m: &MeasuredFixture, key: &CursorKey, selecto
     assert_ne!(nep.data, Value::Null, "S6 {phase}: native Epics");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn s6_import_commit_and_rollback_invalidate_projections_taxonomy_and_epics() {
     let m = MeasuredFixture::new().await;
     sqlx::query("INSERT INTO checklist.project_work_fences(project_id) VALUES($1) ON CONFLICT DO NOTHING")

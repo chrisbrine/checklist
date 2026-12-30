@@ -473,7 +473,8 @@ fn original_lease_request(h: &Harness, body: &Value) -> reqwest::RequestBuilder 
     h.client
         .post(format!("{}/v1/commands/media_original_read", h.base))
         .bearer_auth(&h.fixture.owner.access_token)
-        .json(body)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_string())
 }
 
 async fn mint_original_lease(h: &Harness, args: &Value) -> Value {
@@ -481,12 +482,12 @@ async fn mint_original_lease(h: &Harness, args: &Value) -> Value {
     wrong["target_id"] = json!(Uuid::new_v4());
     let response = original_lease_request(h, &wrong).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
-    let body: Value = response.json().await.unwrap();
+    let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     assert_eq!(body["error"]["code"], "MEDIA_BASIS_CHANGED");
     let response = original_lease_request(h, args).send().await.unwrap();
     assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    let minted: Value = response.json().await.unwrap();
+    let minted: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     minted["data"].clone()
 }
 
@@ -516,14 +517,10 @@ async fn assert_original_lease(
 }
 
 async fn assert_transferred_text(request: reqwest::RequestBuilder, expected: &[u8]) {
-    let response = request
-        .send()
-        .await
-        .unwrap_or_else(|_| panic!("4A text read failed"));
+    let response = request.send().await.unwrap_or_else(|_| panic!("4A text read failed"));
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.content_length(), Some(expected.len() as u64));
-    let bytes = response.bytes().await.unwrap();
-    assert_eq!(bytes.as_ref(), expected);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
 }
 
 async fn revoke_original_reference(h: &Harness, args: &Value, object_id: Uuid, target_id: &str) {

@@ -1,18 +1,14 @@
 //! Real owner-web, browser and stream reads against disposable PostgreSQL 19.
-#[path = "browser_reader_m2/caching_fixture.rs"]
-mod caching_fixture;
+pub(crate) use checklist_difftest_support::browser::caching_fixture as caching_fixture;
 #[path = "browser_requests/finished.rs"]
 mod finished;
-#[path = "identity/fixtures.rs"]
-pub mod fixtures;
+pub use checklist_difftest_support::identity as fixtures;
 #[path = "browser_requests/live.rs"]
 mod live;
 #[path = "browser_requests/measure.rs"]
 mod measure;
-#[path = "browser_reader/net.rs"]
-pub mod net;
-#[path = "browser_reader/reader.rs"]
-pub mod reader;
+pub use checklist_difftest_support::browser::net as net;
+pub use checklist_difftest_support::browser::reader as reader;
 #[path = "review/setup.rs"]
 mod setup;
 #[path = "browser_support/shared_pages.rs"]
@@ -23,7 +19,7 @@ use fixtures as identity_fixture;
 use caching_fixture::MeasuredFixture;
 use checklist_domain::{browser_selector, identity::Digest};
 use fixtures::{Fixture, PROJECT};
-use reader::{LOGIN, ORIGIN, Reader};
+use reader::Reader;
 use serde_json::{Value, json};
 
 async fn seed(m: &MeasuredFixture, n: usize) {

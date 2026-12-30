@@ -86,37 +86,7 @@ pub(crate) async fn get_with_etag(
 }
 
 fn command_router(f: &Fixture) -> axum::Router {
-    use axum::{Json, http::HeaderValue, response::IntoResponse};
-    use checklist_api_registry::registry::{Config, Registry};
-
-    let config = Config {
-        pool: f.pool.clone(),
-        store: f.store.clone(),
-        identity: f.service.clone(),
-        verifier: *super::fixtures::RECOVERY_TEST_KEY,
-        cursor_key: [73; 32],
-        key_version: 1,
-        origin: checklist_domain::identity::Origin::parse("https://identity.example").unwrap(),
-        transfer_origin: None,
-        objects: None,
-    };
-    let (_, wakes) = tokio::sync::watch::channel(());
-    Registry::new(
-        config,
-        wakes,
-        |_, value| Json(value).into_response(),
-        |_, raw| {
-            let mut res = raw.to_owned().into_response();
-            res.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-            res
-        },
-        |_, _| None,
-    )
-    .routers()
-    .ordinary
+    checklist_difftest_support::browser::net::ordinary_command_router(f)
 }
 
 pub(crate) async fn owner_command(
@@ -132,24 +102,13 @@ pub(crate) async fn owner_command(
     let mut wire = args.clone();
     wire["project_id"] = json!(project);
     let signed = sign_command(f, method, Some(project), args).await;
-    let mutation = signed.mutation();
-    let res = reqwest::Client::builder()
+    let req = reqwest::Client::builder()
         .no_proxy()
         .build()
         .unwrap()
         .post(format!("http://{addr}/v1/commands/{method}"))
-        .bearer_auth(&f.owner.access_token)
-        .header("checklist-command-id", mutation.command_id)
-        .header("checklist-command-admission", mutation.admission.unwrap())
-        .header("checklist-device-id", &signed.headers.device_id)
-        .header(
-            "checklist-challenge-id",
-            signed.headers.challenge_id.to_string(),
-        )
-        .header(
-            "checklist-signature",
-            encode_secret(signed.headers.signature.as_bytes()),
-        )
+        .bearer_auth(&f.owner.access_token);
+    let res = checklist_difftest_support::identity::apply_signed_headers(req, &signed)
         .header("content-type", "application/json")
         .body(serde_json::to_vec(&wire).unwrap())
         .send()

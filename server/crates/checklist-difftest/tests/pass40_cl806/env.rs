@@ -3,9 +3,8 @@
 use super::setup::{EPIC_ID, enroll_agents, seed_project};
 pub(crate) use super::setup::{ReviewClaim, SubmittedTarget};
 use crate::{
-    identity_fixture::{Fixture, PROJECT},
-    pass36_https, s3_stub,
-};
+    suite_pass40_cl806::identity_fixture::{Fixture, PROJECT},
+    suite_pass40_cl806::pass36_https, suite_pass40_cl806::s3_stub};
 use checklist_client::commands::mcp::Mcp;
 use checklist_domain::identity::Digest;
 use checklist_store_identity::Credentials;

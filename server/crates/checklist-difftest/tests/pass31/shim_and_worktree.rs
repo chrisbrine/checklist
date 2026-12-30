@@ -5,7 +5,7 @@ use super::harness::{EPIC_A, Pass31Env, SEED_TASK_A, SEED_TASK_B};
 use crate::identity_fixture::{OTHER_PROJECT, PROJECT};
 use serde_json::json;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_563_session_and_claim_survive_two_host_releases_with_lost_reply_reconciliation() {
     let mut env = Pass31Env::new().await;
 
@@ -69,7 +69,7 @@ async fn cl_563_session_and_claim_survive_two_host_releases_with_lost_reply_reco
     assert_eq!(cp3["data"]["attempt_revision"], 3);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_572_cross_project_same_key_isolation_for_scoped_worktree_session() {
     let env = Pass31Env::new().await;
     // single_project_worker is enrolled ONLY on PROJECT, while both PROJECT and OTHER_PROJECT have SHARED-1.

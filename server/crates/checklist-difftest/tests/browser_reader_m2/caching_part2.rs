@@ -25,57 +25,46 @@ pub(super) fn body_json(body: &BrowserBody) -> &Value {
 }
 
 async fn seed_large_board(m: &MeasuredFixture, count: i32) {
-    for e in 2..=4 {
-        sqlx::query("INSERT INTO checklist.epics (project_id,id,key,revision,name) VALUES ($1,$2,$3,1,$4)")
-            .bind(PROJECT)
-            .bind(format!("epic-cache-{e}"))
-            .bind(format!("CA-E{e}"))
-            .bind(format!("Cache Epic {e}"))
-            .execute(&m.f.pool)
-            .await
-            .unwrap();
-    }
+    sqlx::query(
+        "INSERT INTO checklist.epics (project_id,id,key,revision,name)
+         SELECT $1,'epic-cache-'||e,'CA-E'||e,1,'Cache Epic '||e FROM generate_series(2,4) e",
+    )
+    .bind(PROJECT)
+    .execute(&m.f.pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO checklist.triages (project_id,id,key,revision,name) VALUES ($1,'triage-cache-1','CA-T1',1,'Cache Triage')")
         .bind(PROJECT)
         .execute(&m.f.pool)
         .await
         .unwrap();
-    for i in 2..=count {
-        seed_board_ticket(m, i).await;
-    }
-    send_owner_note(m, "Owner visible history note").await;
-}
-
-async fn seed_board_ticket(m: &MeasuredFixture, i: i32) {
-    let tid = format!("ticket-cache-{i}");
-    let epic = format!("epic-cache-{}", (i % 4) + 1);
-    let status = if i % 3 == 0 { "status-active" } else { "status-queued" };
     sqlx::query(
         "INSERT INTO checklist.tickets
            (project_id,id,key,revision,epic_id,title,brief,status_id,kind,priority,readiness,
             archived,trashed,purged,details,created_at,updated_at)
-         VALUES ($1,$2,$3,1,$4,$5,$6,$7,'work','normal','ready',
-           false,false,false,'{}',clock_timestamp(),clock_timestamp())",
+         SELECT $1,'ticket-cache-'||i,'CA-'||i,1,'epic-cache-'||((i%4)+1),
+                'Large board ticket #'||i,
+                'Detailed brief payload for ticket #'||i||' — caching benchmark content',
+                CASE WHEN i%3=0 THEN 'status-active' ELSE 'status-queued' END,
+                'work','normal','ready',false,false,false,'{}',clock_timestamp(),clock_timestamp()
+         FROM generate_series(2,$2) i",
     )
     .bind(PROJECT)
-    .bind(&tid)
-    .bind(format!("CA-{i}"))
-    .bind(&epic)
-    .bind(format!("Large board ticket #{i}"))
-    .bind(format!("Detailed brief payload for ticket #{i} — caching benchmark content"))
-    .bind(status)
+    .bind(count)
     .execute(&m.f.pool)
     .await
     .unwrap();
-    if i <= 25 {
-        sqlx::query("INSERT INTO checklist.triage_memberships (project_id,id,revision,triage_id,task_id,joined_at) VALUES ($1,$2,1,'triage-cache-1',$3,clock_timestamp())")
-            .bind(PROJECT)
-            .bind(format!("tm-cache-{i}"))
-            .bind(&tid)
-            .execute(&m.f.pool)
-            .await
-            .unwrap();
-    }
+    sqlx::query(
+        "INSERT INTO checklist.triage_memberships (project_id,id,revision,triage_id,task_id,joined_at)
+         SELECT $1,'tm-cache-'||i,1,'triage-cache-1','ticket-cache-'||i,clock_timestamp()
+         FROM generate_series(2,LEAST($2,25)) i",
+    )
+    .bind(PROJECT)
+    .bind(count)
+    .execute(&m.f.pool)
+    .await
+    .unwrap();
+    send_owner_note(m, "Owner visible history note").await;
 }
 
 pub(super) fn rich_spec<'a>(
@@ -281,7 +270,7 @@ async fn measure_browser_compact_304(m: &MeasuredFixture, key: &CursorKey, selec
     bytes_200
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl694_part2_validator_first_304_zero_page_queries_and_large_board_savings() {
     let m = MeasuredFixture::new().await;
     seed_large_board(&m, 200).await;
@@ -388,7 +377,7 @@ async fn explain_ticket_fence(m: &MeasuredFixture) {
     assert_no_event_partition_scan("browser/rich/fence.sql", &lines);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl694_part2_explain_o1_validators_zero_event_partitions() {
     let m = MeasuredFixture::new().await;
     seed_large_board(&m, 50).await;

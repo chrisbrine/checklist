@@ -200,7 +200,7 @@ async fn works_in_folder(case: &Case, project: &str, seen: &Seen, task: &str) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn new_conversations_keep_the_project_after_a_recreation_and_a_restart() {
     for provider in ["codex", "claude", "gemini"] {
         let (case, project) = bound_case(provider, &Seen::first()).await;
@@ -214,7 +214,7 @@ async fn new_conversations_keep_the_project_after_a_recreation_and_a_restart() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn sibling_issuers_of_the_same_service_find_the_folder_after_both_changes() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     let later = Seen::first().recreated().restarted();
@@ -228,7 +228,7 @@ async fn sibling_issuers_of_the_same_service_find_the_folder_after_both_changes(
     assert_eq!(rows(&case).await.len(), 3, "one row for each issuer");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_conversation_goes_on_after_a_recreation_and_a_restart() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     let first = bound(&ask_new(&case, &Seen::first()).await);
@@ -246,7 +246,7 @@ async fn a_conversation_goes_on_after_a_recreation_and_a_restart() {
 
 /// Both faults as they were, and still are for a host from before CL-1027: a new
 /// conversation loses the project, and an enrolled one cannot enroll again at all.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn an_old_host_keeps_the_docker_id_rule() {
     let old = Seen::first().old_host();
     let (case, _) = bound_case("codex", &old).await;
@@ -283,7 +283,7 @@ async fn enrolls(case: &Case, binding: &BrokerBinding) -> bool {
         .is_ok()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_binding_from_before_the_upgrade_gets_its_key_without_a_new_bind() {
     for later in [Seen::first(), Seen::first().recreated()] {
         let (case, project) = bound_case("codex", &Seen::first().old_host()).await;
@@ -322,7 +322,7 @@ async fn a_binding_from_before_the_upgrade_gets_its_key_without_a_new_bind() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn an_old_binding_without_a_full_proof_stays_as_it_is() {
     let later = || Seen::first().recreated();
     let born_now = json!([4_000_000_000_i64, 0]);
@@ -356,7 +356,7 @@ async fn an_old_binding_without_a_full_proof_stays_as_it_is() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_folder_without_lasting_marks_keeps_the_docker_id_rule() {
     let plain = Seen::first().with("/marks", Value::Null);
     let (case, _) = bound_case("codex", &plain).await;
@@ -367,7 +367,7 @@ async fn a_folder_without_lasting_marks_keeps_the_docker_id_rule() {
 
 /// The wrong assumption that nobody could measure: a generation that changes at a restart,
 /// or marks that are missing then, cost one new bind and never a wrong grant.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_changed_generation_costs_one_bind_and_no_new_row() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     let first = bound(&ask_new(&case, &Seen::first()).await);

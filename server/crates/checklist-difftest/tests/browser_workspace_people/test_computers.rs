@@ -133,7 +133,7 @@ async fn check_expansion(f: &Fixture, http: &Http, reader: &Reader, computer: Uu
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn two_issuers_one_computer_and_current_name_provenance() {
     let (f, http, _running) = start_people_fixture().await;
     let (reader, _) = enroll_agent_pair(&f, 97).await;

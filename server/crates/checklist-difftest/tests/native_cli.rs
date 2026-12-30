@@ -3,8 +3,7 @@
 #[path = "native_cli/attestation.rs"]
 mod attestation;
 use checklist_api_identity::host_attestation;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "native_cli/unisolated.rs"]
 mod unisolated;
 #[cfg(feature = "assembled-3i")]

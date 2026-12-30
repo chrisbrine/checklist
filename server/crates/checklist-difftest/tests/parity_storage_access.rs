@@ -1,7 +1,5 @@
-#[path = "assembly/mod.rs"]
-pub mod assembly;
-#[path = "identity_support/core.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::assembly as assembly;
+pub use checklist_difftest_support::identity as identity_fixture;
 
 mod parity {
     #[path = "upload/operation_result.rs"]

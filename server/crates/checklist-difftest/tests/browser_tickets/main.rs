@@ -21,7 +21,7 @@ use helpers::{assert_parity, get_browser, setup_seeded, start_env};
 use net::Http;
 use serde_json::Value;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn moved_ticket_browser_reads_preserve_parity_and_visible_note_filtering() {
     let f = setup_seeded().await;
     seed_hidden_notes(&f).await;

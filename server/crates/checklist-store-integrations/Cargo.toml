@@ -22,9 +22,9 @@ uuid.workspace = true
 [dev-dependencies]
 checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-store-admission = { path = "../checklist-store-admission" }
-checklist-store-migrations.workspace = true
 checklist-store-project-transfer = { path = "../checklist-store-project-transfer" }
 checklist-store-retention = { path = "../checklist-store-retention" }
+checklist-test-pg = { path = "../checklist-test-pg", features = ["difftest-fixture"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

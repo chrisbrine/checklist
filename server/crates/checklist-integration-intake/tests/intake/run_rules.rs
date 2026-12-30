@@ -11,7 +11,7 @@ use super::builders::{fake_edge_credential, make_github_item, valid_fake_config}
 use super::driver::{IntakeLinkRequest, IntakeTestService, PreviewLinkRequest};
 use super::fixture::IntakeFixture;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn per_run_cap_carries_over_across_checks_without_loss() {
     let fx = IntakeFixture::open().await;
     let conn_id = fx
@@ -75,7 +75,7 @@ async fn assert_cap_carry_over_sequence(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn start_mode_only_new_and_dry_run_preview_create_zero_containers() {
     let fx = IntakeFixture::open().await;
     let conn_id = fx

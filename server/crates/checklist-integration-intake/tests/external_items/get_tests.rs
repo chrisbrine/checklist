@@ -43,7 +43,7 @@ impl ObjectPrefixReader for StubPrefixReader {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn external_item_get_stored_and_refreshed_bounded_with_zero_side_effects() {
     let fx = Cl755Fixture::open().await;
     let now = OffsetDateTime::now_utc();

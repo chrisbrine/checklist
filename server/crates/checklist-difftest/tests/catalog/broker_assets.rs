@@ -43,7 +43,7 @@ use peer::{call, exchange, terminal};
 const CAPS: &[&str] = &["attachment_add", "project_icon_import", "project_list"];
 const NOTES: &[u8] = b"W3c workspace attachment fixture";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: Mac broker channel and scoped uploads"
@@ -54,7 +54,7 @@ async fn mac_scope_broker_stages_local_assets() {
         .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: Linux broker channel and scoped uploads"
@@ -65,7 +65,7 @@ async fn linux_scope_broker_stages_local_assets() {
         .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: revoke after shim acknowledgment"
@@ -76,7 +76,7 @@ async fn revoked_binding_after_dispatch_ack_refuses_the_final_command() {
         .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: container shared enrollment and scoped uploads"

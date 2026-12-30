@@ -2,8 +2,7 @@ mod browser_support;
 pub use browser_support::{fixtures, net, reader, seed};
 #[path = "browser_reader_m2/caching.rs"]
 mod caching;
-#[path = "browser_reader_m2/caching_fixture.rs"]
-mod caching_fixture;
+pub(crate) use checklist_difftest_support::browser::caching_fixture as caching_fixture;
 #[path = "browser_reader_m2/caching_invalidation.rs"]
 mod caching_invalidation;
 #[path = "browser_reader_m2/caching_part2.rs"]
@@ -31,6 +30,20 @@ use net::{Http, body};
 use reader::Reader;
 use reqwest::{Method, RequestBuilder};
 use serde_json::json;
+use tokio::sync::OnceCell;
+
+pub(crate) use caching_fixture::shared_ro_runtime as shared_rt;
+
+pub(crate) async fn shared_ro_measured() -> &'static caching_fixture::MeasuredFixture {
+    static RO: OnceCell<caching_fixture::MeasuredFixture> = OnceCell::const_new();
+    RO.get_or_init(|| caching_fixture::MeasuredFixture::with_connections(4))
+        .await
+}
+
+pub(crate) async fn shared_ro_http() -> &'static (Fixture, Reader, Http, net::Running) {
+    static RO: OnceCell<(Fixture, Reader, Http, net::Running)> = OnceCell::const_new();
+    RO.get_or_init(start_m2_http).await
+}
 
 pub(crate) async fn start_m2_http() -> (Fixture, Reader, Http, net::Running) {
     let f = crate::browser_support::event_fixture().await;
@@ -41,7 +54,23 @@ pub(crate) async fn start_m2_http() -> (Fixture, Reader, Http, net::Running) {
     (f, reader, http, running)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
+fn m2_read_only_projections_through_the_private_tls_ingress() {
+    shared_rt().block_on(async {
+        let (f, reader, http, _running) = shared_ro_http().await;
+        let target = Target {
+            http,
+            reader,
+            project: browser_selector::encode(PROJECT).unwrap(),
+            caddy: caddy::Proxy::start(http).await,
+        };
+        assert_routes(&target).await;
+        assert_native_and_browser_attachments(f, &target).await;
+        assert_review_continuation(&target).await;
+    });
+}
+
+#[checklist_test_pg::pg_test]
 async fn m2_projections_through_the_private_tls_ingress() {
     let (f, reader, http, _running) = start_m2_http().await;
     let target = Target {
@@ -50,9 +79,6 @@ async fn m2_projections_through_the_private_tls_ingress() {
         project: browser_selector::encode(PROJECT).unwrap(),
         caddy: caddy::Proxy::start(&http).await,
     };
-    assert_routes(&target).await;
-    assert_native_and_browser_attachments(&f, &target).await;
-    assert_review_continuation(&target).await;
     m2_seed::cross_ticket_references(&f).await;
     let attachments = body(target.get("/v1/projects/{p}/tickets/ticket-one/attachments")).await;
     let row = &attachments["data"]["rows"][0];

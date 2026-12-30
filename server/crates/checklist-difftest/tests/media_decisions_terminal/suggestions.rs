@@ -19,7 +19,7 @@ const SUGGESTED: [(&str, &str); 3] = [
 
 /// After the publication each suggestion is still current and has decided nothing, and the owner
 /// adopts exactly it. One for an item that changed before the publication is out of date.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_draft_suggestion_is_adoptable_after_publication() {
     let worker = Deletions::new(SLICE).await;
     let h = &worker.h;

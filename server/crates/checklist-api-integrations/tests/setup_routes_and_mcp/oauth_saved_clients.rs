@@ -124,7 +124,7 @@ async fn spawn_recording_edge() -> (Arc<IntegrationEdgeClient>, Arc<RecordedBrid
     (Arc::new(IntegrationEdgeClient::new(cfg).unwrap()), rec)
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn cl1041_oauth_client_id_persists_through_connect_edit_disconnect_and_ciphertext_fallback() {
     let (edge_client, rec) = spawn_recording_edge().await;
     let h = TestHarness::open_with_edge(Some(edge_client)).await;

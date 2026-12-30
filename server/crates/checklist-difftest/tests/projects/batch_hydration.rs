@@ -63,7 +63,7 @@ fn retain_fields(row: &Value, fields: &[&str]) -> Value {
     copy
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn task_triage_and_epic_list_batch_hydration_and_field_gating() {
     let seeded = seed_project().await;
     let grants = vec![(seeded.project.clone(), 1)];

@@ -21,7 +21,7 @@ use super::fixture::IntakeFixture;
 
 const RECORD_ORDER_LOCK: i64 = 0x434c_5245_434f_5244;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn extra_tag_insert_acquires_record_order_lock_before_inserting_tag() {
     let fx = IntakeFixture::open().await;
     let prepared = prepare_item_with_extra_tag(&fx, "must-hold-order-lock").await;

@@ -18,8 +18,7 @@ mod eligibility_rework;
 mod eligibility_rework_evidence;
 #[path = "ticket_context_parity/eligibility_rework_guards.rs"]
 mod eligibility_rework_guards;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "object_support/offline.rs"]
 mod offline_objects;
 #[path = "ticket_context_parity/retained_inspection.rs"]
@@ -36,7 +35,7 @@ use serde_json::{Value, json};
 
 const TASK: &str = "context-ticket";
 
-#[test]
+#[checklist_test_pg::pg_test]
 fn owner_full_ticket_context_uses_existing_deployment_routes() {
     let routes = deployment_routes().unwrap();
     for path in [
@@ -94,7 +93,7 @@ async fn owner_request_response_links_require_unique_exact_retained_notes() {
     server.abort();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_full_ticket_context_pages_and_fences_exact_records() {
     let fixture = Fixture::new().await;
     seed(&fixture).await;
@@ -182,7 +181,7 @@ async fn check_fences(fixture: &Fixture, client: &Client, url: &Url, cursor: &st
     refused(client, url, owner, PROJECT, cursor, StatusCode::FORBIDDEN).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_review_history_keeps_only_exact_retained_report_objects() {
     let fixture = Fixture::new().await;
     seed(&fixture).await;

@@ -10,7 +10,7 @@ use reqwest::{StatusCode, header};
 use serde_json::{Value, json};
 
 pub(super) async fn weighted_child_lane_fences_a_sibling_until_the_first_child_releases() {
-    let baseline = crate::assembly::reference::fixture("3C", AUTHORITY);
+    let baseline = serde_json::from_str(AUTHORITY).expect("checked-in baseline fixture");
     let server = Assembly::start().await;
     seed_project(&server).await;
     sqlx::query(
@@ -254,10 +254,7 @@ async fn record_owner_responses(
         forged["error"]["code"].as_str(),
         Some("FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED")
     ));
-    let paired: Value = crate::assembly::reference::fixture(
-        "3E",
-        include_str!("../../../fixtures/3E/scenarios.json"),
-    );
+    let paired: Value = serde_json::from_str(include_str!("../../../fixtures/3E/scenarios.json")).expect("checked-in baseline fixture");
     let partial = data(
         server
             .owner_command("human_request_answer", Some(PROJECT), &answer)

@@ -112,7 +112,7 @@ async fn assert_same_info(case: &Case, agent: &Credentials, resolved: &Value) {
     assert_eq!(source, &resolved["binding_source"], "{info}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn folder_bind_promotes_creator_grant_and_new_conversation_captures_its_project() {
     let case = Case::new("codex", true, false).await;
     let project = create(&case, "Folder workspace").await;
@@ -154,7 +154,7 @@ pub(super) async fn sibling_with(case: &Case, provider: &str, all_projects: bool
     (key, machine, fallback)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_both() {
     let case = Case::new("codex", false, true).await;
     let project = case.http.create_project(&case.fixture).await;
@@ -199,7 +199,7 @@ async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_bo
     assert_eq!(set_folder(&case, PATH, &project).await.0, StatusCode::CONFLICT);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn sibling_folder_rejects_asserted_coordinates_without_the_matching_peer_proof() {
     let case = Case::new("codex", false, false).await;
     let project = create(&case, "Proof-scoped folder").await;
@@ -235,7 +235,7 @@ async fn sibling_folder_rejects_asserted_coordinates_without_the_matching_peer_p
     assert_eq!(grants, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn sibling_folder_refuses_issuers_with_different_recorded_physical_hosts() {
     let case = Case::new("codex", false, false).await;
     let project = create(&case, "Different host folder").await;
@@ -264,7 +264,7 @@ async fn sibling_folder_refuses_issuers_with_different_recorded_physical_hosts()
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn folder_binding_rejects_invalid_locations_conflicting_projects_and_agent_bearers() {
     let case = Case::new("gemini", false, false).await;
     let project = create(&case, "Folder one").await;
@@ -298,7 +298,7 @@ async fn folder_binding_rejects_invalid_locations_conflicting_projects_and_agent
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn folder_binding_checks_configured_grants_for_the_same_physical_directory() {
     let case = Case::new("codex", true, false).await;
     let project = create(&case, "Folder with existing approval").await;

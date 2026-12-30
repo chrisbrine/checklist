@@ -2,7 +2,7 @@
 
 use super::env::{Agent, Env, string};
 use super::net::Hints;
-use crate::fixtures::PROJECT;
+use crate::suite_pass36_host_delivery::fixtures::PROJECT;
 use checklist_store_admission::Admission;
 use serde_json::{Value, json};
 

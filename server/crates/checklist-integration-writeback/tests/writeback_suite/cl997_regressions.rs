@@ -86,7 +86,7 @@ async fn enqueue_action(
         .id
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn expired_lease_fails_exhausted_rows_and_mid_batch_expiry_skips_duplicate_delivery() {
     let fx = PgFixture::open().await;
     let (reg, _, _) = build_test_harness(&fx, "acme/race", &["1", "2", "3"], "acme/s", &[]);
@@ -196,7 +196,7 @@ async fn assert_mid_batch_expiry_avoids_duplicate(
     assert_eq!(exec.calls.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn batch_error_isolation_and_disconnect_cancels_leased_and_blocks_retry() {
     let fx = PgFixture::open().await;
     let (reg, _, _) = build_test_harness(&fx, "acme/iso", &["10", "11", "12"], "acme/s", &[]);

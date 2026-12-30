@@ -1,7 +1,7 @@
 //! CL-691 batch B3 regression tests: live `event_fence_counters` maintenance and
 //! generic-plan index usage across F4, F9, F12, F13, F14, F15 and F16.
 use crate::generic_plan;
-use crate::identity_fixture::disposable_pool;
+use checklist_difftest_support::identity::disposable_pool;
 use checklist_store_events::{
     EventDraft, decrement_event_counts, finish_transaction, recount_event_fences,
 };

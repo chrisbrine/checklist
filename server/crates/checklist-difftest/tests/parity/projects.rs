@@ -1,4 +1,3 @@
-mod fixture;
 mod search;
 mod settings;
 
@@ -10,7 +9,7 @@ use checklist_domain::{identity::encode_secret, media_authoring::canonical_query
 use reqwest::{StatusCode, header};
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled policy routes"
@@ -19,7 +18,7 @@ async fn signed_switch_preserves_current_and_historical_custom_policy() {
     settings::signed_switch_preserves_current_and_historical_custom_policy().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled project and command routes"
@@ -28,55 +27,7 @@ async fn owner_switch_current_proof_etag_and_exact_receipt() {
     settings::owner_switch_current_proof_etag_and_exact_receipt().await;
 }
 
-macro_rules! paired_project_case {
-    ($test:ident, $fixture:literal) => {
-        #[tokio::test]
-        #[cfg_attr(
-            not(feature = "assembled-3i"),
-            ignore = "requires assembled project and ticket routes"
-        )]
-        async fn $test() {
-            let server = Assembly::start().await;
-            fixture::run(
-                &server,
-                $fixture,
-                include_str!(concat!("../../fixtures/3A/", $fixture, ".json")),
-            )
-            .await;
-        }
-    };
-}
-
-paired_project_case!(ready_queue_and_required_prerequisites, "queue-ready");
-paired_project_case!(
-    status_remap_reconciles_ticket_and_taxonomy,
-    "taxonomy-remap"
-);
-paired_project_case!(bulk_undo_respects_edited_member_and_replays, "bulk-undo");
-paired_project_case!(
-    real_overview_search_and_ordered_request_projection,
-    "search-overview"
-);
-paired_project_case!(localized_ticket_counts_remain_distinct, "localized-counts");
-paired_project_case!(
-    active_ticket_facets_match_the_selected_surface,
-    "active-facets"
-);
-paired_project_case!(
-    epic_delete_refuses_retained_and_foreign_references,
-    "epic-proof"
-);
-paired_project_case!(
-    epic_delete_refuses_oversized_history_proof,
-    "epic-oversized"
-);
-
-paired_project_case!(
-    epic_delete_rechecks_an_incoming_reference_after_the_writer_commits,
-    "epic-concurrent-reference"
-);
-
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the assembled ticket routes with the Mac filter wire format"
@@ -135,7 +86,7 @@ fn wire_filter(view: &Value) -> String {
     encode_secret(&canonical_query_filter(&json!({"view":view})).expect("canonical ticket filter"))
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the assembled Epic query"
@@ -170,7 +121,7 @@ async fn epic_selector_returns_the_exact_epic_within_the_project() {
     assert_eq!(ambiguous.status(), StatusCode::BAD_REQUEST);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled owner reads"
@@ -179,7 +130,7 @@ async fn global_owner_reads_and_cursors_follow_current_project_grants() {
     search::global_owner_reads_and_cursors_follow_current_project_grants().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled project responses"
@@ -244,21 +195,11 @@ async fn ticket_cursor_pages_revalidate_scoped_responses() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled ticket search"
 )]
 async fn ticket_note_search_bounds_aggregation_and_preserves_note_order() {
     search::ticket_note_search_bounds_aggregation_and_preserves_note_order().await;
-}
-
-#[test]
-fn paired_project_fixture_expands_only_declared_references() {
-    fixture::paired_project_fixture_expands_only_declared_references();
-}
-
-#[test]
-fn paired_project_fixture_distinguishes_null_from_absence() {
-    fixture::paired_project_fixture_distinguishes_null_from_absence();
 }

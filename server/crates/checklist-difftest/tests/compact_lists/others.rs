@@ -38,7 +38,7 @@ fn assert_triage_rows(compact: &Value, full: &Value, named: &Value) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn compact_triage_and_project_rows_match_full_rows() {
     let case = Case::new().await;
     let other = json!({"project_id":OTHER_PROJECT});
@@ -133,7 +133,7 @@ async fn project_parity(case: &Case) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn list_schemas_name_the_valid_fields_and_levels() {
     let case = Case::new().await;
     seed(&case).await;
@@ -221,7 +221,7 @@ fn assert_audited_deltas(tools: &Value) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn pinned_fixture_compact_lists_are_at_least_eighty_percent_smaller() {
     let case = Case::new().await;
     seed(&case).await;

@@ -32,7 +32,7 @@ async fn check_denied_host_commands(gateway: &Gateway, csrf: &str, f: &Fixture) 
     assert_eq!(counts(f).await, before);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn real_gateway_through_private_tls_executes_owner_commands() {
     let (f, agent) = seed_write_fixture().await;
     let (api, _tls) = Http::with_options(&f, None, true).await;

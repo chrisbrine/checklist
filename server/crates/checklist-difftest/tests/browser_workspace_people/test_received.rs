@@ -11,7 +11,7 @@ use crate::{
 use axum::http::{StatusCode, header};
 use serde_json::Value;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn received_distinct_deliveries_ticket_status_truncation_and_privacy() {
     let (f, http, _running) = start_people_fixture().await;
     let (full, _) = enroll_agent_pair(&f, 61).await;

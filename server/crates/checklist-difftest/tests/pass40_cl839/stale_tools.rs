@@ -9,7 +9,7 @@ use super::{
         release_args, submit_args,
     },
 };
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl839::identity_fixture::PROJECT;
 use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
 use uuid::Uuid;

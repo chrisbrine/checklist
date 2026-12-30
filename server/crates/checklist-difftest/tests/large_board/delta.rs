@@ -54,7 +54,7 @@ async fn verify_native_closed_delta_and_ids_cap(f: &Fixture) {
     tx.commit().await.unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn delta_scoped_count_clamps_to_matched_and_enforces_ids_contract() {
     let f = Fixture::new().await;
     seed_closed_only_board(&f.pool).await;

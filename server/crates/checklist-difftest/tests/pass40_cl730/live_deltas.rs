@@ -5,7 +5,7 @@ use super::{
     live_env::{LiveEnv, TASK_MAIN, TASK_SECOND, TRIAGE_MAIN},
     live_metrics::Measurement,
 };
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl730::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use serde_json::json;
 use std::collections::BTreeMap;

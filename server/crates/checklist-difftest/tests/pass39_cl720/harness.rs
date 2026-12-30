@@ -1,6 +1,6 @@
 //! PostgreSQL 19 test harness for CL-720 change-feed anchor and continuation tests.
 
-use crate::identity_fixture::{
+use crate::suite_pass39_cl720::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, machine_approval, native_binding,
 };
 use checklist_domain::identity::{KeyPurpose, Permission};

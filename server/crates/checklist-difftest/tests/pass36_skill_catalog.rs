@@ -1,12 +1,9 @@
 //! Pass 36 (CL-662): Check the installed skill, app prompts, generated provider prompts,
 //! and live MCP catalog together against an isolated server, plus negative-fixture checks.
 
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
-#[path = "pass36_support/https.rs"]
-mod pass36_https;
-#[path = "workflow_effort/s3_stub.rs"]
-mod s3_stub;
+pub use checklist_difftest_support::identity as identity_fixture;
+pub(crate) use checklist_difftest_support::https as pass36_https;
+pub(crate) use checklist_difftest_support::s3_stub as s3_stub;
 
 mod pass36_skill_catalog {
     pub(super) mod catalog;
@@ -31,7 +28,7 @@ use pass36_skill_catalog::{
 
 /// Standalone packaged-skill, app-prompt, and negative-fixture verification.
 /// Always runs even when `CHECKLIST_TEST_DATABASE_URL` is unset (no PG 19 needed).
-#[test]
+#[checklist_test_pg::pg_test]
 fn cl662_packaged_skill_app_prompts_and_negative_fixtures_offline() {
     fixtures::run_standalone_clean_audit();
 }

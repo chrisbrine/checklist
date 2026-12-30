@@ -2,7 +2,7 @@
 //! `orchestration_connection`, CL-780 authority preservation, and explicit takeover.
 
 use super::env::{Cl821Env, EPIC_ID, SEED_TASK_ID, TRIAGE_ID};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl821::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use checklist_domain::identity::BrokerBinding;
 use serde_json::{Value, json};

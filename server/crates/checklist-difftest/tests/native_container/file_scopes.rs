@@ -12,7 +12,7 @@ use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 const ORIGIN: &str = "https://identity.example";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn signed_files_require_the_primary_workspace_project() {
     let case = Case::new("codex", true, true).await;
     let wildcard = case.http.create_project(&case.fixture).await;
@@ -44,7 +44,7 @@ async fn signed_files_require_the_primary_workspace_project() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn missing_proof_and_invalid_signature_have_distinct_reasons() {
     let case = Case::new("codex", false, false).await;
     work::seed_ticket(&case, PROJECT, "proof", "queued").await;

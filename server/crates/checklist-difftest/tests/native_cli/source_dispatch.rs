@@ -40,7 +40,7 @@ impl channel::SourceCapture for NoSourceProduction {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn source_capture_validation_runs_on_the_enrolled_broker() {
     timeout(Duration::from_secs(12), exercise()).await.unwrap();
 }

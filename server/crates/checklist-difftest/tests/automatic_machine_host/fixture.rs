@@ -1,4 +1,4 @@
-use crate::identity_fixture::{self, Key, PROJECT, machine_approval, native_binding};
+use crate::suite_automatic_machine_host::identity_fixture::{self, Key, PROJECT, machine_approval, native_binding};
 use axum::{Json, http::Extensions, response::IntoResponse};
 use checklist_domain::identity::{
     BrokerBinding, Envelope, FULL_AGENT_CAPABILITY, Permission, encode_secret,

@@ -3,14 +3,14 @@
 
 use super::env::{Agent, Env, TASK_ACTIVE, TASK_LATE};
 use super::flow::{self, Sent};
-use crate::fixtures::PROJECT;
+use crate::suite_pass36_host_delivery::fixtures::PROJECT;
 use checklist_domain::communication::container_relay::WakeContext;
 use serde_json::{Value, json};
 
 const BODY: &str =
     "Please confirm the delivery schema before the cutover.\nSecond line of context.";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn active_container_recipients_wake_once_then_read_ack_and_reply() {
     let env = Env::new().await;
     env.claim(&env.claude, TASK_ACTIVE).await;

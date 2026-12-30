@@ -103,7 +103,7 @@ async fn concurrent(f: &Fixture, args: &Value) -> Costs {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[checklist_test_pg::pg_test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "CL-715 cost measurement; run with --ignored --nocapture"]
 async fn compact_read_costs() {
     let f = Fixture::new().await;

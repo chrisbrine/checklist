@@ -37,7 +37,7 @@ impl Native<'_> {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn native_owner_web_reads_all_browser_dtos() {
     let f = seed_write_data().await;
     let agent = pickup_agent(&f).await;

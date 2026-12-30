@@ -204,7 +204,7 @@ async fn shared(worker: &Deletions, ticket: Option<&str>) {
     deletes(worker, &first, &files, given).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn neither_deletion_takes_a_file_that_the_other_round_shows() {
     let worker = worker().await;
     seed_pictures(&worker).await;

@@ -2,8 +2,8 @@
 
 use super::harness::{Cl720Env, TimedEvent, append_timed_event};
 use super::runtime_wiring::{seed_post_snapshot_events, seed_task_triage_fixtures};
-use crate::identity_fixture::PROJECT;
-use crate::server;
+use crate::suite_pass39_cl720::identity_fixture::PROJECT;
+use crate::suite_pass39_cl720::server;
 use checklist_client::{
     commands::{Server, mcp::Mcp},
     transport::Trust,

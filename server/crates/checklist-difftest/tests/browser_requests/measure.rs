@@ -56,7 +56,7 @@ async fn read(m: &MeasuredFixture, kind: ReadKind, raw: &str) -> Value {
     body["data"].clone()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn page_to_the_end() {
     let m = MeasuredFixture::new().await;
     let _ = (
@@ -173,7 +173,7 @@ async fn timings(m: &MeasuredFixture) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn empty_request() {
     let m = MeasuredFixture::new().await;
     seed(&m, 0).await;
@@ -188,7 +188,7 @@ async fn empty_request() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn counts_match_the_two_native_surfaces() {
     let m = MeasuredFixture::new().await;
     let f = &m.f;
@@ -214,7 +214,7 @@ async fn counts_match_the_two_native_surfaces() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn dock_and_your_tickets_cover_each_assignment_spelling() {
     use checklist_store_projects::Read;
     let m = MeasuredFixture::new().await;
@@ -245,7 +245,7 @@ async fn dock_and_your_tickets_cover_each_assignment_spelling() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn small_request_with_result_explanation_and_custom_text() {
     let m = MeasuredFixture::new().await;
     seed(&m, 2).await;

@@ -9,8 +9,7 @@ mod continued;
 mod harness;
 #[path = "media_decisions/history.rs"]
 mod history;
-#[path = "identity_support/agent.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "media_decisions/ordering.rs"]
 mod ordering;
 #[path = "media_decisions/owner_context.rs"]
@@ -22,7 +21,7 @@ mod scenarios;
 #[path = "media_decisions/successor.rs"]
 mod successor;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn media_decision_and_round_retirement_cases() {
     let input: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/3Gc/scenarios.json")).unwrap();
@@ -31,39 +30,39 @@ async fn media_decision_and_round_retirement_cases() {
     println!("3Gc {actual}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn deletion_continues_and_history_stays_scoped() {
     continued::resumes_from_the_committed_graph().await;
     history::scoped_retirement().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[ignore = "100,000-record writer timing requires an explicit performance run"]
 async fn maximum_deletion_writer_hold() {
     continued::measure_writer_at_admission_limit().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn successor_carries_exact_predecessor() {
     successor::run().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn round_bound_owner_context_requires_a_new_confirmed_publication() {
     owner_context::check().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn explicit_owner_publication_binds_the_ready_set() {
     owner_context::ready_set(false).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn staged_owner_publication_binds_the_ready_set() {
     owner_context::ready_set(true).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn inline_text_is_inspectable_on_both_sides_of_publication() {
     owner_context::inline_evidence().await;
 }

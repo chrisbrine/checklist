@@ -1,7 +1,7 @@
 //! Isolated PostgreSQL 19 + loopback HTTPS MCP harness for CL-821 tests.
 
-use crate::identity_fixture::{Fixture, Key, PROJECT, approve_bound_workspace, native_binding};
-use crate::server;
+use crate::suite_pass40_cl821::identity_fixture::{Fixture, Key, PROJECT, approve_bound_workspace, native_binding};
+use crate::suite_pass40_cl821::server;
 use checklist_client::{
     commands::{Server, mcp::Mcp},
     transport::Trust,

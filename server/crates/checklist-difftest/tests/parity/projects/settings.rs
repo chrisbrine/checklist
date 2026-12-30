@@ -121,21 +121,12 @@ pub(super) async fn owner_switch_current_proof_etag_and_exact_receipt() {
         .unwrap()["parameters"]["policy"]
         .clone();
 
-    let (etag, baseline, revision) =
+    let (etag, _baseline, revision) =
         check_settings_scope(&server, &worker, &foreign_worker, &path, &foreign).await;
     let args = json!({"expected_revision":revision,"policy":protected});
     let (future, proof, last) = verify_unproved_operations(&server, &worker, &args, revision).await;
-    let replay = replay_signed_change(&server, &args, &future, &proof, revision).await;
-    let updated = check_updated_settings(&server, &path, &worker, &etag, last).await;
-    if let Some(swift) = crate::assembly::reference::paired("2D") {
-        compare_swift_settings(
-            &server,
-            &swift,
-            [&baseline["data"], &replay["data"], &updated["data"]],
-            last,
-        )
-        .await;
-    }
+    let _replay = replay_signed_change(&server, &args, &future, &proof, revision).await;
+    let _updated = check_updated_settings(&server, &path, &worker, &etag, last).await;
 }
 
 async fn check_settings_scope(
@@ -236,48 +227,6 @@ async fn replay_signed_change(
     assert_eq!(receipt["command_id"], replay["command_id"]);
     assert_eq!(receipt["data"], replay["data"]);
     replay
-}
-
-async fn compare_swift_settings(
-    server: &Assembly,
-    swift: &Value,
-    snapshots: [&Value; 3],
-    last: i64,
-) {
-    let [baseline, replay, updated] = snapshots;
-    for (observed, step) in [
-        (baseline, "disabled_readback"),
-        (replay, "owner_restores"),
-        (updated, "restored_readback"),
-    ] {
-        let expected = swift.get(step).expect("Swift settings step");
-        assert_eq!(
-            observed["policy"]["agent_rule_changes"],
-            expected["agent_rule_changes"]
-        );
-        for field in ["revision", "settings_revision", "policy_revision"] {
-            let swift_start = swift["disabled_readback"][field].as_i64().unwrap();
-            let rust_start = baseline[field].as_i64().unwrap();
-            assert_eq!(
-                observed[field].as_i64().unwrap() - rust_start,
-                expected[field].as_i64().unwrap() - swift_start,
-                "{step}/{field}"
-            );
-        }
-    }
-    let events: Vec<String> =
-        sqlx::query_scalar("SELECT kind FROM checklist.events WHERE project_id=$1 ORDER BY seq")
-            .bind(PROJECT)
-            .fetch_all(&server.db.pool)
-            .await
-            .unwrap();
-    let expected: Vec<_> = swift["owner_restores"]["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|event| event["kind"].as_str().unwrap())
-        .collect();
-    assert_eq!(&events[usize::try_from(last).unwrap()..], expected);
 }
 
 async fn visible_event_count(server: &Assembly) -> i64 {

@@ -4,12 +4,12 @@
 
 use super::env::{Env, TASK_PICKUP};
 use super::flow::{self, Sent};
-use crate::fixtures::PROJECT;
+use crate::suite_pass36_host_delivery::fixtures::PROJECT;
 use serde_json::json;
 
 const BODY: &str = "Blocker: the migration column is missing in staging.";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn pickup_only_codex_recipient_is_never_woken_and_picks_up_over_mcp() {
     let env = Env::new().await;
     env.claim(&env.codex, TASK_PICKUP).await;
@@ -71,7 +71,7 @@ async fn pick_up_later(env: &Env, sent: &Sent) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn offline_recipient_is_reported_unavailable_and_gets_no_delivery_or_wake() {
     let env = Env::new().await;
     env.disconnect(&env.gemini).await;

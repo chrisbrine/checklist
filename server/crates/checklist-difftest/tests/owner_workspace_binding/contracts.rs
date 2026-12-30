@@ -85,7 +85,7 @@ async fn assert_folder_answer_recorded(h: &Harness, dir_v2: &Value) {
     assert_eq!(recorded, dir_ans["files"]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_folder_save_relink_expiry_and_answer_hold_end_to_end() {
     let h = Harness::new().await;
     let machine = h.machine().await;
@@ -122,7 +122,7 @@ async fn owner_folder_save_relink_expiry_and_answer_hold_end_to_end() {
     assert_folder_answer_recorded(&h, &dir_v2).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_either_and_stale_form_revision_contracts_hold_end_to_end() {
     let h = Harness::new().await;
     let machine = h.machine().await;

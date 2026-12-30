@@ -106,10 +106,7 @@ async fn race_move_and_transition(
     data(change, "earlier move committed").await;
     let (status, stale) = wire(stale).await;
     assert!(!status.is_success());
-    let paired: Value = crate::assembly::reference::fixture(
-        "3B",
-        include_str!("../../../fixtures/3B/scenarios.json"),
-    );
+    let paired: Value = serde_json::from_str(include_str!("../../../fixtures/3B/scenarios.json")).expect("checked-in baseline fixture");
     assert_eq!(stale["error"]["code"], paired["transition"]["raced"]);
 }
 
@@ -124,11 +121,8 @@ pub(super) async fn helper_claim_keeps_orchestrator_triage_and_blocks_atomic_gro
     .execute(&server.db.pool)
     .await
     .unwrap();
-    let baseline: Value = crate::assembly::reference::fixture(
-        "3B",
-        include_str!("../../../fixtures/3B/scenarios.json"),
-    );
-    let authority: Value = crate::assembly::reference::fixture("3C", AUTHORITY);
+    let baseline: Value = serde_json::from_str(include_str!("../../../fixtures/3B/scenarios.json")).expect("checked-in baseline fixture");
+    let authority: Value = serde_json::from_str(AUTHORITY).expect("checked-in baseline fixture");
     let (key, machine) = server.machine(CAPS).await;
     let mut lead_binding = binding("worker", "triage-lead", CAPS);
     lead_binding.roles.insert("orchestrator".into());
@@ -273,10 +267,7 @@ pub(super) async fn compatible_broker_reenrollment_requires_resume_and_changed_r
  {
     let server = Assembly::start().await;
     seed_project(&server).await;
-    let expected: Value = crate::assembly::reference::fixture(
-        "3B",
-        include_str!("../../../fixtures/3B/scenarios.json"),
-    );
+    let expected: Value = serde_json::from_str(include_str!("../../../fixtures/3B/scenarios.json")).expect("checked-in baseline fixture");
     let (key, machine) = server.machine(CAPS).await;
     let mut attested = binding("worker", "reenrolled-orchestration", CAPS);
     attested.roles.insert("orchestrator".into());

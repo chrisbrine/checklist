@@ -106,7 +106,7 @@ async fn use_successor(worker: &Deletions, first: (&Value, &Value), carry: Optio
     finish(h, &round, &item).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_successor_is_read_published_decided_and_finished() {
     let worker = worker().await;
     let h = &worker.h;
@@ -121,7 +121,7 @@ async fn a_successor_is_read_published_decided_and_finished() {
 
 /// CL-883: a refusal on a closed round names the successor, and this step leads to a usable round.
 /// A Draft with a carried decision asks to publish it before the decision can be withdrawn.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn the_steps_of_the_refusals_lead_to_a_usable_round() {
     let worker = worker().await;
     let h = &worker.h;
@@ -169,7 +169,7 @@ pub(crate) async fn update(h: &RoundFixture, item: &Value, change: Value) -> Res
 
 /// The owner keeps a borrowed take in the second round and adds one. The third round then shows
 /// takes of both earlier rounds.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_successor_of_a_successor_shows_the_takes_of_each_round() {
     let worker = worker().await;
     let h = &worker.h;
@@ -218,7 +218,7 @@ pub(crate) async fn rewrite(worker: &Deletions, id: &Value, details: &str, value
 }
 
 /// Reading stays limited to the takes that the predecessor has shown.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_foreign_take_is_refused() {
     let worker = worker().await;
     let h = &worker.h;
@@ -301,7 +301,7 @@ async fn check_forged_round(
 }
 
 /// Forged round_id mismatches on a target, candidate, or predecessor kept target are refused.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn forged_round_id_in_target_or_candidate_is_refused() {
     let worker = worker().await;
     let h = &worker.h;

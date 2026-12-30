@@ -152,7 +152,7 @@ fn credentials(claim: &Value) -> Value {
     json!({"attempt_id":claim["id"],"claim_token":claim["claim_token"]})
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn checkpoint_checks_direction_scope_and_returns_context() {
     let s = FieldScenario::start(&[]).await;
     let ticket = s.ticket("Current ticket").await;
@@ -194,7 +194,7 @@ async fn checkpoint_checks_direction_scope_and_returns_context() {
     assert_eq!(ids, fields["direction_ids"]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn checkpoint_context_carries_the_codex_handoff_fallback() {
     let s = FieldScenario::start(&[]).await;
     let ticket = s.ticket("Failed native start").await;
@@ -231,7 +231,7 @@ async fn checkpoint_context_carries_the_codex_handoff_fallback() {
     assert_eq!(checkpoint["context"]["task"]["codex_handoff"], expected);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn release_honors_continuation_and_64000_byte_report() {
     let s = FieldScenario::start(&[]).await;
     let ticket = s.ticket("Blocked implementation").await;
@@ -265,7 +265,7 @@ async fn release_honors_continuation_and_64000_byte_report() {
     assert_eq!(details["final_report"], fields["final_report"]);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn handoff_revisions_and_withdrawal_protect_the_claim() {
     let s =
         FieldScenario::start(&["work_handoff", "work_handoff_offer", "work_handoff_accept"]).await;

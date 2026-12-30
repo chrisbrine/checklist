@@ -6,7 +6,7 @@
 use super::harness::{
     RecoveryEnv, TASK_PARTIAL, TASK_PASS, TASK_RETURN, TRIAGE_ID, assert_no_secret_exposure,
 };
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl731::identity_fixture::PROJECT;
 use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
 

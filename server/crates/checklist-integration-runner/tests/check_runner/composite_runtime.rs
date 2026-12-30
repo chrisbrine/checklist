@@ -56,7 +56,7 @@ async fn start_composite_runtime(item_id: &str) -> (TestHarness, IntegrationRunt
     (fx, runtime)
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn integration_runtime_composite_processor_creates_draft_ticket_and_deduplicates_repeat() {
     let (fx, runtime) = start_composite_runtime("808").await;
 
@@ -76,7 +76,7 @@ async fn integration_runtime_composite_processor_creates_draft_ticket_and_dedupl
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn maintenance_tick_picks_up_queued_on_demand_runs_and_deduplicates_spawns() {
     let (fx, runtime) = start_composite_runtime("909").await;
     disable_automatic_schedule(&fx.store).await;

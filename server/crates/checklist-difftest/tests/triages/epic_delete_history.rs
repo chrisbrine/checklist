@@ -45,7 +45,7 @@ const UNTIMED_DELETE: [&str; 2] = [
     "DELETE FROM checklist.epics WHERE project_id=$1 AND id=$2",
 ];
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_history_delete_of_ten_thousand_events_stays_exact() {
     let server = Server::start().await;
     let (project, epic, history) = wide_epic(&server).await;
@@ -64,7 +64,7 @@ async fn epic_history_delete_of_ten_thousand_events_stays_exact() {
 /// clock on a shared host is not a gate (a reviewer saw 261 ms at load average 20.7), so this
 /// runs on purpose in an isolated window (CL-798), with statistics, a warm cache and no dirty
 /// pages left by the previous attempt, as a store between deletions has.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[ignore = "CL-776 250 ms budget timing gate: run with --ignored in an isolated heavy-job window"]
 async fn epic_delete_of_ten_thousand_events_fits_the_budget() {
     let server = Server::start().await;
@@ -113,7 +113,7 @@ async fn assert_exact_after(pool: &PgPool, project: &str, epic: &str, history: &
     assert_eq!(count(pool, ORPHAN_EDGES).await, 0, "orphan edges after");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_delete_refuses_an_unproven_history_event() {
     let server = Server::start().await;
     let project = server.project.clone();

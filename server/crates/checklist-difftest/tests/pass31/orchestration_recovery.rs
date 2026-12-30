@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 const RECOVERY: &str = "TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_779_reenrolled_codex_orchestrator_resumes_then_edits_its_triage() {
     let env = Pass31Env::new().await;
     let mut lead = env.mcp(&env.worker_a);
@@ -41,7 +41,7 @@ async fn cl_779_reenrolled_codex_orchestrator_resumes_then_edits_its_triage() {
     assert_owner_route(&env).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_779_reenrolled_claude_container_orchestrator_resumes_and_a_new_session_takes_over() {
     let env = Pass31Env::new().await;
     let (key, machine, binding, first, _) = start_claude_triage(&env).await;

@@ -1,0 +1,29 @@
+[package]
+name = "checklist-test-pg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+difftest-fixture = [
+    "dep:checklist-store-core",
+    "dep:checklist-store-migrations",
+    "dep:checklist-test-pg-macros",
+    "checklist-test-pg-macros/difftest-fixture",
+    "dep:sqlx",
+    "dep:tokio",
+    "dep:uuid",
+]
+
+[dependencies]
+checklist-store-core = { path = "../checklist-store-core", optional = true }
+checklist-store-migrations = { workspace = true, optional = true }
+checklist-test-pg-macros = { workspace = true, optional = true }
+sqlx = { workspace = true, features = ["uuid"], optional = true }
+tokio = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+
+[lints]
+workspace = true

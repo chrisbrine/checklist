@@ -6,14 +6,11 @@ pub mod case;
 pub mod claim;
 #[path = "native_container/cross_project.rs"]
 mod cross_project;
-#[path = "identity/fixtures.rs"]
-pub mod fixtures;
+pub use checklist_difftest_support::identity as fixtures;
 #[path = "native_container/http.rs"]
 pub mod http;
-#[path = "identity/loopback.rs"]
-pub mod loopback;
-#[path = "browser_reader/reader.rs"]
-pub mod reader;
+pub use checklist_difftest_support::identity::loopback as loopback;
+pub use checklist_difftest_support::browser::reader as reader;
 
 use checklist_api_identity::host_attestation;
 use checklist_domain::identity::{
@@ -45,7 +42,7 @@ async fn roster_item(f: &Fixture, session: &str) -> Value {
     .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_scope_shows_container_proof_in_session_list_and_roster() {
     // One fixture for each provider: a machine ID enrolls once in one store.
     for provider in ["claude", "codex"] {
@@ -75,7 +72,7 @@ async fn container_scope_shows_container_proof_in_session_list_and_roster() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_scope_refuses_mismatched_or_unproven_bindings() {
     let f = Fixture::new().await;
     let binding = container_binding("claude");
@@ -113,7 +110,7 @@ async fn container_scope_refuses_mismatched_or_unproven_bindings() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_issuer_revoke_refuses_a_new_conversation() {
     let f = Fixture::new().await;
     let binding = container_binding("codex");
@@ -128,7 +125,7 @@ async fn container_issuer_revoke_refuses_a_new_conversation() {
     assert!(result.is_err());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_issuer_refuses_the_cli_scope() {
     let f = Fixture::new().await;
     let binding = container_binding("claude");
@@ -139,7 +136,7 @@ async fn container_issuer_refuses_the_cli_scope() {
     assert!(result.is_err());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_binding_refuses_a_conversation_proof_target() {
     let f = Fixture::new().await;
     let mut binding = container_binding("claude");

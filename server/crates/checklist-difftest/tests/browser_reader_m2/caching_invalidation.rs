@@ -60,7 +60,7 @@ async fn agent_write(
         .await
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn invalidation_after_ticket_taxonomy_and_project_mutations() {
     let m = MeasuredFixture::new().await;
     let tok = &m.agent.access_token;
@@ -162,7 +162,7 @@ async fn assert_project_rename_invalidation(m: &MeasuredFixture) {
     assert_eq!(resolved.data["projects"][0]["name"], "Renamed Project");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn invalidation_after_machine_grant_narrowing_and_revocation() {
     let m = MeasuredFixture::new().await;
     let tok = &m.agent.access_token;
@@ -208,7 +208,7 @@ async fn assert_narrowed_grants_enforced(m: &MeasuredFixture) {
     assert_eq!(compact.data["projects"].as_array().unwrap().len(), 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn invalidation_after_browser_archive_and_revocation() {
     let m = MeasuredFixture::new().await;
     let breq = m.browser_request();
@@ -275,7 +275,7 @@ async fn assert_browser_issuer_revocation(m: &MeasuredFixture) {
     assert!(matches!(snap_err, Err(AuthError::Unauthenticated)));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn invalidation_after_authority_epoch_bump() {
     let m = MeasuredFixture::new().await;
     let tok = &m.agent.access_token;
@@ -330,43 +330,45 @@ async fn invalidation_after_authority_epoch_bump() {
     assert!(matches!(browser_err, Err(AuthError::Unauthenticated)));
 }
 
-#[tokio::test]
-async fn owner_batch_review_record_returns_unauthorized_and_browser_peer_mismatch_refuses() {
-    let m = MeasuredFixture::new().await;
-    let err = m
-        .f
-        .service
-        .write_workflow(
-            &m.f.owner.access_token,
-            PROJECT,
-            "batch_review_record",
-            &json!({}),
-            (
-                Mutation {
-                    command_id: "00000000-0000-4000-8000-000000000694",
-                    admission: None,
-                    signature: None,
-                },
-                None,
-            ),
-        )
-        .await;
-    assert!(
-        matches!(err, Err(ReadError::Auth(AuthError::Store(Error::Unauthorized)))),
-        "owner calling batch_review_record must return 403 Unauthorized, got {err:?}"
-    );
+#[checklist_test_pg::pg_test]
+fn owner_batch_review_record_returns_unauthorized_and_browser_peer_mismatch_refuses() {
+    crate::shared_rt().block_on(async {
+        let m = crate::shared_ro_measured().await;
+        let err = m
+            .f
+            .service
+            .write_workflow(
+                &m.f.owner.access_token,
+                PROJECT,
+                "batch_review_record",
+                &json!({}),
+                (
+                    Mutation {
+                        command_id: "00000000-0000-4000-8000-000000000694",
+                        admission: None,
+                        signature: None,
+                    },
+                    None,
+                ),
+            )
+            .await;
+        assert!(
+            matches!(err, Err(ReadError::Auth(AuthError::Store(Error::Unauthorized)))),
+            "owner calling batch_review_record must return 403 Unauthorized, got {err:?}"
+        );
 
-    let mut wrong_login = m.browser_request();
-    wrong_login.login = "other-reader".into();
-    assert!(matches!(
-        m.f.service.browser_snapshot(&wrong_login.access, wrong_login.peer()).await,
-        Err(AuthError::Unauthenticated)
-    ));
+        let mut wrong_login = m.browser_request();
+        wrong_login.login = "other-reader".into();
+        assert!(matches!(
+            m.f.service.browser_snapshot(&wrong_login.access, wrong_login.peer()).await,
+            Err(AuthError::Unauthenticated)
+        ));
 
-    let mut wrong_origin = m.browser_request();
-    wrong_origin.origin = "https://other.nalgrove.home.arpa:8444".into();
-    assert!(matches!(
-        m.f.service.browser_snapshot(&wrong_origin.access, wrong_origin.peer()).await,
-        Err(AuthError::Unauthenticated)
-    ));
+        let mut wrong_origin = m.browser_request();
+        wrong_origin.origin = "https://other.nalgrove.home.arpa:8444".into();
+        assert!(matches!(
+            m.f.service.browser_snapshot(&wrong_origin.access, wrong_origin.peer()).await,
+            Err(AuthError::Unauthenticated)
+        ));
+    });
 }

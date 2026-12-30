@@ -11,7 +11,7 @@ const FENCE_WAITS: &str = "SELECT pid, query_start::text FROM pg_stat_activity
     WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
       AND query LIKE '%epic_reference_fence%FOR UPDATE%'";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_delete_repeats_a_proof_whose_budget_was_spent() {
     let server = Server::start().await;
     let project = server

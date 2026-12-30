@@ -15,7 +15,7 @@ pub(super) async fn review_returns_keep_the_original_implementation_triage_and_e
 {
     let server = Assembly::start().await;
     seed_project(&server).await;
-    let baseline: Value = crate::assembly::reference::fixture("3D", REVIEW);
+    let baseline: Value = serde_json::from_str(REVIEW).expect("checked-in baseline fixture");
     let (key, machine) = server.machine(CAPS).await;
     let mut implements = binding("worker", "implementation", CAPS);
     implements.roles.insert("reviewer".to_owned());

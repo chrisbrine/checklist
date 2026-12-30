@@ -15,7 +15,7 @@ use checklist_domain::protocol::cursor_valid;
 use checklist_store_events::publish_transaction;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn workspace_activity_visibility_search_head_freeze_and_cursor_resets() {
     let (f, http, _running) = start_people_fixture().await;
 

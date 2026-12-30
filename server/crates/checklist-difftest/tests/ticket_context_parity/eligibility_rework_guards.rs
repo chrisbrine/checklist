@@ -11,7 +11,7 @@ use super::*;
 use checklist_domain::identity::Digest;
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn returned_and_tokenless_claims_enforce_token_verifier_guards() {
     let h = EligibilityHarness::new().await;
     verify_returned_claim_before_and_after_resume(&h).await;
@@ -158,7 +158,7 @@ async fn verify_tokenless_non_returned_claim_recovery(h: &EligibilityHarness) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn review_draft_submit_work_release_and_cross_workspace_takeover_guards() {
     let h = EligibilityHarness::new().await;
     verify_review_draft_submit_blockers(&h).await;

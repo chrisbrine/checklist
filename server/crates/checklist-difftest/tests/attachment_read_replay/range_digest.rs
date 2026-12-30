@@ -53,7 +53,7 @@ async fn range_backend(up: Arc<AtomicBool>) -> String {
     format!("http://{address}")
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_replay_after_a_failed_range_digest_leaves_one_download_grant() {
     let up = Arc::new(AtomicBool::new(false));
     let backend = range_backend(up.clone()).await;

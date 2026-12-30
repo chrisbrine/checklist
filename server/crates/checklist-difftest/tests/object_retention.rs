@@ -1,12 +1,11 @@
 //! 4B on the disposable PostgreSQL 19 and Garage 2.6 service gate.
 #[path = "object_retention/cases.rs"]
 mod cases;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 
 use cases::serial;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn schedule_capture_trash_and_typed_exports() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -36,7 +35,7 @@ async fn schedule_reasons_match_clear_object_reason_v2() {
     cases::reason_parity().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn automatic_candidate_5000_held_objects_within_lane_budget() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -45,7 +44,7 @@ async fn automatic_candidate_5000_held_objects_within_lane_budget() {
     cases::held_candidates().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn restart_before_protected_copy() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -54,7 +53,7 @@ async fn restart_before_protected_copy() {
     cases::restart_before_protected_copy().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn clear_schedule_revocation_before_copy_refuses_new_effect() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
@@ -62,7 +61,7 @@ async fn clear_schedule_revocation_before_copy_refuses_new_effect() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn clear_schedule_revocation_during_copy_refuses_removal() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
@@ -70,7 +69,7 @@ async fn clear_schedule_revocation_during_copy_refuses_removal() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn clear_schedule_revocation_after_admission_reconciles_removal() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
@@ -78,7 +77,7 @@ async fn clear_schedule_revocation_after_admission_reconciles_removal() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn schedule_pages_fit_the_byte_budget() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -86,3 +85,6 @@ async fn schedule_pages_fit_the_byte_budget() {
     }
     cases::schedule_page_bytes().await;
 }
+
+#[path = "pass40_cl845/mod.rs"]
+mod suite_pass40_cl845;

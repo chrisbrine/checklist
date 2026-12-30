@@ -11,8 +11,7 @@ mod analyze_events;
 mod analyze_uuid;
 #[path = "sql_plans/db.rs"]
 mod db;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "sql_plans/plan_retry.rs"]
 mod plan_retry;
 #[path = "projects/query_counter.rs"]
@@ -92,10 +91,12 @@ async fn check_one_sql(
     worst
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl1006_new_and_modified_sql_plans_are_index_backed() {
     let root = db::repo_root();
-    let seeded = db::shared_db().await;
+    let Some(seeded) = db::shared_db().await else {
+        return;
+    };
     let stats = seed::load_production_stats(&root);
     let mut conn = seeded.connect().await;
     db::apply_planner_settings(&mut conn, &stats["settings"]).await;
@@ -138,7 +139,7 @@ async fn cl1006_ac1_media_authoring_pending_notes_and_inbox_batched() {
     verify_pending_notes_and_inbox(&f, &mut counted).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl1006_ac2_payload_parts_links_relation_list_and_bulk() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
@@ -303,7 +304,7 @@ async fn verify_my_work_pagination(pool: &PgPool, session_id: &str) {
     println!("CL-1006 AC3 my_work(52 claims + 2 reviews): page1={q1} queries, pagination ok");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl1006_ac3_my_work_multi_cte_and_independent_active_pagination() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
@@ -355,7 +356,7 @@ async fn collect_session_pages(conn: &mut PgConnection, key: &CursorKey) -> (usi
     (pages, seen)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl1006_ac3_session_list_keyset_pagination_and_tamper_check() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();

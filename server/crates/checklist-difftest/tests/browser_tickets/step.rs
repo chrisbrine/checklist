@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 #[path = "../browser_ticket_records/pg_counter.rs"]
 mod pg_counter;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn step_record_covers_all_states_gates_and_claims() {
     let f = setup_seeded().await;
     sqlx::raw_sql(include_str!("step_seed.sql"))
@@ -221,7 +221,7 @@ async fn verify_frozen_empty_gates(http: &Http, f: &Fixture, reader: &reader::Re
     assert_eq!(step["can_complete"], false);
 }
 
-#[test]
+#[checklist_test_pg::pg_test]
 fn shared_next_step_fixture_is_populated() {
     let raw = include_str!("../../../../../apps/macos/Tests/Shared/next-step.json");
     let fixture: Value = serde_json::from_str(raw).unwrap();

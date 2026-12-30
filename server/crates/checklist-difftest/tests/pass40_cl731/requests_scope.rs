@@ -4,7 +4,7 @@
 //! - Ambiguous and unregistered `project_resolve` (refusing `workspace_path`/`root_path`/foreign)
 
 use super::harness::{RecoveryEnv, TASK_MSGS};
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl731::identity_fixture::PROJECT;
 use serde_json::json;
 
 pub(crate) async fn run_acknowledged_unanswered_requests(env: &RecoveryEnv) {

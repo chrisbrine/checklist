@@ -170,7 +170,7 @@ fn tool_payload(structured: &Value) -> &Value {
     structured.get("data").unwrap_or(structured)
 }
 
-#[test]
+#[checklist_test_pg::pg_test]
 fn mcp_fixture_reads_context_and_command_receipts() {
     let context = json!({
         "target_manifest":{"evidence":{"source_capture":{"capture_id":"capture"}}},

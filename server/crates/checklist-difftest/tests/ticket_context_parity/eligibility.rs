@@ -8,7 +8,7 @@ use super::eligibility_harness::{
 use super::*;
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn terminal_tickets_offer_no_claim_or_review_and_keep_history_readable() {
     let h = EligibilityHarness::new().await;
     let prereq = h.create_ticket("queued", "ready", "Open dependency").await;
@@ -56,7 +56,7 @@ async fn verify_terminal_case(
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn draft_ready_blocked_parked_and_human_assigned_match_real_guards() {
     let h = EligibilityHarness::new().await;
     let draft = verify_draft_refinement(&h).await;

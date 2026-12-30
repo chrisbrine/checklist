@@ -4,7 +4,7 @@ use super::harness::{EPIC_A, Pass31Env, SEED_TASK_A, TRIAGE_A};
 use crate::identity_fixture::{OTHER_PROJECT, PROJECT};
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_642_changes_list_classification_grouping_paging_cursor_reset_and_isolation() {
     let env = Pass31Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);
@@ -125,7 +125,7 @@ async fn verify_changes_isolation(
     assert!(my_changes["count"].as_u64().unwrap_or(0) >= 1, "{my_changes}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_643_my_work_prioritization_separation_paging_and_grant_reset() {
     let env = Pass31Env::new().await;
     let mut mcp_a = env.mcp(&env.worker_a);

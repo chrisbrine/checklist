@@ -5,8 +5,7 @@
 #[path = "../browser_support/mod.rs"]
 mod browser_support;
 pub use browser_support::{fixtures, net, reader, seed};
-#[path = "../browser_support/reads.rs"]
-mod reads;
+pub(crate) use checklist_difftest_support::browser::reads as reads;
 #[path = "../browser_support/shared_pages.rs"]
 mod shared_pages;
 

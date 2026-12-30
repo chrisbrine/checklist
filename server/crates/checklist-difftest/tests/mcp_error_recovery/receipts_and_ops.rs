@@ -1,14 +1,14 @@
 //! Unavailable receipt, reset cursor, and interrupted operation recovery tests (CL-636).
 
-use crate::harness::{
+use crate::suite_mcp_error_recovery::harness::{
     RecoveryEnv, TASK, assert_no_leaks, assert_recovery, assert_server_text_synced,
 };
-use crate::identity_fixture::PROJECT;
+use crate::suite_mcp_error_recovery::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
 use checklist_store_runtime::base::fixture::admission;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn unavailable_receipt_and_dropped_reply_reconcile_without_duplicate_writes() {
     let env = RecoveryEnv::new().await;
     let mut worker = env.mcp_client(&env.worker_a);
@@ -176,7 +176,7 @@ async fn check_dropped_reply_reconciliation(env: &RecoveryEnv, worker: &mut Mcp)
     assert_eq!(env.command_count("task_edit").await, 3);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn reset_cursor_strips_stale_cursor_and_recovers_cleanly() {
     let env = RecoveryEnv::new().await;
     sqlx::query(
@@ -238,7 +238,7 @@ async fn reset_cursor_strips_stale_cursor_and_recovers_cleanly() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn interrupted_operation_separates_accepted_queued_running_and_restored_outcomes() {
     let env = RecoveryEnv::new().await;
     let (cmd_id, proof) = env.mint_admission(&env.worker_a).await;

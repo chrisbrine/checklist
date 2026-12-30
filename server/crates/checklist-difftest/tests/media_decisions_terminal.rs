@@ -4,18 +4,15 @@
 mod deletion_previews;
 #[path = "media_decisions_terminal/deletions.rs"]
 mod deletions;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "media_decisions_terminal/only_candidate.rs"]
 mod only_candidate;
 #[path = "media_decisions_terminal/opened_files.rs"]
 mod opened_files;
 #[path = "media_decisions_terminal/opened_round.rs"]
 mod opened_round;
-#[path = "identity_support/owner_scope.rs"]
-pub mod owner_scope;
-#[path = "identity_support/permit.rs"]
-pub mod permit;
+pub use checklist_difftest_support::identity::owner_scope as owner_scope;
+pub use checklist_difftest_support::identity::permit as permit;
 #[path = "media_decisions_terminal/receipts.rs"]
 mod receipts;
 #[path = "media_decisions/round_fixture.rs"]

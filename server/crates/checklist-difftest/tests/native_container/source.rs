@@ -78,7 +78,7 @@ fn report(case: &Case, claim: &Value) -> Value {
     })
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn foreign_source_capture_cannot_reserve_archive_bytes() {
     use super::{Key, OTHER_PROJECT, StatusCode, work};
     use checklist_client::commands::Attestor;
@@ -120,7 +120,7 @@ async fn foreign_source_capture_cannot_reserve_archive_bytes() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn foreign_source_reservation_refuses_before_quota_staging_probes() {
     use super::OTHER_PROJECT;
 

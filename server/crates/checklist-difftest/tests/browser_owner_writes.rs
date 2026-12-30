@@ -1,11 +1,7 @@
-#[path = "identity/fixtures.rs"]
-pub mod fixtures;
-#[path = "browser_reader/net.rs"]
-pub mod net;
-#[path = "browser_reader/reader.rs"]
-pub mod reader;
-#[path = "browser_reader/seed.rs"]
-pub mod seed;
+pub use checklist_difftest_support::identity as fixtures;
+pub use checklist_difftest_support::browser::net as net;
+pub use checklist_difftest_support::browser::reader as reader;
+pub use checklist_difftest_support::browser::seed as seed;
 
 #[path = "browser_owner/http.rs"]
 mod fixture_http;
@@ -46,7 +42,7 @@ const SNOOZE: BrowserAction = BrowserAction::HumanRequestSnooze;
 const CANCEL: BrowserAction = BrowserAction::HumanRequestCancel;
 const MESSAGE: BrowserAction = BrowserAction::MessageSend;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn disabled_switch_and_archived_project_leave_no_mutations() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
@@ -84,7 +80,7 @@ async fn disabled_switch_and_archived_project_leave_no_mutations() {
     assert_eq!(counts(&f).await, before);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn expired_challenges_and_archived_project_after_issue_are_refused() {
     let (f, reader, http, _server) = writer_http_fixture().await;
     let browser = Browser(&http, &reader);
@@ -119,7 +115,7 @@ async fn expired_challenges_and_archived_project_after_issue_are_refused() {
     assert_eq!(counts(&f).await, before);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn private_tls_writes_record_owner_proofs_and_return_scoped_receipts() {
     let (f, agent) = seed_write_fixture().await;
     let reader = writer(&f).await;

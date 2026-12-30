@@ -36,7 +36,7 @@ use uuid::Uuid;
 const ORIGINAL: &[u8] = b"round-owned original protected throughout restart";
 const RETAINED: &[u8] = b"independently referenced media remains live";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled media deletion, private recovery and Garage"

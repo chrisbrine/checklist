@@ -8,7 +8,7 @@ use super::*;
 use checklist_domain::identity::Digest;
 use uuid::Uuid;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn source_manifest_and_release_set_member_evidence_match_check_target() {
     let h = EligibilityHarness::new().await;
     verify_imported_source_manifest_guards(&h).await;

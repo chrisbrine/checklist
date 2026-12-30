@@ -11,7 +11,7 @@ use checklist_store_media_authoring::Method as A;
 use checklist_store_media_decisions::Method as M;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn an_accepted_suggestion_for_an_only_candidate_needs_no_winner() {
     let worker = Deletions::new(SLICE).await;
     let h = &worker.h;

@@ -5,8 +5,7 @@ pub mod claude_peer;
 #[path = "../../checklist-cli-native-codex/src/providers/codex_desktop/policy.rs"]
 pub mod codex_policy;
 #[cfg(feature = "assembled-3i")]
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "native_desktop/providers.rs"]
 mod providers;
 #[cfg(feature = "assembled-3i")]

@@ -10,7 +10,7 @@ use checklist_store_projects::ReadState;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn triage_60_member_counts_overflow_epics_and_triage_history() {
     let f = setup_seeded().await;
     seed_60_member_triage(&f).await;

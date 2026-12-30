@@ -71,7 +71,7 @@ async fn seed_edges(db: &PgPool) {
     .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_sliced_scan_finds_exactly_what_the_function_finds() {
     let deletions = Deletions::new(SLICE).await;
     let db = deletions.pool();
@@ -131,7 +131,7 @@ async fn a_sliced_scan_finds_exactly_what_the_function_finds() {
 
 /// The first read may take longer than a finished scan stays fresh. A finished one that waited so
 /// long reads everything again.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_slow_first_read_ends_and_only_a_finished_scan_gets_old() {
     let deletions = Deletions::new(SLICE).await;
     let db = deletions.pool();
@@ -154,7 +154,7 @@ async fn a_slow_first_read_ends_and_only_a_finished_scan_gets_old() {
     assert!(!scan.cover(&mut reader, PROJECT, &KEYS).await.unwrap());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[checklist_test_pg::pg_test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deletion_that_loses_its_lease_during_the_scan_goes_on_later() {
     let mut deletions = Deletions::new(Duration::ZERO).await;
     let round = deletions.canceled_round("Lost lease").await;
@@ -204,7 +204,7 @@ async fn a_deletion_that_loses_its_lease_during_the_scan_goes_on_later() {
     assert!(state(&db, "m-00000001").await.1);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[checklist_test_pg::pg_test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_write_between_the_scan_and_the_fence_stops_the_deletion() {
     let deletions = Deletions::new(SLICE).await;
     let round = deletions.canceled_round("Late write").await;

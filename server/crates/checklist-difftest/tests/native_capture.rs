@@ -2,14 +2,13 @@
 
 use checklist_store_native::source_capture;
 
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "native_capture/objects.rs"]
 mod objects;
 #[path = "native_capture/service.rs"]
 mod service;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn native_capture() {
     match (
         std::env::var_os("CHECKLIST_6D_SCRATCH"),
@@ -45,7 +44,7 @@ async fn source_backed_submit_recaptures_after_takeover() {
     .expect("bounded source recovery");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn mixed_source_artifact_approval() {
     let Some(root) = std::env::var_os("CHECKLIST_6D_SCRATCH") else {
         eprintln!("mixed_source_artifact_approval skipped: run the disposable service gate");
@@ -59,7 +58,7 @@ async fn mixed_source_artifact_approval() {
     .expect("bounded mixed-evidence approval");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn container_scope_source_capture() {
     let Some(root) = std::env::var_os("CHECKLIST_6D_SCRATCH") else {
         eprintln!("container_scope_source_capture skipped: run the disposable service gate");

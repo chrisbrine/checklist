@@ -60,6 +60,9 @@ checklist-store-project-access = { path = "crates/checklist-store-project-access
 checklist-store-workspace-overview = { path = "crates/checklist-store-workspace-overview" }
 checklist-store-workspace-people = { path = "crates/checklist-store-workspace-people" }
 checklist-store-workspace-queries = { path = "crates/checklist-store-workspace-queries" }
+checklist-difftest-support = { path = "crates/checklist-difftest-support" }
+checklist-test-pg = { path = "crates/checklist-test-pg" }
+checklist-test-pg-macros = { path = "crates/checklist-test-pg-macros" }
 checklist-wire-overview = { path = "crates/checklist-wire-overview" }
 checklist-wire-people = { path = "crates/checklist-wire-people" }
 checklist-wire-reads = { path = "crates/checklist-wire-reads" }

@@ -7,7 +7,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 fn archive_fixture() -> Value {
-    crate::assembly::reference::fixture("3Ha", include_str!("../../../fixtures/3Ha/scenarios.json"))
+    serde_json::from_str(include_str!("../../../fixtures/3Ha/scenarios.json")).expect("checked-in baseline fixture")
 }
 
 pub(super) async fn changed_ticket_invalidates_purge_preview_without_removing_ticket() {

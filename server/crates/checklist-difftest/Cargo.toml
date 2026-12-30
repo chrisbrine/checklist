@@ -4,11 +4,6 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
-[[bin]]
-name = "checklist-difftest"
-test = false
-bench = false
-
 [[test]]
 name = "parity_storage_access"
 path = "tests/parity_storage_access.rs"
@@ -37,6 +32,8 @@ reqwest.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+checklist-difftest-support = { path = "../checklist-difftest-support", features = ["difftest-fixture"] }
+checklist-test-pg = { path = "../checklist-test-pg", features = ["difftest-fixture"] }
 checklist-api = { path = "../checklist-api-http", features = ["difftest-fixture"] }
 checklist-api-backup.workspace = true
 checklist-api-base.workspace = true
@@ -68,7 +65,7 @@ checklist-store-identity = { path = "../checklist-store-identity" }
 checklist-store-identity-service = { path = "../checklist-store-identity-service" }
 checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
-checklist-store-media-intake = { path = "../checklist-store-media-intake" }
+checklist-store-media-intake = { path = "../checklist-store-media-intake", features = ["media-intake-test-support"] }
 checklist-store-media-service = { path = "../checklist-store-media-service" }
 checklist-store-migrations.workspace = true
 checklist-store-native = { path = "../checklist-store-native" }
@@ -80,7 +77,7 @@ checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-store-records = { path = "../checklist-store-records" }
 checklist-store-records-service = { path = "../checklist-store-records-service" }
 checklist-store-retention = { path = "../checklist-store-retention" }
-checklist-store-runtime = { path = "../checklist-store-runtime", features = ["difftest-fixture"] }
+checklist-store-runtime = { path = "../checklist-store-runtime", features = ["difftest-fixture", "media-intake-test-support"] }
 checklist-store-triage = { path = "../checklist-store-triage" }
 checklist-web-core = { path = "../checklist-web-core" }
 ring.workspace = true

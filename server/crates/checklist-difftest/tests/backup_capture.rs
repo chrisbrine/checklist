@@ -2,8 +2,7 @@
 //! and Garage 2.6 service gate, split from object_retention (CL-801).
 #[path = "object_retention/capture_cases.rs"]
 mod cases;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "media_decisions_terminal/opened_round.rs"]
 mod opened_round;
 #[path = "media_decisions/round_fixture.rs"]
@@ -13,7 +12,7 @@ mod round_worker;
 
 use cases::serial;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn restart_after_interrupted_dump() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -22,7 +21,7 @@ async fn restart_after_interrupted_dump() {
     cases::restart_capture("dump").await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn restart_after_partial_manifest() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -31,7 +30,7 @@ async fn restart_after_partial_manifest() {
     cases::restart_capture("manifest").await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn restart_after_capture_dispatch_before_upload() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -40,7 +39,7 @@ async fn restart_after_capture_dispatch_before_upload() {
     cases::restart_capture("upload").await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn count_prune_reclaims_only_admitted_backup_files() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -49,7 +48,7 @@ async fn count_prune_reclaims_only_admitted_backup_files() {
     cases::count_prune().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn incomplete_prune_replays_without_catalog_count_or_manifest_file() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -58,7 +57,7 @@ async fn incomplete_prune_replays_without_catalog_count_or_manifest_file() {
     cases::incomplete_prune().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn pg_dump_and_isolated_restore_use_the_exported_snapshot() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_4B_PG_TOOLS").is_none() {
@@ -67,7 +66,7 @@ async fn pg_dump_and_isolated_restore_use_the_exported_snapshot() {
     cases::real_pg_dump().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn successful_and_aborted_private_worker_leave_no_plaintext_backup() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_4B_PG_TOOLS").is_some() {
@@ -75,7 +74,7 @@ async fn successful_and_aborted_private_worker_leave_no_plaintext_backup() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn exhausted_capture_worker_aborts_barrier_and_unblocks_next_backup() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
@@ -83,7 +82,7 @@ async fn exhausted_capture_worker_aborts_barrier_and_unblocks_next_backup() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn exhausted_capture_with_invalid_scratch_preserves_check_and_unblocks_worker() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
@@ -91,7 +90,7 @@ async fn exhausted_capture_with_invalid_scratch_preserves_check_and_unblocks_wor
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn exhausted_capture_transient_unlink_retries_after_terminalization() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
@@ -99,7 +98,7 @@ async fn exhausted_capture_transient_unlink_retries_after_terminalization() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn seal_object_delta_covers_only_what_the_base_and_earlier_deltas_miss() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
@@ -108,7 +107,7 @@ async fn seal_object_delta_covers_only_what_the_base_and_earlier_deltas_miss() {
     cases::object_delta().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn incremental_zero_delta_and_reflink_from_v1() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
@@ -116,7 +115,7 @@ async fn incremental_zero_delta_and_reflink_from_v1() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn wal_snapshot_and_continuous_preseal() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
@@ -124,7 +123,7 @@ async fn wal_snapshot_and_continuous_preseal() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn narrowed_barrier_and_resumable_retirement() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
@@ -133,7 +132,7 @@ async fn narrowed_barrier_and_resumable_retirement() {
 }
 
 /// CL-844: from the agent's command to the end of the file cleanup.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_deleted_round_moves_the_files_that_no_ticket_keeps() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {

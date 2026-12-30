@@ -23,7 +23,7 @@ use super::builders::{fake_edge_credential, fake_manifest, make_github_item, val
 use super::driver::{IntakeLinkRequest, IntakeTestService};
 use super::fixture::IntakeFixture;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn repeat_check_with_new_extra_tags_does_not_bump_taxonomy_revision() {
     let fx = IntakeFixture::open().await;
     let item = make_github_item(
@@ -69,7 +69,7 @@ async fn repeat_check_with_new_extra_tags_does_not_bump_taxonomy_revision() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn snapshot_schema_inline_summary_and_backing_object_rows_commit_atomically() {
     let fx = IntakeFixture::open().await;
     let item = build_commented_item();

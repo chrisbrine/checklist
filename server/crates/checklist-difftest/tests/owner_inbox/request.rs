@@ -9,7 +9,7 @@ use checklist_store_runtime::owner_inbox::workspace;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn selected_request_and_review_use_the_exact_form_and_target() {
     let fixture = Fixture::new().await;
     seed_selected_review(&fixture).await;
@@ -26,7 +26,7 @@ async fn selected_request_and_review_use_the_exact_form_and_target() {
     db.commit().await.unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticketless_host_notice_omits_answer_actions() {
     let fixture = Fixture::new().await;
     let mut db = fixture.pool.begin().await.unwrap();

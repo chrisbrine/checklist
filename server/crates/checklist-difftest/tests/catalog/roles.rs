@@ -46,7 +46,7 @@ const TOOLS: &[(&str, [bool; 4])] = &[
     ("project_settings_save", [true, false, true, false]),
 ];
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the assembled scope, MCP, and command admission paths"

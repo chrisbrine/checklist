@@ -8,7 +8,7 @@ use crate::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: assembled HTTPS, PostgreSQL and Garage"

@@ -280,7 +280,7 @@ fn project_response(_: &Extensions, body: &Value) -> Response {
     Json(body.clone()).into_response()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn signed_start_is_unavailable_without_admission_or_a_job() {
     let h = Harness::new().await;
     let (args, signed) = h.signed().await;
@@ -297,7 +297,7 @@ async fn signed_start_is_unavailable_without_admission_or_a_job() {
     assert_eq!(h.ticket_values().await, ticket);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn retained_final_lease_cannot_release_a_permit_or_make_a_fresh_start_pending() {
     let h = Harness::new().await;
     let job = h.retained_prepermit_lease().await;
@@ -339,7 +339,7 @@ async fn retained_final_lease_cannot_release_a_permit_or_make_a_fresh_start_pend
     assert_eq!(h.admission_state().await, before);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticket_has_no_open_link_with_a_matching_launch_receipt() {
     let h = Harness::new().await;
     let ticket = h.ticket_values().await;

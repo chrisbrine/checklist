@@ -39,7 +39,7 @@ mod limits;
 use cases::*;
 use fixture::{Fixture, Gateway, issuer};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn lifecycle() {
     if !crate::has_4a_services() {
         return;

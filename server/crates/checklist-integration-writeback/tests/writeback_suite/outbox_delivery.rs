@@ -18,7 +18,7 @@ use time::{Duration, OffsetDateTime};
 use super::fake_edge::{FakeEdgeExecutor, build_test_harness, test_scope};
 use super::fixture::{PgFixture, assert_single_open_github_card};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn retries_with_backoff_and_never_double_posts_after_simulated_restore() {
     let fx = PgFixture::open().await;
     let (reg, exec, worker) = build_test_harness(&fx, "acme/retry", &["401"], "acme/s", &[]);
@@ -131,7 +131,7 @@ async fn simulate_restore_replay(
     assert_eq!((after_resume.leased, after_resume.applied), (1, 1));
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn permanent_failures_isolate_account_vs_link_health_and_project_refs() {
     let fx = PgFixture::open().await;
     let (reg, exec, worker) =

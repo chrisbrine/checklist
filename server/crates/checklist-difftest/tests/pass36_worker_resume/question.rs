@@ -2,10 +2,10 @@
 //! answer it, a change arrives meanwhile, and only the signed owner route answers it (CL-663
 //! steps d and acceptance item 2).
 
-use crate::agent::Agent;
-use crate::board::Board;
-use crate::identity_fixture::PROJECT;
-use crate::start::Ticket;
+use crate::suite_pass36_worker_resume::agent::Agent;
+use crate::suite_pass36_worker_resume::board::Board;
+use crate::suite_pass36_worker_resume::identity_fixture::PROJECT;
+use crate::suite_pass36_worker_resume::start::Ticket;
 use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
 

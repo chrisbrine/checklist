@@ -70,7 +70,7 @@ fn third() -> Seen {
 }
 
 /// B1: the owner takes the project from one issuer and its sibling keeps it.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn an_issuer_without_the_project_works_at_home_while_its_sibling_goes_on() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     let claude = Sibling::new(&case, "claude", false).await;
@@ -141,18 +141,18 @@ const OWNER_AGAIN: &str = "
     UPDATE checklist.auth_tokens SET revoked_at=NULL;
     UPDATE checklist.identity_token_families SET revoked_at=NULL;";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_folder_of_a_restored_backup_takes_a_bind_to_its_own_project() {
     binds_its_project_again(&[RESTORE, OWNER_AGAIN]).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_folder_of_a_replaced_issuer_takes_a_bind_to_its_own_project() {
     binds_its_project_again(REPLACED).await;
 }
 
 /// The owner ends the binding before the restore, or after the issuer was revoked.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn the_owners_revocation_outlives_a_restore_and_a_replaced_issuer() {
     for before in [&[][..], REPLACED] {
         let (case, project) = bound_case("codex", &Seen::first()).await;
@@ -173,7 +173,7 @@ async fn stays_revoked(case: &Case, again: &Sibling, seen: &Seen, project: &str)
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_project_that_was_archived_keeps_its_folder() {
     let archived = "UPDATE checklist.projects SET archived=$2::boolean WHERE id=$1";
     let (case, project) = bound_case("codex", &Seen::first()).await;
@@ -192,7 +192,7 @@ async fn a_project_that_was_archived_keeps_its_folder() {
 }
 
 /// N2: the live container's name is no proof when the row has a key and the host reads none.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn missing_marks_cost_one_bind_in_the_live_container_too() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     let other = create(&case, "Another project").await;
@@ -234,7 +234,7 @@ async fn ask_times(case: &Case, seen: &Seen, times: usize) {
 }
 
 /// N3: a proven binding holds its folder, whether somebody asked before or not.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_bind_never_takes_a_proven_folder_from_its_project() {
     for questions in [0, 1] {
         let old = Seen::first().old_host();
@@ -254,7 +254,7 @@ async fn a_bind_never_takes_a_proven_folder_from_its_project() {
 }
 
 /// A folder replaced the bound one and got its inode number in the live container.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_replaced_folder_with_the_same_inode_takes_a_bind_to_its_own_project() {
     let old = Seen::first().old_host();
     let (case, project) = bound_case("codex", &old).await;
@@ -270,7 +270,7 @@ async fn a_replaced_folder_with_the_same_inode_takes_a_bind_to_its_own_project()
 
 /// The same, but the sibling bound the new folder. The question must not end in a conflict
 /// that the agent reads as "Send it again".
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_taken_name_leaves_the_conversation_at_home() {
     let (case, _) = bound_case("codex", &Seen::first()).await;
     let claude = Sibling::new(&case, "claude", true).await;
@@ -285,7 +285,7 @@ async fn a_taken_name_leaves_the_conversation_at_home() {
 }
 
 /// N7: one signature of a sibling that holds the binding is enough, whichever it is.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn any_sibling_with_the_binding_can_sign() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     let claude = Sibling::new(&case, "claude", false).await;

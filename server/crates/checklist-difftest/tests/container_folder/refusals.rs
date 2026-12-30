@@ -42,7 +42,7 @@ fn other_folders() -> Vec<(Seen, &'static str)> {
     ]
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn another_folder_service_or_machine_does_not_inherit_the_binding() {
     let (case, _) = bound_case("codex", &Seen::first()).await;
     let first = bound(&ask_new(&case, &Seen::first()).await);
@@ -65,7 +65,7 @@ async fn another_folder_service_or_machine_does_not_inherit_the_binding() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn an_issuer_needs_the_signature_of_the_issuer_that_holds_the_binding() {
     let (case, _) = bound_case("codex", &Seen::first()).await;
     let (key, machine, fallback) = sibling_with(&case, "claude", false).await;
@@ -106,7 +106,7 @@ async fn an_issuer_needs_the_signature_of_the_issuer_that_holds_the_binding() {
     assert_eq!(rows(&case).await.len(), 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_moved_folder_needs_a_bind_and_never_takes_the_project_of_its_new_path() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     let other = create(&case, "Project of the other path").await;
@@ -131,7 +131,7 @@ async fn a_moved_folder_needs_a_bind_and_never_takes_the_project_of_its_new_path
     assert_eq!(rows(&case).await.len(), 2);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn one_key_for_two_projects_is_refused_for_everyone() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     let first = bound(&ask_new(&case, &Seen::first()).await);
@@ -164,7 +164,7 @@ async fn one_key_for_two_projects_is_refused_for_everyone() {
 }
 
 /// Two old bindings of one folder to different projects, both proven: no order decides.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn old_bindings_of_two_projects_wait_for_an_explicit_bind() {
     let old = Seen::first().old_host();
     let (case, project) = bound_case("codex", &old).await;
@@ -233,7 +233,7 @@ async fn stays_revoked(
     refused(&old, "revoked", true);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_revoked_key_blocks_every_issuer_binding_and_conversation_for_good() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     let other = create(&case, "Another project").await;
@@ -274,7 +274,7 @@ async fn a_revoked_key_blocks_every_issuer_binding_and_conversation_for_good() {
 
 /// The owner revoked before the upgrade, so no key was stored with the revoked row. The
 /// sibling's own old row must not bring the folder back.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_revocation_from_before_the_upgrade_blocks_the_folder_too() {
     let old = Seen::first().old_host();
     let (case, project) = bound_case("codex", &old).await;
@@ -324,7 +324,7 @@ async fn a_revocation_from_before_the_upgrade_blocks_the_folder_too() {
     assert_eq!(bind_at(&case, &third, &other).await.0, StatusCode::CONFLICT);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn an_ended_or_revoked_conversation_does_not_come_back() {
     let later = Seen::first().recreated();
     for end in [
@@ -347,7 +347,7 @@ async fn an_ended_or_revoked_conversation_does_not_come_back() {
 }
 
 /// The conversation that binds the folder stays on its home workspace, as before.
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_home_conversation_stays_at_home_and_hears_of_the_binding() {
     let (case, _) = bound_case("codex", &Seen::first()).await;
     let answer = ask(&case, &case.machine, &case.binding, &Seen::first(), &[]).await;
@@ -366,7 +366,7 @@ async fn a_home_conversation_stays_at_home_and_hears_of_the_binding() {
     assert_eq!(rows(&case).await[0]["folder_path"], PATH);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_folder_of_an_archived_project_is_closed() {
     let (case, project) = bound_case("codex", &Seen::first()).await;
     sqlx::query("UPDATE checklist.projects SET archived=true WHERE id=$1")

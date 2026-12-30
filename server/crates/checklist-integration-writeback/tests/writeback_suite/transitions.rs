@@ -42,7 +42,7 @@ async fn commit_transition(
     out
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn submit_changes_nothing_and_done_after_review_closes_and_resolves() {
     let fx = PgFixture::open().await;
     let (reg, exec, worker) = build_test_harness(&fx, "acme/app", &["101"], "acme/web", &["S-1"]);
@@ -198,7 +198,7 @@ async fn assert_done_external_state(
 type TestWorker =
     checklist_integration_writeback::WritebackOutboxWorker<super::fake_edge::FakeEdgeExecutor>;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn cancel_comments_or_closes_and_reopen_undoes_only_own_actions() {
     let fx = PgFixture::open().await;
     let (reg, exec, worker) =
@@ -336,7 +336,7 @@ async fn enable_close_on_cancel(fx: &PgFixture, link_id: &str) {
         .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn outbox_row_rolls_back_atomically_when_transition_tx_aborts() {
     let fx = PgFixture::open().await;
     let (registry, _, _) = build_test_harness(&fx, "acme/atom", &["301"], "acme/s", &[]);

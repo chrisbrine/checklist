@@ -58,7 +58,7 @@ storage_cases! {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the recovery process and the gate runner's marker tmpfs"

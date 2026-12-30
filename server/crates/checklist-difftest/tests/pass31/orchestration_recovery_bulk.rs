@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 const RECOVERY: &str = "TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED";
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_779_reenrolled_orchestrator_bulk_add_points_at_resume_then_applies() {
     let env = Pass31Env::new().await;
     let (key, machine, binding, _lead, task) = setup_orchestrated_bulk(&env).await;
@@ -24,7 +24,7 @@ async fn cl_779_reenrolled_orchestrator_bulk_add_points_at_resume_then_applies()
     assert_eq!(member_triage(&env, &task).await.as_deref(), Some(TRIAGE_A));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_796_reenrolled_orchestrator_bulk_remove_points_at_resume_then_applies() {
     let env = Pass31Env::new().await;
     let (key, machine, binding, mut lead, task) = setup_orchestrated_bulk(&env).await;
@@ -52,7 +52,7 @@ async fn setup_orchestrated_bulk(
     (key, machine, binding, lead, task)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_796_bulk_undo_of_add_refuses_on_orchestrated_triage() {
     let env = Pass31Env::new().await;
     let (key, machine, binding) = bulk_machine(&env).await;

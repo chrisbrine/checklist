@@ -22,12 +22,12 @@ has_native_desktop=false
 has_native_capture=false
 has_native_component=false
 has_store_admission=false
+has_integrations_pg=false
 test_flags=()
 root_gates=()
 for gate; do
     case $gate in
         catalog|catalog_scoped) has_assembly=true; has_s3=true; has_db=true; has_client=true ;;
-        harness) has_db=true ;;
         scenarios)
             has_assembly=true; has_s3=true; has_db=true; has_client=true; has_pg_tools=true
             has_native_capture=true ;;
@@ -36,6 +36,8 @@ for gate; do
         s3_backend) has_s3=true; has_db=true; has_edge=true ;;
         object_lifecycle|object_retention|backup_capture|media_intake|incremental_backups|upload_reconcile) has_s3=true; has_db=true ;;
         activity|authority|cl1006_batch_and_keyset|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|triages|workflow_effort_compare|job_wakeups|reference_layout|workload_budgets) has_db=true ;;
+        container_folder|mcp_recovery_roles|native_container|pass31|pass32_33|pass34|pass35|pass36_delivery_resume|pass36_skill_catalog|pass36_triage_handoff|pass39_reads_bounds|pass39_related_impact|pass39_startup_feeds|pass40_context_recovery|retention_job_scope|ticket_context_parity) has_db=true ;;
+        integrations_pg) has_db=true; has_integrations_pg=true ;;
         store_admission) has_db=true; has_store_admission=true ;;
         native_cli)
             has_assembly=true; has_s3=true; has_db=true; has_client=true; has_native_cli=true ;;
@@ -98,10 +100,11 @@ build_selected_gates() {
     local status=0 builder=$name-build
     if $has_client; then helpers+=(checklist); fi
     if $has_stdio_fixture; then helpers+=(checklist-stdio-fixture); fi
-    if $has_edge; then helpers+=(checklist-transfer-edge); fi
+    if $has_edge; then helpers+=(checklist-transfer-edge edge-qualification); fi
     if $has_assembly; then helpers+=(checklist-server); fi
     if $has_native_capture; then helpers+=(native-capture); fi
     if $has_store_admission; then helpers+=(store-admission); fi
+    if $has_integrations_pg; then helpers+=(integrations-pg); fi
     if $has_assembly || $has_native_component; then
         features=(--features checklist-dev-features/difftest-fixture,checklist-difftest/assembled-3i)
     fi
@@ -129,7 +132,7 @@ build_selected_gates() {
                     checklist-stdio-fixture) build_targets+=(--example checklist-stdio-fixture) ;;
                     checklist-transfer-edge) build_targets+=(--bin checklist-transfer-edge) ;;
                     checklist-server) build_targets+=(--bin checklist-server) ;;
-                    native-capture|store-admission) unit_helpers+=("$1") ;;
+                    native-capture|store-admission|edge-qualification|integrations-pg) unit_helpers+=("$1") ;;
                 esac
                 shift
             done
@@ -147,6 +150,21 @@ build_selected_gates() {
                         time cargo test --locked -p checklist-store-runtime --lib --no-run \
                             --message-format=json -p checklist-dev-features \
                             --features checklist-dev-features/difftest-fixture \
+                            >> /build-run/cargo-messages.json ;;
+                    edge-qualification)
+                        time cargo test --locked -p checklist-transfer-edge --lib --no-run \
+                            --message-format=json -p checklist-dev-features \
+                            --features checklist-dev-features/difftest-fixture \
+                            >> /build-run/cargo-messages.json ;;
+                    integrations-pg)
+                        time cargo test --locked --no-run --message-format=json \
+                            -p checklist-store-integrations --test integration_store \
+                            -p checklist-integration-intake --test external_items --test intake \
+                            -p checklist-integration-activity --test activity_suite \
+                            -p checklist-integration-writeback --test writeback_suite \
+                            -p checklist-integration-runner --test check_runner \
+                            -p checklist-api-integrations --test setup_routes_and_mcp \
+                            -p checklist-dev-features --features checklist-dev-features/difftest-fixture \
                             >> /build-run/cargo-messages.json ;;
                 esac
             done
@@ -191,13 +209,18 @@ append_run_file() {
 run_gate_binary() {
     local gate=$1
     shift
-    if [[ $gate == harness ]]; then
-        local -x CHECKLIST_TEST_DATABASE_URL="$CHECKLIST_GATE_DIFFERENTIAL_URL"
-    fi
     if [[ $gate == store_admission && -f /gate-tests/store-admission ]]; then
         local store_bin
         read -r store_bin < /gate-tests/store-admission
         local -x CHECKLIST_STORE_ADMISSION_BIN="$target/$store_bin"
+    fi
+    if [[ $gate == s3_backend && -f /gate-tests/edge-qualification ]]; then
+        local edge_test_bin
+        read -r edge_test_bin < /gate-tests/edge-qualification
+        local -x CHECKLIST_2C_TEST_BIN="$target/$edge_test_bin"
+    fi
+    if [[ $gate == integrations_pg && -f /gate-tests/integrations-pg ]]; then
+        local -x CHECKLIST_INTEGRATIONS_PG_BINS=/gate-tests/integrations-pg
     fi
     if [[ $gate == native_cli ]]; then
         local status=0
@@ -307,7 +330,26 @@ capture_required = "native-capture" in helpers
 capture = None
 store_admission_required = "store-admission" in helpers
 store_admission = None
-special_helpers = ("native-capture", "store-admission", "checklist-stdio-fixture")
+edge_qual_required = "edge-qualification" in helpers
+edge_qual = None
+integrations_pg_required = "integrations-pg" in helpers
+integration_targets = (
+    ("checklist-store-integrations", "integration_store"),
+    ("checklist-integration-intake", "external_items"),
+    ("checklist-integration-intake", "intake"),
+    ("checklist-integration-activity", "activity_suite"),
+    ("checklist-integration-writeback", "writeback_suite"),
+    ("checklist-integration-runner", "check_runner"),
+    ("checklist-api-integrations", "setup_routes_and_mcp"),
+)
+integration_bins = {}
+special_helpers = (
+    "native-capture",
+    "store-admission",
+    "edge-qualification",
+    "integrations-pg",
+    "checklist-stdio-fixture",
+)
 binaries = {Path("debug") / name for name in helpers if name not in special_helpers}
 if "checklist-stdio-fixture" in helpers:
     binaries.add(Path("debug/examples/checklist-stdio-fixture"))
@@ -331,6 +373,21 @@ with messages.open() as stream:
                 sys.exit("Duplicate store admission fixture executable")
             store_admission = Path(message["executable"]).relative_to(container_target)
             binaries.add(store_admission)
+        if (edge_qual_required and artifact["kind"] == ["lib"]
+                and artifact["name"] == "checklist_transfer_edge" and message.get("profile", {}).get("test")):
+            if edge_qual is not None:
+                sys.exit("Duplicate edge qualification fixture executable")
+            edge_qual = Path(message["executable"]).relative_to(container_target)
+            binaries.add(edge_qual)
+        if integrations_pg_required and artifact["kind"] == ["test"]:
+            src = Path(artifact["src_path"])
+            for pkg, name in integration_targets:
+                if artifact["name"] == name and src.is_relative_to(Path("/scratch/server/crates") / pkg):
+                    if (pkg, name) in integration_bins:
+                        sys.exit(f"Duplicate integration PG executable for {pkg}::{name}")
+                    rel_bin = Path(message["executable"]).relative_to(container_target)
+                    integration_bins[(pkg, name)] = rel_bin
+                    binaries.add(rel_bin)
         if (artifact["kind"] == ["test"] and artifact["name"] in selected
                 and Path(artifact["src_path"]).is_relative_to(package)):
             binary = Path(message["executable"]).relative_to(container_target)
@@ -339,8 +396,6 @@ with messages.open() as stream:
                 sys.exit(f"Duplicate executable for service gate {artifact['name']}")
             tests[artifact["name"]] = binary, source
             binaries.add(binary)
-        elif artifact["kind"] == ["bin"] and artifact["name"] == "checklist-difftest":
-            binaries.add(Path(message["executable"]).relative_to(container_target))
 if status:
     sys.exit(0)
 if tests.keys() != selected:
@@ -349,6 +404,11 @@ if capture_required and capture is None:
     sys.exit("Missing native capture fixture executable")
 if store_admission_required and store_admission is None:
     sys.exit("Missing store admission fixture executable")
+if edge_qual_required and edge_qual is None:
+    sys.exit("Missing edge qualification fixture executable")
+if integrations_pg_required and set(integration_bins) != set(integration_targets):
+    missing = [f"{p}::{t}" for p, t in integration_targets if (p, t) not in integration_bins]
+    sys.exit(f"Missing integration PG executables: {', '.join(missing)}")
 for binary in binaries:
     destination = artifacts / "target" / binary
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -360,6 +420,11 @@ if capture is not None:
     (artifacts / "tests" / "native-capture").write_text(f"{capture}\n")
 if store_admission is not None:
     (artifacts / "tests" / "store-admission").write_text(f"{store_admission}\n")
+if edge_qual is not None:
+    (artifacts / "tests" / "edge-qualification").write_text(f"{edge_qual}\n")
+if integrations_pg_required:
+    lines = [f"{container_target / integration_bins[pair]}\n" for pair in integration_targets]
+    (artifacts / "tests" / "integrations-pg").write_text("".join(lines))
 PY
 }
 
@@ -1652,7 +1717,7 @@ if $has_db; then
     create_container 4096m --role pg --name "$pg" --network "$network" \
         --tmpfs /var/lib/postgresql -v "$pgdata:/fixture-pg" -e PGDATA=/fixture-pg/data \
         -e POSTGRES_HOST_AUTH_METHOD=trust "${pg_initdb_env[@]}" \
-        -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -p "$pg_port" \
+        -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -c max_connections=300 -p "$pg_port" \
         "${pg_settings[@]}"
     timeout -k 2 30 docker start "$pg" >/dev/null
     memory_services+=("$pg")
@@ -1667,11 +1732,6 @@ if $has_db; then
     [[ $version == 19???? ]]
     echo "PostgreSQL server_version_num: $version"
     cargo_env+=(-e "CHECKLIST_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:$pg_port/checklist_2b?sslmode=disable")
-    if [[ " $* " == *" harness "* ]]; then
-        timeout 10 docker exec "$pg" psql -h 127.0.0.1 -p "$pg_port" \
-            -U postgres -d checklist_2b -v ON_ERROR_STOP=1 -qc 'CREATE DATABASE differential'
-        cargo_env+=(-e "CHECKLIST_GATE_DIFFERENTIAL_URL=postgresql://postgres@127.0.0.1:$pg_port/differential?sslmode=disable")
-    fi
 fi
 
 if $has_pg_tools; then

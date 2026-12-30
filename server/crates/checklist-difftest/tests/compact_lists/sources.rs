@@ -18,7 +18,7 @@ async fn link_sources(case: &Case) {
     .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn linked_source_is_compact_only_on_compact_rows() {
     let case = Case::new().await;
     seed(&case).await;

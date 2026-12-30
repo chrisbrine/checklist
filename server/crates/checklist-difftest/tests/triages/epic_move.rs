@@ -35,7 +35,7 @@ fn move_args(target: &Value, task: &Value, source: &Value) -> Value {
         "from_epic_revision":source["revision"]})
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn epic_move_applies_the_documented_guards() {
     let server = Server::start().await;
     let first = server.epic("Source Epic").await;

@@ -12,7 +12,7 @@ async fn collision_fixture() -> Fixture {
     f
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn conversation_proof_l2_reported_uuid_collision_flags_both_generations() {
     let f = collision_fixture().await;
     let (key, machine, binding) = desktop_machine(&f).await;
@@ -108,7 +108,7 @@ async fn check_same_generation(
     assert_eq!(again.issuer_id, initial_session);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn conversation_proof_l2_reported_uuid_parallel_collision_and_retired_reuse() {
     let f = collision_fixture().await;
     let (key, machine, first) = desktop_machine(&f).await;
@@ -165,7 +165,7 @@ async fn conversation_proof_l2_reported_uuid_parallel_collision_and_retired_reus
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn conversation_proof_l2_collision_history_survives_a_full_roster_field() {
     let f = collision_fixture().await;
     let (key, machine, binding) = desktop_machine(&f).await;
@@ -318,7 +318,7 @@ pub(super) async fn roster_item(f: &Fixture, session: &str) -> Value {
     .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn conversation_proof_l2_app_level_downgrade_cannot_flag_another_worker() {
     let f = collision_fixture().await;
     let (key, machine, binding) = desktop_machine(&f).await;
@@ -360,7 +360,7 @@ async fn conversation_proof_l2_app_level_downgrade_cannot_flag_another_worker() 
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn conversation_proof_l2_contenders_with_prior_reports_flag_reciprocal_collisions() {
     let f = collision_fixture().await;
     let (key, machine, first) = desktop_machine(&f).await;

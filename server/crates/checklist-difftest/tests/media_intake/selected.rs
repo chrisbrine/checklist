@@ -1,5 +1,4 @@
-mod commands;
-mod harness;
+use super::{commands, harness, identity_fixture};
 #[path = "selected_transfers.rs"]
 mod selected_transfers;
 use selected_transfers::{GarageInspection, Stop, Transfers, WAV};
@@ -12,8 +11,6 @@ use selected_cases::{
 };
 #[path = "selected_removal.rs"]
 mod selected_removal;
-#[path = "../identity/fixtures.rs"]
-pub mod identity_fixture;
 
 use checklist_domain::media_authoring::sha256;
 use checklist_object_operations::{
@@ -38,12 +35,26 @@ use serde_json::{Map, Value, json};
 use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 use uuid::Uuid;
 
-const FIXTURE: &str = include_str!("../../fixtures/3Gb/intake.json");
+use super::FIXTURE;
 const HOST: &str = "media-intake.test";
 const ORIGIN: &str = "https://media-intake.test";
 
+fn has_selected_env() -> bool {
+    if !checklist_test_pg::has_disposable_db(module_path!()) {
+        return false;
+    }
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        eprintln!("media_intake::selected skipped: CHECKLIST_TEST_S3_ADDR unset");
+        return false;
+    }
+    true
+}
+
 #[tokio::test]
 async fn exact_bytes_and_removal_fences() {
+    if !has_selected_env() {
+        return;
+    }
     tokio::time::timeout(Duration::from_secs(90), selected(false))
         .await
         .unwrap();
@@ -51,6 +62,9 @@ async fn exact_bytes_and_removal_fences() {
 
 #[tokio::test]
 async fn exact_movie_bytes_require_supported_local_samples() {
+    if !has_selected_env() {
+        return;
+    }
     tokio::time::timeout(Duration::from_secs(90), selected(true))
         .await
         .unwrap();

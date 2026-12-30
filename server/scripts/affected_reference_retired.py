@@ -1,14 +1,22 @@
 """Retired Cutover-10B crates, gates, and reference paths for test_affected_reference.py (CL-1022)."""
 
 RETIRED_CRATES = frozenset({"checklist-cli-move", "checklist-move-json"})
-RETIRED_GATES = frozenset({"move_export", "move_import", "move_verify"})
+RETIRED_GATES = frozenset({"move_export", "move_import", "move_verify", "harness"})
 RETIRED_PREFIXES = (
     "crates/checklist-cli-move/",
     "crates/checklist-move-json/",
+    "crates/checklist-difftest/src/invocation.rs",
+    "crates/checklist-difftest/src/main.rs",
+    "crates/checklist-difftest/tests/assembly/",
+    "crates/checklist-difftest/tests/catalog/comparison.rs",
+    "crates/checklist-difftest/tests/harness",
+    "crates/checklist-difftest/tests/identity/fixtures.rs",
+    "crates/checklist-difftest/tests/media_intake/Cargo.toml.in",
+    "crates/checklist-difftest/tests/media_intake/object_gate.rs",
     "crates/checklist-difftest/tests/move_export",
     "crates/checklist-difftest/tests/move_import",
     "crates/checklist-difftest/tests/move_verify",
-    "crates/checklist-difftest/tests/harness/swift_reference.rs",
+    "crates/checklist-difftest/tests/parity/projects/fixture",
     "crates/checklist-difftest/tests/scenario_support/swift_reference.rs",
     "crates/checklist-difftest/tests/scenario_support/move_",
     "crates/checklist-difftest/tests/projects/reference.rs",

@@ -131,7 +131,7 @@ fn comparable(context: &Value) -> Value {
     value
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn warm_reads_omit_unchanged_context_and_match_cold_reads() {
     let h = EligibilityHarness::new().await;
     seed_context(&h).await;
@@ -204,7 +204,7 @@ async fn assert_refreshes(h: &EligibilityHarness, task: &str, old: &Value, chang
     assert_eq!(restored(&warm, &cold), comparable(&cold));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn changed_content_kind_or_caller_refresh_the_affected_blocks() {
     let h = EligibilityHarness::new().await;
     seed_context(&h).await;
@@ -256,7 +256,7 @@ async fn changed_content_kind_or_caller_refresh_the_affected_blocks() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn an_old_context_version_never_authorizes_a_write() {
     let h = EligibilityHarness::new().await;
     seed_context(&h).await;
@@ -290,7 +290,7 @@ async fn an_old_context_version_never_authorizes_a_write() {
     assert_eq!(claimed["phase"], "review");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_policy_change_needs_the_current_policy_before_a_claim() {
     let h = EligibilityHarness::new().await;
     seed_context(&h).await;
@@ -314,7 +314,7 @@ async fn a_policy_change_needs_the_current_policy_before_a_claim() {
     assert_eq!(claimed["task"]["status_category"], "active");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_reads_take_no_context_versions_and_keep_their_reply() {
     let h = EligibilityHarness::new().await;
     seed_context(&h).await;

@@ -1,6 +1,6 @@
 use super::{Duration, Harness, PROJECT, StatusCode, succeed};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn upload_reissue_waits_for_retention_without_replacing_the_reservation() {
     let h = Harness::start().await;
     let original = h.reserve_owner().await;
@@ -27,7 +27,7 @@ async fn upload_reissue_waits_for_retention_without_replacing_the_reservation() 
     assert_eq!(h.grants(original.upload()).await, 2);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn upload_reissue_refuses_exact_expired_reservation() {
     let h = Harness::start().await;
     let reservation = h.reserve_owner().await;

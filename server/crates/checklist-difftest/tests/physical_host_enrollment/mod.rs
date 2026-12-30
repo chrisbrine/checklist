@@ -1,4 +1,4 @@
-use crate::identity_fixture::{Fixture, Signed};
+use checklist_difftest_support::identity::{Fixture, Signed};
 use axum::{
     Json,
     http::Extensions,

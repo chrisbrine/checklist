@@ -1,7 +1,7 @@
 //! Signed `source_capture_register` and shared assertion helpers for CL-839 f-1 tests.
 
 use super::env::Cl839Env;
-use crate::identity_fixture::PROJECT;
+use crate::suite_pass40_cl839::identity_fixture::PROJECT;
 use checklist_domain::identity::{Audience, Digest, Envelope, Origin};
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal};
 use checklist_store_identity::Credentials;

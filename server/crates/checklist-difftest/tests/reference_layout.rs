@@ -15,49 +15,48 @@ mod gates;
 mod gc;
 #[path = "reference_layout/identity.rs"]
 mod identity;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "reference_layout/live.rs"]
 mod live;
 #[path = "reference_layout/oracle.rs"]
 mod oracle;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn compact_layouts_match_oracle_edge_cases() {
     fixture::edge_cases().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn compact_layouts_match_oracle_random_documents() {
     fixture::random_documents().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn production_l3_matches_oracle_through_importer_and_l0_rollback_rebuild() {
     live::importer_backfill_and_validation().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn event_identity_changes_refuse_and_layouts_stay_exact() {
     identity::event_identity_is_immutable().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn readers_work_on_l3_only_and_match_rebuilt_l0_on_rollback() {
     cutover::readers_cut_over_and_roll_back().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn reader_switch_and_l0_retirement_refuse_without_recorded_parity() {
     gates::reader_and_retirement_gates().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn phase_c_guards_and_review_fixes_hold() {
     gc::phase_c_guards_and_fixes().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn orphan_gc_reclaims_unused_shapes_and_targets() {
     gc::orphan_gc_reclaims_shapes_and_targets().await;
 }

@@ -99,7 +99,7 @@ async fn enroll_workers(fixture: &Fixture) -> (Credentials, Credentials) {
     (worker, other)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_context_returns_compact_summary_and_scoped_full_packet() {
     let case = WorkerContext::new().await;
     let summary = case.context(&[("detail_level", "summary")]).await;
@@ -161,7 +161,7 @@ fn assert_compact_history(packet: &Value) {
     assert!(!packet.to_string().contains("PRIVATE-FIXTURE"));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_context_selects_only_retained_context_in_its_project() {
     let case = WorkerContext::new().await;
     let context = case
@@ -182,7 +182,7 @@ async fn worker_context_selects_only_retained_context_in_its_project() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_context_cursor_pages_replays_and_fences_scope() {
     let case = WorkerContext::new().await;
     let full = case
@@ -227,7 +227,7 @@ fn assert_cursor_reset((status, value): (StatusCode, Value)) {
     assert_eq!(value["error"]["code"], "CURSOR_RESET");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_context_hides_retained_records_of_a_trashed_ticket() {
     let case = WorkerContext::new().await;
     let live = case.context(&[("detail_level", "full")]).await;
@@ -248,7 +248,7 @@ async fn worker_context_hides_retained_records_of_a_trashed_ticket() {
     assert!(!text.contains("Fixture artifact"));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_context_pages_advance_when_context_fills_the_page_budget() {
     let case = WorkerContext::new().await;
     let brief = "b".repeat(130_000);
@@ -299,7 +299,7 @@ async fn walk_full_records(case: &WorkerContext, brief: &str) -> (usize, usize) 
     panic!("paging did not finish in {pages} pages");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn worker_context_refuses_detail_levels_the_schema_does_not_offer() {
     let case = WorkerContext::new().await;
     for level in ["ui", "ui_records", "ui_history", "everything"] {

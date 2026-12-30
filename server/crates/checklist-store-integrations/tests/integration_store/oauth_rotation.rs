@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 
 use super::fixture::{PgFixture, sample_connection_input};
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn rotate_connection_credential_cas_keeps_revision_and_skips_stale_or_revoked() {
     let fx = PgFixture::open().await;
     let exp1 = OffsetDateTime::from_unix_timestamp(1_900_000_000).unwrap();
@@ -200,7 +200,7 @@ async fn assert_revoked_and_vault_return_none(fx: &PgFixture, conn_id: &str, rev
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn cl1041_saved_oauth_clients_persist_across_disconnect_and_backfill_on_rotation() {
     let fx = PgFixture::open().await;
     assert_eq!(fx.store.get_oauth_client_id("github").await.unwrap(), None);

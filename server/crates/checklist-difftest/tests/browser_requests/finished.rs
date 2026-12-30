@@ -192,17 +192,17 @@ async fn check_lost_original(pool: &sqlx::PgPool, reads: &Reads<'_>) {
     reads.unavailable().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn approved() {
     finished("approved").await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn changes_requested_then_resubmitted() {
     finished("changes_requested").await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn declined_after_revision() {
     finished("declined").await;
 }

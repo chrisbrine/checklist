@@ -1,7 +1,7 @@
 //! An agent note with no ticket wakes its target only when the sender named
 //! that exact session as the recipient (a direct message).
 use super::support::{Case, Endpoint, string};
-use crate::fixtures::PROJECT;
+use crate::suite_proof_fix8_sender_notice::fixtures::PROJECT;
 use checklist_store_native_service::desktop_observations::DesktopProvider;
 use serde_json::{Value, json};
 
@@ -48,7 +48,7 @@ async fn role(case: &Case, note: &Value) -> String {
     .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticketless_direct_agent_note_wakes_the_recipient() {
     for provider in [DesktopProvider::Claude, DesktopProvider::Codex] {
         let case = Case::new(provider, DesktopProvider::Claude).await;
@@ -64,7 +64,7 @@ async fn ticketless_direct_agent_note_wakes_the_recipient() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticketless_triage_note_to_its_orchestrator_stays_on_pickup() {
     let case = Case::claude().await;
     case.orchestrate_triage(&case.recipient).await;
@@ -76,7 +76,7 @@ async fn ticketless_triage_note_to_its_orchestrator_stays_on_pickup() {
     assert!(case.claim(&case.recipient).await.is_null());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticketless_reply_and_old_direct_note_do_not_wake() {
     let case = Case::claude().await;
     let mut ask = direct(&case.recipient);
@@ -116,7 +116,7 @@ async fn report_inactive(case: &Case, note: &Value) {
         .unwrap();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn inactive_ticketless_direct_note_notifies_its_sender() {
     let case = Case::claude().await;
     let note = case.send_as(&case.sender, &direct(&case.recipient)).await;
@@ -124,7 +124,7 @@ async fn inactive_ticketless_direct_note_notifies_its_sender() {
     case.exact_notice(&note["id"]).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn inactive_triage_note_gives_no_sender_notice() {
     let case = Case::claude().await;
     case.orchestrate_triage(&case.recipient).await;
@@ -134,7 +134,7 @@ async fn inactive_triage_note_gives_no_sender_notice() {
     assert_eq!(case.notice_count().await, 0);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn inactive_note_on_a_trashed_ticket_gives_no_sender_notice() {
     let case = Case::claude().await;
     let note = case.send(Some(&case.recipient)).await;

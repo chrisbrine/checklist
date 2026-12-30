@@ -38,10 +38,10 @@ const CAPS: &[&str] = &[
 ];
 
 fn communication_baseline() -> Value {
-    crate::assembly::reference::fixture("3E", include_str!("../../fixtures/3E/scenarios.json"))
+    serde_json::from_str(include_str!("../../fixtures/3E/scenarios.json")).expect("checked-in baseline fixture")
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the shipping owner note routes"
@@ -154,7 +154,7 @@ async fn assert_triage_destination(server: &Assembly) {
     assert_eq!(edited["data"]["name"], "Renamed plan");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires the committed owner note and assembled receipt projection"
@@ -241,7 +241,7 @@ fn assert_unavailable_receipt(reply: &Value, command: Uuid) {
     assert!(reply.get("data").is_none());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires admitted mention preparation and live project-scoped delivery"
@@ -250,7 +250,7 @@ async fn prepared_mentions_bind_exact_body_selection_and_recipient_generation() 
     mentions::run().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires signed human requests, published uploads and the real object transfer edge"
@@ -362,7 +362,7 @@ async fn upload_answer_files(server: &Assembly, task: &str, other: &str) -> (Val
     (foreign, selected)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires signed owner messages and the admitted exact reply route"
@@ -429,14 +429,14 @@ async fn assert_one_exact_reply(server: &Assembly, message: &str) {
     assert_eq!(copies, 1);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled message writes and scoped history hydration"
 )]
 async fn ticket_history_hydrates_corrections_and_retractions_from_real_messages() {
     let baseline =
-        crate::assembly::reference::fixture("3F", include_str!("../../fixtures/3F/scenarios.json"));
+        serde_json::from_str(include_str!("../../fixtures/3F/scenarios.json")).expect("checked-in baseline fixture");
     let server = Assembly::start().await;
     seed_project(&server).await;
     let author = new_worker(&server, "history-author", CAPS).await;
@@ -520,7 +520,7 @@ fn assert_corrected_history(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled MCP, command receipts and exact delivery projections"
@@ -529,7 +529,7 @@ async fn worker_message_with_and_without_ticket_replays_the_original_admission()
     worker::check_admission_replay().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled desktop delivery admission and reconciliation"
@@ -538,7 +538,7 @@ async fn desktop_effect_receipts_stay_distinct_from_acknowledgment() {
     effects::run().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled communication routes and raw typed replies"
@@ -546,7 +546,7 @@ async fn desktop_effect_receipts_stay_distinct_from_acknowledgment() {
 async fn worker_rich_chart_preserves_exact_large_integer_bytes() {
     worker::check_chart_numbers().await;
 }
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled designation and cross-project request authorization"

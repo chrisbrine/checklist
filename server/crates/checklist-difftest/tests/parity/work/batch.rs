@@ -12,7 +12,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 pub(super) async fn frozen_review_batch_claims_only_the_original_members() {
-    let baseline = crate::assembly::reference::fixture("3D", REVIEW);
+    let baseline = serde_json::from_str(REVIEW).expect("checked-in baseline fixture");
     let server = Assembly::start().await;
     seed_project(&server).await;
     let mut caps = CAPS.to_vec();

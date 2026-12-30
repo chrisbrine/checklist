@@ -10,7 +10,7 @@ use uuid::Uuid;
 const PART_BYTES: usize = 256 * 1024;
 const MEMBERS: usize = 4096;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn one_row_pages_read_a_4096_member_detached_manifest_once() {
     let fixture = Fixture::new().await;
     sqlx::query("UPDATE checklist.human_requests SET owner_snoozed=true WHERE project_id=$1 AND id='request'")

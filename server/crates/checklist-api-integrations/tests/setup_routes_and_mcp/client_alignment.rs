@@ -19,7 +19,7 @@ use super::fixture::TestHarness;
 use super::fixture_edge::INSTALL_MISSING_TOKEN;
 use super::mcp_helper::seed_imported_ticket_and_action;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn connection_summary_reports_pending_actions_install_url_and_scope_link_annotations() {
     let h = TestHarness::open().await;
     let conn_id = h.connect_github_vault().await;
@@ -125,7 +125,7 @@ async fn verify_install_url_on_missing_installation(h: &TestHarness) {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn app_flow_start_is_owner_only_and_builds_github_manifest() {
     let h = TestHarness::open().await;
 
@@ -173,7 +173,7 @@ async fn app_flow_start_is_owner_only_and_builds_github_manifest() {
     h.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn browser_projection_fails_closed_omits_secrets_and_scopes_run_counts() {
     let h = TestHarness::open().await;
     let binding = json!({ "reader": "br-1" });

@@ -1,23 +1,15 @@
 use super::{
-    AUTHORING, Assembly, CAPS, Credentials, DECISIONS, INTAKE, PROJECT, adopt_type, agent, binding,
+    Assembly, CAPS, Credentials, DECISIONS, INTAKE, PROJECT, adopt_type, agent, binding,
     create_round, create_type, failure, id, json_response, queued_data, queued_failure,
-    queued_owner_data, seed_project, send,
+    queued_owner_data, send, start_media_server,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 pub(super) async fn run() {
-    let server = Assembly::start().await;
-    seed_project(&server).await;
-    let mut fixture: Value = serde_json::from_str(INTAKE).unwrap();
-    if let Some(swift) = crate::assembly::reference::paired("3Gb-frozen") {
-        fixture["trace"] = swift;
-    }
-    let authoring: Value = serde_json::from_str(AUTHORING).unwrap();
-    let mut decisions: Value = serde_json::from_str(DECISIONS).unwrap();
-    if let Some(swift) = crate::assembly::reference::paired("3Gc") {
-        decisions["trace"] = swift;
-    }
+    let (server, authoring) = start_media_server().await;
+    let fixture: Value = serde_json::from_str(INTAKE).unwrap();
+    let decisions: Value = serde_json::from_str(DECISIONS).unwrap();
     let (worker, peer) = enroll_intake_workers(&server).await;
     let draft = create_type(&server, &authoring).await;
     adopt_type(&server, &draft).await;

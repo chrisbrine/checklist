@@ -178,7 +178,7 @@ async fn stage_uncommitted_desktop_activation(
     (device, tx, pid)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn concurrent_desktop_pairing_and_project_creation_converge_with_web() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
@@ -218,7 +218,7 @@ async fn concurrent_desktop_pairing_and_project_creation_converge_with_web() {
     assert_desktops_match_web(&f, &third.access_token, &reader, &created).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn concurrent_all_projects_machine_pair_and_approving_owner_rotation_never_deadlock() {
     let f = Fixture::new().await;
     let m_finish = prepare_all_projects_machine_pair(&f, "racing-all-projects-machine").await;

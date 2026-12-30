@@ -25,7 +25,7 @@ const DROP: &[u8] =
 const ANIMATED: &[u8] =
     include_bytes!("../../../checklist-store-media-inspection/fixtures/icon-animated.webp");
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: signed uploads, Garage and PostgreSQL"
@@ -34,7 +34,7 @@ async fn finder_path_icon_publishes_the_normalized_png() {
     assert_published("finder.png", FINDER, (256, 64)).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: signed uploads, Garage and PostgreSQL"
@@ -43,7 +43,7 @@ async fn pasted_icon_publishes_the_normalized_png() {
     assert_published("clipboard.jpg", PASTE, (256, 85)).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: signed uploads, Garage and PostgreSQL"
@@ -78,7 +78,7 @@ async fn assert_published(filename: &str, bytes: &[u8], expected: (u32, u32)) {
     assert!(result["data"].get("icon_path").is_none());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "needs L2: signed uploads, Garage and PostgreSQL"

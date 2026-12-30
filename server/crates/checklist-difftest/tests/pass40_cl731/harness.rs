@@ -1,7 +1,7 @@
 //! Isolated PostgreSQL 19 + HTTPS MCP + ObjectStack fixture for CL-731 live tests.
 
 use super::seed;
-use crate::{identity_fixture, pass36_https, s3_stub};
+use crate::{suite_pass40_cl731::identity_fixture, suite_pass40_cl731::pass36_https, suite_pass40_cl731::s3_stub};
 use checklist_client::commands::mcp::Mcp;
 use checklist_domain::identity::{Audience, Digest};
 use checklist_store_identity::Credentials;

@@ -167,7 +167,7 @@ async fn start_seeded_fixture() -> (MeasuredFixture, Http, net::Running) {
     (m, http, run)
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn changes_with_unified_reader() {
     let (m, http, _run) = start_seeded_fixture().await;
     let f = &m.f;
@@ -308,7 +308,7 @@ async fn revoked(f: &Fixture, p: &Page<'_>) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn request_file_changes_refresh_visible_detail_without_replacing_the_summary() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;
@@ -346,7 +346,7 @@ async fn request_file_changes_refresh_visible_detail_without_replacing_the_summa
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn names_revalidate_only_when_read() {
     let m = MeasuredFixture::with_connections(5).await;
     seed(&m, 2).await;

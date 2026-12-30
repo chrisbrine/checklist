@@ -7,8 +7,7 @@
 
 #[path = "object_retention/backup_identity.rs"]
 mod backup_identity;
-#[path = "identity_support/agent.rs"]
-pub mod identity_fixture;
+pub use checklist_difftest_support::identity as identity_fixture;
 
 #[path = "workload_budgets/alloc.rs"]
 mod alloc;

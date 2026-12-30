@@ -25,19 +25,19 @@ use uuid::Uuid;
 #[path = "source.rs"]
 mod source;
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[ignore = "requires a disposable Linux qualification container with private cgroups"]
 async fn pinned_claude_code_enrolls_claims_and_submits() {
     qualify("claude", false).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[ignore = "requires a disposable Linux qualification container with private cgroups"]
 async fn pinned_codex_cli_enrolls_claims_and_submits() {
     qualify("codex", false).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[ignore = "requires a disposable Linux qualification container with private cgroups"]
 async fn pinned_codex_shared_process_is_diagnostic_only() {
     qualify("codex", true).await;

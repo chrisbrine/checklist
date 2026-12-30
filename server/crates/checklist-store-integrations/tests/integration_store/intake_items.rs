@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use super::fixture::{PgFixture, sample_connection_input, sample_intake_input, sample_link_input};
 use super::rework_guards::make_link_input;
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn atomic_intake_idempotency_uniqueness_and_cl780_boundary() {
     let fx = PgFixture::open().await;
     let (_conn_id, link_id) = fx.seed_github_link("acme/intake-repo").await;
@@ -145,7 +145,7 @@ async fn assert_cl780_orchestrated_triage_bypass(
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn atomic_intake_rollback_leaves_neither_ticket_nor_external_item() {
     let fx = PgFixture::open().await;
     let (_conn_id, link_id) = fx.seed_github_link("acme/rollback-repo").await;
@@ -176,7 +176,7 @@ async fn count_proj_a_rows(fx: &PgFixture) -> (i64, i64) {
     .unwrap()
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn skipped_reopen_observation_unlink_and_sentry_regression() {
     let fx = PgFixture::open().await;
     let conn = fx

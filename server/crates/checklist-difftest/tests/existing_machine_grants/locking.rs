@@ -1,4 +1,4 @@
-use crate::identity_fixture::PROJECT;
+use crate::suite_existing_machine_grants::identity_fixture::PROJECT;
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 use tokio::{task::JoinHandle, time};

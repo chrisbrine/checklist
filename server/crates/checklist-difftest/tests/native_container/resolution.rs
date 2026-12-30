@@ -72,7 +72,7 @@ async fn assert_unselectable(c: &Case, a: &Credentials, p: &str) {
     assert_eq!(info["error"]["code"], "FORBIDDEN", "{info}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_single_container_binding_has_one_scope_in_both_tools() {
     let c = Case::new("claude", false, false).await;
     let exp = json!({"state":"registered","binding_source":"home","selected_by":"only_candidate","project_id":PROJECT});
@@ -85,7 +85,7 @@ async fn a_single_container_binding_has_one_scope_in_both_tools() {
     assert_unselectable(&c, &c.root, OTHER_PROJECT).await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn projects_sharing_the_home_workspace_need_an_explicit_scope() {
     let c = Case::new("codex", false, true).await;
     let r = agreed(&c, &c.root).await;
@@ -104,7 +104,7 @@ async fn projects_sharing_the_home_workspace_need_an_explicit_scope() {
     assert_eq!(write["error"]["code"], "INVALID_INPUT", "{write}");
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn a_separate_workspace_grant_is_a_workspace_candidate() {
     let c = Case::new("codex", true, false).await;
     let r = agreed(&c, &c.child).await;
@@ -122,7 +122,7 @@ async fn assert_only_home(c: &Case, a: &Credentials, revoked: &[&str]) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn revoked_fallback_access_leaves_the_next_call_and_the_next_enrollment() {
     let mut c = Case::new("claude", false, true).await;
     let first = c.http.create_project(&c.fixture).await;

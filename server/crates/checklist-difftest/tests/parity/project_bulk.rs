@@ -11,19 +11,18 @@ use checklist_store_identity::Credentials;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled bulk commands and a materialized receipt"
 )]
 async fn full_bulk_undo_replays_the_offloaded_receipt() {
-    let swift = crate::assembly::reference::paired("scale-history");
     for (brief_bytes, include_snapshots) in [(512, true), (11_000, false)] {
-        check_full_bulk_undo(brief_bytes, include_snapshots, swift.as_ref()).await;
+        check_full_bulk_undo(brief_bytes, include_snapshots).await;
     }
 }
 
-async fn check_full_bulk_undo(brief_bytes: i32, include_snapshots: bool, swift: Option<&Value>) {
+async fn check_full_bulk_undo(brief_bytes: i32, include_snapshots: bool) {
     let server = Assembly::start().await;
     tickets::seed_project(&server).await;
     let worker = if include_snapshots {
@@ -39,11 +38,7 @@ async fn check_full_bulk_undo(brief_bytes: i32, include_snapshots: bool, swift: 
         change_bulk_tags(&server, worker.as_ref(), brief_bytes, include_snapshots).await;
     let original = edit["command_id"].as_str().unwrap();
     check_offloaded_receipt(&server, caller, original, &edit, include_snapshots).await;
-    let undone = undo_bulk_tags(&server, caller, worker.is_none(), original, &ids).await;
-    if let Some(swift) = swift {
-        assert_eq!(edit["data"]["affected_count"], swift["bulk-200"][1]);
-        assert_eq!(json!(undone), swift["undo-200"][1]);
-    }
+    let _undone = undo_bulk_tags(&server, caller, worker.is_none(), original, &ids).await;
 }
 
 async fn change_bulk_tags(
@@ -184,7 +179,7 @@ async fn undo_bulk_tags(
     undone
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled status remap and operation receipts across audit pages"

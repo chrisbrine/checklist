@@ -16,31 +16,29 @@ mod v2_runner;
 mod v2_worker;
 
 // Shared disposable board & HTTPS harness from CL-631.
-#[path = "workflow_effort/board.rs"]
+#[path = "workflow_effort_compare/board.rs"]
 mod board;
-#[path = "workflow_effort/board_setup.rs"]
+#[path = "workflow_effort_compare/board_setup.rs"]
 mod board_setup;
-#[path = "workflow_effort/client.rs"]
+#[path = "workflow_effort_compare/client.rs"]
 mod client;
-#[path = "identity_support/agent.rs"]
-pub mod identity_fixture;
-#[path = "workflow_effort/s3_stub.rs"]
-mod s3_stub;
-#[path = "workflow_effort/seed_lifecycle.rs"]
+pub use checklist_difftest_support::identity as identity_fixture;
+pub(crate) use checklist_difftest_support::s3_stub as s3_stub;
+#[path = "workflow_effort_compare/seed_lifecycle.rs"]
 mod seed_lifecycle;
-#[path = "workflow_effort/seed_tickets.rs"]
+#[path = "workflow_effort_compare/seed_tickets.rs"]
 mod seed_tickets;
-#[path = "workflow_effort/server.rs"]
+#[path = "workflow_effort_compare/server.rs"]
 mod server;
 
 // Shared metric aggregation, discovery & sanitizer from CL-631.
-#[path = "workflow_effort/aggregate.rs"]
+#[path = "workflow_effort_compare/aggregate.rs"]
 mod aggregate;
-#[path = "workflow_effort/discovery.rs"]
+#[path = "workflow_effort_compare/discovery.rs"]
 mod discovery;
-#[path = "workflow_effort/metrics.rs"]
+#[path = "workflow_effort_compare/metrics.rs"]
 mod metrics;
-#[path = "workflow_effort/sanitize.rs"]
+#[path = "workflow_effort_compare/sanitize.rs"]
 mod sanitize;
 
 use serde_json::{Value, json};
@@ -189,4 +187,15 @@ fn synthetic_v2_json() -> (Value, v2_runner::CorrectnessSummary) {
         all_steps_succeeded: true,
     };
     (doc, checks)
+}
+
+#[test]
+fn nearest_rank_percentiles_are_exact() {
+    let samples = vec![900, 100, 500, 300, 700, 200, 800, 400, 600, 1000, 1100];
+    assert_eq!(aggregate::percentile_nearest_rank(&samples, 50), 600);
+    assert_eq!(aggregate::percentile_nearest_rank(&samples, 95), 1100);
+    assert_eq!(aggregate::percentile_ms(&samples, 50), 0.60);
+    assert_eq!(aggregate::percentile_ms(&samples, 95), 1.10);
+    assert_eq!(aggregate::percentile_nearest_rank(&[42], 50), 42);
+    assert_eq!(aggregate::percentile_nearest_rank(&[42], 95), 42);
 }

@@ -1,4 +1,4 @@
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn agent_machine_and_replay_cannot_create_owner_origin() {
     let f = Fixture::new().await;
     let (host_key, machine) = f.machine(Permission::Write).await;

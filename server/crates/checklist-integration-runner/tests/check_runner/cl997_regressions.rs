@@ -28,7 +28,7 @@ use crate::support::{
     sources::{mock_item, mock_manifest, mock_scope, valid_token_behavior},
 };
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn orphaned_running_check_reclaimed_and_unattached_observer_reconciled() {
     let (fx, runtime) = start_orphan_runtime().await;
     let (dead_run_id, dead_op) = seed_dead_running_run(&fx).await;
@@ -54,7 +54,7 @@ async fn orphaned_running_check_reclaimed_and_unattached_observer_reconciled() {
     fx.teardown().await;
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn concurrent_spawn_during_maintenance_reclaim_does_not_kill_live_run() {
     let quiescing = Arc::new(AtomicBool::new(false));
     let (fx, runtime) = start_orphan_runtime_with_quiescing(Arc::clone(&quiescing)).await;
