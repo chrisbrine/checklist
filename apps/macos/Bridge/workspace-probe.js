@@ -2,6 +2,14 @@
 // Runs only in the signed bundle against the isolated service, after the
 // shared owner write and read-back. Never submit an administrative form.
 {
+  const attachment = "/v1/web" + project.slice(3) + "/tickets/ticket-one/attachments/" + result.object_series_id;
+  const path = attachment + "/original?object_version=" + object_version + "&sha256=" + sha256 + "&download=1";
+  window.webkit.messageHandlers.checklistMac.postMessage({probeDownload: path});
+  await waitFor(() => window.checklistMacDownloadVerified !== undefined);
+  if (!window.checklistMacDownloadVerified) throw new Error("Native file verification failed");
+  const wrong = path.replace(sha256, "0".repeat(64));
+  const refused = await window.checklistMacDownload(wrong).then(() => false, () => true);
+  if (!refused) throw new Error("Stale download accepted");
   const keyed = key => document.querySelector('[data-key="' + key + '"]');
   const open = () => document.querySelector("dialog.owner-dialog[open]");
   const button = (parent, label) => [...parent.querySelectorAll("button")]

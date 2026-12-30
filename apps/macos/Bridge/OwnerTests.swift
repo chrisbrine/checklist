@@ -23,6 +23,7 @@ import Quartz
         precondition(!Export.allowed("Checklist-export-\(id).app"))
         let root = URL(filePath: CommandLine.arguments[1]).appending(path: "test-owner")
         try checkCapture(in: root.deletingLastPathComponent())
+        try checkDownload()
         try checkAppKit(in: root.deletingLastPathComponent())
         let store = PrivateFileStore(root: root, bundleID: "org.checklist.test")
         let pinKey = "pin:" + origin
@@ -51,6 +52,30 @@ import Quartz
         try store.write(record, to: changed.account)
         rejected { _ = try Owner(store: store, origin: origin) }
         print("Owner store passed pin, scope, bundle, invalid key, rotation, stale update and rollback checks")
+    }
+
+    @MainActor static func checkDownload() throws {
+        _ = NSApplication.shared
+        let data = Data([0, 1, 255, 127, 128, 0])
+        let path = "/v1/web/projects/p1_78/tickets/t/attachments/a/original?object_version=2&sha256=" +
+            data.sha256 + "&download=1"
+        precondition(MacWindow.digest(path) == data.sha256)
+        for invalid in [path + "#part", path + "&download=1", path.replacingOccurrences(of: "=2", with: "=0"),
+                        path.replacingOccurrences(of: data.sha256, with: "bad")] {
+            precondition(MacWindow.digest(invalid) == nil)
+        }
+        let preview = Preview()
+        try preview.probe(["status": 200, "bytes_base64": data.base64EncodedString()], digest: data.sha256)
+        let missing: [[String: Any]] = [
+            ["status": 200, "body": data.base64EncodedString()],
+            ["status": 206, "bytes_base64": data.base64EncodedString()],
+            ["status": 200, "bytes_base64": "%%%"],
+            ["status": 200, "bytes_base64": Data(data.dropLast()).base64EncodedString()]
+        ]
+        for reply in missing {
+            rejected { try preview.present(reply, digest: data.sha256, save: false) }
+        }
+        print("Binary Quick Look and Save As verified. Partial, JSON, malformed and altered data refused.")
     }
 
     @MainActor static func checkAppKit(in folder: URL) throws {

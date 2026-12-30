@@ -81,6 +81,25 @@ test("only trusted project download clicks reach Quick Look", () => {
   assert.deepEqual(sent, [path]);
 });
 
+test("native whole downloads keep the exact selector and use only the binary operation", async () => {
+  const {window} = host();
+  const project = "/v1/web/projects/p1_78/";
+  const exact = "?object_version=7&sha256=" + "a".repeat(64) + "&download=1";
+  for (const suffix of ["tickets/t/attachments/a/original", "tickets/t/attachments/a/preview",
+    "media/r/i/t/daa42e52-8ef2-4429-8399-6524629532bb"]) {
+    const path = project + suffix + exact;
+    const reply = {status: 200, bytes_base64: "AP+A", type: "application/octet-stream"};
+    window.checklistDesktop = {request(operation, fields) {
+      assert.equal(operation, "downloadBytes");
+      assert.deepEqual({...fields}, {path, range: ""});
+      return Promise.resolve(reply);
+    }};
+    assert.equal(await window.checklistMacDownload(path), reply);
+    window.checklistDesktop.request = () => Promise.reject(new Error("refused"));
+    await assert.rejects(window.checklistMacDownload(path), /refused/);
+  }
+});
+
 test("badge adds owner tasks to open requests using the shared owner filter and ignores stale results", async () => {
   const {listeners, window, sent, document} = host();
   const pending = [];

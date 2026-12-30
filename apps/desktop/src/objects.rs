@@ -1,3 +1,4 @@
+mod download;
 use crate::{auth::Session, runtime::check_public};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -80,6 +81,9 @@ impl Objects {
 
     pub async fn send(&mut self, session: &Session, request: Request) -> Result<Value> {
         let upload = request.method() == Method::PUT;
+        if !upload && request.url().path().starts_with("/v1/web/projects/") {
+            return download::managed(session, &request).await;
+        }
         let size = request
             .body()
             .and_then(|b| b.as_bytes())
@@ -102,6 +106,10 @@ impl Objects {
             let body = json!({"data":{"upload_id":id,"uploaded":true,"bytes":size}});
             return Ok(json!({"status":200,"type":"application/json","body":body.to_string()}));
         }
+        Self::download_payload(session, response).await
+    }
+
+    async fn download_payload(session: &Session, response: reqwest::Response) -> Result<Value> {
         let (status, mime, bytes) = Self::body(response).await?;
         if mime.starts_with("application/json") {
             let envelope: Value = serde_json::from_slice(&bytes)?;

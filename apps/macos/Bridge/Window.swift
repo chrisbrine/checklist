@@ -89,7 +89,10 @@ import WebKit
               url.absoluteString.split(separator: "#").first == "checklist-app://localhost/index.html"
         else { return }
         if message.body as? String == "ready" { ready = true }
-        if !smoke { handle(message.body) }
+        if smoke, let probe = message.body as? [String: String], let path = probe["probeDownload"], !busy {
+            busy = true
+            Task { defer { busy = false }; await probeDownload(path) }
+        } else if !smoke { handle(message.body) }
     }
 
     private func handle(_ body: Any) {
@@ -124,8 +127,7 @@ import WebKit
     }
 
     private func download(_ path: String) async {
-        guard let web, let url = URLComponents(string: path),
-              let digest = url.queryItems?.first(where: { $0.name == "sha256" })?.value else { return }
+        guard let web, let digest = Self.digest(path) else { return }
         let choice = NSAlert()
         choice.messageText = "Open this file?"
         choice.addButton(withTitle: "Quick Look")
@@ -134,33 +136,71 @@ import WebKit
         let action = choice.runModal()
         guard action == .alertFirstButtonReturn || action == .alertSecondButtonReturn else { return }
         do {
-            let result = try await web.callAsyncJavaScript(
-                "return await window.checklistDesktop.request('read', {path, validator:''})",
-                arguments: ["path": path], in: nil, contentWorld: .page
-            )
-            guard let reply = result as? [String: Any], reply["status"] as? Int == 200,
-                  let encoded = reply["bytes_base64"] as? String, let data = Data(base64Encoded: encoded),
-                  data.sha256 == digest else { throw ClientError.credentialMismatch }
-            try preview.present(data, mime: reply["type"] as? String, save: action == .alertSecondButtonReturn)
+            let reply = try await fetch(path, from: web)
+            try preview.present(reply, digest: digest, save: action == .alertSecondButtonReturn)
         } catch {
             let warning = NSAlert()
             warning.messageText = "Couldn’t verify or open the file. Try downloading it again."
             warning.runModal()
         }
     }
+    static func digest(_ path: String) -> String? {
+        guard path.hasPrefix("/v1/web/projects/"), path.utf8.count <= 4096,
+              let url = URLComponents(string: path), url.fragment == nil,
+              let query = url.queryItems, query.map(\.name) == ["object_version", "sha256", "download"]
+        else { return nil }
+        return exactDigest(query, url: url)
+    }
+
+    private static func exactDigest(_ query: [URLQueryItem], url: URLComponents) -> String? {
+        guard let text = query[0].value, let version = Int64(text), version > 0, String(version) == text,
+              let digest = query[1].value, digest.utf8.count == 64,
+              digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              url.percentEncodedQuery == "object_version=\(version)&sha256=\(digest)&download=1"
+        else { return nil }
+        return digest
+    }
+
+    private func fetch(_ path: String, from web: WKWebView) async throws -> [String: Any] {
+        let value = try await web.callAsyncJavaScript(
+            "return await window.checklistMacDownload(path)",
+            arguments: ["path": path], in: nil, contentWorld: .page
+        )
+        guard let reply = value as? [String: Any] else { throw ClientError.credentialMismatch }
+        return reply
+    }
+
+    // Only the isolated smoke process can choose a noninteractive destination.
+    // Exercise the production transfer, verification and both native file sinks.
+    private func probeDownload(_ path: String) async {
+        guard let web, let digest = Self.digest(path), path.contains("/tickets/ticket-one/attachments/"),
+              digest == Data("Checklist desktop attachment".utf8).sha256 else { return }
+        do {
+            let reply = try await fetch(path, from: web)
+            try preview.probe(reply, digest: digest)
+            print("Verified fixture download in Quick Look and Save As. Digest mismatch refused by both.")
+            _ = try? await web.evaluateJavaScript("window.checklistMacDownloadVerified = true")
+        } catch {
+            print("Native download probe failed")
+            _ = try? await web.evaluateJavaScript("window.checklistMacDownloadVerified = false")
+        }
+    }
+
 }
 
 @MainActor final class Preview: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
     private var folder: URL?
 
-    func present(_ data: Data, mime: String?, save: Bool) throws {
+    func present(_ reply: [String: Any], digest: String, save: Bool, fixture: URL? = nil) throws {
+        guard reply["status"] as? Int == 200, let encoded = reply["bytes_base64"] as? String,
+              let data = Data(base64Encoded: encoded), data.sha256 == digest
+        else { throw ClientError.credentialMismatch }
+        let mime = reply["type"] as? String
         let ext = mime.flatMap { UTType(mimeType: $0)?.preferredFilenameExtension } ?? "bin"
         let name = "Checklist.\(ext)"
         if save {
-            let picker = NSSavePanel()
-            picker.nameFieldStringValue = name
-            if picker.runModal() == .OK, let url = picker.url { try data.write(to: url, options: .atomic) }
+            if let url = fixture ?? Self.destination(name) { try data.write(to: url, options: .atomic) }
             return
         }
         panel?.close()
@@ -177,8 +217,40 @@ import WebKit
         panel.delegate = self
         panel.title = "Quick Look"
         self.panel = panel
-        panel.center()
-        panel.makeKeyAndOrderFront(nil)
+        if fixture == nil {
+            panel.center()
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private static func destination(_ name: String) -> URL? {
+        let picker = NSSavePanel()
+        picker.nameFieldStringValue = name
+        return picker.runModal() == .OK ? picker.url : nil
+    }
+
+    func probe(_ reply: [String: Any], digest: String) throws {
+        let target = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer {
+            panel?.close()
+            if FileManager.default.fileExists(atPath: target.path) {
+                try? FileManager.default.trashItem(at: target, resultingItemURL: nil)
+            }
+        }
+        for save in [false, true] {
+            do {
+                try present(reply, digest: String(repeating: "0", count: 64), save: save, fixture: target)
+                throw CocoaError(.fileReadCorruptFile)
+            } catch ClientError.credentialMismatch {}
+            guard panel == nil, !FileManager.default.fileExists(atPath: target.path) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        try present(reply, digest: digest, save: false, fixture: target)
+        try present(reply, digest: digest, save: true, fixture: target)
+        guard let file = (panel?.contentView as? QLPreviewView)?.previewItem as? URL,
+              try Data(contentsOf: file).sha256 == digest, try Data(contentsOf: target) == Data(contentsOf: file)
+        else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     static func view(file: URL, frame: NSRect) -> QLPreviewView {

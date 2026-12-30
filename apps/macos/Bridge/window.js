@@ -52,6 +52,9 @@
     send(path);
   }, true);
 
+  // The desktop core reserves an empty range for a verified whole object.
+  window.checklistMacDownload = path => window.checklistDesktop.request("downloadBytes", {path, range: ""});
+
   // Portable exports are verified by the shared web code before save(). Keep
   // the original Blob local and serve bounded chunks only while saving.
   let activeExport;
