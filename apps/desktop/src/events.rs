@@ -6,28 +6,46 @@ use serde_json::Value;
 use std::time::Duration;
 
 pub async fn listen(
-    mut current: tokio::sync::watch::Receiver<DesktopTransport>,
+    shared: crate::runtime::Shared,
     mut subscription: tokio::sync::watch::Receiver<bool>,
     mut cursor: Option<String>,
     proxy: Proxy,
 ) {
+    let mut current = shared.current.subscribe();
+    let mut link = shared.link.subscribe();
     loop {
         if subscription.wait_for(|enabled| *enabled).await.is_err() {
             return;
         }
+        tokio::select! {
+            changed=subscription.changed()=>{if changed.is_err(){return;} continue;}
+            online=crate::runtime::recovery::online(&mut link)=>if !online{return},
+        }
         let transport = current.borrow_and_update().clone();
+        let mut received = false;
         tokio::select! {
             changed=subscription.changed()=>if changed.is_err(){return},
-            changed=current.changed()=>if changed.is_err(){return},
-            result=follow(transport,&mut cursor,|f|proxy.send_event(Signal::Frame(f)).is_ok())=>{
-                if result == Outcome::Revoked {
-                    let _ = proxy.send_event(Signal::Scope(Vec::new()));
-                    return;
+            _=link.changed()=>continue,
+            _=current.changed()=>continue,
+            result=follow(transport,&mut cursor,|f|{received=true; proxy.send_event(Signal::Frame(f)).is_ok()})=>{
+                match result{
+                    Outcome::Revoked=>{
+                        let _=proxy.send_event(Signal::Scope(Vec::new()));
+                        shared.interrupt(crate::recovery::Issue::Access);
+                        continue;
+                    }
+                    Outcome::Retry if received=>{
+                        tokio::select!{
+                            _=tokio::time::sleep(Duration::from_secs(2))=>{},
+                            _=link.changed()=>{},
+                            _=current.changed()=>{},
+                            _=subscription.changed()=>{},
+                        }
+                    }
+                    Outcome::Retry=>shared.interrupt(crate::recovery::Issue::Offline),
+                    Outcome::Reset=>{},
                 }
-                if result == Outcome::Retry {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-            },
+            }
         }
     }
 }
@@ -62,17 +80,19 @@ pub(crate) async fn follow(
         }
         Err(_) => return Outcome::Retry,
     };
-    while let Ok(Some(frame)) = sse.next().await {
+    while let Ok(Ok(Some(frame))) = tokio::time::timeout(Duration::from_secs(45), sse.next()).await
+    {
         if frame.event == "reset" {
             *cursor = None;
             send(frame);
             return Outcome::Reset;
         }
-        if let Some(id) = &frame.id {
-            *cursor = Some(id.clone());
-        }
+        let id = frame.id.clone();
         if !send(frame) {
             break;
+        }
+        if id.is_some() {
+            *cursor = id;
         }
     }
     Outcome::Retry

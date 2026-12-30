@@ -40,6 +40,8 @@ import WebKit
         guard !smoke, !installed else { return }
         installed = true
         Menu.install(self)
+        DesktopLifecycle.shared.observe()
+        BuildIdentity.inspect()
         NotificationCenter.default.addObserver(preview, selector: #selector(Preview.close(_:)),
                                                name: NSApplication.willTerminateNotification, object: nil)
     }
@@ -99,13 +101,7 @@ import WebKit
 
     private func newTicket(paste: Bool) {
         NSApp.activate()
-        send?(3, nil, 0)
-        guard paste else { return }
-        Task {
-            guard let page = try? await CaptureFiles.captureView(self) else { return }
-            page.window?.makeFirstResponder(page)
-            page.tryToPerform(#selector(NSText.paste(_:)), with: nil)
-        }
+        send?(paste ? 8 : 3, nil, 0)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -131,6 +127,8 @@ import WebKit
             Task { defer { busy = false }; await download(path, web: web) }
         }
     }
+
+    func dismissPreview() { preview.dismiss() }
 
     func updateBadge(_ count: Int) {
         let enabled = UserDefaults.standard.object(forKey: "showDockBadge") as? Bool ?? true
@@ -162,6 +160,7 @@ import WebKit
         guard action == .alertFirstButtonReturn || action == .alertSecondButtonReturn else { return }
         do {
             let reply = try await fetch(path, from: web)
+            guard checklistSessionLocked() == 0 else { return }
             try preview.present(reply, digest: digest, save: action == .alertSecondButtonReturn)
         } catch {
             let warning = NSAlert()
@@ -216,6 +215,7 @@ import WebKit
 @MainActor final class Preview: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
     private var folder: URL?
+    private(set) var releases = 0
 
     func present(_ reply: [String: Any], digest: String, save: Bool, fixture: URL? = nil) throws {
         guard reply["status"] as? Int == 200, let encoded = reply["bytes_base64"] as? String,
@@ -228,7 +228,7 @@ import WebKit
             if let url = fixture ?? Self.destination(name) { try data.write(to: url, options: .atomic) }
             return
         }
-        panel?.close()
+        dismiss()
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -238,6 +238,7 @@ import WebKit
         catch { retire(); throw error }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
                             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
         panel.contentView = Self.view(file: file, frame: panel.contentView?.bounds ?? .zero)
         panel.delegate = self
         panel.title = "Quick Look"
@@ -257,7 +258,7 @@ import WebKit
     func probe(_ reply: [String: Any], digest: String) throws {
         let target = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer {
-            panel?.close()
+            dismiss()
             if FileManager.default.fileExists(atPath: target.path) {
                 try? FileManager.default.trashItem(at: target, resultingItemURL: nil)
             }
@@ -272,10 +273,27 @@ import WebKit
             }
         }
         try present(reply, digest: digest, save: false, fixture: target)
+        guard let first = panel else { throw CocoaError(.fileReadCorruptFile) }
+        let count = releases
+        try present(reply, digest: digest, save: false, fixture: target)
+        windowWillClose(Notification(name: NSWindow.willCloseNotification, object: first))
+        guard releases == count + 1 else { throw CocoaError(.fileReadCorruptFile) }
         try present(reply, digest: digest, save: true, fixture: target)
         guard let file = (panel?.contentView as? QLPreviewView)?.previewItem as? URL,
               try Data(contentsOf: file).sha256 == digest, try Data(contentsOf: target) == Data(contentsOf: file)
         else { throw CocoaError(.fileReadCorruptFile) }
+        try verifyDismissal(file, count: count + 2)
+    }
+
+    private func verifyDismissal(_ file: URL, count: Int) throws {
+        guard let active = panel else { throw CocoaError(.fileReadCorruptFile) }
+        active.close()
+        guard releases == count, panel == nil else { throw CocoaError(.fileReadCorruptFile) }
+        windowWillClose(Notification(name: NSWindow.willCloseNotification, object: active))
+        dismiss()
+        guard panel == nil, folder == nil, releases == count,
+              (active.contentView as? QLPreviewView)?.previewItem == nil,
+              !FileManager.default.fileExists(atPath: file.path) else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     static func view(file: URL, frame: NSRect) -> QLPreviewView {
@@ -284,16 +302,32 @@ import WebKit
         return view
     }
 
-    @objc func close(_ notification: Notification) { panel?.close() }
+    @objc func close(_ notification: Notification) { dismiss() }
+
+    func dismiss() {
+        guard let current = panel else { return }
+        finish(current)
+        current.close()
+    }
 
     func windowWillClose(_ notification: Notification) {
-        (panel?.contentView as? QLPreviewView)?.previewItem = nil
+        guard let closing = notification.object as? NSPanel else { return }
+        finish(closing)
+    }
+
+    private func finish(_ closing: NSPanel) {
+        guard closing === panel else { return }
         panel = nil
+        closing.delegate = nil
+        (closing.contentView as? QLPreviewView)?.previewItem = nil
         retire()
     }
 
     private func retire() {
-        if let folder { try? FileManager.default.trashItem(at: folder, resultingItemURL: nil) }
-        folder = nil
+        guard let folder else { return }
+        self.folder = nil
+        releases += 1
+        do { try FileManager.default.trashItem(at: folder, resultingItemURL: nil) }
+        catch { NSLog("Checklist could not retire a Quick Look temporary file.") }
     }
 }

@@ -34,6 +34,8 @@ pub struct Fixture {
     pub verified: Arc<AtomicBool>,
     #[cfg(test)]
     pub admissions: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    pub service_fault: Arc<std::sync::atomic::AtomicU8>,
 }
 
 struct Mock {
@@ -45,6 +47,8 @@ struct Mock {
     verified: Arc<AtomicBool>,
     #[cfg(test)]
     admissions: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    service_fault: Arc<std::sync::atomic::AtomicU8>,
 }
 
 pub async fn launch(server: Option<&str>) -> Result<Fixture> {
@@ -76,7 +80,11 @@ pub async fn launch(server: Option<&str>) -> Result<Fixture> {
     };
     #[cfg(test)]
     let admissions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    #[cfg(test)]
+    let service_fault = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let mock = Arc::new(Mutex::new(Mock {
+        #[cfg(test)]
+        service_fault: service_fault.clone(),
         #[cfg(test)]
         admissions: admissions.clone(),
         origin: origin.clone(),
@@ -93,6 +101,8 @@ pub async fn launch(server: Option<&str>) -> Result<Fixture> {
     });
     Ok(Fixture {
         #[cfg(test)]
+        service_fault,
+        #[cfg(test)]
         admissions,
         origin,
         roots: cert.pem(),
@@ -101,55 +111,8 @@ pub async fn launch(server: Option<&str>) -> Result<Fixture> {
     })
 }
 
-async fn serve(socket: TcpStream, acceptor: TlsAcceptor, mock: Arc<Mutex<Mock>>) {
-    let Ok(tls) = acceptor.accept(socket).await else {
-        return;
-    };
-    let service = service_fn(move |req: Request<Incoming>| {
-        let mock = mock.clone();
-        async move {
-            let (parts, body) = req.into_parts();
-            let bytes = Limited::new(body, 65536)
-                .collect()
-                .await
-                .ok()
-                .map(|b| b.to_bytes())
-                .unwrap_or_default();
-            let fields = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            let conflict = parts
-                .headers
-                .get("last-event-id")
-                .is_some_and(|id| id == "expired");
-            let reply = mock.lock().expect("fixture").route(parts, fields);
-            let mut builder = Response::builder().header("Cache-Control", "no-store");
-            let (mime, body) = match reply {
-                Ok(Some(value)) => ("application/json", value.to_string()),
-                Ok(None) if conflict => {
-                    builder = builder.status(409);
-                    ("application/json", r#"{"error":{"code":"CURSOR_RESET"}}"#.into())
-                }
-                Ok(None) => (
-                    "text/event-stream",
-                    concat!("event: ready\nid: smoke\ndata: {}\n\n",
-                           "event: change\nid: next\ndata: {\"project_id\":\"desktop-smoke\",\"entity_kind\":\"request\",\"kind\":\"human_request_created\",\"entity_id\":\"ask\"}\n\n").into(),
-                ),
-                Err(_) => {
-                    builder = builder.status(403);
-                    ("application/json", "{}".into())
-                }
-            };
-            Ok::<_, Infallible>(
-                builder
-                    .header("Content-Type", mime)
-                    .body(Full::new(Bytes::from(body)))
-                    .unwrap(),
-            )
-        }
-    });
-    let _ = http1::Builder::new()
-        .serve_connection(TokioIo::new(tls), service)
-        .await;
-}
+mod server;
+use server::serve;
 
 fn token(kind: &str) -> String {
     format!(
@@ -163,6 +126,16 @@ impl Mock {
     fn route(&mut self, req: hyper::http::request::Parts, v: Value) -> Result<Option<Value>> {
         let path = req.uri.path();
         if path == "/v1/service" {
+            #[cfg(test)]
+            match self.service_fault.load(Ordering::Acquire) {
+                1 => return Ok(Some(json!({"incomplete":true}))),
+                2 => {
+                    return Ok(Some(
+                        json!({"server_id":self.server,"incarnation":Uuid::new_v4(),"authority_epoch":"1"}),
+                    ));
+                }
+                _ => {}
+            }
             return Ok(Some(
                 json!({"server_id":self.server,"incarnation":self.server,"authority_epoch":"1"}),
             ));
@@ -173,12 +146,40 @@ impl Mock {
         self.authorized(req, v)
     }
 
+    fn events(headers: &hyper::HeaderMap) -> Result<Option<Value>> {
+        ensure!(
+            headers
+                .get("last-event-id")
+                .is_none_or(|id| id != "revoked"),
+            "revoked"
+        );
+        Ok(None)
+    }
+
     fn authorized(&mut self, req: hyper::http::request::Parts, v: Value) -> Result<Option<Value>> {
         let path = req.uri.path();
         ensure!(
             req.headers["authorization"] == format!("Bearer {}", token("access")),
             "missing owner"
         );
+        #[cfg(test)]
+        if Self::host_path(path)
+            && !matches!(
+                path,
+                "/v1/auth/owner/challenges" | "/v1/commands/task_create"
+            )
+        {
+            return self.host_request(path, req.headers, &v).map(Some);
+        }
+        self.authorized_route(path, req.headers, v)
+    }
+
+    fn authorized_route(
+        &mut self,
+        path: &str,
+        headers: hyper::HeaderMap,
+        v: Value,
+    ) -> Result<Option<Value>> {
         let reply = match path {
             BOOT | "/v1/projects" => {
                 json!({"data":{"projects":[{"id":PROJECT,"name":"Native smoke","archived":false}]},
@@ -190,17 +191,9 @@ impl Mock {
                 json!({"command_id":self.admission,"command_admission":"smoke-admission"})
             }
             "/v1/auth/owner/challenges" => self.issue(&v, false)?,
-            "/v1/commands/task_create" => self.write(req.headers, &v)?,
-            "/v1/integrations/credentials/stage" => self.stage(&req.headers, &v)?,
-            "/v1/events"
-                if req
-                    .headers
-                    .get("last-event-id")
-                    .is_some_and(|id| id == "revoked") =>
-            {
-                anyhow::bail!("revoked")
-            }
-            "/v1/events" => return Ok(None),
+            "/v1/commands/task_create" => self.write(headers, &v, "task_create")?,
+            "/v1/integrations/credentials/stage" => self.stage(&headers, &v)?,
+            "/v1/events" => return Self::events(&headers),
             _ => json!({"data":{"items":[],"has_more":false}}),
         };
         Ok(Some(reply))
@@ -261,12 +254,10 @@ impl Mock {
         Ok(())
     }
 
-    fn write(&mut self, h: hyper::HeaderMap, v: &Value) -> Result<Value> {
+    fn write(&mut self, h: hyper::HeaderMap, v: &Value, method: &str) -> Result<Value> {
         let e = self.challenge.take().context("missing owner challenge")?;
         ensure!(
-            e.purpose == "owner_command"
-                && e.method == "task_create"
-                && e.command_id == self.admission,
+            e.purpose == "owner_command" && e.method == method && e.command_id == self.admission,
             "wrong command"
         );
         ensure!(
@@ -297,3 +288,8 @@ impl Mock {
         )
     }
 }
+
+#[cfg(test)]
+mod owner;
+#[cfg(test)]
+mod reference;

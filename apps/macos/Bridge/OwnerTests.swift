@@ -68,6 +68,8 @@ import Quartz
         }
         let preview = Preview()
         try preview.probe(["status": 200, "bytes_base64": data.base64EncodedString()], digest: data.sha256)
+        precondition(preview.releases == 2)
+        precondition(checklistPreviewFixture() == 1)
         let missing: [[String: Any]] = [
             ["status": 200, "body": data.base64EncodedString()],
             ["status": 206, "bytes_base64": data.base64EncodedString()],

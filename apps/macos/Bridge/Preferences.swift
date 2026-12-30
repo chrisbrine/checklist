@@ -74,3 +74,99 @@ private func captureKey(_ shortcut: String) -> QuickCaptureShortcut? {
     guard let fields = try? JSONDecoder().decode([String: String].self, from: Data(bytes: bytes, count: size)) else { return }
     Task { do { try await Alerts.shared.post(fields) } catch { Alerts.shared.observe() } }
 }
+
+struct BuildIdentity: Codable {
+    let number: Int
+    let source: String
+
+    static func check(_ info: [String: Any], icon: Bool, previous: Self?) throws -> Self {
+        guard icon, info["CFBundleIconFile"] as? String == "AppIcon",
+              let network = info["NSLocalNetworkUsageDescription"] as? String,
+              !network.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let version = info["CFBundleVersion"] as? String, let number = Int(version), number > 0,
+              let source = info["ChecklistSourceFingerprint"] as? String, source.utf8.count == 64
+        else { throw ClientError.credentialMismatch }
+        let current = Self(number: number, source: source)
+        if let previous, !current.advances(previous) {
+            throw ClientError.credentialMismatch
+        }
+        return current
+    }
+
+    private func advances(_ previous: Self) -> Bool {
+        number > previous.number || (number == previous.number && previous.source == source)
+    }
+
+    @MainActor static func inspect() {
+        let key = "lastChecklistBuildIdentity"
+        let previous = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+        let bundle = Bundle.main
+        let icon = bundle.url(forResource: "AppIcon", withExtension: "icns").flatMap { NSImage(contentsOf: $0) }
+        do {
+            let current = try check(bundle.infoDictionary ?? [:], icon: icon?.isValid == true, previous: previous)
+            NSApp.applicationIconImage = icon
+            UserDefaults.standard.set(try JSONEncoder().encode(current), forKey: key)
+        } catch { NSLog("Check the Checklist icon, local network declaration and build number.") }
+    }
+}
+
+@MainActor final class DesktopLifecycle: NSObject {
+    static let shared = DesktopLifecycle()
+
+    func observe() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            workspace.addObserver(self, selector: #selector(pause), name: name, object: nil)
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspace.addObserver(self, selector: #selector(resume), name: name, object: nil)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(resume),
+            name: NSApplication.didBecomeActiveNotification, object: nil)
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(self, selector: #selector(pause), name: .init("com.apple.screenIsLocked"), object: nil)
+        center.addObserver(self, selector: #selector(resume), name: .init("com.apple.screenIsUnlocked"), object: nil)
+    }
+
+    @objc private func pause(_ notification: Notification) {
+        MacWindow.shared.dismissPreview()
+        MacWindow.shared.send?(20, nil, 0)
+    }
+
+    @objc private func resume(_ notification: Notification) {
+        MacWindow.shared.send?(checklistSessionLocked() == 1 ? 20 : 21, nil, 0)
+    }
+}
+
+@_cdecl("checklist_dismiss_preview")
+@MainActor public func checklistDismissPreview() { MacWindow.shared.dismissPreview() }
+
+@_cdecl("checklist_session_locked")
+public func checklistSessionLocked() -> Int32 {
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    return session?["CGSSessionScreenIsLocked"] as? Bool == true ? 1 : 0
+}
+
+// The desktop Cargo test links this same bridge into an isolated main-thread
+// AppKit process. No installed application, key store or visible window is used.
+@_cdecl("checklist_preview_fixture")
+@MainActor public func checklistPreviewFixture() -> Int32 {
+    _ = NSApplication.shared
+    let data = Data("Checklist preview".utf8)
+    let preview = Preview()
+    do {
+        try preview.probe(["status": 200, "type": "text/plain", "bytes_base64": data.base64EncodedString()],
+                          digest: data.sha256)
+        let info = ["CFBundleIconFile": "AppIcon", "NSLocalNetworkUsageDescription": "Local connection",
+                    "CFBundleVersion": "2", "ChecklistSourceFingerprint": data.sha256]
+        let previous = BuildIdentity(number: 1, source: Data().sha256)
+        let current = try BuildIdentity.check(info, icon: true, previous: previous)
+        let stale = BuildIdentity(number: 2, source: previous.source)
+        guard preview.releases == 2, current.number == 2,
+              (try? BuildIdentity.check(info, icon: false, previous: previous)) == nil,
+              (try? BuildIdentity.check(info, icon: true, previous: stale)) == nil,
+              (try? BuildIdentity.check(info.filter { $0.key != "NSLocalNetworkUsageDescription" },
+                                        icon: true, previous: previous)) == nil else { return 0 }
+        return 1
+    } catch { return 0 }
+}

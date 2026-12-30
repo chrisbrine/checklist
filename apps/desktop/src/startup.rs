@@ -1,6 +1,7 @@
 // Connection recovery is native, before loading a page or dispatching a write.
 #[cfg(checklist_mac_bundle)]
 use crate::auth;
+use crate::recovery::Issue;
 use crate::{
     Args, DesktopScope, Directory, Pair, Session, authenticate, prepare, state, workspace,
 };
@@ -21,12 +22,18 @@ pub fn connect(
     origin: Option<String>,
     roots: Option<String>,
     pair: Option<Pair>,
+    startup: &mut crate::window::Startup,
 ) -> Result<Option<(Session, PathBuf, DesktopScope)>> {
     let mut pair = pair;
+    let bound = std::cell::RefCell::new(origin.clone().unwrap_or_default());
     let mut connect = || {
+        if !noninteractive(args) && crate::platform::lifecycle::locked() {
+            anyhow::bail!(Issue::Locked);
+        }
         let Some((mut session, profile)) = prepare(args, origin.clone(), roots.clone())? else {
             return Ok(None);
         };
+        bound.replace(session.transport.origin().to_owned());
         rt.block_on(authenticate(args, &mut session, pair.take()))?;
         let scope = rt.block_on(workspace(&session))?;
         Ok(Some((session, profile, scope)))
@@ -34,7 +41,16 @@ pub fn connect(
     if noninteractive(args) {
         connect()
     } else {
-        Ok(retry(connect, prompt)?.flatten())
+        Ok(retry(connect, |error| {
+            let issue = Issue::classify(error);
+            if issue.automatic() || matches!(issue, Issue::Locked | Issue::Certificate) {
+                return startup
+                    .wait(issue, &bound.borrow())
+                    .unwrap_or_else(|_| prompt(error));
+            }
+            prompt(error)
+        })?
+        .flatten())
     }
 }
 
@@ -95,17 +111,10 @@ fn dialog(message: &str, buttons: MessageButtons) -> MessageDialogResult {
 }
 
 pub fn prompt(error: &anyhow::Error) -> Decision {
-    let offline = error.chain().any(|e| {
-        e.downcast_ref::<reqwest::Error>()
-            .is_some_and(|e| e.is_connect() || e.is_timeout())
-    });
-    let message = if offline {
-        "Checklist is offline. Check the connection, then retry. Saved drafts and pending commands stay on this device."
-    } else {
-        "Checklist could not open this workspace. Check server access and unlock your device, then retry. Saved work is unchanged."
-    };
+    let issue = Issue::classify(error);
+    let message = issue.message();
     #[cfg(checklist_mac_bundle)]
-    if !offline && replaceable(error) {
+    if matches!(issue, Issue::Key | Issue::Access) && replaceable(error) {
         let buttons = MessageButtons::YesNoCancelCustom(
             "Retry".into(),
             "Pair again…".into(),

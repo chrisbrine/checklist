@@ -134,7 +134,7 @@ pub(in crate::auth) fn resume(session: &mut Session, service: &Service) -> Resul
             && pin.incarnation == service.incarnation
             && pin.authority_epoch == epoch
             && pin.origin == session.transport.origin(),
-        BAD
+        crate::recovery::Issue::Identity
     );
     ensure!(
         session.transport.key_store().public_key()?.as_bytes()
@@ -199,7 +199,7 @@ fn check_replacement(service: &Service) -> Result<()> {
         value["serverID"] == service.server_id.to_string()
             && value["incarnation"] == service.incarnation.to_string()
             && value["authorityEpoch"] == epoch,
-        BAD
+        crate::recovery::Issue::Identity
     );
     Ok(())
 }

@@ -1,4 +1,5 @@
-use crate::state::State;
+mod identity;
+use crate::{recovery::Issue, state::State};
 use anyhow::{Context, Result, ensure};
 use checklist_client_transport::{
     health::Trust,
@@ -54,6 +55,7 @@ pub struct Pair {
 }
 
 pub struct Session {
+    pub claims: crate::journal::claims::Vault,
     #[cfg(checklist_mac_bundle)]
     pub provisioning: bool,
     pub state: Arc<State>,
@@ -76,6 +78,7 @@ impl Session {
         let transport = DesktopTransport::new(state.config(), &trust, keys, None)?;
         let binding = state.load("binding")?;
         Ok(Self {
+            claims: Default::default(),
             state,
             #[cfg(checklist_mac_bundle)]
             provisioning: false,
@@ -107,9 +110,7 @@ impl Session {
     }
 
     pub async fn connect(&mut self, pair: Option<Pair>) -> Result<()> {
-        let base = self.transport.origin();
-        let service: Service =
-            read_success(self.clients.pooled.get(format!("{base}/v1/service"))).await?;
+        let service: Service = crate::recovery::service(self).await?;
         #[cfg(checklist_mac_bundle)]
         let pair = mac::pairing::select(self, &service, pair)?;
         let (tokens, proof) = match pair {
@@ -181,7 +182,7 @@ impl Session {
 
     async fn refresh(&self, service: &Service) -> Result<(Tokens, Envelope)> {
         let binding = self.binding.as_ref().context("pair this device first")?;
-        ensure!(binding.service == *service, "server identity changed");
+        ensure!(binding.service == *service, Issue::Identity);
         let origin = self.transport.origin();
         let keys = self.transport.key_store();
         let saved = keys.load_refresh_credentials(origin)?;
@@ -195,7 +196,7 @@ impl Session {
         let route = format!("{root}/{finish}");
         let mut request = self.post(&route);
         if let Some(c) = saved.as_ref() {
-            ensure!(c.issuer_id() == binding.issuer, "unexpected stored issuer");
+            ensure!(c.issuer_id() == binding.issuer, Issue::Identity);
             challenge = challenge.bearer_auth(c.refresh_token());
             request = request.bearer_auth(c.refresh_token());
         } else {
@@ -217,7 +218,7 @@ impl Session {
                 if refresh =>
             {
                 keys.clear_refresh_credentials(origin)?;
-                anyhow::bail!("refresh refused, reopen for device reauthentication");
+                anyhow::bail!(Issue::Access);
             }
             result => result?,
         };
@@ -252,7 +253,7 @@ impl Session {
         let binding = self.binding.as_ref().context("unpaired")?;
         ensure!(
             e.issuer_id == binding.issuer && e.issuer_generation == binding.generation,
-            "issuer mismatch"
+            Issue::Identity
         );
         self.validate(e, &binding.service)
     }
@@ -260,11 +261,11 @@ impl Session {
     fn validate(&self, e: &Envelope, service: &Service) -> Result<()> {
         ensure!(
             e.v == 1 && e.origin == self.transport.origin() && !e.challenge_id.is_nil(),
-            "wrong origin or version"
+            Issue::Identity
         );
         ensure!(
             e.server_id == service.server_id && e.incarnation == service.incarnation,
-            "wrong installation"
+            Issue::Identity
         );
         decode_secret::<32>(&e.challenge_nonce)?;
         let remaining = OffsetDateTime::parse(&e.expires_at, &Rfc3339)? - OffsetDateTime::now_utc();
@@ -292,7 +293,7 @@ fn trust(roots: &Option<String>) -> Trust<'_> {
 fn validate_tokens(tokens: &Tokens, proof: &Envelope) -> Result<()> {
     ensure!(
         tokens.issuer_id == proof.issuer_id && tokens.issuer_generation == proof.issuer_generation,
-        "session binding mismatch"
+        Issue::Identity
     );
     ensure!(
         tokens.audience == "owner" && (1..=600).contains(&tokens.expires_in),

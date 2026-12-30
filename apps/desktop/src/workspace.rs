@@ -41,7 +41,7 @@ impl Selection {
     }
 }
 
-fn open(path: &Path) -> Result<File> {
+pub(crate) fn open(path: &Path) -> Result<File> {
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
@@ -71,7 +71,7 @@ fn fingerprint(folder: &File, root: Uuid) -> Result<Digest> {
     ))?)
 }
 
-fn check(folder: &File, binding: &Value) -> Result<Value> {
+pub(crate) fn check(folder: &File, binding: &Value) -> Result<Value> {
     for key in ["revision", "machine_generation", "machine_grant_generation"] {
         ensure!(
             binding[key].as_i64().unwrap_or_default() > 0,

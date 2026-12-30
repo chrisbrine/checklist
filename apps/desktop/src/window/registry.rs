@@ -1,4 +1,5 @@
 mod checks;
+mod mount;
 use super::*;
 use crate::{state::State, updater::Updater};
 use std::collections::{BTreeMap, HashMap};
@@ -8,6 +9,7 @@ pub(super) type Route = BTreeMap<String, String>;
 type Target = EventLoopWindowTarget<Input>;
 
 pub(super) enum Input {
+    Startup(String),
     Page(WindowId, Uuid, Signal),
     Native(Action),
 }
@@ -67,15 +69,10 @@ impl Manager {
         action: Action,
         probe: Option<Probe>,
     ) -> Result<()> {
-        let capture = action == Action::Capture;
-        if let Some(existing) = self
-            .windows
-            .values()
-            .find(|w| (capture && w.capture) || (action == Action::Show && !w.capture))
-        {
-            existing.show();
+        let capture = matches!(action, Action::Capture | Action::Clipboard);
+        let Some(clipboard) = self.import(&action, capture)? else {
             return Ok(());
-        }
+        };
         if self.windows.len() >= 32 {
             eprintln!("Close a Checklist window before opening another.");
             return Ok(());
@@ -92,7 +89,7 @@ impl Manager {
         let view = Uuid::new_v4();
         let proxy = Proxy(win.id(), view, self.proxy.clone());
         let route = self.route(action)?;
-        let page = self.page(proxy.clone(), route, capture)?;
+        let page = self.page(proxy.clone(), route, capture, clipboard)?;
         let (web, context) = self.mount(&win, proxy, probe.as_ref(), capture)?;
         let gui = WindowState {
             page,
@@ -111,74 +108,6 @@ impl Manager {
             },
         );
         Ok(())
-    }
-
-    fn mount(
-        &self,
-        win: &Window,
-        proxy: Proxy,
-        probe: Option<&Probe>,
-        _capture: bool,
-    ) -> Result<(WebView, WebContext)> {
-        let view = proxy.1;
-        let script = self.verification(ipc::bootstrap(view, probe));
-        #[cfg(checklist_mac_bundle)]
-        let script = script + "\n" + include_str!("../../../macos/Bridge/window.js");
-        let mut context = WebContext::new(Some(self.profile.join("webview")));
-        let web = mount(
-            win,
-            &mut context,
-            self.assets.clone(),
-            proxy.clone(),
-            script,
-        )?;
-        #[cfg(checklist_mac_bundle)]
-        Hooks::attach_window(&web, self.smoke, _capture);
-        if probe.is_some() {
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(45)).await;
-                let _ = proxy.send_event(Signal::Timeout);
-            });
-        }
-        Ok((web, context))
-    }
-
-    fn page(&self, proxy: Proxy, route: Route, capture: bool) -> Result<Page> {
-        let mut hooks = Hooks::new(self.state.clone());
-        hooks.updater = self.updater.clone();
-        hooks.views = self.views.clone();
-        let mut caps = ipc::capabilities();
-        caps.start = route.clone();
-        if self.smoke {
-            caps.capabilities.push("background_events".into());
-        }
-        if capture {
-            caps.place = "capture".into();
-        }
-        let view = proxy.1;
-        let bridge = DesktopBridge::new(
-            view,
-            caps,
-            self.scope.clone(),
-            self.shared.current.borrow().clone(),
-            Arc::new(hooks),
-        )?;
-        let (subscription, rx) = tokio::sync::watch::channel(false);
-        Ok(Page {
-            bridge,
-            updater: self.updater.clone(),
-            state: self.state.clone(),
-            subscription,
-            worker: runtime::start(self.shared.clone(), proxy, view, rx),
-            ready: false,
-            rendered: false,
-            confirmed: false,
-            draft_buffer: Default::default(),
-            windows: Actions {
-                route,
-                action: None,
-            },
-        })
     }
 
     fn close(&mut self, id: WindowId) -> Result<bool> {
@@ -200,6 +129,7 @@ impl Manager {
 
     fn input(&mut self, target: &Target, event: Input) -> Result<bool> {
         match event {
+            Input::Startup(_) => {}
             Input::Page(_, _, Signal::Timeout) => {
                 anyhow::bail!("smoke timeout at window {}", self.checks.phase())
             }
@@ -208,6 +138,8 @@ impl Manager {
                     let _ = crate::settings::post(&self.state, &notice, request);
                 }
             }
+            Input::Native(Action::Lifecycle(locked)) => self.shared.wake(locked),
+            Input::Native(Action::Connection(issue)) => self.connection(issue)?,
             Input::Native(Action::Quit) => return self.quit(),
             Input::Native(action) => self.create(target, action, None)?,
             Input::Page(id, view, signal) => {
@@ -215,6 +147,22 @@ impl Manager {
             }
         }
         Ok(false)
+    }
+
+    fn connection(&mut self, issue: Option<crate::recovery::Issue>) -> Result<()> {
+        for mounted in self.windows.values_mut() {
+            let page = &mut mounted.gui.page;
+            let message = serde_json::to_string(&issue.map(|issue| issue.message()))?;
+            mounted
+                .web
+                .evaluate_script(&format!("window.checklistConnection?.({message})"))?;
+            if issue.is_none() {
+                let mut reset = checklist_client_transport::sse::Frame::default();
+                reset.event = "reset".into();
+                page.process(&mounted.web, Signal::Frame(reset))?;
+            }
+        }
+        Ok(())
     }
 
     fn page_signal(
@@ -288,6 +236,12 @@ impl Manager {
 
     pub(super) fn event(&mut self, target: &Target, event: Event<'_, Input>) -> Result<bool> {
         match event {
+            Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            } if !self.smoke && !self.shared.link.borrow().online() => {
+                self.shared.wake(crate::platform::lifecycle::locked());
+            }
             Event::WindowEvent {
                 window_id,
                 event: WindowEvent::CloseRequested,

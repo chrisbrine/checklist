@@ -10,11 +10,14 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+pub(crate) mod claims;
+mod grants;
+pub(crate) mod native;
 pub(crate) mod receipt;
 mod retention;
 
 const JOURNAL: &str = "commands";
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, PartialEq, Clone)]
 pub struct Intent {
     pub route: String,
     pub project: Option<String>,
@@ -42,7 +45,10 @@ impl Intent {
         }
     }
 
-    async fn reserve(self, session: &Session) -> Result<Pending> {
+    async fn reserve(self, session: &Session, id: Uuid) -> Result<Pending> {
+        ensure!(self.route != native::SAVE, "missing native admission");
+        session.claims.check(&self)?;
+        retention::check(&session.state, id)?;
         let admission = admit(session.authorized(session.post("/v1/command-admissions"))).await?;
         Ok(Pending {
             intent: self,
@@ -60,7 +66,14 @@ impl Intent {
                 .is_some_and(|a| a.contains_key("secret_payload")),
             "secret payload requires transient staging"
         );
+        ensure!(
+            self.args.get("claim_token").is_none(),
+            "private credential in page input"
+        );
         match self.method()? {
+            method if grants::applies(method) => {
+                grants::canonical(self)?;
+            }
             "integration_credential_stage" | "integration_app_flow_start" | "upload_reissue" => {
                 anyhow::bail!("operation must not be journaled")
             }
@@ -82,6 +95,7 @@ impl Intent {
     pub async fn submit(mut self, session: &Session, id: Uuid) -> Result<TransportReply> {
         self.normalize()?;
         let mut records: Records = session.state.load(JOURNAL)?.unwrap_or_default();
+        claims::original(&mut self, &records)?;
         if let Some(row) = records.get(&id) {
             ensure!(
                 row.intent == self,
@@ -91,8 +105,7 @@ impl Intent {
                 return receipt::cached(reply, &self, id);
             }
         } else {
-            retention::check(&session.state, id)?;
-            records.insert(id, self.reserve(session).await?);
+            records.insert(id, self.reserve(session, id).await?);
             retention::save(&session.state, &mut records, id)?;
         }
         let row = records.get_mut(&id).context("missing action")?;
@@ -107,10 +120,9 @@ impl Intent {
 }
 
 impl Pending {
-    async fn challenge(&self, session: &Session) -> Result<Envelope> {
+    async fn challenge(&self, session: &Session, args: &Value) -> Result<Envelope> {
         let method = self.intent.method()?;
-        let digest =
-            Digest::command_payload(method, self.intent.project.as_deref(), &self.intent.args)?;
+        let digest = Digest::command_payload(method, self.intent.project.as_deref(), args)?;
         let mut fields = json!({"command_id":self.command,"method":method,"payload_sha256":digest});
         if let Some(project) = &self.intent.project {
             fields["project_id"] = json!(project)
@@ -119,9 +131,16 @@ impl Pending {
     }
 
     async fn execute(&self, session: &Session, id: Uuid) -> Result<TransportReply> {
-        let e = self.challenge(session).await?;
+        if self.intent.route == native::SAVE {
+            return self.save_reference(session, id).await;
+        }
+        if grants::applies(self.intent.method()?) {
+            return self.grant(session, id).await;
+        }
+        let fields = session.claims.authorize(&self.intent)?;
+        let args = &fields;
+        let e = self.challenge(session, args).await?;
         let project_id = self.intent.project.as_deref();
-        let args = &self.intent.args;
         let command_id = self.command;
         let admission_proof = Some(self.admission.as_str());
         let envelope = Some(&e);
@@ -149,7 +168,9 @@ impl Pending {
                 })
                 .await?
         };
-        self.verify(reply, id)
+        let mut reply = self.verify(reply, id)?;
+        session.claims.receipt(&self.intent, &mut reply)?;
+        Ok(reply)
     }
 
     fn verify(&self, mut reply: TransportReply, id: Uuid) -> Result<TransportReply> {
@@ -210,6 +231,9 @@ pub async fn recover(
             scope.allows_project(record.intent.project.as_deref()),
             "project no longer authorized"
         );
+        if record.intent.route == native::SAVE {
+            crate::capabilities::check_retry(session, &record.intent).await?;
+        }
         let reply = record.intent.submit(session, id).await?;
         ensure!((200..300).contains(&reply.status), "action rejected");
         println!("Action {id} returned HTTP {}", reply.status);

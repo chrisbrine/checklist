@@ -15,7 +15,7 @@ use std::fs;
 use std::sync::{Arc, atomic::Ordering};
 use uuid::Uuid;
 
-pub(super) const ORIGIN: &str = "https://example.org";
+pub(crate) const ORIGIN: &str = "https://example.org";
 
 pub(crate) fn profile() -> Arc<Directory> {
     Arc::new(Directory::open(state::profile(true).unwrap()).unwrap())
@@ -176,7 +176,7 @@ async fn admission_and_receipt_survive_retry_without_second_write() {
     assert!(intent("Changed").submit(&session, id).await.is_err());
 }
 
-async fn connected(dir: Arc<Directory>) -> Session {
+pub(crate) async fn connected(dir: Arc<Directory>) -> Session {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mock = smoke::launch(None).await.unwrap();
     let (state, keys) = create(dir, &mock.origin);
@@ -231,6 +231,11 @@ async fn expired_cursor_resets_then_receives_changes_and_revocation_stops() {
         Outcome::Retry
     );
     assert_eq!(seen, ["reset", "ready", "change"]);
+    assert_eq!(cursor.as_deref(), Some("next"));
+    assert_eq!(
+        follow(t.clone(), &mut cursor, |_| false).await,
+        Outcome::Retry
+    );
     assert_eq!(cursor.as_deref(), Some("next"));
     cursor = Some("revoked".into());
     assert_eq!(

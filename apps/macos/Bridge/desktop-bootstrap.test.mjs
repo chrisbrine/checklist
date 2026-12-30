@@ -33,3 +33,28 @@ test("only smoke views send sanitized failure details", async () => {
     assert.deepEqual(calls, ["place", smoke ? "smoke-timeout:answer event" : "failed"]);
   }
 });
+
+test("standalone drafts do not require a desktop adapter", () => {
+  const window = {};
+  new Script(read("drafts.js")).runInNewContext({window});
+  assert.equal(typeof window.checklistDrafts.read, "function");
+  assert.equal(window.checklistImportClipboard, undefined);
+});
+
+test("a second native clipboard action appends to the existing floating draft", async () => {
+  const window = {}, calls = [], title = {value: "Existing"};
+  const brief = {value: "Body", dispatchEvent: event => calls.push(event.type)};
+  const form = {elements: {title, brief}, isConnected: true, querySelector: () => ({disabled: false})};
+  const desktop = {capabilities: {place: "capture"}};
+  const place = async value => {
+    calls.push(value);
+    return {id: "import", text: "Clipboard"};
+  };
+  new Script(read("drafts.js")).runInNewContext({window, document: {querySelector: () => form}, Event, desktop, place});
+  await window.checklistImportClipboard("import");
+  assert.equal(title.value, "Existing");
+  assert.equal(brief.value, "Body\nClipboard");
+  assert.deepEqual(calls, ['capture_clipboard:{"id":"import"}', "input"]);
+  await window.checklistImportClipboard("other");
+  assert.equal(brief.value, "Body\nClipboard");
+});

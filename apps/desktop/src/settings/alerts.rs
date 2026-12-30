@@ -111,7 +111,11 @@ pub fn start(shared: Shared) {
     tokio::spawn(observe(shared.clone(), changed));
     tokio::spawn(async move {
         let mut previous = None;
+        let mut link = shared.link.subscribe();
         loop {
+            if !crate::runtime::recovery::online(&mut link).await {
+                return;
+            }
             let transport = shared.current.borrow().clone();
             if let Ok((mut next, tickets)) =
                 tokio::try_join!(pages(&transport, true), pages(&transport, false))
@@ -135,7 +139,11 @@ pub fn start(shared: Shared) {
 async fn observe(shared: Shared, changed: mpsc::Sender<()>) {
     let mut current = shared.current.subscribe();
     let mut cursor = None;
+    let mut link = shared.link.subscribe();
     loop {
+        if !crate::runtime::recovery::online(&mut link).await {
+            return;
+        }
         let transport = current.borrow_and_update().clone();
         let follow = events::follow(transport, &mut cursor, |frame| {
             if matches!(frame.event.as_str(), "change" | "reset" | "ready") {
@@ -147,11 +155,15 @@ async fn observe(shared: Shared, changed: mpsc::Sender<()>) {
         loop {
             tokio::select! {
                 outcome = &mut follow => {
-                    if outcome == events::Outcome::Revoked { return; }
+                    if outcome == events::Outcome::Revoked {
+                        shared.interrupt(crate::recovery::Issue::Access);
+                        break;
+                    }
                     sleep(Duration::from_secs(3)).await;
                     break;
                 },
                 _ = current.changed() => break,
+                _ = link.changed() => break,
                 _ = sleep(Duration::from_secs(20)) => { drop(shared.access().await); }
             }
         }

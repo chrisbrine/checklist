@@ -27,8 +27,10 @@ use uuid::Uuid;
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
 mod actions;
+mod outage;
 mod registry;
 pub use actions::{Action, Actions};
+pub use outage::Startup;
 pub use registry::Proxy;
 use registry::{Input, Manager};
 use std::collections::HashMap;
@@ -192,9 +194,9 @@ pub fn run(
     assets: Assets,
     profile: PathBuf,
     probe: Option<Probe>,
-    bundle: PathBuf,
+    (bundle, startup): (PathBuf, Startup),
 ) -> Result<()> {
-    let mut event_loop = EventLoopBuilder::<Input>::with_user_event().build();
+    let mut event_loop = startup.events();
     let proxy = event_loop.create_proxy();
     let state = session.state.clone();
     let smoke = probe.is_some();
@@ -215,6 +217,9 @@ pub fn run(
         smoke,
     };
     if !smoke {
+        manager.shared.monitor();
+        #[cfg(not(checklist_mac_bundle))]
+        crate::platform::lifecycle::monitor();
         crate::settings::alerts::start(manager.shared.clone());
         crate::settings::install(&manager.state, move |action| {
             let _ = proxy.send_event(Input::Native(action));
@@ -234,5 +239,7 @@ pub fn run(
             }
         }
     });
+    #[cfg(checklist_mac_bundle)]
+    crate::platform::lifecycle::dismiss_preview();
     error.map_or(Ok(()), Err)
 }

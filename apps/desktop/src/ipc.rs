@@ -1,4 +1,5 @@
-use crate::{assets::DOCUMENT, events, state::State};
+mod local;
+use crate::{assets::DOCUMENT, capabilities, events, state::State};
 use anyhow::Result;
 use checklist_client_transport::sse::Frame;
 use checklist_desktop_core::{
@@ -49,6 +50,18 @@ pub fn capabilities() -> BridgeCapabilities {
         place: String::new(),
         modifier: modifier().into(),
     }
+}
+
+pub(super) fn host_capabilities() -> BridgeCapabilities {
+    let mut caps = capabilities();
+    use crate::platform::peer::Channel;
+    capabilities::advertise(
+        &mut caps,
+        Channel::Files.available(),
+        capabilities::pairing_available(),
+        crate::platform::owner::available(),
+    );
+    caps
 }
 
 fn modifier() -> &'static str {
@@ -114,6 +127,7 @@ impl Navigation {
 }
 
 pub struct Page {
+    pub clipboard: Option<capabilities::Clipboard>,
     pub updater: crate::updater::Updater,
     pub bridge: DesktopBridge,
     pub state: Arc<State>,
@@ -148,6 +162,9 @@ impl Page {
 
     fn request(&mut self, web: &WebView, raw: &str) -> Result<()> {
         let view = self.bridge.view();
+        let envelope = capabilities::envelope(raw).unwrap_or(std::borrow::Cow::Borrowed(raw));
+        let direct = matches!(envelope, std::borrow::Cow::Owned(_));
+        let raw = envelope.as_ref();
         let Some(req) = validated(raw, view) else {
             if let Some(reply) = self.bridge.reject_invalid(raw) {
                 deliver(web, "reply", &reply)?;
@@ -159,12 +176,18 @@ impl Page {
                 if let Some(project) = self.folder_request(&req, reply.ok) {
                     return self.verify_folder(web, project, reply, req.number);
                 }
-                if reply.ok && self.local(&req, &mut reply).is_err() {
-                    reply = BridgeReply::failure(
-                        view,
-                        req.number,
-                        &DesktopError::HostHook("local state unavailable"),
-                    );
+                if reply.ok {
+                    match self.local_request(&req, direct, &mut reply) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => {}
+                        Err(_) => {
+                            reply = BridgeReply::failure(
+                                view,
+                                req.number,
+                                &DesktopError::HostHook("Could not verify the desktop request."),
+                            )
+                        }
+                    }
                 }
                 reply
             }
@@ -181,49 +204,6 @@ impl Page {
             Err(err) => BridgeReply::failure(view, req.number, &err),
         };
         deliver(web, "reply", &reply)
-    }
-
-    fn folder_request<'a>(&self, req: &'a BridgeRequest, ok: bool) -> Option<&'a str> {
-        if !ok || !self.ready || req.operation != BridgeOperation::Place {
-            return None;
-        }
-        req.field("place").strip_prefix("verify-folder:")
-    }
-
-    fn verify_folder(
-        &self,
-        web: &WebView,
-        project: &str,
-        mut reply: BridgeReply,
-        number: u64,
-    ) -> Result<()> {
-        if self.bridge.scope().allows_project(Some(project)) {
-            match crate::workspace::Selection::pick(project) {
-                Ok(None) => {
-                    reply.data.insert("cancelled".into(), json!(true));
-                    return deliver(web, "reply", &reply);
-                }
-                Ok(Some(selection)) => {
-                    if self
-                        .worker
-                        .try_send((number, crate::runtime::Job::Verify(selection)))
-                        .is_ok()
-                    {
-                        return Ok(());
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-        deliver(
-            web,
-            "reply",
-            &BridgeReply::failure(
-                self.bridge.view(),
-                number,
-                &DesktopError::HostHook("workspace unavailable"),
-            ),
-        )
     }
 
     fn local(&mut self, req: &BridgeRequest, reply: &mut BridgeReply) -> Result<()> {
@@ -262,6 +242,9 @@ impl Page {
     fn place(&mut self, value: &str, reply: &mut BridgeReply) -> Result<()> {
         match value {
             "desktop-ready" => self.ready = true,
+            "reconnect" if self.ready => crate::settings::dispatch(
+                crate::window::Action::Lifecycle(crate::platform::lifecycle::locked()),
+            ),
             "smoke-rendered" => self.rendered = self.ready,
             "smoke-receipt" => self.confirmed = self.rendered,
             _ if self.ready => return self.desktop(value, reply),

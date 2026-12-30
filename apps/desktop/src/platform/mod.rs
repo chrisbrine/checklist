@@ -1,6 +1,9 @@
 #[cfg(windows)]
 mod cng;
 pub mod hooks;
+pub mod lifecycle;
+pub mod owner;
+pub mod peer;
 #[cfg(checklist_mac_bundle)]
 pub(crate) mod key_store {
     pub(crate) use crate::auth::mac::Keys;

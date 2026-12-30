@@ -1,4 +1,5 @@
 mod queue;
+pub mod recovery;
 use crate::window::Proxy;
 use crate::{auth::Session, events, ipc::Signal, journal::Intent, objects::Objects};
 use anyhow::{Context, Result, ensure};
@@ -16,6 +17,7 @@ pub const BOOT: &str = "/v1/workspace/bootstrap";
 #[derive(Clone)]
 pub struct Shared {
     session: Arc<Mutex<Session>>,
+    pub link: watch::Sender<recovery::Link>,
     pub current: watch::Sender<checklist_desktop_core::DesktopTransport>,
 }
 
@@ -24,19 +26,17 @@ impl Shared {
         let (current, _) = watch::channel(session.transport.clone());
         Self {
             session: Arc::new(Mutex::new(session)),
+            link: watch::channel(recovery::Link::Online).0,
             current,
         }
     }
     pub(crate) async fn access(&self) -> Result<tokio::sync::MutexGuard<'_, Session>> {
-        let mut session = self.session.lock().await;
-        if session.ensure_access().await? {
-            self.current.send_replace(session.transport.clone());
-        }
-        Ok(session)
+        self.guarded().await
     }
 }
 
 pub enum Job {
+    Capability(Box<crate::capabilities::Work>),
     Request(Box<BridgeDispatch>),
     Verify(crate::workspace::Selection),
 }
@@ -46,12 +46,19 @@ pub struct Worker {
     objects: Objects,
     stream: Option<JoinHandle<()>>,
     subscription: watch::Receiver<bool>,
-    current: watch::Sender<checklist_desktop_core::DesktopTransport>,
+    shared: Shared,
 }
 
 pub async fn snapshot(session: &Session) -> Result<(Vec<PageProject>, Option<String>)> {
     let reply = session.transport.read(BOOT, None).await?;
-    ensure!(reply.status == 200, "workspace bootstrap rejected");
+    if reply.status != 200 {
+        let status = reqwest::StatusCode::from_u16(reply.status)?;
+        anyhow::bail!(checklist_client_transport::Error::Http(status))
+    }
+    parse_snapshot(reply).map_err(|_| crate::recovery::Issue::InvalidReply.into())
+}
+
+fn parse_snapshot(reply: TransportReply) -> Result<(Vec<PageProject>, Option<String>)> {
     let data: Value = serde_json::from_str(reply.body.as_deref().context("no workspace")?)?;
     let rows = data["data"]["projects"]
         .as_array()
@@ -77,7 +84,7 @@ pub fn start(
 ) -> Queue {
     let (tx, mut rx) = Queue::open();
     let mut worker = Worker {
-        current: shared.current.clone(),
+        shared: shared.clone(),
         subscription,
         proxy,
         objects: Objects::default(),
@@ -101,22 +108,15 @@ pub fn start(
             let result = match access {
                 Ok(session) => match dispatch {
                     Job::Request(message) => worker.execute(&session, *message).await,
+                    Job::Capability(work) => work.run(&session).await,
                     Job::Verify(selected) => selected.verify(&session).await,
                 },
                 Err(error) => Err(error),
             };
-            let reply = match result {
-                Ok(data) => BridgeReply::success(
-                    view,
-                    number,
-                    data.as_object().cloned().unwrap_or_default(),
-                ),
-                Err(_) => BridgeReply::failure(
-                    view,
-                    number,
-                    &DesktopError::HostHook("Checklist request unconfirmed"),
-                ),
-            };
+            if let Err(error) = &result {
+                shared.failed(error);
+            }
+            let reply = job_reply(view, number, result);
             if worker.proxy.send_event(Signal::Reply(reply)).is_err() {
                 break;
             }
@@ -126,6 +126,19 @@ pub fn start(
         }
     });
     tx
+}
+
+fn job_reply(view: Uuid, number: u64, result: Result<Value>) -> BridgeReply {
+    match result {
+        Ok(data) => {
+            BridgeReply::success(view, number, data.as_object().cloned().unwrap_or_default())
+        }
+        Err(_) => BridgeReply::failure(
+            view,
+            number,
+            &DesktopError::HostHook("Checklist request unconfirmed"),
+        ),
+    }
 }
 
 impl Worker {
@@ -205,7 +218,7 @@ impl Worker {
                 task.abort()
             }
             self.stream = Some(tokio::spawn(events::listen(
-                self.current.subscribe(),
+                self.shared.clone(),
                 self.subscription.clone(),
                 cursor,
                 self.proxy.clone(),
@@ -272,6 +285,8 @@ pub fn check_public(data: &Value) -> Result<()> {
                             | "claim_token"
                             | "signature"
                             | "signed_envelope"
+                            | "machine_proof"
+                            | "target_path"
                             | "owner_proof"
                             | "private_key"
                             | "challenge_nonce"

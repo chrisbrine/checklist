@@ -1,12 +1,14 @@
 mod approval;
 mod assets;
 mod auth;
+mod capabilities;
 mod drafts;
 mod events;
 mod ipc;
 mod journal;
 mod objects;
 mod platform;
+mod recovery;
 mod runtime;
 mod settings;
 mod smoke;
@@ -109,7 +111,8 @@ fn open_workspace(args: Args) -> Result<()> {
     let rt = desktop_runtime()?;
     let _guard = rt.enter();
     let (origin, roots, pair, probe) = rt.block_on(launch(&args))?;
-    let opened = startup::connect(&rt, &args, origin, roots, pair)?;
+    let mut startup = window::Startup::default();
+    let opened = startup::connect(&rt, &args, origin, roots, pair, &mut startup)?;
     let Some((session, profile, scope)) = opened else {
         return Ok(());
     };
@@ -117,7 +120,14 @@ fn open_workspace(args: Args) -> Result<()> {
     if args.pending || args.retry.is_some() {
         return rt.block_on(journal::recover(&session, &scope, args.retry));
     }
-    window::run(session, scope, assets, profile, probe, args.bundle)?;
+    window::run(
+        session,
+        scope,
+        assets,
+        profile,
+        probe,
+        (args.bundle, startup),
+    )?;
     if let Some(transport) = verify {
         return rt.block_on(settings::alerts::verify(&transport));
     }

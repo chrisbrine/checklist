@@ -42,7 +42,7 @@ pub fn configure(
     config.validate()?;
     ensure!(
         server.is_none_or(|s| s == config.origin()),
-        "server does not match paired origin"
+        crate::recovery::Issue::Identity
     );
     Ok(config.with_update_stream(stream.unwrap_or(config.update_stream())))
 }

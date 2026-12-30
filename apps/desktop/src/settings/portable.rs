@@ -85,8 +85,9 @@ pub fn permission() -> &'static str {
     }
 }
 
-const ITEMS: [(&str, Action); 5] = [
+const ITEMS: [(&str, Action); 6] = [
     ("Quick Capture", Action::Capture),
+    ("New Ticket from Clipboard", Action::Clipboard),
     ("Open Checklist", Action::Show),
     ("New Window", Action::New),
     ("Reopen Last Workspace", Action::Reopen),

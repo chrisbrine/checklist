@@ -33,3 +33,36 @@ Object.defineProperty(window, "checklistDrafts", {value: Object.freeze({
   clear: (key, confirmedText, expected) => draft(key, confirmedText, {clear: true, expected}),
   resolve: (key, text, snapshot) => draft(key, text, {expected: snapshot.draftVersion, resolve: snapshot.generation}),
 })});
+
+// A second native menu press can reach a floating form already on screen.
+// Only an unspent capability issued to this window can read that snapshot.
+if (typeof desktop !== "undefined" && desktop?.capabilities?.place === "capture") {
+  window.checklistImportClipboard = async id => {
+    const form = document.querySelector('dialog[open] form[data-owner="task_create"]');
+    if (!form || form.querySelector("fieldset")?.disabled) return;
+    const reply = await place("capture_clipboard:" + JSON.stringify({id}));
+    if (reply.id !== id || !form.isConnected) return;
+    const {title, brief} = form.elements;
+    if (title.value || brief.value) brief.value += (brief.value ? "\n" : "") + reply.text;
+    else {
+      const [first, ...rest] = reply.text.split(/\r?\n/);
+      title.value = first;
+      brief.value = rest.join("\n");
+    }
+    brief.dispatchEvent(new Event("input", {bubbles: true}));
+  };
+}
+
+window.checklistConnection = message => {
+  document.querySelector("#desktop-connection")?.remove();
+  if (!message) return;
+  const banner = document.createElement("aside");
+  banner.id = "desktop-connection";
+  banner.className = "notice";
+  banner.setAttribute("role", "alert");
+  const reconnect = document.createElement("button");
+  reconnect.textContent = "Reconnect";
+  reconnect.onclick = () => place("reconnect");
+  banner.append(message, " ", reconnect);
+  document.body.prepend(banner);
+};
