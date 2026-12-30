@@ -29,6 +29,12 @@ struct Sort {
     order: String,
 }
 
+fn non_null<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ListInput {
@@ -40,8 +46,11 @@ struct ListInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SortInput {
+    #[serde(default, deserialize_with = "non_null")]
     field_id: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
     key: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
     order: Option<String>,
 }
 
@@ -49,10 +58,13 @@ struct SortInput {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Filter {
     dispositions: Vec<String>,
+    #[serde(deserialize_with = "non_null")]
     metadata: Option<serde_json::Map<String, Value>>,
     hidden_item_ids: Vec<String>,
+    #[serde(deserialize_with = "non_null")]
     has_agent_suggestion: Option<bool>,
     agent_suggestion_excludes: Vec<String>,
+    #[serde(deserialize_with = "non_null")]
     has_note: Option<bool>,
     note_item_ids: Vec<String>,
 }
@@ -62,14 +74,11 @@ fn invalid() -> Fault {
 }
 
 fn check_ids(ids: &[String], max: usize) -> Result<(), Fault> {
-    let invalid_id = |s: &String| s.trim().is_empty() || s.len() > 256;
-    if ids.len() > max
-        || ids.iter().any(invalid_id)
-        || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
-    {
-        return Err(invalid());
-    }
-    Ok(())
+    let bad = |s: &String| s.trim().is_empty() || s.len() > 256 || s.contains('\0');
+    let unique = ids.iter().collect::<BTreeSet<_>>().len() == ids.len();
+    (ids.len() <= max && !ids.iter().any(bad) && unique)
+        .then_some(())
+        .ok_or_else(invalid)
 }
 
 pub(super) fn ids(value: Option<&Value>, max: usize) -> Result<Vec<String>, Fault> {
@@ -85,27 +94,29 @@ pub(super) fn config(value: Option<&Value>, schema: &Value) -> Result<List, Faul
     let Some(raw) = value else {
         return Ok(List::default());
     };
-    let input: ListInput = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
-    check_ids(&input.visible_columns, 8)?;
-    check_ids(&input.group_by, 2)?;
-    if input
-        .visible_columns
+    let ListInput {
+        visible_columns: columns,
+        group_by: groups,
+        sort,
+    } = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
+    check_ids(&columns, 8)?;
+    check_ids(&groups, 2)?;
+    if columns
         .iter()
-        .chain(&input.group_by)
+        .chain(&groups)
         .any(|id| field(schema, id).is_none())
-        || input.sort.len() > 3
+        || sort.len() > 3
     {
         return Err(invalid());
     }
     let mut seen = BTreeSet::new();
-    let mut sorts = Vec::with_capacity(input.sort.len());
-    for entry in input.sort {
-        let sort = parse_sort(entry, schema, &mut seen)?;
-        sorts.push(sort);
-    }
+    let sorts = sort
+        .into_iter()
+        .map(|entry| parse_sort(entry, schema, &mut seen))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(List {
-        columns: input.visible_columns,
-        groups: input.group_by,
+        columns,
+        groups,
         sorts,
     })
 }
@@ -121,13 +132,13 @@ fn parse_sort(
         _ => return Err(invalid()),
     };
     let order = entry.order.unwrap_or_else(|| "ascending".into());
-    let choice_field = key
+    let choice = key
         .as_deref()
         .and_then(|n| field(schema, n))
         .is_some_and(|f| f["kind"] == "choice");
-    let valid_order = matches!(order.as_str(), "ascending" | "descending")
-        || (order == "declared_choice_order" && choice_field);
-    if !seen.insert((name.clone(), key.clone())) || !valid_order {
+    let valid = matches!(order.as_str(), "ascending" | "descending")
+        || (order == "declared_choice_order" && choice);
+    if !seen.insert((name.clone(), key.clone())) || !valid {
         return Err(invalid());
     }
     Ok(Sort {
@@ -150,25 +161,16 @@ pub(super) fn filter(request: &Value, schema: &Definition<'_>) -> Result<Filter,
     check_ids(&raw.agent_suggestion_excludes, 4)?;
     check_ids(&raw.hidden_item_ids, usize::MAX)?;
     check_ids(&raw.note_item_ids, usize::MAX)?;
-    if raw
-        .dispositions
-        .iter()
-        .any(|d| !DISPOSITIONS.contains(&d.as_str()))
-        || raw
-            .agent_suggestion_excludes
-            .iter()
-            .any(|d| !DISPOSITIONS[1..5].contains(&d.as_str()))
+    let bad_in = |xs: &[String], ok: &[&str]| xs.iter().any(|d| !ok.contains(&d.as_str()));
+    if bad_in(&raw.dispositions, DISPOSITIONS)
+        || bad_in(&raw.agent_suggestion_excludes, &DISPOSITIONS[1..5])
         || (raw.has_note.is_none() && !raw.note_item_ids.is_empty())
+        || raw.metadata.as_ref().is_some_and(|m| m.len() > 3)
     {
         return Err(invalid());
     }
-    if let Some(ref metadata) = raw.metadata {
-        if metadata.len() > 3 {
-            return Err(invalid());
-        }
-        for (id, value) in metadata {
-            schema.metadata(id, value)?;
-        }
+    for (id, value) in raw.metadata.iter().flatten() {
+        schema.metadata(id, value)?;
     }
     Ok(raw)
 }
@@ -306,25 +308,24 @@ pub(super) async fn ordered_rows(
     }
     for sort in &list.sorts {
         if let Some(ref name) = sort.key {
-            order_field(
-                &mut q,
-                schema,
-                name,
+            let (ch, desc) = (
                 sort.order == "declared_choice_order",
                 sort.order == "descending",
             );
+            order_field(&mut q, schema, name, ch, desc);
             continue;
         }
-        q.push(if sort.field == "title" {
+        let col = if sort.field == "title" {
             "title COLLATE \"C\""
         } else {
             "item_order"
-        });
-        q.push(if sort.order == "descending" {
+        };
+        let dir = if sort.order == "descending" {
             " DESC,"
         } else {
             " ASC,"
-        });
+        };
+        q.push(col).push(dir);
     }
     q.push("id COLLATE \"C\" LIMIT ").push_bind(limit);
     Ok(q.build_query_scalar().fetch_all(&mut *db).await?)
@@ -332,12 +333,12 @@ pub(super) async fn ordered_rows(
 
 fn push_group_partition(q: &mut QueryBuilder<Postgres>, fields: &[String]) {
     for (i, field) in fields.iter().enumerate() {
-        if i > 0 {
-            q.push(",");
-        }
-        q.push("t.details->'metadata'->")
-            .push_bind(field.clone())
-            .push("::text");
+        let prefix = if i > 0 {
+            ",t.details->'metadata'->"
+        } else {
+            "t.details->'metadata'->"
+        };
+        q.push(prefix).push_bind(field.clone()).push("::text");
     }
 }
 
@@ -355,10 +356,8 @@ pub(super) async fn group_counts(
     // Partition the frozen index by values on its immutable targets, then page it.
     let mut q = QueryBuilder::<Postgres>::new("SELECT ARRAY[");
     for level in 0..groups.len() {
-        if level > 0 {
-            q.push(",");
-        }
-        q.push("count(*) OVER (PARTITION BY ");
+        let sep = if level > 0 { "," } else { "" };
+        q.push(sep).push("count(*) OVER (PARTITION BY ");
         push_group_partition(&mut q, &groups[..=level]);
         q.push(")");
     }
@@ -427,5 +426,59 @@ mod sql_variants_tests {
     #[test]
     fn lists_query_sql_variants_non_empty() {
         assert_eq!(sql_variants().len(), 4);
+    }
+
+    #[test]
+    fn check_ids_rejects_nul_bytes() {
+        use super::*;
+        assert!(check_ids(&["ok-id".into()], 8).is_ok());
+        assert!(check_ids(&["bad\0id".into()], 8).is_err());
+        assert!(check_ids(&["\0".into()], 8).is_err());
+        assert!(ids(Some(&json!(["a", "b\0c"])), 8).is_err());
+    }
+
+    #[test]
+    fn sort_and_filter_reject_explicit_null_but_allow_absent_optionals() {
+        use super::*;
+        let schema_json = json!({
+            "schema_version": 1,
+            "id": "t1",
+            "name": "Test",
+            "fields": [{"id": "f1", "label": "F1", "kind": "short_text"}]
+        });
+        assert!(config(Some(&json!({"sort": [{"field_id": "f1"}]})), &schema_json).is_ok());
+        assert!(config(Some(&json!({"sort": [{"key": "title"}]})), &schema_json).is_ok());
+        for bad_sort in [
+            json!({"sort": [{"field_id": "f1", "key": null}]}),
+            json!({"sort": [{"field_id": "f1", "order": null}]}),
+            json!({"sort": [{"field_id": null, "key": "title"}]}),
+            json!({"visible_columns": null}),
+            json!({"group_by": null}),
+            json!({"sort": null}),
+        ] {
+            assert!(config(Some(&bad_sort), &schema_json).is_err(), "{bad_sort}");
+        }
+
+        let def = Definition::parse(&schema_json, "t1").unwrap();
+        assert!(filter(&json!({}), &def).is_ok());
+        assert!(filter(&json!({"filter": {}}), &def).is_ok());
+        assert!(
+            filter(
+                &json!({"filter": {"has_note": true, "note_item_ids": ["i1"]}}),
+                &def
+            )
+            .is_ok()
+        );
+        for bad_filter in [
+            json!({"filter": null}),
+            json!({"filter": {"metadata": null}}),
+            json!({"filter": {"has_agent_suggestion": null}}),
+            json!({"filter": {"has_note": null}}),
+            json!({"filter": {"dispositions": null}}),
+            json!({"filter": {"hidden_item_ids": ["bad\0id"]}}),
+            json!({"filter": {"has_note": true, "note_item_ids": ["bad\0id"]}}),
+        ] {
+            assert!(filter(&bad_filter, &def).is_err(), "{bad_filter}");
+        }
     }
 }

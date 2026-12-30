@@ -220,16 +220,16 @@ pub struct Mutation<'a> {
 impl<'a> Mutation<'a> {
     pub fn owner_command(&self, method: &'a str, args: &'a Value) -> OwnerCommand<'a> {
         OwnerCommand {
-            method,
-            project: None,
-            command_id: self.command_id,
-            admission: self.admission,
-            signature: self.signature,
-            args,
-            legacy_digest: None,
-            removal_scope: RemovalScope::Store,
-            removes_content: false,
+            method, project: None, command_id: self.command_id, admission: self.admission,
+            signature: self.signature, args, legacy_digest: None,
+            removal_scope: RemovalScope::Store, removes_content: false,
         }
+    }
+
+    pub fn project_owner_command(&self, project: &'a str, method: &'a str, args: &'a Value) -> OwnerCommand<'a> {
+        let mut cmd = self.owner_command(method, args);
+        (cmd.project, cmd.removal_scope) = (Some(project), RemovalScope::Project);
+        cmd
     }
 }
 
@@ -300,5 +300,14 @@ mod designated_ack_tests {
             assert_eq!(designated_action_capability(action), None);
         }
         assert_eq!(designated_action_capability(ack), Some("session_inbox"));
+    }
+
+    #[test]
+    fn project_owner_command_sets_project_and_project_removal_scope() {
+        let args = json!({"k": "v"});
+        let m = Mutation { command_id: "00000000-0000-0000-0000-000000000001", admission: None, signature: None };
+        assert_eq!((m.owner_command("s", &args).project, m.owner_command("s", &args).removal_scope), (None, RemovalScope::Store));
+        let p = m.project_owner_command("proj-1", "backup_export", &args);
+        assert_eq!((p.project, p.removal_scope, p.method), (Some("proj-1"), RemovalScope::Project, "backup_export"));
     }
 }

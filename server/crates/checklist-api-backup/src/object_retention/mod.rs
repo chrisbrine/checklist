@@ -138,8 +138,7 @@ impl Routes {
             .issuer_id()
             .to_owned();
         let (owned, scoped) = (args.clone(), project.to_owned());
-        let mut cmd = mutation.owner_command(CLEAR_APPLY, args);
-        cmd.project = Some(project);
+        let cmd = mutation.project_owner_command(project, CLEAR_APPLY, args);
         self.identity
             .submit_owner(access, cmd, move |db, _| {
                 Box::pin(apply_schedule(
@@ -165,8 +164,7 @@ impl Routes {
             return Err(Error::InvalidInput.into());
         }
         let (args_owned, scoped) = (args.clone(), project.to_owned());
-        let mut cmd = mutation.owner_command(BACKUP_EXPORT, args);
-        cmd.project = Some(project);
+        let cmd = mutation.project_owner_command(project, BACKUP_EXPORT, args);
         self.identity
             .submit_owner(access, cmd, move |db, owner| {
                 Box::pin(queue_export(

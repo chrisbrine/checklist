@@ -166,12 +166,7 @@ impl From<checklist_store_core::Error> for Failure {
             return fault.with_command(command_id, "unknown");
         }
         let code = error.code();
-        let status = match &error {
-            Error::CapabilityForbidden => StatusCode::FORBIDDEN,
-            Error::ResultTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            _ => auth_status_code(&AuthError::Store(error)),
-        };
-        Self::new(status, code)
+        Self::new(auth_status_code(&AuthError::Store(error)), code)
     }
 }
 

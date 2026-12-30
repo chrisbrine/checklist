@@ -1,5 +1,6 @@
 use checklist_store_core::Error;
 use checklist_store_projects::{Actor, Fault, id, string};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
@@ -145,6 +146,30 @@ pub(super) async fn replace_tags(
     Ok(())
 }
 
+fn present_value<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(de).map(Some)
+}
+
+fn parse_agent_provider(value: &Value) -> Result<Option<String>, Fault> {
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct AgentAssignment {
+        #[serde(rename = "kind")]
+        _kind: Option<serde::de::IgnoredAny>,
+        #[serde(deserialize_with = "present_value")]
+        provider: Option<Value>,
+        #[serde(rename = "session_id")]
+        _session_id: Option<serde::de::IgnoredAny>,
+    }
+    let parsed: AgentAssignment =
+        serde_json::from_value(value.clone()).map_err(|_| Fault::code("INVALID_INPUT"))?;
+    parsed
+        .provider
+        .as_ref()
+        .map(|v| string(v, 100, false).map(str::to_owned))
+        .transpose()
+}
+
 async fn agent_assignment<'a>(
     db: &mut PgConnection,
     p: &str,
@@ -155,22 +180,7 @@ async fn agent_assignment<'a>(
     if value["access_mode"] == "observer_messenger" {
         return Err(Fault::code("FORBIDDEN"));
     }
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default, deny_unknown_fields)]
-    struct AgentAssignment {
-        #[serde(rename = "kind")]
-        _kind: Option<serde::de::IgnoredAny>,
-        provider: Option<Value>,
-        #[serde(rename = "session_id")]
-        _session_id: Option<serde::de::IgnoredAny>,
-    }
-    let parsed: AgentAssignment =
-        serde_json::from_value(value.clone()).map_err(|_| Fault::code("INVALID_INPUT"))?;
-    let declared = parsed
-        .provider
-        .as_ref()
-        .map(|v| string(v, 100, false))
-        .transpose()?;
+    let declared = parse_agent_provider(value)?;
     let recorded = if let Some(session) = session {
         let scoped: Option<String> = sqlx::query_scalar("SELECT s.provider FROM checklist.session_projects m
                     JOIN checklist.sessions s ON s.id=m.session_id WHERE m.project_id=$1 AND m.session_id=$2
@@ -182,12 +192,13 @@ async fn agent_assignment<'a>(
         None
     };
     if declared
+        .as_deref()
         .zip(recorded.as_deref())
         .is_some_and(|(entered, actual)| entered != actual)
     {
         return Err(Fault::code("POLICY_DENIED"));
     }
-    let provider = recorded.as_deref().or(declared);
+    let provider = recorded.as_deref().or(declared.as_deref());
     let current = checklist_store_projects::project(db, p).await?;
     let policy = checklist_store_projects::effective_policy(&current["policy"], task_kind);
     let rule = policy["roles"]["implementer"]["providers"].as_array();
@@ -202,4 +213,32 @@ async fn agent_assignment<'a>(
         ));
     }
     Ok((false, session))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_assignment_rejects_explicit_null_provider_and_allows_absent() {
+        assert_eq!(
+            parse_agent_provider(&json!({"kind": "agent", "session_id": "sess-1"})).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_agent_provider(&json!({"kind": "agent", "provider": "codex"})).unwrap(),
+            Some("codex".into())
+        );
+        for bad in [
+            json!({"kind": "agent", "session_id": "sess-1", "provider": null}),
+            json!({"kind": "agent", "provider": null}),
+            json!({"kind": "agent", "provider": 123}),
+            json!({"kind": "agent", "provider": ""}),
+            json!({"kind": "agent", "provider": "codex\0"}),
+            json!({"kind": "agent", "unknown": true}),
+        ] {
+            let err = parse_agent_provider(&bad).unwrap_err();
+            assert!(matches!(err, Fault::Rule("INVALID_INPUT", _)), "{bad}");
+        }
+    }
 }

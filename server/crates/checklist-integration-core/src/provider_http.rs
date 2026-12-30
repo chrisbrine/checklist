@@ -71,11 +71,15 @@ impl ProviderHttp {
     }
 
     pub fn parse_retry_after(retry_after: Option<&str>, reset_epoch: Option<&str>, now: OffsetDateTime) -> Option<OffsetDateTime> {
+        const MAX_UNIX_SECS: f64 = 253_402_300_799.0;
         let raw = retry_after.map(str::trim);
         let from_secs = raw.and_then(|t| t.parse::<i64>().ok()).map(|s| now + Duration::seconds(s.max(1)));
         let from_date = raw.and_then(crate::edge_helpers::parse_http_date);
         let from_reset = reset_epoch.map(str::trim)
-            .and_then(|r| r.parse::<i64>().ok().or_else(|| r.parse::<f64>().ok().map(|f| f.ceil() as i64)))
+            .and_then(|r| r.parse::<i64>().ok().or_else(|| {
+                let f = r.parse::<f64>().ok()?;
+                (f.is_finite() && (0.0..=MAX_UNIX_SECS).contains(&f)).then(|| f.ceil() as i64)
+            }))
             .and_then(|secs| OffsetDateTime::from_unix_timestamp(secs).ok());
         from_secs.or(from_date).or(from_reset)
     }
@@ -101,8 +105,14 @@ impl ProviderHttp {
 
     pub fn extract_http_host(url: &str) -> Option<String> {
         let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-        let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?.split(':').next()?;
-        (!host.is_empty()).then(|| host.to_ascii_lowercase())
+        let auth = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+        let Some(inner) = auth.strip_prefix('[') else {
+            let h = auth.split(':').next()?;
+            return (!h.is_empty()).then(|| h.to_ascii_lowercase());
+        };
+        let (addr, tail) = inner.split_once(']')?;
+        let valid = !addr.is_empty() && (tail.is_empty() || tail.starts_with(':'));
+        valid.then(|| format!("[{}]", addr.to_ascii_lowercase()))
     }
 
     pub fn percent_encode(input: &str) -> String { percent_encode_str(input) }
@@ -178,4 +188,30 @@ fn percent_decode(input: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_retry_after_hardens_non_finite_and_negative_reset_floats() {
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        for bad in ["NaN", "inf", "-inf", "Infinity", "-1.5", "1e300"] {
+            assert_eq!(ProviderHttp::parse_retry_after(None, Some(bad), now), None, "{bad}");
+        }
+        assert_eq!(ProviderHttp::parse_retry_after(None, Some("1700000010.2"), now), OffsetDateTime::from_unix_timestamp(1_700_000_011).ok());
+        assert_eq!(ProviderHttp::parse_retry_after(None, Some("1700000010"), now), OffsetDateTime::from_unix_timestamp(1_700_000_010).ok());
+    }
+
+    #[test]
+    fn extract_http_host_handles_ipv6_brackets_and_ports() {
+        assert_eq!(ProviderHttp::extract_http_host("https://Example.COM:8443/a/b"), Some("example.com".into()));
+        assert_eq!(ProviderHttp::extract_http_host("https://[::1]:8443/a"), Some("[::1]".into()));
+        assert_eq!(ProviderHttp::extract_http_host("http://[2001:DB8::1]/path?q=1"), Some("[2001:db8::1]".into()));
+        assert_eq!(ProviderHttp::extract_http_host("https://user@[::1]:443/x"), Some("[::1]".into()));
+        for bad in ["https://[::1/path", "https://[]/path", "https://[::1]junk/path", "https:///path"] {
+            assert_eq!(ProviderHttp::extract_http_host(bad), None, "{bad}");
+        }
+    }
 }

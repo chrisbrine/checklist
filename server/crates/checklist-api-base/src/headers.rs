@@ -124,10 +124,13 @@ pub fn no_store(response: &mut Response) {
 pub fn auth_status_code(error: &AuthError) -> StatusCode {
     match error {
         AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
-        AuthError::Store(Error::Unauthorized | Error::OwnerProofRefused) => StatusCode::FORBIDDEN,
+        AuthError::Store(
+            Error::Unauthorized | Error::OwnerProofRefused | Error::CapabilityForbidden,
+        ) => StatusCode::FORBIDDEN,
         AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
         AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
         AuthError::Store(Error::ResultExpired) => StatusCode::GONE,
+        AuthError::Store(Error::ResultTooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
         AuthError::Store(
             Error::Database(_) | Error::Migration(_) | Error::Fenced | Error::ContinuityUnproved,
         ) => StatusCode::SERVICE_UNAVAILABLE,
@@ -199,5 +202,33 @@ mod tests {
         assert_eq!(single(&h, "x-test").unwrap(), Some("one"));
         h.append("x-test", HeaderValue::from_static("two"));
         assert!(matches!(single(&h, "x-test"), Err(Error::InvalidInput)));
+    }
+
+    #[test]
+    fn auth_status_code_preserves_403_413_and_rule_parity() {
+        assert_eq!(
+            auth_status_code(&AuthError::Store(Error::CapabilityForbidden)),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            auth_status_code(&AuthError::Store(Error::CapabilityForbidden)),
+            rule_status_code(Error::CapabilityForbidden.code())
+        );
+        assert_eq!(
+            auth_status_code(&AuthError::Store(Error::ResultTooLarge)),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            auth_status_code(&AuthError::Store(Error::ResultTooLarge)),
+            rule_status_code(Error::ResultTooLarge.code())
+        );
+        assert_eq!(
+            auth_status_code(&AuthError::Unauthenticated),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            auth_status_code(&AuthError::Store(Error::Conflict)),
+            StatusCode::CONFLICT
+        );
     }
 }
