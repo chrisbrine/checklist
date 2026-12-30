@@ -42,30 +42,7 @@ impl Mcp {
         deadline: Option<Instant>,
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
     ) -> Result<Option<Tool>, Error> {
-        if let Some(read) = self.catalog.get(name) {
-            return Ok(Some(*read));
-        }
-        let mut params = json!({});
-        let mut cursors = HashSet::new();
-        for _ in 0..MAX_PAGES {
-            let reply = self
-                .catalog_page(&json!("checklist-catalog"), &params, deadline, check)
-                .await?;
-            if let Some(read) = self.catalog.get(name) {
-                return Ok(Some(*read));
-            }
-            if reply.get("error").is_some() {
-                return Err(Error::Protocol("server did not supply a tool catalog"));
-            }
-            let Some(cursor) = reply["result"]["nextCursor"].as_str() else {
-                return Ok(None);
-            };
-            if cursor.is_empty() || cursor.len() > 4096 || !cursors.insert(cursor.to_owned()) {
-                break;
-            }
-            params["cursor"] = json!(cursor);
-        }
-        Err(Error::Protocol("invalid tool catalog pagination"))
+        find_tool_spec(self, name, deadline, check).await
     }
 
     pub(super) async fn catalog_page(
@@ -75,54 +52,96 @@ impl Mcp {
         deadline: Option<Instant>,
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
     ) -> Result<Value, Error> {
-        let mut reply = self.http(id, "tools/list", params, deadline, check).await?;
-        let project = reply["result"]["_meta"]["checklist/workspace-project"]
-            .as_str()
-            .filter(|id| checklist_domain::identity::identifier_valid(id))
-            .map(str::to_owned);
-        let Some(tools) = reply["result"]["tools"].as_array_mut() else {
-            return Ok(reply);
-        };
-        if tools.len() > MAX_TOOLS {
-            return Err(Error::Protocol("tool catalog exceeds the limit"));
-        }
-        if params.get("cursor").is_none() {
-            self.catalog.clear();
-            self.bound_project = project;
-        }
-        for tool in tools {
-            let name = tool["name"]
-                .as_str()
-                .ok_or(Error::Protocol("invalid catalog entry"))?;
-            validate_name(name)?;
-            if self.catalog.len() == MAX_TOOLS && !self.catalog.contains_key(name) {
-                return Err(Error::Protocol("tool catalog exceeds the limit"));
-            }
-            let read_only = tool["annotations"]["readOnlyHint"] == true;
-            let id_in_arguments = tool["inputSchema"]["properties"]
-                .get("command_id")
-                .is_some();
-            self.catalog.insert(
-                name.to_owned(),
-                Tool {
-                    read_only,
-                    id_in_arguments,
-                },
-            );
-            checklist_client_transport::mcp::asset::describe_attachment(
-                tool,
-                check.source.is_some(),
-            );
-            checklist_client_transport::mcp::asset::describe_project_files(
-                tool,
-                check.source.is_some(),
-            );
-            if id_in_arguments && !read_only {
-                describe_command_id(tool);
-            }
-        }
-        Ok(reply)
+        load_catalog_page(self, id, params, deadline, check).await
     }
+}
+
+async fn find_tool_spec(
+    mcp: &mut Mcp,
+    name: &str,
+    deadline: Option<Instant>,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
+) -> Result<Option<Tool>, Error> {
+    if let Some(read) = mcp.catalog.get(name) {
+        return Ok(Some(*read));
+    }
+    let mut params = json!({});
+    let mut cursors = HashSet::new();
+    for _ in 0..MAX_PAGES {
+        let reply = mcp
+            .catalog_page(&json!("checklist-catalog"), &params, deadline, check)
+            .await?;
+        if let Some(read) = mcp.catalog.get(name) {
+            return Ok(Some(*read));
+        }
+        if reply.get("error").is_some() {
+            return Err(Error::Protocol("server did not supply a tool catalog"));
+        }
+        let Some(cursor) = reply["result"]["nextCursor"].as_str() else {
+            return Ok(None);
+        };
+        if cursor.is_empty() || cursor.len() > 4096 || !cursors.insert(cursor.to_owned()) {
+            break;
+        }
+        params["cursor"] = json!(cursor);
+    }
+    Err(Error::Protocol("invalid tool catalog pagination"))
+}
+
+async fn load_catalog_page(
+    mcp: &mut Mcp,
+    id: &Value,
+    params: &Value,
+    deadline: Option<Instant>,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
+) -> Result<Value, Error> {
+    let mut reply = mcp.http(id, "tools/list", params, deadline, check).await?;
+    let project = reply["result"]["_meta"]["checklist/workspace-project"]
+        .as_str()
+        .filter(|id| checklist_domain::identity::identifier_valid(id))
+        .map(str::to_owned);
+    let Some(tools) = reply["result"]["tools"].as_array_mut() else {
+        return Ok(reply);
+    };
+    if tools.len() > MAX_TOOLS {
+        return Err(Error::Protocol("tool catalog exceeds the limit"));
+    }
+    if params.get("cursor").is_none() {
+        mcp.catalog.clear();
+        mcp.bound_project = project;
+    }
+    let has_source = check.source.is_some();
+    for tool in tools {
+        record_catalog_tool(mcp, tool, has_source)?;
+    }
+    Ok(reply)
+}
+
+fn record_catalog_tool(mcp: &mut Mcp, tool: &mut Value, has_source: bool) -> Result<(), Error> {
+    let name = tool["name"]
+        .as_str()
+        .ok_or(Error::Protocol("invalid catalog entry"))?;
+    validate_name(name)?;
+    if mcp.catalog.len() == MAX_TOOLS && !mcp.catalog.contains_key(name) {
+        return Err(Error::Protocol("tool catalog exceeds the limit"));
+    }
+    let read_only = tool["annotations"]["readOnlyHint"] == true;
+    let id_in_arguments = tool["inputSchema"]["properties"]
+        .get("command_id")
+        .is_some();
+    mcp.catalog.insert(
+        name.to_owned(),
+        Tool {
+            read_only,
+            id_in_arguments,
+        },
+    );
+    checklist_client_transport::mcp::asset::describe_attachment(tool, has_source);
+    checklist_client_transport::mcp::asset::describe_project_files(tool, has_source);
+    if id_in_arguments && !read_only {
+        describe_command_id(tool);
+    }
+    Ok(())
 }
 
 fn describe_command_id(tool: &mut Value) {

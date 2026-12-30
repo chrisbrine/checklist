@@ -1,7 +1,7 @@
 //! Versioned provider manifest contracts (`docs/external-integrations.md` §1.2).
 mod host_rules;
 mod setup_rules;
-mod validate;
+pub(crate) mod validate;
 
 use std::collections::BTreeMap;
 

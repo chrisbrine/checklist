@@ -282,29 +282,29 @@ fn project_page(
     let mut changes = Vec::new();
     let mut truncated = false;
     for row in rows {
-        if visible(&row) {
-            // Account for JSON escaping and fixed per-change wire fields.
-            let cost = 256
-                + 6 * (row.event_id.len()
-                    + row.kind.len()
-                    + row.visibility.len()
-                    + row.project_id.as_ref().map_or(0, String::len)
-                    + row.entity_id.as_ref().map_or(0, String::len)
-                    + row.entity_kind.as_ref().map_or(0, String::len)
-                    + row.visibility_key.as_ref().map_or(0, String::len));
-            if cost > PAGE_BYTES {
-                return Err(Error::CursorReset);
-            }
-            if bytes + cost > PAGE_BYTES {
-                truncated = true;
-                break;
-            }
-            bytes += cost;
+        if !visible(&row) {
             sequence = row.seq;
-            changes.push(row);
-        } else {
-            sequence = row.seq;
+            continue;
         }
+        // Account for JSON escaping and fixed per-change wire fields.
+        let cost = 256
+            + 6 * (row.event_id.len()
+                + row.kind.len()
+                + row.visibility.len()
+                + row.project_id.as_ref().map_or(0, String::len)
+                + row.entity_id.as_ref().map_or(0, String::len)
+                + row.entity_kind.as_ref().map_or(0, String::len)
+                + row.visibility_key.as_ref().map_or(0, String::len));
+        if cost > PAGE_BYTES {
+            return Err(Error::CursorReset);
+        }
+        if bytes + cost > PAGE_BYTES {
+            truncated = true;
+            break;
+        }
+        bytes += cost;
+        sequence = row.seq;
+        changes.push(row);
     }
     if !truncated && !filled {
         sequence = head;

@@ -866,6 +866,7 @@ dependencies = [
  "checklist-store-core",
  "checklist-store-runtime",
  "futures-util",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",
@@ -911,7 +912,6 @@ dependencies = [
  "checklist-store-admission",
  "checklist-store-agent-service",
  "checklist-store-core",
- "checklist-store-integrations",
  "checklist-store-media-authoring",
  "checklist-store-media-decisions",
  "checklist-store-media-intake",
@@ -1015,13 +1015,12 @@ dependencies = [
  "axum",
  "checklist-api-base",
  "checklist-domain",
+ "checklist-object-census",
  "checklist-object-operations",
  "checklist-object-recovery",
  "checklist-store-admission",
- "checklist-store-backup-records",
  "checklist-store-core",
  "checklist-store-migrations",
- "checklist-store-records-service",
  "checklist-store-runtime",
  "serde",
  "serde_json",
@@ -1044,7 +1043,6 @@ dependencies = [
  "checklist-store-activity-service",
  "checklist-store-communication-service",
  "checklist-store-core",
- "checklist-store-integrations",
  "checklist-store-media-authoring",
  "checklist-store-media-decisions",
  "checklist-store-media-intake",
@@ -1063,6 +1061,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "checklist-api",
+ "checklist-api-backup",
  "checklist-api-base",
  "checklist-api-catalog",
  "checklist-api-commands",
@@ -1757,6 +1756,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-object-census"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "checklist-object-operations",
+ "futures-util",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-object-delta"
 version = "0.1.0"
 dependencies = [
@@ -2138,6 +2153,7 @@ dependencies = [
  "checklist-store-native-service",
  "checklist-store-project-service",
  "checklist-store-projects",
+ "checklist-store-review-batches",
  "checklist-store-review-mutations",
  "checklist-store-tickets",
  "futures-util",
@@ -2183,8 +2199,10 @@ dependencies = [
  "checklist-domain",
  "checklist-store-admission",
  "checklist-store-core",
+ "checklist-store-media-schema",
  "checklist-store-projects",
  "ring",
+ "serde",
  "serde_json",
  "sqlx",
  "time",
@@ -2218,7 +2236,25 @@ dependencies = [
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-media-authoring",
+ "checklist-store-media-deletion",
  "checklist-store-projects",
+ "checklist-store-retention-effects",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-media-deletion"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-media-authoring",
  "checklist-store-retention-effects",
  "ring",
  "serde",
@@ -2262,6 +2298,14 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "checklist-store-media-schema"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "serde_json",
 ]
 
 [[package]]
@@ -2480,6 +2524,7 @@ version = "0.1.0"
 dependencies = [
  "checklist-domain",
  "checklist-store-core",
+ "serde",
  "serde_json",
  "sqlx",
  "time",
@@ -2492,7 +2537,6 @@ version = "0.1.0"
 dependencies = [
  "checklist-domain",
  "checklist-object-recovery",
- "checklist-store-admission",
  "checklist-store-backup-records",
  "checklist-store-core",
  "ring",
@@ -2579,6 +2623,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-store-review-batches"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-authority",
+ "checklist-store-core",
+ "checklist-store-native",
+ "checklist-store-projects",
+ "checklist-store-review",
+ "checklist-store-review-mutations",
+ "checklist-store-tickets",
+ "checklist-store-triage",
+ "ring",
+ "serde_jcs",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
 name = "checklist-store-review-mutations"
 version = "0.1.0"
 dependencies = [
@@ -2596,8 +2660,6 @@ dependencies = [
  "checklist-store-review",
  "checklist-store-tickets",
  "checklist-store-triage",
- "ring",
- "serde_jcs",
  "serde_json",
  "sqlx",
  "uuid",
@@ -2652,6 +2714,7 @@ dependencies = [
  "checklist-store-records-service",
  "checklist-store-retention",
  "checklist-store-retention-effects",
+ "checklist-store-review-batches",
  "checklist-store-review-mutations",
  "checklist-store-routing",
  "checklist-store-triage",
@@ -2698,6 +2761,7 @@ dependencies = [
  "checklist-store-events",
  "checklist-store-projects",
  "checklist-store-retention-effects",
+ "serde",
  "serde_json",
  "sqlx",
  "uuid",
@@ -2872,6 +2936,7 @@ dependencies = [
 name = "checklist-wire-reads"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "serde",
  "serde_json",
 ]

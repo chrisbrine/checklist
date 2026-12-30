@@ -137,24 +137,23 @@ impl Sessions {
     }
 
     fn current(&self, binding: &LegacyBinding) -> bool {
-        self.0.lock().is_ok_and(|sessions| {
-            sessions.get(&binding.id).is_some_and(|session| {
-                session.issuer == binding.issuer
-                    && session.generation == binding.generation
-                    && session.protocol == binding.protocol
-                    && session.touched.elapsed() < IDLE
-            })
-        })
+        let Ok(sessions) = self.0.lock() else {
+            return false;
+        };
+        let Some(session) = sessions.get(&binding.id) else {
+            return false;
+        };
+        session.issuer == binding.issuer
+            && session.generation == binding.generation
+            && session.protocol == binding.protocol
+            && session.touched.elapsed() < IDLE
     }
 }
 
 impl LegacyBinding {
     fn authority(self, sessions: Arc<Sessions>) -> StreamAuthority {
         let binding = Arc::new(self);
-        StreamAuthority::new(move || {
-            let allowed = sessions.current(&binding);
-            async move { allowed }
-        })
+        StreamAuthority::new(move || std::future::ready(sessions.current(&binding)))
     }
 }
 

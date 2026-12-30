@@ -31,19 +31,19 @@ impl CredentialsStore {
         )
         .fetch_optional(&mut *db)
         .await?;
-        if let Some(existing) = existing {
-            self.check_original_device(db, subject, attempt.id).await?;
-            if existing.digest.as_deref() != Some(attempt.digest.as_bytes())
-                || existing.method.as_deref() != Some(attempt.method)
-                || existing.project_id.as_deref() != attempt.project
-            {
-                return Err(Error::IdempotencyConflict);
-            }
+        let Some(existing) = existing else {
             return self
-                .admit_owner_replay(db, subject, attempt, grant_generation)
+                .admit_fresh_owner(db, subject, attempt, grant_generation)
                 .await;
+        };
+        self.check_original_device(db, subject, attempt.id).await?;
+        if existing.digest.as_deref() != Some(attempt.digest.as_bytes())
+            || existing.method.as_deref() != Some(attempt.method)
+            || existing.project_id.as_deref() != attempt.project
+        {
+            return Err(Error::IdempotencyConflict);
         }
-        self.admit_fresh_owner(db, subject, attempt, grant_generation)
+        self.admit_owner_replay(db, subject, attempt, grant_generation)
             .await
     }
 

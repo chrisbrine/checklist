@@ -1,10 +1,9 @@
 //! HTTP status/error mapping, rate-limit backoff parsing, pagination and URL helpers.
 
-use checklist_integration_core::SourceError;
+use checklist_integration_core::{ProviderHttp, SourceError};
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
-use time::format_description::well_known::Rfc2822;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 
 use crate::http::MissingPolicy;
 use crate::wire::GiteaErrorBody;
@@ -18,7 +17,7 @@ pub(super) fn classify_status_error(
 ) -> SourceError {
     let detail = parse_error_detail(body, status);
     match status {
-        StatusCode::UNAUTHORIZED => classify_unauthorized(detail),
+        StatusCode::UNAUTHORIZED => ProviderHttp::classify_unauthorized(detail, now, None),
         StatusCode::FORBIDDEN => classify_forbidden(headers, detail, now, missing),
         StatusCode::TOO_MANY_REQUESTS => SourceError::RateLimited {
             retry_after_at: extract_retry_after(headers, now),
@@ -29,17 +28,6 @@ pub(super) fn classify_status_error(
             status: Some(status.as_u16()),
             message: detail,
         },
-    }
-}
-
-fn classify_unauthorized(detail: String) -> SourceError {
-    if detail.to_ascii_lowercase().contains("expired") {
-        SourceError::CredentialExpired {
-            expired_at: None,
-            message: detail,
-        }
-    } else {
-        SourceError::CredentialRejected { message: detail }
     }
 }
 
@@ -161,18 +149,11 @@ fn collect_accepted_scopes(accepted: &str, missing: &mut Vec<String>) {
 }
 
 fn extract_retry_after(headers: &HeaderMap, now: OffsetDateTime) -> Option<OffsetDateTime> {
-    if let Some(val) = read_header(headers, "retry-after") {
-        let trimmed = val.trim();
-        if let Ok(secs) = trimmed.parse::<i64>() {
-            return Some(now + Duration::seconds(secs.max(1)));
-        }
-        if let Ok(dt) = OffsetDateTime::parse(trimmed, &Rfc2822) {
-            return Some(dt);
-        }
-    }
-    let reset = read_header(headers, "x-ratelimit-reset")?.trim();
-    let unix_ts = reset.parse::<i64>().ok()?;
-    OffsetDateTime::from_unix_timestamp(unix_ts).ok()
+    ProviderHttp::parse_retry_after(
+        read_header(headers, "retry-after"),
+        read_header(headers, "x-ratelimit-reset"),
+        now,
+    )
 }
 
 pub(crate) fn compute_next_page(
@@ -181,82 +162,19 @@ pub(crate) fn compute_next_page(
     page_limit: u32,
     returned_count: usize,
 ) -> Option<u32> {
-    if let Some(next_from_link) = parse_rel_next_page(headers) {
-        return Some(next_from_link);
-    }
-    if let Some(total_raw) = read_header(headers, "x-total-count")
-        && let Ok(total) = total_raw.trim().parse::<u64>()
-    {
-        let seen = u64::from(current_page).saturating_mul(u64::from(page_limit));
-        return (seen < total && returned_count > 0).then_some(current_page + 1);
-    }
-    None
-}
-
-fn parse_rel_next_page(headers: &HeaderMap) -> Option<u32> {
-    let link_val = read_header(headers, "link")?;
-    for entry in link_val.split(',') {
-        let mut parts = entry.split(';').map(str::trim);
-        let Some(target) = parts.next() else {
-            continue;
-        };
-        if !parts.any(|p| p.eq_ignore_ascii_case("rel=\"next\"")) {
-            continue;
-        }
-        let cleaned = target.trim_start_matches('<').trim_end_matches('>');
-        if let Some(page) = extract_page_param(cleaned) {
-            return Some(page);
-        }
-    }
-    None
-}
-
-fn extract_page_param(url: &str) -> Option<u32> {
-    let (_, query_part) = url.split_once('?')?;
-    let query_only = query_part.split('#').next().unwrap_or(query_part);
-    query_only.split('&').find_map(|item| {
-        let (k, v) = item.split_once('=')?;
-        (k == "page").then(|| v.parse::<u32>().ok()).flatten()
-    })
+    ProviderHttp::compute_next_page(
+        read_header(headers, "link"),
+        read_header(headers, "x-total-count"),
+        current_page,
+        page_limit,
+        returned_count,
+    )
 }
 
 pub(crate) fn read_header<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     headers.get(key).and_then(|val| val.to_str().ok())
 }
 
-pub(crate) fn parse_url_host(url: &str) -> Option<String> {
-    let stripped = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let authority = stripped.split(['/', '?', '#']).next()?;
-    let host_part = authority.rsplit('@').next().unwrap_or(authority);
-    let host = host_part.split(':').next().unwrap_or(host_part);
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
-}
-
 pub(crate) fn build_query(pairs: &[(&str, String)]) -> String {
-    let mut result = String::new();
-    for (index, (name, value)) in pairs.iter().enumerate() {
-        if index > 0 {
-            result.push('&');
-        }
-        result.push_str(name);
-        result.push('=');
-        append_percent_encoded(&mut result, value);
-    }
-    result
-}
-
-fn append_percent_encoded(dest: &mut String, input: &str) {
-    const UPPER_HEX: &[u8; 16] = b"0123456789ABCDEF";
-    for byte in input.bytes() {
-        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if safe {
-            dest.push(char::from(byte));
-        } else {
-            dest.push('%');
-            dest.push(char::from(UPPER_HEX[(byte >> 4) as usize]));
-            dest.push(char::from(UPPER_HEX[(byte & 0x0f) as usize]));
-        }
-    }
+    ProviderHttp::encode_query_string(pairs)
 }

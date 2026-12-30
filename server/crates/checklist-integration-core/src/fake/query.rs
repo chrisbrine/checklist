@@ -26,8 +26,10 @@ pub(super) fn collect_changed_summaries(
 ) -> Vec<ExternalItemSummary> {
     let mut items: Vec<&ExternalItem> = records
         .iter()
-        .filter(|rec| !rec.deleted_or_transferred)
-        .filter(|rec| !(category == ProviderCategory::CodeHost && rec.is_pull_request))
+        .filter(|rec| {
+            !rec.deleted_or_transferred
+                && (category != ProviderCategory::CodeHost || !rec.is_pull_request)
+        })
         .map(|rec| &rec.item)
         .filter(|item| item_matches_filters(item, effective_since, filters))
         .collect();
@@ -36,7 +38,21 @@ pub(super) fn collect_changed_summaries(
             .cmp(&b.updated_at)
             .then_with(|| a.external_id.cmp(&b.external_id))
     });
-    items.into_iter().map(summarize_item).collect()
+    items
+        .into_iter()
+        .map(|item| ExternalItemSummary {
+            external_id: item.external_id.clone(),
+            external_key: item.external_key.clone(),
+            short_ref: item.short_ref.clone(),
+            url: item.url.clone(),
+            title: item.title.clone(),
+            normalized_state: item.normalized_state,
+            state_label: item.state_label.clone(),
+            created_at: item.created_at,
+            updated_at: item.updated_at,
+            regression_of_resolved: item.regression_of_resolved,
+        })
+        .collect()
 }
 
 fn item_matches_filters(
@@ -44,43 +60,22 @@ fn item_matches_filters(
     effective_since: Option<OffsetDateTime>,
     filters: &LinkFilterConfig,
 ) -> bool {
-    let state_ok = filters.include_closed || item.normalized_state == NormalizedExternalState::Open;
-    let since_ok = effective_since.is_none_or(|since| item.updated_at >= since);
-    let labels_ok = filters.labels.is_empty() || has_all_labels(&item.labels, &filters.labels);
-    let env_ok = filters.environments.is_empty()
-        || matches_payload_field(item, "environment", &filters.environments);
-    let level_ok =
-        filters.levels.is_empty() || matches_payload_field(item, "level", &filters.levels);
-    state_ok && since_ok && labels_ok && env_ok && level_ok
-}
-
-fn has_all_labels(have: &[String], required: &[String]) -> bool {
-    required
-        .iter()
-        .all(|req| have.iter().any(|label| label.eq_ignore_ascii_case(req)))
-}
-
-fn matches_payload_field(item: &ExternalItem, field: &str, allowed: &[String]) -> bool {
-    let value = item
-        .raw_payloads
-        .values()
-        .find_map(|blob| blob.get(field).and_then(serde_json::Value::as_str));
-    value.is_some_and(|val| allowed.iter().any(|entry| entry.eq_ignore_ascii_case(val)))
-}
-
-fn summarize_item(item: &ExternalItem) -> ExternalItemSummary {
-    ExternalItemSummary {
-        external_id: item.external_id.clone(),
-        external_key: item.external_key.clone(),
-        short_ref: item.short_ref.clone(),
-        url: item.url.clone(),
-        title: item.title.clone(),
-        normalized_state: item.normalized_state,
-        state_label: item.state_label.clone(),
-        created_at: item.created_at,
-        updated_at: item.updated_at,
-        regression_of_resolved: item.regression_of_resolved,
-    }
+    let has_field = |field, allowed: &[String]| {
+        allowed.is_empty()
+            || item
+                .raw_payloads
+                .values()
+                .find_map(|b| b.get(field).and_then(serde_json::Value::as_str))
+                .is_some_and(|v| allowed.iter().any(|e| e.eq_ignore_ascii_case(v)))
+    };
+    (filters.include_closed || item.normalized_state == NormalizedExternalState::Open)
+        && effective_since.is_none_or(|since| item.updated_at >= since)
+        && filters
+            .labels
+            .iter()
+            .all(|req| item.labels.iter().any(|l| l.eq_ignore_ascii_case(req)))
+        && has_field("environment", &filters.environments)
+        && has_field("level", &filters.levels)
 }
 
 fn paginate_vec<T>(
@@ -90,17 +85,16 @@ fn paginate_vec<T>(
 ) -> (Vec<T>, Option<String>, bool) {
     let total = items.len();
     let slice: Vec<T> = items.into_iter().skip(offset).take(page_size).collect();
-    let has_more = offset.saturating_add(slice.len()) < total;
-    let next_cursor = has_more.then(|| offset.saturating_add(slice.len()).to_string());
-    (slice, next_cursor, has_more)
+    let next = offset.saturating_add(slice.len());
+    (
+        slice,
+        (next < total).then(|| next.to_string()),
+        next < total,
+    )
 }
 
-pub(super) fn paginate_scopes(
-    scopes: Vec<ExternalScope>,
-    offset: usize,
-    page_size: usize,
-) -> ScopePage {
-    let (scopes, next_cursor, has_more) = paginate_vec(scopes, offset, page_size);
+pub(super) fn paginate_scopes(scopes: Vec<ExternalScope>, offset: usize, size: usize) -> ScopePage {
+    let (scopes, next_cursor, has_more) = paginate_vec(scopes, offset, size);
     ScopePage {
         scopes,
         next_cursor,
@@ -111,11 +105,11 @@ pub(super) fn paginate_scopes(
 pub(super) fn paginate_items(
     summaries: Vec<ExternalItemSummary>,
     offset: usize,
-    page_size: usize,
+    size: usize,
     etag: Option<String>,
 ) -> ChangedItemsPage {
-    let high_water_updated_at = summaries.iter().map(|item| item.updated_at).max();
-    let (items, next_cursor, has_more) = paginate_vec(summaries, offset, page_size);
+    let high_water_updated_at = summaries.iter().map(|i| i.updated_at).max();
+    let (items, next_cursor, has_more) = paginate_vec(summaries, offset, size);
     ChangedItemsPage {
         items,
         next_cursor,
@@ -127,20 +121,18 @@ pub(super) fn paginate_items(
 }
 
 pub(super) fn parse_offset(cursor: Option<&str>) -> Result<usize, SourceError> {
-    let Some(raw) = cursor else {
-        return Ok(0);
-    };
-    raw.parse::<usize>().map_err(|_| SourceError::InvalidInput {
+    let Some(raw) = cursor else { return Ok(0) };
+    raw.parse().map_err(|_| SourceError::InvalidInput {
         field: "cursor",
         message: format!("invalid numeric cursor: {raw}"),
     })
 }
 
 pub(super) fn clamp_limit(limit: u32, default_page_size: u32) -> usize {
-    let effective = if limit == 0 {
+    let eff = if limit == 0 {
         default_page_size
     } else {
         limit.min(default_page_size)
     };
-    usize::try_from(effective.max(1)).unwrap_or(1)
+    usize::try_from(eff.max(1)).unwrap_or(1)
 }

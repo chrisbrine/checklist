@@ -18,7 +18,6 @@ impl Maintenance {
         expected_len: u64,
         accept: impl FnMut(&[u8]),
     ) -> Result<(Option<String>, digest::Digest), Error> {
-        let started = std::time::Instant::now();
         let mut req = self
             .client
             .get_object()
@@ -27,16 +26,12 @@ impl Maintenance {
         if let Some((slice, _)) = range {
             req = req.range(slice.header());
         }
-        let resp = req.send().await;
-        super::super::metrics::record_s3_op(
-            super::super::metrics::S3Op::Get,
-            resp.is_ok(),
-            started.elapsed(),
-        );
-        let result = resp.map_err(|e| match e.as_service_error() {
-            Some(e) if e.is_no_such_key() => Error::Missing,
-            _ => Error::Store,
-        })?;
+        let result = super::super::metrics::timed_s3(super::super::metrics::S3Op::Get, req.send())
+            .await
+            .map_err(|e| match e.as_service_error() {
+                Some(e) if e.is_no_such_key() => Error::Missing,
+                _ => Error::Store,
+            })?;
         let expected_cr = range.map(|(slice, size)| slice.content_range(size));
         if result.content_length().and_then(|n| u64::try_from(n).ok()) != Some(expected_len)
             || result.content_range() != expected_cr.as_deref()
@@ -82,7 +77,7 @@ impl Maintenance {
         let (_, digest) = self
             .hash_stream(locator, Some((range, object_size)), len, |_| {})
             .await?;
-        Ok(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+        Ok(crate::versions::hash_text(digest.as_ref()))
     }
 
     pub async fn read_prefix(

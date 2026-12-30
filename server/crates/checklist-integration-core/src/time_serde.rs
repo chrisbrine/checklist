@@ -1,8 +1,7 @@
 //! RFC 3339 serde helpers for `time::OffsetDateTime`.
 
 use serde::{Deserialize, Deserializer, Serializer};
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub(crate) fn serialize<S: Serializer>(v: &OffsetDateTime, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(&v.format(&Rfc3339).map_err(serde::ser::Error::custom)?)
@@ -13,9 +12,7 @@ pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<OffsetDateT
 }
 
 pub(crate) mod option {
-    use serde::{Deserialize, Deserializer, Serializer};
-    use time::OffsetDateTime;
-    use time::format_description::well_known::Rfc3339;
+    use super::*;
 
     pub(crate) fn serialize<S: Serializer>(
         v: &Option<OffsetDateTime>,

@@ -1,4 +1,4 @@
-use super::super::failure::{ReadSelector, transfer_unavailable_details};
+use super::super::failure::{metadata_selector, transfer_unavailable_details};
 use super::{Caller, Failure, Intent, Issuer, ObjectCommands, append_transfer};
 use axum::http::StatusCode;
 use checklist_domain::identity::identifier_valid;
@@ -50,14 +50,7 @@ impl ObjectCommands {
             .await
             .map_err(|failure| enrich_metadata_args_failure(failure, project, &args))?;
         let request = MetadataRead::parse(project, args)?;
-        let selector = ReadSelector {
-            attachment_id: &request.attachment_id,
-            representation: request.representation,
-            object_version: None,
-            expected_revision: request.expected_revision,
-            offset: None,
-            length: None,
-        };
+        let selector = metadata_selector(&request.attachment_id, request.expected_revision);
         self.read_metadata(&caller, project, &request)
             .await
             .map_err(|failure| failure.with_read_context(project, &selector))
@@ -100,14 +93,7 @@ fn enrich_metadata_args_failure(failure: Failure, project: &str, args: &Value) -
     else {
         return failure;
     };
-    let selector = ReadSelector {
-        attachment_id,
-        representation: Representation::Metadata,
-        object_version: None,
-        expected_revision: args["expected_revision"].as_i64(),
-        offset: None,
-        length: None,
-    };
+    let selector = metadata_selector(attachment_id, args["expected_revision"].as_i64());
     failure.with_read_context(project, &selector)
 }
 
@@ -121,29 +107,27 @@ pub(super) async fn project_result(
 ) -> Result<Value, Failure> {
     let terminal = match receipt.outcome {
         ReceiptOutcome::Terminal(terminal) => terminal,
-        ReceiptOutcome::Operation(operation) => match operation.state {
+        ReceiptOutcome::Operation(op) => match op.state {
             OperationState::Queued | OperationState::Running => {
                 return Ok(json!({
                     "command_id": receipt.command_id, "command_outcome": "accepted",
-                    "operation_id": operation.id
+                    "operation_id": op.id
                 }));
             }
             OperationState::Succeeded(body) => Terminal::Success(body),
             OperationState::Failed(error) => error,
-            OperationState::Interrupted(interruption) => {
-                use checklist_store_admission::Interruption;
-                let code = match interruption {
-                    Interruption::Interrupted => "OPERATION_INTERRUPTED",
-                    Interruption::Restored => "OPERATION_RESTORED",
+            OperationState::Interrupted(kind) => {
+                let code = match kind {
+                    checklist_store_admission::Interruption::Interrupted => "OPERATION_INTERRUPTED",
+                    checklist_store_admission::Interruption::Restored => "OPERATION_RESTORED",
                 };
-                return Err(Failure::new(StatusCode::CONFLICT, code).with_command(
-                    receipt.command_id,
-                    if operation.outcome_unknown {
-                        "unknown"
-                    } else {
-                        "rejected"
-                    },
-                ));
+                let outcome = if op.outcome_unknown {
+                    "unknown"
+                } else {
+                    "rejected"
+                };
+                return Err(Failure::new(StatusCode::CONFLICT, code)
+                    .with_command(receipt.command_id, outcome));
             }
         },
         _ => return Err(Error::Conflict.into()),
@@ -177,7 +161,7 @@ fn unprojected(failure: Failure, command_id: String, hold: Option<Value>) -> Fai
     refusal
 }
 
-fn terminal_data(terminal: Terminal, command_id: &str) -> Result<Value, Failure> {
+pub(super) fn terminal_data(terminal: Terminal, command_id: &str) -> Result<Value, Failure> {
     match terminal {
         Terminal::Success(ReceiptBody::Inline(data)) => Ok(data),
         Terminal::Failure { code, body } => {
@@ -356,24 +340,29 @@ mod tests {
             });
             let lease: Lease = serde_json::from_value(raw.clone()).unwrap();
             let projected = lease_data(lease).unwrap();
-            for key in [
-                "representation",
-                "object_id",
-                "object_version",
-                "sha256",
-                "size",
-                "offset",
-                "length",
-                "next_offset",
-                "eof",
-                "read_hold_id",
-                "read_hold_expires_at",
-            ] {
-                assert_eq!(projected[key], raw[key], "{representation}/{key}");
-            }
-            assert_eq!(projected["description"], "kept metadata");
-            assert_eq!(projected["id"], "attachment");
-            assert!(projected.get("attachment").is_none());
+            assert_lease_fields(&projected, &raw, representation);
         }
+    }
+
+    fn assert_lease_fields(projected: &Value, raw: &Value, representation: &str) {
+        const KEYS: &[&str] = &[
+            "representation",
+            "object_id",
+            "object_version",
+            "sha256",
+            "size",
+            "offset",
+            "length",
+            "next_offset",
+            "eof",
+            "read_hold_id",
+            "read_hold_expires_at",
+        ];
+        for key in KEYS {
+            assert_eq!(projected[key], raw[key], "{representation}/{key}");
+        }
+        assert_eq!(projected["description"], "kept metadata");
+        assert_eq!(projected["id"], "attachment");
+        assert!(projected.get("attachment").is_none());
     }
 }

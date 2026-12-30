@@ -3,15 +3,14 @@
 mod read;
 mod reply;
 
-use crate::base::receipt::ReceiptKind;
-use crate::identity::{ProjectResponse, owner_headers};
-use crate::identity::{bearer, field};
+use crate::base::{command_http::match_command_ids, receipt::ReceiptKind};
+use crate::identity::{ProjectResponse, bearer, owner_headers, single};
 use axum::{
     Router,
     body::to_bytes,
     extract::{Request, State},
-    http::{Extensions, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    http::{Extensions, StatusCode, request::Parts},
+    response::Response,
     routing::{get, post},
 };
 use checklist_domain::{identity::identifier_valid, owner_settings_slice::Policy};
@@ -23,11 +22,10 @@ use checklist_store_runtime::{
     owner_settings_slice as settings,
     owner_settings_slice::Save,
 };
-use reply::{auth_error, cache_control, refusal, save_receipt, tag_revision};
+use reply::{auth_error, refusal, save_receipt, tag_revision};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use uuid::Uuid;
 
 pub const SETTINGS_PATH: &str = "/v1/projects/{project_id}/settings";
 pub const SAVE_PATH: &str = "/v1/commands/project_settings_save";
@@ -98,70 +96,69 @@ async fn save(State(routes): State<Routes>, request: Request) -> Response {
 async fn save_owner(routes: Routes, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let mut command_id = None;
-    let result = async {
-        let access = bearer(&parts.headers)?;
-        if parts.uri.query().is_some() {
-            return Err(Error::InvalidInput.into());
-        }
-        let limit = if routes.extended {
-            256 * 1024
-        } else {
-            BODY_BYTES
-        };
-        let bytes = match to_bytes(body, limit).await {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                return Ok(refusal(
-                    routes.project,
-                    &parts.extensions,
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    ("PAYLOAD_TOO_LARGE", json!({})),
-                    None,
-                    "rejected",
-                ));
-            }
-        };
-        let args = decode_save_args(&bytes, routes.extended)?;
-        let (wire_id, id) = save_command_id(&parts.headers, args.command_id.as_deref())?;
-        command_id = id;
-        let if_match = field(&parts.headers, "if-match")?.map(|tag| tag.trim_matches([' ', '\t']));
-        let Some(expected_revision) = save_revision(args.expected_revision, if_match)? else {
-            return Ok(refusal(
-                routes.project,
-                &parts.extensions,
-                StatusCode::PRECONDITION_REQUIRED,
-                ("REVISION_REQUIRED", json!({})),
-                command_id,
-                "rejected",
-            ));
-        };
-        let receipt = submit_save(
-            &routes,
-            &parts.headers,
-            access,
-            args,
-            (wire_id, expected_revision, if_match),
-        )
-        .await?;
-        save_receipt(routes.project, &parts.extensions, receipt, command_id)
+    save_owner_inner(&routes, (&parts, body), &mut command_id)
+        .await
+        .unwrap_or_else(|error| {
+            auth_error(routes.project, &parts.extensions, error, command_id, true)
+        })
+}
+
+async fn save_owner_inner(
+    routes: &Routes,
+    (parts, body): (&Parts, axum::body::Body),
+    command_id: &mut Option<CommandId>,
+) -> Result<Response, AuthError> {
+    let access = bearer(&parts.headers)?;
+    if parts.uri.query().is_some() {
+        return Err(Error::InvalidInput.into());
     }
-    .await;
-    result.unwrap_or_else(|error| {
-        auth_error(routes.project, &parts.extensions, error, command_id, true)
-    })
+    let limit = if routes.extended {
+        256 * 1024
+    } else {
+        BODY_BYTES
+    };
+    let Ok(bytes) = to_bytes(body, limit).await else {
+        return Ok(refusal(
+            routes.project,
+            &parts.extensions,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ("PAYLOAD_TOO_LARGE", json!({})),
+            None,
+            "rejected",
+        ));
+    };
+    let args = decode_save_args(&bytes, routes.extended)?;
+    let (wire_id, id) = save_command_id(&parts.headers, args.command_id.as_deref())?;
+    *command_id = id;
+    let if_match = single(&parts.headers, "if-match")?.map(|tag| tag.trim_matches([' ', '\t']));
+    let Some(expected_revision) = save_revision(args.expected_revision, if_match)? else {
+        return Ok(refusal(
+            routes.project,
+            &parts.extensions,
+            StatusCode::PRECONDITION_REQUIRED,
+            ("REVISION_REQUIRED", json!({})),
+            *command_id,
+            "rejected",
+        ));
+    };
+    let receipt = submit_save(
+        routes,
+        &parts.headers,
+        access,
+        args,
+        (wire_id, expected_revision, if_match),
+    )
+    .await?;
+    save_receipt(routes.project, &parts.extensions, receipt, *command_id)
 }
 
 fn save_command_id<'a>(
     headers: &'a axum::http::HeaderMap,
     body_id: Option<&str>,
 ) -> Result<(Option<&'a str>, Option<CommandId>), Error> {
-    let wire_id = field(headers, "checklist-command-id")?;
-    let head = wire_id.map(str::parse::<CommandId>).transpose()?;
-    let body = body_id.map(str::parse::<CommandId>).transpose()?;
-    if head.zip(body).is_some_and(|(a, b)| a != b) {
-        return Err(Error::InvalidInput);
-    }
-    Ok((wire_id, head.or(body)))
+    let wire_id = single(headers, "checklist-command-id")?;
+    let (_, id) = match_command_ids(wire_id, body_id)?;
+    Ok((wire_id, id))
 }
 
 fn decode_save_args(bytes: &[u8], extended: bool) -> Result<SaveArgs, Error> {
@@ -209,7 +206,7 @@ async fn submit_save(
                 command_id: wire_id
                     .or(args.command_id.as_deref())
                     .ok_or(Error::AdmissionRequired)?,
-                admission: field(headers, "checklist-command-admission")?,
+                admission: single(headers, "checklist-command-admission")?,
                 signature: signature.as_ref(),
             },
             expected_revision,

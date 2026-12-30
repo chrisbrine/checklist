@@ -23,16 +23,21 @@ impl<'a, 'b> Strings<'a, 'b> {
 
     pub(super) fn read(&mut self, data: &[u8]) -> Result<(), Fault> {
         for &byte in data {
-            if !self.quoted {
-                self.read_unquoted(byte);
-                continue;
-            }
-            if self.token.len() <= self.limit {
-                self.token.push(byte);
-            }
-            // Check escapes even after the string outgrows the lookup buffer.
-            self.escape = self.next_escape(byte)?;
+            self.read_byte(byte)?;
         }
+        Ok(())
+    }
+
+    fn read_byte(&mut self, byte: u8) -> Result<(), Fault> {
+        if !self.quoted {
+            self.read_unquoted(byte);
+            return Ok(());
+        }
+        if self.token.len() <= self.limit {
+            self.token.push(byte);
+        }
+        // Check escapes even after the string outgrows the lookup buffer.
+        self.escape = self.next_escape(byte)?;
         Ok(())
     }
 

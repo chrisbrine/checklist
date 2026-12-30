@@ -1,10 +1,8 @@
 //! Global historical catalog loss is an owner operation over an existing import member.
 use super::inventory::CATALOG_INVENTORY_SQL;
 use checklist_domain::identity::identifier_valid;
-use checklist_object_operations::versions::{
-    Authority, Error, Issuer, Objects,
-    missing::{Family, checked_now, inspect_catalog},
-};
+use checklist_object_census::{Family, checked_now, inspect_catalog};
+use checklist_object_operations::versions::{Authority, Error, Issuer, Objects};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -15,7 +13,7 @@ const INSPECTION_FAILED: &str = "MANAGED_FILE_INSPECTION_FAILED";
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Selection {
+pub(in crate::object_routes) struct Selection {
     family: Family,
     record_id: String,
     relative_path: String,
@@ -53,7 +51,7 @@ impl Selection {
 }
 
 #[derive(Clone)]
-pub(super) struct Observation {
+pub(in crate::object_routes) struct Observation {
     authority: Authority,
     row: Option<Value>,
     checked: Result<(), &'static str>,
@@ -113,10 +111,32 @@ pub(super) async fn settle(
     });
     let loss = loss_for(&result, &current, found);
     if changed {
-        save(db, &observation.authority.principal, &current, &loss).await?;
+        insert_settled_loss(db, &current, &observation.authority.principal, &loss).await?;
     }
     result["loss"] = loss;
     Ok((result, changed))
+}
+
+async fn insert_settled_loss(
+    db: &mut PgConnection,
+    current: &Value,
+    principal: &str,
+    loss: &Value,
+) -> Result<(), Error> {
+    let inserted = sqlx::query(
+        "INSERT INTO checklist.workflow_records (id,family,revision,state,actor,created_at,details)
+         VALUES($1,'legacy_managed_loss',1,'historical',$2,clock_timestamp(),$3)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(current["catalog_loss_id"].as_str())
+    .bind(principal)
+    .bind(loss)
+    .execute(db)
+    .await?;
+    if inserted.rows_affected() != 1 {
+        return Err(Error::Conflict);
+    }
+    Ok(())
 }
 
 fn loss_for(identity: &Value, current: &Value, found: String) -> Value {
@@ -127,26 +147,4 @@ fn loss_for(identity: &Value, current: &Value, found: String) -> Value {
         "found_at":found,"expected_sha256":current["sha256"],"expected_size":current["size"],
         "last_known_sha256":current["sha256"],"last_known_size":current["size"]
     })
-}
-
-async fn save(
-    db: &mut PgConnection,
-    principal: &str,
-    row: &Value,
-    loss: &Value,
-) -> Result<(), Error> {
-    let changed = sqlx::query(
-        "INSERT INTO checklist.workflow_records (id,family,revision,state,actor,created_at,details)
-         VALUES($1,'legacy_managed_loss',1,'historical',$2,clock_timestamp(),$3)
-         ON CONFLICT (id) DO NOTHING",
-    )
-    .bind(row["catalog_loss_id"].as_str())
-    .bind(principal)
-    .bind(loss)
-    .execute(db)
-    .await?;
-    if changed.rows_affected() != 1 {
-        return Err(Error::Conflict);
-    }
-    Ok(())
 }

@@ -20,15 +20,14 @@ const OBJECTS_ONE: &str = concat!(
 const GENERATION_PAGE: &str =
     include_str!("../../../checklist-store-backup-records/src/generation_page.sql");
 const MISSING_SELECTION: &str = concat!(
-    include_str!("../../../checklist-object-operations/src/versions/missing/capture-authority.sql"),
+    include_str!("../../../checklist-object-census/src/capture-authority.sql"),
     "\n",
     include_str!("../../../checklist-api-objects/src/object_routes/missing/selection.sql"),
 );
 const DELETION_EDGES: &str =
-    include_str!("../../../checklist-store-media-decisions/src/engine/deletion_edges.sql");
-const HISTORY_CANDIDATES: &str = include_str!(
-    "../../../checklist-store-media-decisions/src/engine/deletion/history/candidates.sql"
-);
+    include_str!("../../../checklist-store-media-deletion/src/deletion_edges.sql");
+const HISTORY_CANDIDATES: &str =
+    include_str!("../../../checklist-store-media-deletion/src/history/candidates.sql");
 
 async fn generic_scans(
     tx: &mut PgConnection,

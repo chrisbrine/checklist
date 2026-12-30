@@ -37,32 +37,36 @@ impl Tree {
     }
 
     pub(crate) fn reachable(&self, root: &str, test: bool) -> BTreeSet<String> {
-        let mut seen = BTreeSet::new();
-        let mut next = vec![(root.to_owned(), parent(root).to_owned())];
-        while let Some((path, base)) = next.pop() {
-            let Some(file) = self
-                .files
-                .get(&path)
-                .and_then(|source| source.rust.as_ref())
-            else {
-                continue;
-            };
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            for link in file.modules.iter().filter(|link| test || !link.test_only) {
-                let inline = link.directory.join("/");
-                let module_dir = join(&base, &inline);
-                let candidates = module_paths(link, parent(&path), &module_dir);
-                next.extend(
-                    candidates
-                        .into_iter()
-                        .filter(|(path, _)| self.files.contains_key(path)),
-                );
-            }
-        }
-        seen
+        reachable_paths(self, root, test)
     }
+}
+
+fn reachable_paths(tree: &Tree, root: &str, test: bool) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut next = vec![(root.to_owned(), parent(root).to_owned())];
+    while let Some((path, base)) = next.pop() {
+        let Some(file) = tree
+            .files
+            .get(&path)
+            .and_then(|source| source.rust.as_ref())
+        else {
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        for link in file.modules.iter().filter(|link| test || !link.test_only) {
+            let inline = link.directory.join("/");
+            let module_dir = join(&base, &inline);
+            let candidates = module_paths(link, parent(&path), &module_dir);
+            next.extend(
+                candidates
+                    .into_iter()
+                    .filter(|(path, _)| tree.files.contains_key(path)),
+            );
+        }
+    }
+    seen
 }
 
 impl Source {
@@ -88,10 +92,10 @@ impl Source {
 
     pub(crate) fn lines_for(&self, test: bool) -> usize {
         if self.test_only {
-            return if test { self.lines } else { 0 };
+            return usize::from(test) * self.lines;
         }
         let Some(rust) = &self.rust else {
-            return if test { 0 } else { self.lines };
+            return usize::from(!test) * self.lines;
         };
         let tests: BTreeSet<_> = rust
             .test_lines

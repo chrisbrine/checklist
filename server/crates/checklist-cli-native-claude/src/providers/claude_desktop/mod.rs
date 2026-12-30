@@ -112,41 +112,36 @@ struct Progress {
     reply_used: bool,
 }
 
+fn receipt_is_current(receipt: &Receipt) -> bool {
+    let p = receipt.progress.lock().expect("Claude receipt state");
+    match p.phase {
+        Phase::Writing | Phase::Result(_) => true,
+        Phase::Durable => receipt.started.elapsed() < STATUS_WINDOW || (receipt.reply_allowed && !p.reply_used),
+        Phase::Closed => false,
+    }
+}
+
+fn receipt_is_unresolved(receipt: &Receipt, target: &Target) -> bool {
+    if receipt.target != *target { return false; }
+    let p = receipt.progress.lock().expect("Claude receipt state");
+    match p.phase {
+        Phase::Writing | Phase::Result(_) => true,
+        Phase::Durable => p.pending_reply.is_some() || (p.pending_status.is_some() && receipt.started.elapsed() < STATUS_WINDOW),
+        Phase::Closed => false,
+    }
+}
+
 impl Receipts {
     fn current(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Receipt>>> {
         let mut receipts = self.0.lock().expect("Claude receipt collection");
-        receipts.retain(|receipt| {
-            let progress = receipt.progress.lock().expect("Claude receipt state");
-            match progress.phase {
-                Phase::Writing | Phase::Result(_) => true,
-                Phase::Durable => {
-                    receipt.started.elapsed() < STATUS_WINDOW
-                        || (receipt.reply_allowed && !progress.reply_used)
-                }
-                Phase::Closed => false,
-            }
-        });
+        receipts.retain(|receipt| receipt_is_current(receipt));
         receipts
     }
 
     fn unresolved(&self, target: &Target) -> Option<Arc<Receipt>> {
         self.current()
             .iter()
-            .find(|receipt| {
-                if receipt.target != *target {
-                    return false;
-                }
-                let progress = receipt.progress.lock().expect("Claude receipt state");
-                match progress.phase {
-                    Phase::Writing | Phase::Result(_) => true,
-                    Phase::Durable => {
-                        progress.pending_reply.is_some()
-                            || (progress.pending_status.is_some()
-                                && receipt.started.elapsed() < STATUS_WINDOW)
-                    }
-                    Phase::Closed => false,
-                }
-            })
+            .find(|receipt| receipt_is_unresolved(receipt, target))
             .cloned()
     }
 }
@@ -240,16 +235,14 @@ async fn send_admitted(
     reconcile(service, &receipt).await
 }
 
-async fn reconcile(
-    service: &impl OutcomeSink,
-    receipt: &Receipt,
-) -> Result<Dispatch, DispatchError> {
-    let _publish = receipt.publish.lock().await;
+async fn reconcile_phase(
+    service: &impl OutcomeSink, receipt: &Receipt,
+) -> Result<Option<Dispatch>, DispatchError> {
     let phase = receipt.progress.lock().expect("Claude receipt state").phase;
     match phase {
-        Phase::Writing => return Ok(Dispatch::Uncertain),
-        Phase::Closed => return Ok(Dispatch::Pickup),
-        Phase::Durable => {}
+        Phase::Writing => Ok(Some(Dispatch::Uncertain)),
+        Phase::Closed => Ok(Some(Dispatch::Pickup)),
+        Phase::Durable => Ok(None),
         Phase::Result(written) => {
             let (outcome, kind) = written.result();
             if !service.result(receipt, &json!({"kind":kind})).await? {
@@ -258,36 +251,34 @@ async fn reconcile(
             let mut progress = receipt.progress.lock().expect("Claude receipt state");
             if outcome != Dispatch::TransportWritten {
                 progress.phase = Phase::Closed;
-                return Ok(outcome);
+                return Ok(Some(outcome));
             }
             progress.phase = Phase::Durable;
+            Ok(None)
         }
     }
+}
+
+async fn reconcile(service: &impl OutcomeSink, receipt: &Receipt) -> Result<Dispatch, DispatchError> {
+    let _publish = receipt.publish.lock().await;
+    if let Some(done) = reconcile_phase(service, receipt).await? { return Ok(done); }
     let (status, reply) = {
-        let progress = receipt.progress.lock().expect("Claude receipt state");
-        (progress.pending_status, progress.pending_reply.clone())
+        let p = receipt.progress.lock().expect("Claude receipt state");
+        (p.pending_status, p.pending_reply.clone())
     };
     let mut outcome = Dispatch::TransportWritten;
-    for frame in [status.map(Frame::Status), reply.map(Frame::Reply)]
-        .into_iter()
-        .flatten()
-    {
-        let publication =
-            if matches!(frame, Frame::Status(_)) && receipt.started.elapsed() >= STATUS_WINDOW {
-                Ok(false)
-            } else {
-                publish_frame(service, receipt, &frame).await
-            };
-        if publication.is_err() {
-            outcome = Dispatch::Uncertain;
-            if !record_uncertainty(service, receipt, &frame).await {
-                continue;
-            }
-        }
-        let mut progress = receipt.progress.lock().expect("Claude receipt state");
+    for frame in [status.map(Frame::Status), reply.map(Frame::Reply)].into_iter().flatten() {
+        let pub_res = if matches!(frame, Frame::Status(_)) && receipt.started.elapsed() >= STATUS_WINDOW {
+            Ok(false)
+        } else {
+            publish_frame(service, receipt, &frame).await
+        };
+        if pub_res.is_err() { outcome = Dispatch::Uncertain; }
+        if pub_res.is_err() && !record_uncertainty(service, receipt, &frame).await { continue; }
+        let mut p = receipt.progress.lock().expect("Claude receipt state");
         match frame {
-            Frame::Status(_) => progress.pending_status = None,
-            Frame::Reply(_) => progress.pending_reply = None,
+            Frame::Status(_) => p.pending_status = None,
+            Frame::Reply(_) => p.pending_reply = None,
         }
     }
     Ok(outcome)
@@ -325,48 +316,18 @@ async fn receive_frame(
     actual: Peer,
     bytes: &[u8],
 ) -> Result<bool, DispatchError> {
-    let (receipt, frame) = {
-        let candidates = receipts.current();
-        let mut matches = candidates.iter().filter_map(|receipt| {
-            let frame = peer::decode(
-                bytes,
-                receipt.endpoint.peer,
-                actual,
-                receipt.message,
-                receipt.reply_allowed,
-            )?;
-            if matches!(frame, Frame::Status(_)) && receipt.started.elapsed() >= STATUS_WINDOW {
-                return None;
-            }
-            Some((receipt.clone(), frame))
-        });
-        let Some(matching) = matches.next() else {
-            return Ok(false);
-        };
-        if matches.next().is_some() {
-            return Ok(false);
-        }
-        matching
+    let Some((receipt, frame)) = find_matching_frame(receipts, actual, bytes) else {
+        return Ok(false);
     };
     if host.endpoint(&receipt.target).as_ref() != Some(&receipt.endpoint) {
         return Ok(false);
     }
-    {
-        let mut progress = receipt.progress.lock().expect("Claude receipt state");
-        match progress.phase {
-            Phase::Writing | Phase::Result(_) => {
-                match frame {
-                    Frame::Status(status) => progress.pending_status = Some(status),
-                    Frame::Reply(body) => {
-                        progress.pending_reply.get_or_insert(body);
-                    }
-                }
-                return Ok(true);
-            }
-            Phase::Closed => return Ok(false),
-            Phase::Durable => {}
-        }
-    }
+    let Some(frame) = accept_if_durable(&receipt, frame) else {
+        return Ok(true);
+    };
+    let Some(frame) = frame else {
+        return Ok(false);
+    };
     let _publish = receipt.publish.lock().await;
     {
         let progress = receipt.progress.lock().expect("Claude receipt state");
@@ -379,6 +340,35 @@ async fn receive_frame(
         }
     }
     publish_frame(service, &receipt, &frame).await
+}
+
+fn find_matching_frame(receipts: &Receipts, actual: Peer, bytes: &[u8]) -> Option<(Arc<Receipt>, Frame)> {
+    let candidates = receipts.current();
+    let mut matches = candidates.iter().filter_map(|r| decode_live_frame(r, actual, bytes));
+    let matching = matches.next()?;
+    matches.next().is_none().then_some(matching)
+}
+
+fn decode_live_frame(r: &Arc<Receipt>, actual: Peer, bytes: &[u8]) -> Option<(Arc<Receipt>, Frame)> {
+    let frame = peer::decode(bytes, r.endpoint.peer, actual, r.message, r.reply_allowed)?;
+    if matches!(frame, Frame::Status(_)) && r.started.elapsed() >= STATUS_WINDOW { return None; }
+    Some((r.clone(), frame))
+}
+
+fn accept_if_durable(receipt: &Receipt, frame: Frame) -> Option<Option<Frame>> {
+    let mut p = receipt.progress.lock().expect("Claude receipt state");
+    match p.phase {
+        Phase::Writing | Phase::Result(_) => { stage_pending_frame(&mut p, frame); None }
+        Phase::Closed => Some(None),
+        Phase::Durable => Some(Some(frame)),
+    }
+}
+
+fn stage_pending_frame(p: &mut Progress, frame: Frame) {
+    match frame {
+        Frame::Status(status) => p.pending_status = Some(status),
+        Frame::Reply(body) => { p.pending_reply.get_or_insert(body); }
+    }
 }
 
 #[cfg(test)]

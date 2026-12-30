@@ -131,6 +131,14 @@ pub(super) async fn ask(
     answer.await.map_err(|_| refused())
 }
 
+async fn wait_control_eof(control: &mut Control) -> io::Result<Option<Verification>> {
+    if control.input.fill_buf().await?.is_empty() {
+        Ok(None)
+    } else {
+        Err(refused())
+    }
+}
+
 /// A single owner handles replies and detects control EOF even with an idle shim.
 pub(super) async fn verify_control(
     control: &mut Control,
@@ -139,14 +147,10 @@ pub(super) async fn verify_control(
     mut requests: mpsc::Receiver<Verification>,
 ) -> io::Result<()> {
     loop {
-        let control_event = async {
-            if control.input.fill_buf().await?.is_empty() {
-                Ok(None)
-            } else {
-                Err(refused())
-            }
-        };
-        let next = first_ready(control_event, async { Ok(requests.recv().await) }).await?;
+        let next = first_ready(wait_control_eof(control), async {
+            Ok(requests.recv().await)
+        })
+        .await?;
         let Some((reenroll, reply)) = next else {
             return Ok(());
         };

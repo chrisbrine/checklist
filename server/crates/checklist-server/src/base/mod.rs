@@ -64,20 +64,20 @@ pub async fn migrate_only() -> Result<(), Box<dyn Error>> {
     Store::migrate(&pool, checklist_store_migrations::migrator())
         .await
         .map_err(|_| "database migration failed")?;
-    let mut connection = pool
+    let mut conn = pool
         .acquire()
         .await
         .map_err(|_| "could not connect to read migration ledger")?;
-    let ledger = dependencies::migration_ledger(&mut connection)
+    let ledger = dependencies::migration_ledger(&mut conn)
         .await
         .map_err(|_| "could not read migration ledger")?
         .ok_or("migration ledger does not match this server")?;
-    let mut output = std::io::stdout().lock();
+    let mut out = std::io::stdout().lock();
     for (version, checksum, success) in ledger {
         let hex: String = checksum.iter().map(|b| format!("{b:02x}")).collect();
-        writeln!(output, "{version}:{hex}:{success}")?;
+        writeln!(out, "{version}:{hex}:{success}")?;
     }
-    Ok(output.flush()?)
+    Ok(out.flush()?)
 }
 /// Explicit document routes receive the larger ingress limit. Both routers
 /// share the request, decode and queued output budget.
@@ -93,12 +93,14 @@ async fn serve(
     initialize_process();
     let config = Settings::load()?;
     let tls = tls::configure(&config).await?;
-    let (database, objects) = tokio::try_join!(
-        dependencies::database(&config),
-        dependencies::objects(&config)
-    )?;
+    let (database, objects) =
+        tokio::try_join!(dependencies::database(&config), dependencies::objects(&config))?;
     let postgres = database.as_ref().clone();
-    let mut probes = make_probes(postgres.clone(), objects, &config);
+    let mut probes = Probes::new(postgres.clone(), objects, config.migrate_on_start);
+    probes.attach_profiling(ProfilingControl::new(
+        config.jemalloc_profiling,
+        config.jemalloc_profile_dir.clone(),
+    ));
     let (client, operator, client_authority, operator_authority) = bind_listeners(&config).await?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runtime = if composed {
@@ -116,20 +118,12 @@ async fn serve(
     );
     let client_routes =
         listener::client_connection(routing::authority_ingress(client_routes, client_authority));
-    let shutdown = shutdown_signal()?;
-    let control = Control::new();
-    let client = bounded_server(client, CLIENT_CONNECTIONS, &control);
+    let (shutdown, control) = (shutdown_signal()?, Control::new());
+    let client = serve_client(bounded_server(client, CLIENT_CONNECTIONS, &control), client_routes, tls);
     let operator = bounded_server(operator, OPERATOR_CONNECTIONS, &control);
-    let client = serve_client(client, client_routes, tls);
-    let serve = async move {
-        tokio::try_join!(client, operator.serve(operator_routes.into_make_service()))
-    };
+    let serve = async move { tokio::try_join!(client, operator.serve(operator_routes.into_make_service())) };
     tokio::pin!(serve);
-    migrate_probe(
-        config.migrate_on_start && runtime.is_none(),
-        &probes,
-        postgres,
-    );
+    migrate_probe(config.migrate_on_start && runtime.is_none(), &probes, postgres);
     log_listening();
     tokio::select! {
         _result = &mut serve => { _result?; }
@@ -137,21 +131,11 @@ async fn serve(
             probes.start_quiescing();
             let _ = shutdown_tx.send(true);
             control.graceful_shutdown(Some(DRAIN_TIMEOUT));
-            if let Ok(result) = timeout(DRAIN_TIMEOUT, &mut serve).await {
-                result?;
-            }
+            if let Ok(result) = timeout(DRAIN_TIMEOUT, &mut serve).await { result?; }
         }
     }
     log_stopped();
     Ok(())
-}
-fn make_probes(pg: sqlx::PgPool, obj: object_store::aws::AmazonS3, cfg: &Settings) -> Probes {
-    let mut p = Probes::new(pg, obj, cfg.migrate_on_start);
-    p.attach_profiling(ProfilingControl::new(
-        cfg.jemalloc_profiling,
-        cfg.jemalloc_profile_dir.clone(),
-    ));
-    p
 }
 
 fn bounded_server(socket: TcpListener, connections: usize, control: &Control) -> Server<Peer> {
@@ -170,23 +154,38 @@ fn bounded_server(socket: TcpListener, connections: usize, control: &Control) ->
         .writev(true);
     server
 }
+#[cfg(unix)]
 fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
-    #[cfg(unix)]
     let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
     Ok(async move {
-        #[cfg(unix)]
-        let res = tokio::select! {
-            _ = terminate.recv() => { tracing::info!(signal = "SIGTERM", "shutting down"); return; }
-            r = signal::ctrl_c() => r,
-        };
-        #[cfg(not(unix))]
-        let res = signal::ctrl_c().await;
-        if res.is_ok() {
-            tracing::info!(signal = "SIGINT", "shutting down");
-        } else {
-            tracing::error!("could not listen for SIGINT");
+        let mut sigterm = std::pin::pin!(terminate.recv());
+        let mut ctrl_c = std::pin::pin!(signal::ctrl_c());
+        let res = std::future::poll_fn(|cx| match sigterm.as_mut().poll(cx) {
+            std::task::Poll::Ready(_) => std::task::Poll::Ready(None),
+            std::task::Poll::Pending => ctrl_c.as_mut().poll(cx).map(Some),
+        })
+        .await;
+        match res {
+            None => tracing::info!(signal = "SIGTERM", "shutting down"),
+            Some(ctrl) => log_sigint(ctrl),
         }
     })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    Ok(async { log_sigint(signal::ctrl_c().await) })
+}
+
+fn log_sigint(res: std::io::Result<()>) {
+    if res.is_ok() {
+        tracing::info!(signal = "SIGINT", "shutting down");
+    } else {
+        log_sigint_error();
+    }
+}
+fn log_sigint_error() {
+    tracing::error!("could not listen for SIGINT");
 }
 fn initialize_process() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -219,7 +218,7 @@ async fn bind_listeners(
         .map_err(|_| "could not bind operator listener")?;
     let operator_authority = operator.local_addr()?.to_string().parse()?;
     let client_authority = match &config.authority {
-        Some(authority) => authority.0.clone(),
+        Some(a) => a.0.clone(),
         None => client.local_addr()?.to_string().parse()?,
     };
     Ok((client, operator, client_authority, operator_authority))
@@ -233,63 +232,60 @@ fn compose_routes(
     config: Option<&Settings>,
 ) -> (Router, Router) {
     let budget = FrameBudget::default();
-    let (application, documents, streams, mcp, webhooks) = if let Some(runtime) = &runtime {
-        let routes = runtime.registry.routers();
-        probes.attach_store(runtime.store.clone());
+    let app = |r, k| routing::application_ingress(r, budget.clone(), k);
+    let (application, documents, streams, mcp, webhooks) = if let Some(rt) = runtime {
+        let r = rt.registry.routers();
+        probes.attach_store(rt.store.clone());
         probes.finish_starting();
-        let mcp = runtime.registry.protect_mcp(routing::application_ingress(
-            routes.mcp,
-            budget.clone(),
-            FrameKind::Ordinary,
-        ));
+        let mcp = rt.registry.protect_mcp(app(r.mcp, FrameKind::Ordinary));
         (
             application
-                .merge(routes.ordinary)
-                .merge(runtime.inactive_hints.clone()),
-            documents.merge(routes.documents),
-            routes.streams.merge(runtime.delivery_hints.clone()),
+                .merge(r.ordinary)
+                .merge(rt.inactive_hints.clone()),
+            documents.merge(r.documents),
+            r.streams.merge(rt.delivery_hints.clone()),
             mcp,
-            routes.webhooks,
+            r.webhooks,
         )
     } else {
-        let empty = Router::new;
-        (application, documents, empty(), empty(), empty())
+        (
+            application,
+            documents,
+            Router::new(),
+            Router::new(),
+            Router::new(),
+        )
     };
-    let app = |r, k| routing::application_ingress(r, budget.clone(), k);
-    let client_routes = routing::health_ingress(probes.client_routes())
+    let mut client_routes = routing::health_ingress(probes.client_routes())
         .merge(app(application, FrameKind::Ordinary))
         .merge(app(documents, FrameKind::Document))
         .merge(routing::stream_ingress(streams, budget.clone()))
         .merge(webhook_ingress::webhook_ingress(webhooks, budget.clone()))
         .merge(mcp);
-    let client_routes =
+    client_routes =
         browser_ingress::protect_client_routes(client_routes, runtime.as_ref(), config, budget);
-    let client_routes = match runtime {
-        Some(runtime) => application::integration_trigger::layer(
-            client_routes,
-            runtime.integration_trigger.clone(),
-        ),
-        None => client_routes,
-    };
-    let client_routes = checklist_api_registry::metrics::http_observability_layer(client_routes);
-    let operator_routes =
-        checklist_api_registry::metrics::http_observability_layer(routing::authority_ingress(
-            routing::health_ingress(probes.operator_routes()),
-            operator_authority,
-        ));
-    (client_routes, operator_routes)
+    if let Some(rt) = runtime {
+        client_routes =
+            application::integration_trigger::layer(client_routes, rt.integration_trigger.clone());
+    }
+    let obs = checklist_api_registry::metrics::http_observability_layer;
+    let op_routes = routing::authority_ingress(
+        routing::health_ingress(probes.operator_routes()),
+        operator_authority,
+    );
+    (obs(client_routes), obs(op_routes))
 }
+
 async fn serve_client(
     client: Server<Peer>,
     client_routes: Router,
     tls: Option<axum_server::tls_rustls::RustlsConfig>,
 ) -> std::io::Result<()> {
     let routes = client_routes.into_make_service_with_connect_info::<TransportOutput>();
-    match tls {
-        Some(tls) => {
-            let acceptor = RustlsAcceptor::new(tls).handshake_timeout(HANDSHAKE_TIMEOUT);
-            client.acceptor(acceptor).serve(routes).await
-        }
-        None => client.serve(routes).await,
+    if let Some(tls) = tls {
+        let acceptor = RustlsAcceptor::new(tls).handshake_timeout(HANDSHAKE_TIMEOUT);
+        client.acceptor(acceptor).serve(routes).await
+    } else {
+        client.serve(routes).await
     }
 }

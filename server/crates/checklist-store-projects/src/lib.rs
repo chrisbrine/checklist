@@ -191,11 +191,9 @@ pub fn effective_policy(raw: &Value, kind: &str) -> Value {
             roles[role] = rule.clone();
         }
     }
-    if let Some(rule) = override_for_kind {
-        for field in ["required_gates", "allow_human_decision_evidence"] {
-            if let Some(value) = rule.get(field) {
-                policy[field] = value.clone();
-            }
+    for field in ["required_gates", "allow_human_decision_evidence"] {
+        if let Some(value) = override_for_kind.and_then(|rule| rule.get(field)) {
+            policy[field] = value.clone();
         }
     }
     policy["roles"] = roles;
@@ -230,20 +228,24 @@ pub fn resource_etag(
 ) -> Result<String, Error> {
     let mut stable = data.clone();
     if content_validator.is_some() {
-        let value = if stable.get("tickets_page").is_some() {
-            &mut stable["tickets_page"]
-        } else {
-            &mut stable
-        };
-        if let Some(value) = value.as_object_mut() {
-            for key in ["next_cursor", "previous_cursor", "content_cursor"] {
-                value.remove(key);
-            }
-        }
+        strip_cursor_fields(&mut stable);
     }
     let rev = data["revision"].as_i64().unwrap_or(1);
     let digest = Digest::canonical(&(binding, method, project, args, stable, content_validator))?;
     Ok(format!("\"{rev}-{digest}\""))
+}
+
+fn strip_cursor_fields(stable: &mut Value) {
+    let value = if stable.get("tickets_page").is_some() {
+        &mut stable["tickets_page"]
+    } else {
+        stable
+    };
+    if let Some(value) = value.as_object_mut() {
+        for key in ["next_cursor", "previous_cursor", "content_cursor"] {
+            value.remove(key);
+        }
+    }
 }
 
 #[derive(Debug)]

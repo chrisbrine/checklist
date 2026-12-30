@@ -17,6 +17,7 @@ pub(crate) async fn bulk_selection(
         return Err(Fault::rule("INVALID_INPUT"));
     }
     let item_ids = ids(explicit, MAX_SNAPSHOT_ROWS as usize)?;
+    let item_id_refs: Vec<&str> = item_ids.iter().map(String::as_str).collect();
     let (manifest, (definition, _)) = (manifest(db, round).await?, parts(db, round).await?);
     let schema = &definition.body["schema"];
     let parsed = Definition::parse(schema, required(&round.body, "type_id")?)?;
@@ -25,7 +26,7 @@ pub(crate) async fn bulk_selection(
         round,
         manifest.as_ref(),
         &f,
-        explicit.map(|_| item_ids.as_slice()),
+        explicit.map(|_| item_id_refs.as_slice()),
     );
     let list = config(args.get("list"), schema)?;
     let rows = ordered_rows(db, query, &list, schema, MAX_SNAPSHOT_ROWS + 1).await?;

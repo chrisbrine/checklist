@@ -3,10 +3,13 @@
 mod export;
 mod idle;
 mod lanes;
+pub mod object_retention;
 mod restore;
 mod retention;
+mod terminal;
 
 pub use lanes::BackupLanes;
+pub use terminal::{finish_capture, finish_export, finish_prune};
 
 use checklist_domain::{
     backup_records::{Method, RestoreSource},
@@ -177,33 +180,47 @@ impl BackupWorker {
             .await
             .map_err(|_| Error::EffectRequiresReconciliation)?;
         match result {
-            Ok(mut verified) => {
-                verified.telemetry.phase_ms.begin_ms = begin_ms;
-                operation
-                    .finish(async move |db| {
-                        checklist_api_objects::object_retention::finish_capture(db, id, verified)
-                            .await
-                    })
-                    .await?;
-                store.rearm_backup_waiters().await?;
+            Ok(verified) => {
+                self.complete_capture(store, operation, id, begin_ms, verified)
+                    .await?
             }
-            Err(error) => {
-                self.captures
-                    .abort(id)
-                    .await
-                    .map_err(|_| Error::EffectRequiresReconciliation)?;
-                let source = match error {
-                    StorageError::CaptureSourceMissing(object) => Some(object),
-                    _ => None,
-                };
-                operation
-                    .finish(async move |db| {
-                        record_capture_failure(db, id, error.code(), source).await
-                    })
-                    .await?;
-            }
+            Err(error) => self.fail_capture(operation, id, error).await?,
         }
         Ok(())
+    }
+
+    async fn complete_capture(
+        &self,
+        store: &Store,
+        operation: &mut PrivateOperation<'_>,
+        id: Uuid,
+        begin_ms: u64,
+        mut verified: checklist_object_recovery::backups::VerifiedCapture,
+    ) -> Result<(), Error> {
+        verified.telemetry.phase_ms.begin_ms = begin_ms;
+        operation
+            .finish(async move |db| finish_capture(db, id, verified).await)
+            .await?;
+        store.rearm_backup_waiters().await
+    }
+
+    async fn fail_capture(
+        &self,
+        operation: &mut PrivateOperation<'_>,
+        id: Uuid,
+        error: StorageError,
+    ) -> Result<(), Error> {
+        self.captures
+            .abort(id)
+            .await
+            .map_err(|_| Error::EffectRequiresReconciliation)?;
+        let source = match error {
+            StorageError::CaptureSourceMissing(object) => Some(object),
+            _ => None,
+        };
+        operation
+            .finish(async move |db| record_capture_failure(db, id, error.code(), source).await)
+            .await
     }
 
     async fn materialize_with_drain_retry(
@@ -211,15 +228,7 @@ impl BackupWorker {
         id: Uuid,
         files: CaptureFiles<'_>,
     ) -> Result<checklist_object_recovery::backups::VerifiedCapture, StorageError> {
-        for attempt in 0..20 {
-            match self.captures.materialize(id, files, &self.dump).await {
-                Err(StorageError::CaptureBlocked) if attempt < 19 => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                outcome => return outcome,
-            }
-        }
-        Err(StorageError::CaptureBlocked)
+        materialize_with_retry(&self.captures, &self.dump, id, files).await
     }
 
     async fn prune(&self, operation: &mut PrivateOperation<'_>) -> Result<(), Error> {
@@ -245,15 +254,7 @@ impl BackupWorker {
         }
         self.next_cleanup_sweep = now + Duration::from_secs(30);
         store.reconcile_private_restore_holds().await?;
-        for batch in pending_generation_scratch_ids(&self.scratch).chunks(64) {
-            match store.terminal_backup_create_ids(batch).await {
-                Ok(terminal) => retire_terminal_scratch(&self.scratch, &terminal).await,
-                Err(error) => {
-                    eprintln!("private scratch sweep deferred [{error:?}]");
-                    break;
-                }
-            }
-        }
+        sweep_terminal_scratch(store, &self.scratch).await;
         if let Err(error) = self.cleanup.sweep(&mut self.cleanup_sweep).await {
             eprintln!("private object sweep deferred [{}]", error.code());
         }
@@ -264,6 +265,32 @@ impl BackupWorker {
             eprintln!("private clear schedule deferred [{}]", error.code());
         }
         Ok(())
+    }
+}
+
+async fn materialize_with_retry(
+    captures: &Captures,
+    dump: &PgDump,
+    id: Uuid,
+    files: CaptureFiles<'_>,
+) -> Result<checklist_object_recovery::backups::VerifiedCapture, StorageError> {
+    for attempt in 0..20 {
+        let outcome = captures.materialize(id, files, dump).await;
+        if !matches!(outcome, Err(StorageError::CaptureBlocked)) || attempt == 19 {
+            return outcome;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(StorageError::CaptureBlocked)
+}
+
+async fn sweep_terminal_scratch(store: &Store, scratch: &std::path::Path) {
+    for batch in pending_generation_scratch_ids(scratch).chunks(64) {
+        let Ok(terminal) = store.terminal_backup_create_ids(batch).await else {
+            eprintln!("private scratch sweep deferred");
+            break;
+        };
+        retire_terminal_scratch(scratch, &terminal).await;
     }
 }
 

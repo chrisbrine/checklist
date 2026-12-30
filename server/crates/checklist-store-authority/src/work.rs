@@ -116,16 +116,7 @@ impl FenceSet {
 }
 
 async fn retry_discovery(db: &mut PgConnection) -> Fault {
-    match sqlx::query(
-        "DO $$ BEGIN RAISE EXCEPTION USING ERRCODE='40001',
-        MESSAGE='Work authority lock set changed'; END $$",
-    )
-    .execute(db)
-    .await
-    {
-        Err(error) => error.into(),
-        Ok(_) => Error::Conflict.into(),
-    }
+    checklist_store_core::retry_discovery(db).await.into()
 }
 
 /// Keep this value on the transaction that acquired its locks.

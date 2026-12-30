@@ -1,0 +1,21 @@
+[package]
+name = "checklist-store-media-deletion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
+checklist-store-retention-effects = { path = "../checklist-store-retention-effects" }
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["uuid", "json", "time"] }
+time.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

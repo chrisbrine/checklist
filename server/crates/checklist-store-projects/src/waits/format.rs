@@ -55,34 +55,27 @@ pub(super) struct LookupMaps {
     pub sessions: BTreeMap<(String, String), SessionMeta>,
 }
 
+fn lookup<'a, V>(map: &'a BTreeMap<(String, String), V>, p: &str, id: &str) -> Option<&'a V> {
+    map.get(&(p.to_owned(), id.to_owned()))
+}
+
 pub(super) fn project_wait(row: &RawWaitRow, maps: &LookupMaps, direction: Option<&str>) -> Value {
-    let waiter = build_waiter(row, maps);
-    let target = build_target(row, maps);
-    let release_event = row.details["release_event"].as_str().unwrap_or("completion");
+    let (waiter, target) = (build_waiter(row, maps), build_target(row, maps));
+    let release_event = row.details["release_event"]
+        .as_str()
+        .unwrap_or("completion");
     let release_met = target_release_met(&target, release_event, &row.state);
     let mut out = json!({
-        "id": row.id,
-        "wait_id": row.id,
-        "project_id": row.project_id,
-        "revision": row.revision,
-        "wait_kind": "coordination_wait",
-        "state": row.state,
-        "reason": row.details["reason"],
-        "responsible_party": row.details["responsible_party"],
-        "release_event": release_event,
-        "release_condition_met": release_met,
-        "waiter": waiter,
-        "target": target,
-        "waiting_task_id": row.task_id,
-        "target_id": row.parent_id,
-        "created_at": row.created_at,
+        "id": row.id, "wait_id": row.id, "project_id": row.project_id, "revision": row.revision,
+        "wait_kind": "coordination_wait", "state": row.state, "reason": row.details["reason"],
+        "responsible_party": row.details["responsible_party"], "release_event": release_event,
+        "release_condition_met": release_met, "waiter": waiter, "target": target,
+        "waiting_task_id": row.task_id, "target_id": row.parent_id, "created_at": row.created_at,
         "created_by_session_id": row.details["created_by_session_id"],
         "withdrawn_reason": row.details["withdrawn_reason"],
         "release_reason": row.details["release_reason"],
         "released_by_event": row.details["released_by_event"],
-        "grants_authority": false,
-        "changes_readiness": false,
-        "subscribes_session": false
+        "grants_authority": false, "changes_readiness": false, "subscribes_session": false
     });
     if let Some(dir) = direction {
         out["direction"] = json!(dir);
@@ -92,25 +85,20 @@ pub(super) fn project_wait(row: &RawWaitRow, maps: &LookupMaps, direction: Optio
 
 fn build_waiter(row: &RawWaitRow, maps: &LookupMaps) -> Value {
     let raw = &row.details["waiter"];
-    let kind = raw["kind"].as_str().unwrap_or("ticket_handler");
     let ticket = row
         .task_id
         .as_deref()
-        .and_then(|tid| maps.tickets.get(&(row.project_id.clone(), tid.to_owned())));
-    if kind == "session" {
+        .and_then(|id| lookup(&maps.tickets, &row.project_id, id));
+    if raw["kind"].as_str().unwrap_or("ticket_handler") == "session" {
         return build_session_waiter(row, raw, ticket, maps);
     }
-    let current_recipient = ticket.and_then(ticket_handler_json);
     json!({
-        "kind": "ticket_handler",
-        "follows_current_handler": true,
-        "task_id": row.task_id,
-        "key": ticket.map(|t| t.key.as_str()),
-        "title": ticket.map(|t| t.title.as_str()),
+        "kind": "ticket_handler", "follows_current_handler": true, "task_id": row.task_id,
+        "key": ticket.map(|t| t.key.as_str()), "title": ticket.map(|t| t.title.as_str()),
         "status_name": ticket.map(|t| t.status_name.as_str()),
         "status_category": ticket.map(|t| t.status_category.as_str()),
         "readiness": ticket.map(|t| t.readiness.as_str()),
-        "current_recipient": current_recipient
+        "current_recipient": ticket.and_then(ticket_handler_json)
     })
 }
 
@@ -122,76 +110,58 @@ fn build_session_waiter(
 ) -> Value {
     let session_id = raw["session_id"].as_str().unwrap_or_default();
     let expected_gen = raw["authorization_generation"].as_i64();
-    let sess = maps
-        .sessions
-        .get(&(row.project_id.clone(), session_id.to_owned()));
-    let binding_state = session_binding_state(sess, expected_gen);
-    json!({
-        "kind": "session",
-        "follows_current_handler": false,
-        "bound_recipient_only": true,
-        "session_id": session_id,
-        "bound_generation": expected_gen,
-        "current_generation": sess.map(|s| s.authorization_generation),
-        "provider": sess.map(|s| s.provider.as_str()),
-        "actor_display": sess.and_then(|s| s.display.as_deref()),
-        "binding_state": binding_state,
-        "task_id": row.task_id,
-        "key": ticket.map(|t| t.key.as_str()),
-        "title": ticket.map(|t| t.title.as_str()),
-        "current_recipient": (binding_state == "active").then(|| json!({
-            "kind": "session",
-            "session_id": session_id,
+    let sess = lookup(&maps.sessions, &row.project_id, session_id);
+    let state = session_binding_state(sess, expected_gen);
+    let recipient = (state == "active").then(|| {
+        json!({
+            "kind": "session", "session_id": session_id,
             "authorization_generation": sess.map(|s| s.authorization_generation),
             "provider": sess.map(|s| s.provider.as_str()),
             "actor_display": sess.and_then(|s| s.display.as_deref())
-        }))
+        })
+    });
+    json!({
+        "kind": "session", "follows_current_handler": false, "bound_recipient_only": true,
+        "session_id": session_id, "bound_generation": expected_gen,
+        "current_generation": sess.map(|s| s.authorization_generation),
+        "provider": sess.map(|s| s.provider.as_str()),
+        "actor_display": sess.and_then(|s| s.display.as_deref()),
+        "binding_state": state, "task_id": row.task_id,
+        "key": ticket.map(|t| t.key.as_str()), "title": ticket.map(|t| t.title.as_str()),
+        "current_recipient": recipient
     })
 }
 
 fn build_target(row: &RawWaitRow, maps: &LookupMaps) -> Value {
     let raw = &row.details["target"];
-    let kind = raw["kind"].as_str().unwrap_or("ticket");
     let target_id = row.parent_id.as_deref().unwrap_or_default();
-    match kind {
+    match raw["kind"].as_str().unwrap_or("ticket") {
         "triage" => {
-            let tr = maps
-                .triages
-                .get(&(row.project_id.clone(), target_id.to_owned()));
+            let tr = lookup(&maps.triages, &row.project_id, target_id);
             json!({
-                "kind": "triage",
-                "triage_id": target_id,
-                "key": tr.map(|t| t.key.as_str()),
-                "name": tr.map(|t| t.name.as_str()),
+                "kind": "triage", "triage_id": target_id,
+                "key": tr.map(|t| t.key.as_str()), "name": tr.map(|t| t.name.as_str()),
                 "archived": tr.map(|t| t.archived),
                 "orchestrator_session_id": tr.and_then(|t| t.orchestrator_session_id.as_deref())
             })
         }
         "session" => {
-            let sess = maps
-                .sessions
-                .get(&(row.project_id.clone(), target_id.to_owned()));
+            let s = lookup(&maps.sessions, &row.project_id, target_id);
             json!({
-                "kind": "session",
-                "session_id": target_id,
-                "provider": sess.map(|s| s.provider.as_str()),
-                "actor_display": sess.and_then(|s| s.display.as_deref()),
-                "binding_state": session_binding_state(sess, raw["authorization_generation"].as_i64())
+                "kind": "session", "session_id": target_id,
+                "provider": s.map(|x| x.provider.as_str()),
+                "actor_display": s.and_then(|x| x.display.as_deref()),
+                "binding_state": session_binding_state(s, raw["authorization_generation"].as_i64())
             })
         }
         _ => {
-            let t = maps
-                .tickets
-                .get(&(row.project_id.clone(), target_id.to_owned()));
+            let t = lookup(&maps.tickets, &row.project_id, target_id);
             json!({
-                "kind": "ticket",
-                "task_id": target_id,
-                "key": t.map(|t| t.key.as_str()),
-                "title": t.map(|t| t.title.as_str()),
-                "status_name": t.map(|t| t.status_name.as_str()),
-                "status_category": t.map(|t| t.status_category.as_str()),
-                "archived": t.map(|t| t.archived),
-                "trashed": t.map(|t| t.trashed),
+                "kind": "ticket", "task_id": target_id,
+                "key": t.map(|x| x.key.as_str()), "title": t.map(|x| x.title.as_str()),
+                "status_name": t.map(|x| x.status_name.as_str()),
+                "status_category": t.map(|x| x.status_category.as_str()),
+                "archived": t.map(|x| x.archived), "trashed": t.map(|x| x.trashed),
                 "current_handler": t.and_then(ticket_handler_json)
             })
         }
@@ -201,40 +171,35 @@ fn build_target(row: &RawWaitRow, maps: &LookupMaps) -> Value {
 fn ticket_handler_json(t: &TicketMeta) -> Option<Value> {
     let session_id = t.handler_session_id.as_deref()?;
     Some(json!({
-        "kind": "ticket_handler",
-        "attempt_id": t.handler_attempt_id,
-        "session_id": session_id,
-        "actor_display": t.handler_display,
-        "provider": t.handler_provider,
+        "kind": "ticket_handler", "attempt_id": t.handler_attempt_id, "session_id": session_id,
+        "actor_display": t.handler_display, "provider": t.handler_provider,
         "authorization_generation": t.handler_generation
     }))
 }
 
 fn session_binding_state(sess: Option<&SessionMeta>, expected_gen: Option<i64>) -> &'static str {
-    let Some(s) = sess else {
-        return "missing";
-    };
+    let Some(s) = sess else { return "missing" };
     if s.ended || !matches!(s.state.as_str(), "active" | "connected") {
-        return "ended";
+        "ended"
+    } else if !s.grant_active {
+        "revoked"
+    } else if expected_gen.is_some_and(|g| g != s.authorization_generation) {
+        "stale_generation"
+    } else {
+        "active"
     }
-    if !s.grant_active {
-        return "revoked";
-    }
-    if expected_gen.is_some_and(|g| g != s.authorization_generation) {
-        return "stale_generation";
-    }
-    "active"
 }
 
 fn target_release_met(target: &Value, release_event: &str, state: &str) -> bool {
-    if state != "active" {
+    if state != "active" || release_event != "completion" {
         return false;
     }
-    if release_event == "completion" && target["kind"] == "ticket" {
-        return matches!(target["status_category"].as_str(), Some("done" | "canceled"));
+    match target["kind"].as_str() {
+        Some("ticket") => matches!(
+            target["status_category"].as_str(),
+            Some("done" | "canceled")
+        ),
+        Some("triage") => target["archived"] == true,
+        _ => false,
     }
-    if release_event == "completion" && target["kind"] == "triage" {
-        return target["archived"] == true;
-    }
-    false
 }

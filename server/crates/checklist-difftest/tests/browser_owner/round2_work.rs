@@ -28,43 +28,94 @@ pub(super) async fn seed_work_statuses(f: &Fixture) {
 }
 
 async fn verify_checkpoint_cross_session_and_release(http: &Http, reader: &mut Reader) {
-    let (ticket_a, attempt_a, claim_cmd, task_rev, orig_session) = {
-        let browser = Browser(http, reader);
-        let ticket_a = create_question_ticket(&browser, "Browser Claim Release").await;
-        let (attempt_a, claim_cmd, task_rev) = claim_without_leaking_token(&browser, &ticket_a).await;
-        let checkpoint = browser
-            .submit_owner("/v1/commands/work_checkpoint", "work_checkpoint", Some(PROJECT), &json!({"attempt_id": attempt_a, "progress": "First checkpoint"}))
-            .await;
-        assert_eq!(checkpoint["result"]["id"], attempt_a);
-        assert!(!checkpoint.to_string().contains("claim_token"));
-        (ticket_a, attempt_a, claim_cmd, task_rev, std::mem::replace(&mut reader.session, encode_secret(&[9; 16])))
-    };
+    let (ticket_a, attempt_a, claim_cmd, task_rev, orig_session) =
+        setup_initial_browser_claim(http, reader).await;
+    verify_cross_session_refusals(http, reader, &ticket_a, &attempt_a, &claim_cmd, task_rev).await;
+    reader.session = orig_session;
+    verify_original_session_recovery_and_release(
+        &Browser(http, reader),
+        &ticket_a,
+        &attempt_a,
+        &claim_cmd,
+        task_rev,
+    )
+    .await;
+}
+
+async fn setup_initial_browser_claim(
+    http: &Http,
+    reader: &mut Reader,
+) -> (String, String, String, i64, String) {
+    let browser = Browser(http, reader);
+    let ticket_a = create_question_ticket(&browser, "Browser Claim Release").await;
+    let (attempt_a, claim_cmd, task_rev) = claim_without_leaking_token(&browser, &ticket_a).await;
+    let checkpoint = browser
+        .submit_owner(
+            "/v1/commands/work_checkpoint",
+            "work_checkpoint",
+            Some(PROJECT),
+            &json!({"attempt_id": attempt_a, "progress": "First checkpoint"}),
+        )
+        .await;
+    assert_eq!(checkpoint["result"]["id"], attempt_a);
+    assert!(!checkpoint.to_string().contains("claim_token"));
+    let orig = std::mem::replace(&mut reader.session, encode_secret(&[9; 16]));
+    (ticket_a, attempt_a, claim_cmd, task_rev, orig)
+}
+
+async fn verify_cross_session_refusals(
+    http: &Http,
+    reader: &Reader,
+    ticket_a: &str,
+    attempt_a: &str,
+    claim_cmd: &str,
+    task_rev: i64,
+) {
     let recover_args = json!({
         "task_id": ticket_a, "expected_revision": task_rev, "attempt_id": attempt_a,
         "expected_attempt_revision": 2, "original_command_id": claim_cmd,
     });
-    {
-        let other_browser = Browser(http, reader);
-        let args = json!({"attempt_id": attempt_a, "progress": "Hijack attempt"});
-        let ch = body(other_browser.challenge_method("work_checkpoint", Some(PROJECT), &args, None)).await;
-        let payload = json!({"project_id": PROJECT, "args": args, "command_id": ch["command_id"]});
-        refused(
-            other_browser.signed(other_browser.post("/v1/commands/work_checkpoint", payload), &ch),
-            StatusCode::CONFLICT,
-            Some("STALE_CLAIM"),
-        )
-        .await;
-        let rch = body(other_browser.challenge_method("work_claim_recover", Some(PROJECT), &recover_args, None)).await;
-        let rpay = json!({"project_id": PROJECT, "args": recover_args, "command_id": rch["command_id"]});
-        refused(
-            other_browser.signed(other_browser.post("/v1/commands/work_claim_recover", rpay), &rch),
-            StatusCode::FORBIDDEN,
-            Some("FORBIDDEN"),
-        )
-        .await;
-    }
-    reader.session = orig_session;
-    let orig = Browser(http, reader);
+    let other_browser = Browser(http, reader);
+    let args = json!({"attempt_id": attempt_a, "progress": "Hijack attempt"});
+    let ch =
+        body(other_browser.challenge_method("work_checkpoint", Some(PROJECT), &args, None)).await;
+    let payload = json!({"project_id": PROJECT, "args": args, "command_id": ch["command_id"]});
+    refused(
+        other_browser.signed(
+            other_browser.post("/v1/commands/work_checkpoint", payload),
+            &ch,
+        ),
+        StatusCode::CONFLICT,
+        Some("STALE_CLAIM"),
+    )
+    .await;
+    let rch = body(other_browser.challenge_method(
+        "work_claim_recover",
+        Some(PROJECT),
+        &recover_args,
+        None,
+    ))
+    .await;
+    let rpay =
+        json!({"project_id": PROJECT, "args": recover_args, "command_id": rch["command_id"]});
+    refused(
+        other_browser.signed(
+            other_browser.post("/v1/commands/work_claim_recover", rpay),
+            &rch,
+        ),
+        StatusCode::FORBIDDEN,
+        Some("FORBIDDEN"),
+    )
+    .await;
+}
+
+async fn verify_original_session_recovery_and_release(
+    orig: &Browser<'_>,
+    ticket_a: &str,
+    attempt_a: &str,
+    claim_cmd: &str,
+    task_rev: i64,
+) {
     // Original session's token was NOT rotated by the refused cross-session recovery.
     let still_valid = orig
         .submit_owner("/v1/commands/work_checkpoint", "work_checkpoint", Some(PROJECT), &json!({"attempt_id": attempt_a, "progress": "Unrotated checkpoint"}))

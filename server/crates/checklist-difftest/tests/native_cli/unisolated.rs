@@ -29,8 +29,8 @@ async fn shared_host_socket_has_no_worker_catalog_or_claim_access() {
         "fixture peer must be unprivileged"
     );
     let mut child = spawn_shim(&shim, &socket);
-    let mut input = child.stdin.take().expect("shim input");
-    let mut output = BufReader::new(child.stdout.take().expect("shim output")).lines();
+    let input = child.stdin.take().expect("shim input");
+    let output = BufReader::new(child.stdout.take().expect("shim output")).lines();
     let steps = [
         ("initialize", json!({"protocolVersion":"2025-11-25"})),
         ("tools/list", json!({})),
@@ -39,33 +39,44 @@ async fn shared_host_socket_has_no_worker_catalog_or_claim_access() {
             json!({"name":"work_claim","arguments":{"task_id":"synthetic-ticket"}}),
         ),
     ];
-    timeout(Duration::from_secs(8), async {
-        let (mut connected, _) = sibling
-            .accept()
-            .await
-            .expect("shim reached the sibling socket");
-        assert_eq!(
-            connected.read(&mut [0]).await.expect("observe shim close"),
-            0,
-            "the shim must refuse the socket's non-root peer before reading a prelude"
-        );
-        for (id, (method, params)) in steps.into_iter().enumerate() {
-            let request = json!({"id":id,"jsonrpc":"2.0","method":method,"params":params});
-            input
-                .write_all(format!("{request}\n").as_bytes())
-                .await
-                .expect("send fixture MCP request");
-            let line = output.next_line().await.expect("read MCP line");
-            let reply: Value =
-                serde_json::from_str(&line.expect("shim still available")).expect("MCP envelope");
-            assert_eq!(reply["id"], id);
-            assert_restricted_reply(method, &reply);
-        }
-        drop(input);
-        assert!(child.wait().await.expect("reap shim").success());
-    })
+    timeout(
+        Duration::from_secs(8),
+        run_unisolated_exchange(sibling, input, output, &steps, &mut child),
+    )
     .await
     .expect("shared-host diagnostic deadline");
+}
+
+async fn run_unisolated_exchange(
+    sibling: UnixListener,
+    mut input: tokio::process::ChildStdin,
+    mut output: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    steps: &[(&str, Value)],
+    child: &mut tokio::process::Child,
+) {
+    let (mut connected, _) = sibling
+        .accept()
+        .await
+        .expect("shim reached the sibling socket");
+    assert_eq!(
+        connected.read(&mut [0]).await.expect("observe shim close"),
+        0,
+        "the shim must refuse the socket's non-root peer before reading a prelude"
+    );
+    for (id, (method, params)) in steps.iter().enumerate() {
+        let request = json!({"id":id,"jsonrpc":"2.0","method":method,"params":params});
+        input
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .expect("send fixture MCP request");
+        let line = output.next_line().await.expect("read MCP line");
+        let reply: Value =
+            serde_json::from_str(&line.expect("shim still available")).expect("MCP envelope");
+        assert_eq!(reply["id"], id);
+        assert_restricted_reply(method, &reply);
+    }
+    drop(input);
+    assert!(child.wait().await.expect("reap shim").success());
 }
 
 fn assert_restricted_reply(method: &str, reply: &Value) {

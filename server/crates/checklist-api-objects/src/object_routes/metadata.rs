@@ -14,24 +14,18 @@ struct Metadata {
     representation: Representation,
 }
 
-impl Metadata {
-    fn parse(uri: &axum::http::Uri) -> Result<Self, Failure> {
-        let Query(args) = Query::<Self>::try_from_uri(uri).map_err(|_| Failure::invalid())?;
+pub(super) async fn read(State(routes): State<Routes>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let result = async {
+        let caller = Caller::authenticate(&routes.commands.identity, &parts.headers).await?;
+        let Query(args) =
+            Query::<Metadata>::try_from_uri(&parts.uri).map_err(|_| Failure::invalid())?;
         if args.representation != Representation::Metadata
             || !identifier_valid(&args.project_id)
             || !identifier_valid(&args.attachment_id)
         {
             return Err(Failure::invalid());
         }
-        Ok(args)
-    }
-}
-
-pub(super) async fn read(State(routes): State<Routes>, request: Request) -> Response {
-    let (parts, _) = request.into_parts();
-    let result = async {
-        let caller = Caller::authenticate(&routes.commands.identity, &parts.headers).await?;
-        let args = Metadata::parse(&parts.uri)?;
         let issuer = caller.issuer("attachment_read", false);
         let mut db = routes
             .commands
@@ -46,35 +40,16 @@ pub(super) async fn read(State(routes): State<Routes>, request: Request) -> Resp
         db.commit()
             .await
             .map_err(checklist_store_core::Error::from)?;
-        let unchanged = matches_etag(&parts.headers, &etag)?;
-        let mut response = if unchanged {
-            StatusCode::NOT_MODIFIED.into_response()
-        } else {
-            routes.respond(&parts.extensions, Ok(json!({ "data": attachment })))
-        };
-        if unchanged || response.status().is_success() {
-            response.headers_mut().insert(
-                header::ETAG,
-                HeaderValue::from_str(&etag).expect("ASCII revision and digest"),
-            );
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, no-cache"),
-            );
-        }
-        Ok(response)
+        let data =
+            serde_json::to_value(attachment).map_err(|_| checklist_store_core::Error::Conflict)?;
+        Ok(crate::base::http_reply::conditional_view_response(
+            routes.project_response,
+            &parts.extensions,
+            &parts.headers,
+            &data,
+            Some(&etag),
+        )?)
     }
     .await;
     result.unwrap_or_else(|failure| routes.respond(&parts.extensions, Err(failure)))
-}
-
-fn matches_etag(headers: &HeaderMap, etag: &str) -> Result<bool, Failure> {
-    Ok(
-        scalar_header(headers, header::IF_NONE_MATCH.as_str())?.is_some_and(|values| {
-            values
-                .split(',')
-                .map(str::trim)
-                .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
-        }),
-    )
 }

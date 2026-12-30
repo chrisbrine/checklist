@@ -94,10 +94,9 @@ impl VerifiedLaunch {
             limit,
             || enter_workload_filesystem(uid, gid),
             || {
-                if Instant::now() >= deadline {
-                    return Err(io::Error::other("SOURCE_CAPTURE_TIMEOUT"));
-                }
-                Ok(())
+                (Instant::now() < deadline)
+                    .then_some(())
+                    .ok_or_else(|| io::Error::other("SOURCE_CAPTURE_TIMEOUT"))
             },
         )
     }
@@ -138,30 +137,8 @@ impl SourceCapture for BrokerSource {
         Ok((file.into(), serde_json::to_value(capture).map_err(io::Error::other)?))
     }
 
-    fn stage_file(
-        &self,
-        path: &str,
-        limit: u64,
-        deadline: Instant,
-    ) -> io::Result<(StagedFile, u64, String)> {
-        let _staging = self
-            .staging
-            .try_lock()
-            .map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
-        let staged = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    stage_verified_file(
-                        || self.verify_staging(),
-                        || self.launch.stage_workload_file(path, limit, deadline),
-                    )
-                })
-                .join()
-                .map_err(|_| io::Error::other("FILE_ACCESS_REQUIRED"))?
-        })?;
-        self.verify_staging()?;
-        let (file, size, sha256) = staged;
-        Ok((file.into(), size, sha256))
+    fn stage_file(&self, path: &str, limit: u64, deadline: Instant) -> io::Result<(StagedFile, u64, String)> {
+        stage_broker_file(self, path, limit, deadline)
     }
 
     fn sign(&self, project: &str, command: Uuid, proof: &str, report: Value) -> io::Result<Value> {
@@ -171,53 +148,35 @@ impl SourceCapture for BrokerSource {
 
 pub(super) async fn run() -> io::Result<()> {
     let (supervisor, control) = verified_supervisor_control()?;
-    let (reader, _control_writer) = control.into_split();
-    let mut control = BufReader::new(reader);
+    let mut control = BufReader::new(control.into_split().0);
     let mut provision = read_provision(&mut control).await?;
-    let socket = checklist_cli_host::inherited_stream(provision.channel_fd)?;
-    let file_user = (provision.workload_uid, socket.peer_cred()?.gid());
-    let (provider, scope) = provision.capture.provider();
-    let observed_profile = provision.capture.profile().map(Path::to_path_buf);
-    let command = ObservedCommand::for_capture(&provision.capture);
-    let observed = provision.capture.root()?;
+    let capture = provision.capture;
     let binding = provision.binding;
-    require_root_binding(&binding, provider, scope, observed.conversation)?;
-    let setup_path = observed.workspace.to_str().map(str::to_owned);
-    let channel = VerifiedChannel::check(
+    let (setup_path, channel, launch) = verify_launch(
         supervisor,
-        socket,
-        Launch {
-            provider_pid: provision.provider_pid,
-            workload_uid: provision.workload_uid,
-            executable_sha256: &provision.executable_sha256,
-            workspace: observed.workspace.clone(),
-        },
+        capture,
+        &binding,
+        (
+            provision.channel_fd,
+            provision.provider_pid,
+            provision.workload_uid,
+        ),
+        (
+            provision.executable_sha256,
+            &provision.allocated_conversations,
+        ),
     )?;
-    let (proof, workspace) = prove_workspace(&channel, &observed.workspace, &binding)?;
-    let launch = Arc::new(VerifiedLaunch {
-        proof,
-        workspace,
-        file_user,
-        provider_pid: provision.provider_pid,
-        provider,
-        command,
-        profile: observed_profile,
-        executable_sha256: provision.executable_sha256,
-        native_installation: binding.native_installation.clone(),
-    });
-    launch.verify()?;
-    require_allocation(&provision.allocated_conversations, observed.conversation)?;
     let (mut machine, source) = prepare_conversation(
-        &provision.origin,
-        provision.ca_pem.as_deref(),
-        provision.installation,
+        (
+            &provision.origin,
+            provision.ca_pem.as_deref(),
+            provision.installation,
+            provision.host.as_ref(),
+        ),
         provision.machine_credentials,
         &mut provision.attestor_pkcs8,
         launch,
     )?;
-    machine
-        .set_host(provision.host.as_ref())
-        .map_err(io::Error::other)?;
     let conversation = serve_conversation(
         &mut machine,
         &binding,
@@ -229,27 +188,66 @@ pub(super) async fn run() -> io::Result<()> {
     supervised(&mut control, conversation).await
 }
 
+fn verify_launch(
+    supervisor: Supervisor,
+    capture: Capture,
+    binding: &BrokerBinding,
+    (channel_fd, provider_pid, workload_uid): (i32, i32, u32),
+    (executable_sha256, allocated): (String, &[Uuid]),
+) -> io::Result<(Option<String>, VerifiedChannel, Arc<VerifiedLaunch>)> {
+    let socket = checklist_cli_host::inherited_stream(channel_fd)?;
+    let file_user = (workload_uid, socket.peer_cred()?.gid());
+    let (provider, scope) = capture.provider();
+    let command = ObservedCommand::for_capture(&capture);
+    let profile = capture.profile().map(Path::to_path_buf);
+    let observed = capture.root()?;
+    require_root_binding(binding, provider, scope, observed.conversation)?;
+    let setup_path = observed.workspace.to_str().map(str::to_owned);
+    let channel = VerifiedChannel::check(
+        supervisor,
+        socket,
+        Launch {
+            provider_pid,
+            workload_uid,
+            executable_sha256: &executable_sha256,
+            workspace: observed.workspace.clone(),
+        },
+    )?;
+    let proof = channel.proof();
+    if binding.root_fingerprint.to_string() != proof.workspace_fingerprint(&binding.root_ref)? {
+        return Err(proof_refused());
+    }
+    let workspace = BoundWorkspace::from_observed_root(&observed.workspace, binding)?;
+    let launch = Arc::new(VerifiedLaunch {
+        proof,
+        workspace,
+        file_user,
+        provider_pid,
+        provider,
+        command,
+        profile,
+        executable_sha256,
+        native_installation: binding.native_installation.clone(),
+    });
+    launch.verify()?;
+    if allocated != [observed.conversation] {
+        eprintln!("Checklist provider allocation requires exactly one observed conversation.");
+        return Err(proof_refused());
+    }
+    Ok((setup_path, channel, launch))
+}
+
 fn enter_workload_filesystem(uid: u32, gid: u32) -> io::Result<()> {
-    if uid == 0 {
-        return Err(io::Error::other("FILE_ACCESS_REQUIRED"));
-    }
-    // SAFETY: this dedicated OS thread exits immediately after staging.
-    // The raw syscall clears only this thread's supplemental group access.
-    let groups = unsafe { libc::syscall(libc::SYS_setgroups, 0, std::ptr::null::<libc::gid_t>()) };
-    if groups != 0 {
-        return Err(io::Error::other("FILE_ACCESS_REQUIRED"));
-    }
-    // SAFETY: Linux filesystem credentials are per-thread. The sentinel -1
-    // returns the current value without making a change.
-    let switched = unsafe {
-        libc::setfsgid(gid);
-        libc::setfsuid(uid);
-        libc::setfsgid(u32::MAX) as u32 == gid && libc::setfsuid(u32::MAX) as u32 == uid
-    };
-    if !switched {
-        return Err(io::Error::other("FILE_ACCESS_REQUIRED"));
-    }
-    Ok(())
+    // SAFETY: dedicated OS thread exits after staging; clear supplemental groups and set per-thread fsuid/fsgid.
+    let ok = uid != 0
+        && unsafe { libc::syscall(libc::SYS_setgroups, 0, std::ptr::null::<libc::gid_t>()) } == 0
+        && unsafe {
+            libc::setfsgid(gid);
+            libc::setfsuid(uid);
+            libc::setfsgid(u32::MAX) as u32 == gid && libc::setfsuid(u32::MAX) as u32 == uid
+        };
+    ok.then_some(())
+        .ok_or_else(|| io::Error::other("FILE_ACCESS_REQUIRED"))
 }
 
 async fn supervised(
@@ -283,27 +281,6 @@ fn require_root_binding(
     Ok(())
 }
 
-fn prove_workspace(
-    channel: &VerifiedChannel,
-    observed: &Path,
-    binding: &BrokerBinding,
-) -> io::Result<(Arc<ChannelProof>, BoundWorkspace)> {
-    let proof = channel.proof();
-    if binding.root_fingerprint.to_string() != proof.workspace_fingerprint(&binding.root_ref)? {
-        return Err(proof_refused());
-    }
-    let workspace = BoundWorkspace::from_observed_root(observed, binding)?;
-    Ok((proof, workspace))
-}
-
-fn require_allocation(allocated: &[Uuid], observed: Uuid) -> io::Result<()> {
-    if allocated != [observed] {
-        eprintln!("Checklist provider allocation requires exactly one observed conversation.");
-        return Err(proof_refused());
-    }
-    Ok(())
-}
-
 async fn read_provision(input: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Provision> {
     let mut frame = read_protected_frame(input).await?;
     let provision = serde_json::from_slice(&frame);
@@ -311,10 +288,19 @@ async fn read_provision(input: &mut (impl AsyncBufRead + Unpin)) -> io::Result<P
     provision.map_err(|_| proof_refused())
 }
 
+async fn read_protected_frame(input: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Vec<u8>> {
+    let zero: libc::c_ulong = 0;
+    // SAFETY: PR_GET_DUMPABLE takes no pointer arguments. An error also refuses.
+    if unsafe { libc::prctl(libc::PR_GET_DUMPABLE, zero, zero, zero, zero) } != 0 {
+        return Err(proof_refused());
+    }
+    timeout(Duration::from_secs(15), read_frame(input, BOOTSTRAP_BYTES))
+        .await??
+        .ok_or_else(proof_refused)
+}
+
 fn prepare_conversation(
-    origin: &str,
-    ca_pem: Option<&str>,
-    installation: Installation,
+    (origin, ca_pem, installation, host): (&str, Option<&str>, Installation, Option<&MachineHost>),
     credentials: Value,
     attestor: &mut [u8],
     launch: Arc<VerifiedLaunch>,
@@ -338,7 +324,7 @@ fn prepare_conversation(
         )
     })();
     attestor.fill(0);
-    let machine = Machine::resume(
+    let mut machine = Machine::resume(
         server,
         origin,
         installation,
@@ -346,6 +332,7 @@ fn prepare_conversation(
         credentials,
     )
     .map_err(io::Error::other)?;
+    machine.set_host(host).map_err(io::Error::other)?;
     let source = Arc::new(BrokerSource {
         launch,
         signer: signer?,
@@ -406,17 +393,6 @@ fn protect_credentials() -> io::Result<()> {
     Ok(())
 }
 
-async fn read_protected_frame(input: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Vec<u8>> {
-    let zero: libc::c_ulong = 0;
-    // SAFETY: PR_GET_DUMPABLE takes no pointer arguments. An error also refuses.
-    if unsafe { libc::prctl(libc::PR_GET_DUMPABLE, zero, zero, zero, zero) } != 0 {
-        return Err(proof_refused());
-    }
-    timeout(Duration::from_secs(15), read_frame(input, BOOTSTRAP_BYTES))
-        .await??
-        .ok_or_else(proof_refused)
-}
-
 fn verified_supervisor_control() -> io::Result<(Supervisor, UnixStream)> {
     // SAFETY: geteuid has no arguments or preconditions.
     if unsafe { libc::geteuid() } != 0 {
@@ -454,6 +430,16 @@ pub(super) async fn open_shim(
     Ok(checklist_cli_host::shim::Channel::from_verified_stream(
         socket, origin,
     ))
+}
+
+fn stage_broker_file(source: &BrokerSource, path: &str, limit: u64, deadline: Instant) -> io::Result<(StagedFile, u64, String)> {
+    let _staging = source.staging.try_lock().map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
+    let staged = std::thread::scope(|scope| {
+        let task = || stage_verified_file(|| source.verify_staging(), || source.launch.stage_workload_file(path, limit, deadline));
+        scope.spawn(task).join().map_err(|_| io::Error::other("FILE_ACCESS_REQUIRED"))?
+    })?;
+    source.verify_staging()?;
+    Ok((staged.0.into(), staged.1, staged.2))
 }
 
 #[cfg(test)]

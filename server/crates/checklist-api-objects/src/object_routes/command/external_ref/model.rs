@@ -15,11 +15,15 @@ pub(super) const MAX_READ_RANGE: u64 = 8 * 1024 * 1024;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WorkspaceRefInput {
-    kind: String, pub(super) relative_path: String, pub(super) size: u64,
-    pub(super) sha256: Digest, pub(super) workspace_id: String,
-    pub(super) root_fingerprint: Digest, pub(super) observed_at: String,
-    #[serde(default)] pub(super) evidence_class: Option<String>,
-    #[serde(default)] proof_digest: Option<Digest>,
+    kind: String,
+    pub(super) relative_path: String,
+    pub(super) size: u64,
+    pub(super) sha256: Digest,
+    pub(super) workspace_id: String,
+    pub(super) root_fingerprint: Digest,
+    pub(super) observed_at: String,
+    pub(super) evidence_class: Option<String>,
+    proof_digest: Option<Digest>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -53,11 +57,20 @@ impl Add {
     }
 
     fn fields_valid(&self) -> bool {
-        identifier_valid(&self.source.workspace_id) && i64::try_from(self.source.size).is_ok()
-            && valid_name(&self.name) && self.expected_revision.is_none_or(|r| r >= 0)
+        let s = &self.source;
+        let name_ok = !self.name.is_empty()
+            && self.name.len() <= 255
+            && !self.name.contains(['/', '\\', '%'])
+            && !self.name.chars().any(char::is_control);
+        identifier_valid(&s.workspace_id)
+            && i64::try_from(s.size).is_ok()
+            && name_ok
+            && self.expected_revision.is_none_or(|r| r >= 0)
             && self.description.as_ref().is_none_or(|d| d.len() <= 4000)
-            && self.source.evidence_class.as_deref().is_none_or(|c| matches!(c, "image" | "text_record"))
-            && (1..=64).contains(&self.source.observed_at.len())
+            && s.evidence_class
+                .as_deref()
+                .is_none_or(|c| matches!(c, "image" | "text_record"))
+            && (1..=64).contains(&s.observed_at.len())
     }
 }
 
@@ -65,11 +78,19 @@ pub(super) fn check_ticket_row(
     row: &PgRow, expected_revision: Option<i64>,
 ) -> Result<Option<TransactionWork<CommandOutcome>>, StoreError> {
     let rev: i64 = row.try_get("revision")?;
-    let inactive = [row.try_get::<bool, _>("archived")?, row.try_get("trashed")?, row.try_get("purged")?]
-        .into_iter().any(|flag| flag);
-    if inactive { return Ok(Some(fail_work("TICKET_ARCHIVED", 409, json!({"field": "task_id"})))); }
-    if expected_revision.is_some_and(|exp| exp != rev) { return Ok(Some(fail_work("REVISION_CONFLICT", 412, json!({})))); }
-    Ok(None)
+    let dead = row.try_get::<bool, _>("archived")?
+        || row.try_get::<bool, _>("trashed")?
+        || row.try_get::<bool, _>("purged")?;
+    if dead {
+        return Ok(Some(fail_work(
+            "TICKET_ARCHIVED",
+            409,
+            json!({"field": "task_id"}),
+        )));
+    }
+    Ok(expected_revision
+        .filter(|&exp| exp != rev)
+        .map(|_| fail_work("REVISION_CONFLICT", 412, json!({}))))
 }
 
 pub(super) fn build_add_work(
@@ -140,25 +161,19 @@ pub(super) fn fail_work(code: &str, status: u16, details: Value) -> TransactionW
 }
 
 pub(super) fn receipt_reply(receipt: Receipt) -> Result<Value, Failure> {
-    let ReceiptOutcome::Terminal(terminal) = receipt.outcome else { return Err(StoreError::Conflict.into()); };
-    match terminal {
-        Terminal::Success(ReceiptBody::Inline(data)) => Ok(json!({"data": data, "command_id": receipt.command_id, "command_outcome": "succeeded"})),
-        Terminal::Failure { code, body } => {
-            let mut fault = Failure::new(StatusCode::CONFLICT, code);
-            if let Some(ReceiptBody::Inline(body)) = body {
-                fault.status = body["status"].as_u64().and_then(|s| StatusCode::from_u16(s as u16).ok()).unwrap_or(fault.status);
-                fault.details = body["details"].clone();
-            }
-            Err(fault.with_command(receipt.command_id, "rejected"))
-        }
-        _ => Err(StoreError::Conflict.into()),
-    }
+    let ReceiptOutcome::Terminal(terminal) = receipt.outcome else {
+        return Err(StoreError::Conflict.into());
+    };
+    let data = super::super::projection::terminal_data(terminal, &receipt.command_id)?;
+    Ok(json!({"data": data, "command_id": receipt.command_id, "command_outcome": "succeeded"}))
 }
 
-fn proof_digest(src: &WorkspaceRefInput) -> Digest {
-    Digest::hash(format!("checklist-extref-v1\0{}\0{}\0{}\0{}\0{}", src.workspace_id, src.root_fingerprint, src.relative_path, src.size, src.sha256).as_bytes())
-}
-
-fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 255 && !name.contains(['/', '\\', '%']) && !name.chars().any(char::is_control)
+fn proof_digest(s: &WorkspaceRefInput) -> Digest {
+    Digest::hash(
+        format!(
+            "checklist-extref-v1\0{}\0{}\0{}\0{}\0{}",
+            s.workspace_id, s.root_fingerprint, s.relative_path, s.size, s.sha256
+        )
+        .as_bytes(),
+    )
 }

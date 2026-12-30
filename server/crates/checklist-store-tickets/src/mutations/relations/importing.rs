@@ -1,4 +1,21 @@
 use super::*;
+
+async fn import_entry(
+    db: &mut PgConnection,
+    p: &str,
+    family: &str,
+    supplied: &Value,
+    effects: &mut Effects<'_>,
+) -> Result<Value, Fault> {
+    let (key, mut data) = normalize(db, p, supplied, effects.actor).await?;
+    if family == "relations" {
+        relation(db, p, &key, supplied, &mut data, effects).await?;
+    } else {
+        alias(db, p, &key, supplied, &data).await?;
+    }
+    Ok(data)
+}
+
 pub(super) async fn apply(
     db: &mut PgConnection,
     p: &str,
@@ -18,13 +35,7 @@ pub(super) async fn apply(
             .filter(|items| items.len() <= 1000)
             .ok_or(Error::InvalidInput)?
         {
-            let (key, mut data) = normalize(db, p, supplied, effects.actor).await?;
-            if family == "relations" {
-                relation(db, p, &key, supplied, &mut data, effects).await?;
-            } else {
-                alias(db, p, &key, supplied, &data).await?;
-            }
-            result.push(data);
+            result.push(import_entry(db, p, family, supplied, effects).await?);
         }
     }
     sqlx::query("UPDATE checklist.projects SET revision=revision+1,updated_at=statement_timestamp() WHERE id=$1")
@@ -50,10 +61,9 @@ async fn normalize(
     actor: &Actor,
 ) -> Result<(String, Value), Fault> {
     let key = uuid::Uuid::parse_str(id(&supplied["id"])?)
-        .map_err(|_| Fault::code("IDENTITY_CONFLICT"))?;
-    let key = key.to_string();
-    let exists = canonical_record_exists(db, &key).await?;
-    if exists {
+        .map_err(|_| Fault::code("IDENTITY_CONFLICT"))?
+        .to_string();
+    if canonical_record_exists(db, &key).await? {
         return Err(Fault::code("IDENTITY_CONFLICT"));
     }
     let mut data = supplied.clone();
@@ -64,15 +74,20 @@ async fn normalize(
             .await?;
         data["created_at"] = json!(created);
     }
-    data["project_id"] = json!(p);
-    data["revision"] = json!(supplied["revision"].as_i64().unwrap_or(1).max(1));
-    data["imported_by"] = json!(actor.principal);
-    data["import_origin"] = json!(actor.origin());
-    if actor.proof.is_none() {
-        data["origin"] = json!("agent");
-        data["author"] = json!(actor.principal);
+    for (k, v) in [
+        ("project_id", json!(p)),
+        (
+            "revision",
+            json!(supplied["revision"].as_i64().unwrap_or(1).max(1)),
+        ),
+        ("imported_by", json!(actor.principal)),
+        ("import_origin", json!(actor.origin())),
+    ] {
+        data[k] = v;
     }
-
+    if actor.proof.is_none() {
+        (data["origin"], data["author"]) = (json!("agent"), json!(actor.principal));
+    }
     Ok((key, data))
 }
 async fn relation(
@@ -86,11 +101,8 @@ async fn relation(
     let source = id(&supplied["source_task_id"])?;
     let task = raw(db, p, source).await?;
     let kind = string(&supplied["relation"], 40, false)?;
-    if !relation_kind(kind) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
     let state = supplied["state"].as_str().unwrap_or("active");
-    if !matches!(state, "active" | "unresolved" | "removed") {
+    if !relation_kind(kind) || !matches!(state, "active" | "unresolved" | "removed") {
         return Err(Fault::code("INVALID_INPUT"));
     }
     let (target_ref, state) = target(db, p, supplied, data, state).await?;
@@ -110,9 +122,15 @@ async fn relation(
                     .bind(data["created_at"].as_str()).bind(&*data).execute(&mut *db).await?;
     Ok(())
 }
-fn target_field(supplied: &Value) -> Result<(&'static str, &str), Fault> {
+async fn target<'a>(
+    db: &mut PgConnection,
+    p: &str,
+    supplied: &'a Value,
+    data: &mut Value,
+    mut state: &'a str,
+) -> Result<(&'a str, &'a str), Fault> {
     use checklist_store_projects::keys::{check_ident, raw_str};
-    let (field, value) = if let Some(raw) = supplied.get("target_task_id") {
+    let (field, target_ref) = if let Some(raw) = supplied.get("target_task_id") {
         ("target_task_id", raw_str("target_task_id", raw)?)
     } else if let Some(raw) = supplied["original_target_task_id"].as_str() {
         ("original_target_task_id", raw)
@@ -121,18 +139,7 @@ fn target_field(supplied: &Value) -> Result<(&'static str, &str), Fault> {
     } else {
         return Err(Error::InvalidInput.into());
     };
-    check_ident(field, value)?;
-    Ok((field, value))
-}
-
-async fn target<'a>(
-    db: &mut PgConnection,
-    p: &str,
-    supplied: &'a Value,
-    data: &mut Value,
-    mut state: &'a str,
-) -> Result<(&'a str, &'a str), Fault> {
-    let (field, target_ref) = target_field(supplied)?;
+    check_ident(field, target_ref)?;
     let exists: Option<bool> =
         sqlx::query_scalar("SELECT bool_or(project_id=$1) FROM checklist.tickets WHERE id=$2")
             .bind(p)
@@ -143,9 +150,11 @@ async fn target<'a>(
         return Err(Fault::Rule("NOT_FOUND", json!({"field": field})));
     }
     if exists.is_none() {
-        if state != "removed" {
-            state = "unresolved";
-        }
+        state = if state == "removed" {
+            "removed"
+        } else {
+            "unresolved"
+        };
         data["original_target_task_id"] = json!(target_ref);
         if data["target_legacy_ref"].is_null() {
             data["target_legacy_ref"] = json!(target_ref);

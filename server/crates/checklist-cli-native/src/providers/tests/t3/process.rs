@@ -55,13 +55,7 @@ pub(super) async fn run(
     }
     let transfer = async {
         let ((), bytes) = tokio::try_join!(send_prompt(input.zip(prompt)), read_output(output))?;
-        let status = loop {
-            if let Some(status) = child.child.try_wait()? {
-                break status;
-            }
-            sleep(Duration::from_millis(10)).await;
-        };
-        child.reaped = true;
+        let status = wait_child_exit(&mut child).await?;
         if !status.success() {
             return Err(io::Error::other("T3 command did not complete successfully"));
         }
@@ -102,6 +96,17 @@ fn socket_pair() -> io::Result<(UnixStream, OwnedFd)> {
 struct Running {
     child: Child,
     reaped: bool,
+}
+
+async fn wait_child_exit(child: &mut Running) -> io::Result<std::process::ExitStatus> {
+    let status = loop {
+        if let Some(status) = child.child.try_wait()? {
+            break status;
+        }
+        sleep(Duration::from_millis(10)).await;
+    };
+    child.reaped = true;
+    Ok(status)
 }
 
 impl Drop for Running {

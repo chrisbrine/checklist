@@ -95,46 +95,40 @@ impl LinkCursorState {
 
 /// Optional per-link intake filters (§1.4, §4.1).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LinkFilterConfig {
-    #[serde(default)]
     pub labels: Vec<String>,
-    #[serde(default)]
     pub environments: Vec<String>,
-    #[serde(default)]
     pub levels: Vec<String>,
-    #[serde(default)]
     pub include_closed: bool,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
 }
 
 /// Per-link ticket mapping rules passed to `IssueSource::map_item_to_draft` (§1.4, §4.2).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LinkMappingConfig {
-    #[serde(default)]
     pub label_kind_overrides: BTreeMap<String, TicketKind>,
-    #[serde(default)]
     pub label_priority_overrides: BTreeMap<String, TicketPriority>,
-    #[serde(default)]
     pub default_kind: TicketKind,
-    #[serde(default)]
     pub default_priority: TicketPriority,
-    #[serde(default)]
     pub extra_tags: Vec<String>,
 }
 
 /// Structured starter fields populated for imported Draft tickets (§4.2).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BugStarterFields {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reproduction: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub actual: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
 }
 

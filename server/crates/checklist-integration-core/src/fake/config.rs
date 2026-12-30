@@ -62,19 +62,13 @@ pub struct FakeItemRecord {
 
 /// Declarative seed configuration for `FakeIssueSource`.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FakeSourceConfig {
-    #[serde(default)]
     pub credentials: BTreeMap<String, FakeCredentialBehavior>,
-    #[serde(default)]
     pub scopes: Vec<ExternalScope>,
-    #[serde(default)]
     pub items: BTreeMap<String, Vec<FakeItemRecord>>,
-    #[serde(default)]
     pub attachments: BTreeMap<String, FakeAttachmentBehavior>,
-    #[serde(default)]
     pub scope_etags: BTreeMap<String, String>,
-    #[serde(default)]
     pub rate_limited_scopes: BTreeMap<String, String>,
-    #[serde(default)]
     pub use_bracketed_marker: bool,
 }

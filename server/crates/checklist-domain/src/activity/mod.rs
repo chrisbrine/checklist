@@ -60,39 +60,47 @@ pub struct Assessment {
 }
 
 pub fn assess(settings: Settings, eligible: bool, check: Check, now: i64) -> Assessment {
-    let (advisory, next_check, attention) = if !eligible {
-        (Advisory::Inactive, None, false)
-    } else if !settings.enabled {
-        (Advisory::Paused, None, false)
-    } else {
-        let interval = i64::from(settings.inactivity_minutes) * 60;
-        match check {
-            Check::Idle { since } => {
-                let due = since.saturating_add(interval);
-                if now >= due {
-                    (Advisory::Request, None, false)
-                } else {
-                    (Advisory::Current, Some(due), false)
-                }
+    if !eligible {
+        return Assessment {
+            advisory: Advisory::Inactive,
+            next_check: None,
+            attention: false,
+        };
+    }
+    if !settings.enabled {
+        return Assessment {
+            advisory: Advisory::Paused,
+            next_check: None,
+            attention: false,
+        };
+    }
+    let interval = i64::from(settings.inactivity_minutes) * 60;
+    let (advisory, next_check, attention) = match check {
+        Check::Idle { since } => {
+            let due = since.saturating_add(interval);
+            if now >= due {
+                (Advisory::Request, None, false)
+            } else {
+                (Advisory::Current, Some(due), false)
             }
-            Check::Requested {
-                deadline,
-                silence_recorded,
-            } => {
-                if silence_recorded || now >= deadline {
-                    (Advisory::NoResponse, None, true)
-                } else {
-                    (Advisory::AwaitingResponse, Some(deadline), false)
-                }
+        }
+        Check::Requested {
+            deadline,
+            silence_recorded,
+        } => {
+            if silence_recorded || now >= deadline {
+                (Advisory::NoResponse, None, true)
+            } else {
+                (Advisory::AwaitingResponse, Some(deadline), false)
             }
-            Check::ReportedWait { since } => {
-                let due = since.saturating_add(interval);
-                (
-                    Advisory::ReportedWait,
-                    (now < due).then_some(due),
-                    now >= due,
-                )
-            }
+        }
+        Check::ReportedWait { since } => {
+            let due = since.saturating_add(interval);
+            (
+                Advisory::ReportedWait,
+                (now < due).then_some(due),
+                now >= due,
+            )
         }
     };
     Assessment {

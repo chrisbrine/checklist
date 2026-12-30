@@ -95,18 +95,12 @@ async fn associate(
     }
     let changed = association_changed || name_changed;
     if changed {
-        history(
-            db,
-            &owner,
-            id,
-            &host.name,
-            PriorHost {
-                issuer: Some(&issuer),
-                computer_id: previous_id,
-                name: (!inserted).then_some(&previous_name),
-            },
-        )
-        .await?;
+        let prior = (
+            Some(issuer.as_str()),
+            previous_id,
+            (!inserted).then_some(previous_name.as_str()),
+        );
+        history(db, &owner, id, &host.name, prior).await?;
     }
     Ok(success(json!({
         "issuer_id":issuer,"host":host,"previous_computer_id":previous_id,"changed":changed
@@ -128,11 +122,7 @@ async fn rename(
             &owner,
             id,
             &name,
-            PriorHost {
-                issuer: None,
-                computer_id: None,
-                name: Some(&previous_name),
-            },
+            (None, None, Some(previous_name.as_str())),
         )
         .await?;
     }
@@ -143,7 +133,6 @@ async fn rename(
 }
 
 async fn current_association(db: &mut PgConnection, issuer: &str) -> Result<Option<Uuid>, Error> {
-    // Serialize attachment with other updates and with revocation of this exact issuer.
     if live_issuer(db, issuer, true).await?.kind != Audience::Machine.issuer_kind() {
         return Err(Error::Unauthorized);
     }
@@ -175,18 +164,12 @@ async fn set_name(db: &mut PgConnection, id: Uuid, name: &str) -> Result<(), Err
     Ok(())
 }
 
-struct PriorHost<'a> {
-    issuer: Option<&'a str>,
-    computer_id: Option<Uuid>,
-    name: Option<&'a str>,
-}
-
 async fn history(
     db: &mut PgConnection,
     owner: &VerifiedOwner,
     id: Uuid,
     name: &str,
-    prior: PriorHost<'_>,
+    (issuer, computer_id, prior_name): (Option<&str>, Option<Uuid>, Option<&str>),
 ) -> Result<(), Error> {
     sqlx::query(
         "INSERT INTO checklist.roster_host_history
@@ -194,10 +177,10 @@ async fn history(
          VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(owner.proof_id())
-    .bind(prior.issuer)
+    .bind(issuer)
     .bind(id)
-    .bind(prior.computer_id)
-    .bind(prior.name)
+    .bind(computer_id)
+    .bind(prior_name)
     .bind(name)
     .execute(db)
     .await?;

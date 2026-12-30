@@ -317,7 +317,7 @@ async fn publish_portable_export(
     assert_export_unpublished(&g.f.pool, export).await;
     g.f.store
         .finish_operation((owner(), scope), run, lease, &Runner, async |tx| {
-            api::finish_export(tx, &draft).await
+            checklist_api_backup::finish_export(tx, &draft).await
         })
         .await
         .unwrap();

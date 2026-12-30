@@ -219,43 +219,38 @@ async fn claude_lost_reply_records_delivery_uncertain() {
 #[checklist_test_pg::pg_test]
 async fn claude_reply_requires_the_same_send_authority_at_claim_admit_and_reply() {
     for (can_send, revoke_before_admit) in [(false, false), (true, true), (true, false)] {
-        let case = Case::with_send(DesktopProvider::Claude, true, can_send).await;
-        let note = case.note(true).await;
-        let job = case.lease(json!({"action":"claim"})).await;
-        assert_eq!(job["reply_allowed"], can_send);
-        let revoke = || async {
-            sqlx::query("UPDATE checklist.project_grants SET capabilities=capabilities-'message_send' WHERE project_id=$1 AND issuer_id=$2")
-                .bind(PROJECT).bind(&case.target.session_id).execute(&case.fixture.pool).await.unwrap();
-        };
-        if revoke_before_admit {
-            revoke().await;
-        }
-        let admitted = case
-            .lease(json!({"action":"admit","delivery_id":job["delivery_id"],"lease":job["lease"]}))
-            .await;
-        assert_eq!(admitted["reply_allowed"], can_send && !revoke_before_admit);
-        let intent = &admitted["intent"];
-        assert_eq!(
-            case.record(&job, intent, json!({"kind":"transport_written"}))
-                .await
-                .0,
-            200
-        );
-        if can_send && !revoke_before_admit {
-            revoke().await;
-        }
-
-        let args = json!({"task_id":TASK,"body":"Ordinary reply","reply_to":note["id"]});
-        let error = case.try_command("message_send", args).await.unwrap_err();
-        assert_eq!(error.code(), "FORBIDDEN");
-        let (code, response) = case.observe(json!({"kind":"claude_reply","delivery_id":job["delivery_id"],
-            "intent":intent,"original_message_id":note["id"],"body":"Synthetic unauthorized reply"})).await;
-        assert_eq!(code, 403, "{response}");
-        let reply_used: bool = sqlx::query_scalar("SELECT (details->>'reply_used')::bool FROM checklist.messages WHERE project_id=$1 AND id=$2")
-            .bind(PROJECT).bind(note["id"].as_str().unwrap()).fetch_one(&case.fixture.pool).await.unwrap();
-        assert!(!reply_used);
-        assert!(!case.delivery_state(delivery(&note)).await.2);
+        assert_claude_send_authority_case(can_send, revoke_before_admit).await;
     }
+}
+
+async fn assert_claude_send_authority_case(can_send: bool, revoke_before_admit: bool) {
+    let case = Case::with_send(DesktopProvider::Claude, true, can_send).await;
+    let note = case.note(true).await;
+    let job = case.lease(json!({"action":"claim"})).await;
+    assert_eq!(job["reply_allowed"], can_send);
+    if revoke_before_admit { revoke_message_send(&case).await; }
+    let admitted = case.lease(json!({"action":"admit","delivery_id":job["delivery_id"],"lease":job["lease"]})).await;
+    assert_eq!(admitted["reply_allowed"], can_send && !revoke_before_admit);
+    let intent = &admitted["intent"];
+    assert_eq!(case.record(&job, intent, json!({"kind":"transport_written"})).await.0, 200);
+    if can_send && !revoke_before_admit { revoke_message_send(&case).await; }
+    assert_unauthorized_claude_reply(&case, &job, intent, &note).await;
+}
+
+async fn revoke_message_send(case: &Case) {
+    sqlx::query("UPDATE checklist.project_grants SET capabilities=capabilities-'message_send' WHERE project_id=$1 AND issuer_id=$2")
+        .bind(PROJECT).bind(&case.target.session_id).execute(&case.fixture.pool).await.unwrap();
+}
+
+async fn assert_unauthorized_claude_reply(case: &Case, job: &Value, intent: &Value, note: &Value) {
+    let args = json!({"task_id":TASK,"body":"Ordinary reply","reply_to":note["id"]});
+    assert_eq!(case.try_command("message_send", args).await.unwrap_err().code(), "FORBIDDEN");
+    let (code, response) = case.observe(json!({"kind":"claude_reply","delivery_id":job["delivery_id"],
+        "intent":intent,"original_message_id":note["id"],"body":"Synthetic unauthorized reply"})).await;
+    assert_eq!(code, 403, "{response}");
+    let reply_used: bool = sqlx::query_scalar("SELECT (details->>'reply_used')::bool FROM checklist.messages WHERE project_id=$1 AND id=$2")
+        .bind(PROJECT).bind(note["id"].as_str().unwrap()).fetch_one(&case.fixture.pool).await.unwrap();
+    assert!(!reply_used && !case.delivery_state(delivery(note)).await.2);
 }
 
 #[checklist_test_pg::pg_test]

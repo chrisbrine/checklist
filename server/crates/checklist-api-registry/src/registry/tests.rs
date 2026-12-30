@@ -151,17 +151,22 @@ impl Fixture {
             wakes,
             |ext, value| raw(ext, value.to_string()),
             raw,
-            |ext, bytes| {
-                if ext.get::<RefuseOutput>().is_some() || ext.get::<RefuseQuery>().is_some() {
-                    return None;
-                }
-                OUTPUT
-                    .clone()
-                    .try_acquire_many_owned(bytes.try_into().ok()?)
-                    .ok()
-            },
+            Self::acquire_output_permit,
         );
         (service, registry)
+    }
+
+    fn acquire_output_permit(
+        ext: &Extensions,
+        bytes: usize,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if ext.get::<RefuseOutput>().is_some() || ext.get::<RefuseQuery>().is_some() {
+            return None;
+        }
+        OUTPUT
+            .clone()
+            .try_acquire_many_owned(bytes.try_into().ok()?)
+            .ok()
     }
 
     async fn serve(registry: Registry, public_mcp: bool) -> (u16, tokio::task::JoinHandle<()>) {

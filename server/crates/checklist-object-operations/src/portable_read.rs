@@ -59,10 +59,11 @@ impl Objects {
         let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *db)
             .await?;
-        let expires = now + time::Duration::seconds(300);
-        let hold_until = now + time::Duration::seconds(HOLD_SECONDS);
-        let grant = Uuid::new_v4();
-        let hold = Uuid::new_v4().to_string();
+        let (expires, hold_until) = (
+            now + time::Duration::seconds(300),
+            now + time::Duration::seconds(HOLD_SECONDS),
+        );
+        let (grant, hold) = (Uuid::new_v4(), Uuid::new_v4().to_string());
         let signed = self
             .require_signer()
             .map_err(|_| Error::Forbidden)?
@@ -74,16 +75,12 @@ impl Objects {
                 Duration::from_secs(300),
             )
             .await?;
-        sqlx::query(
-            "INSERT INTO checklist.storage_holds(id,object_id,revision,owner_reference_id,kind,state,expires_at)
-             VALUES($1,$2,1,$3,'read','active',$4)",
-        ).bind(&hold).bind(request.part_id).bind(issuer.id).bind(hold_until).execute(&mut *db).await?;
-        sqlx::query(include_str!("portable_read_grant.sql"))
-            .bind(grant).bind(request.part_id).bind(member.scope_digest).bind(live.epoch)
-            .bind(Json(&signed.binding)).bind(member.size)
-            .bind(hold).bind(now).bind(expires).bind(issuer.id).bind(live.issuer_generation).bind(request.export_id)
-            .bind(digest.as_slice()).bind(&member.sha256).bind(member.object_version)
-            .execute(db).await?;
+        record_portable_grant(
+            db,
+            (issuer.id, &live, request, &digest, &member),
+            (grant, &hold, now, expires, hold_until, &signed),
+        )
+        .await?;
         Ok(PortableRead {
             object_id: request.part_id,
             size: member.size,
@@ -92,6 +89,55 @@ impl Objects {
             signed,
         })
     }
+}
+
+async fn record_portable_grant(
+    db: &mut PgConnection,
+    (issuer_id, live, request, digest, member): (
+        &str,
+        &crate::versions::Authority,
+        &PartRequest,
+        &[u8; 32],
+        &PortableMember,
+    ),
+    (grant, hold, now, expires, hold_until, signed): (
+        Uuid,
+        &str,
+        OffsetDateTime,
+        OffsetDateTime,
+        OffsetDateTime,
+        &SignedTransfer,
+    ),
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO checklist.storage_holds(id,object_id,revision,owner_reference_id,kind,state,expires_at)
+         VALUES($1,$2,1,$3,'read','active',$4)",
+    )
+    .bind(hold)
+    .bind(request.part_id)
+    .bind(issuer_id)
+    .bind(hold_until)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(include_str!("portable_read_grant.sql"))
+        .bind(grant)
+        .bind(request.part_id)
+        .bind(&member.scope_digest)
+        .bind(live.epoch)
+        .bind(Json(&signed.binding))
+        .bind(member.size)
+        .bind(hold)
+        .bind(now)
+        .bind(expires)
+        .bind(issuer_id)
+        .bind(live.issuer_generation)
+        .bind(request.export_id)
+        .bind(digest.as_slice())
+        .bind(&member.sha256)
+        .bind(member.object_version)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 #[derive(sqlx::FromRow)]

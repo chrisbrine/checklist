@@ -8,7 +8,33 @@ import XCTest
 final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
     func testScopedMentionRequiresAnExactChoiceAndUnchangedBody() async throws {
         let body = "For @fixture"
-        let fixture = try OwnerFixture { request, reply, service in
+        let fixture = try mentionFixture(body: body)
+        try await fixture.withSession { scope in
+            let client = fixture.client
+            let subject = NoteSubject.ticket(WatchID("p", "t"))
+            let destination = try await OwnerNoteDestination.read(client, subject: subject)
+            fixture.device.permit(3)
+            let first = try await destination.prepareMentions(body: body, selections: [], client: client)
+                .send(using: client, scope: scope)
+            guard case .committed(_, let candidates) = first else { return XCTFail("Expected candidates") }
+            let unresolved = try OwnerNoteMentions(candidates, subject: subject, body: body)
+            XCTAssertFalse(unresolved.resolved)
+            let chosen = try XCTUnwrap(unresolved.matches.first?.selection(0))
+            let second = try await destination.prepareMentions(body: body, selections: [chosen], client: client)
+                .send(using: client, scope: scope)
+            guard case .committed(_, let resolved) = second else { return XCTFail("Expected resolved mention") }
+            let mention = try OwnerNoteMentions(resolved, subject: subject, body: body)
+            XCTAssertEqual(mention.resolvedNames, ["Fixture worker · mention-1"])
+            XCTAssertThrowsError(try destination.action(body: body + ".", mentions: mention, client: client))
+            let sent = try await destination.action(body: body, mentions: mention, client: client)
+                .send(using: client, scope: scope)
+            guard case .committed = sent else { return XCTFail("Expected signed note") }
+            XCTAssertEqual(fixture.requests("/v1/commands/message_send").count, 1)
+        }
+    }
+
+    private func mentionFixture(body: String) throws -> OwnerFixture {
+        try OwnerFixture { request, reply, service in
             switch request.path {
             case "/v1/projects/p/tickets/t/context":
                 OwnerFixture.respond(reply, data: ["owner_note_destination": [
@@ -39,28 +65,6 @@ final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
             default: return false
             }
             return true
-        }
-        try await fixture.withSession { scope in
-            let client = fixture.client
-            let subject = NoteSubject.ticket(WatchID("p", "t"))
-            let destination = try await OwnerNoteDestination.read(client, subject: subject)
-            fixture.device.permit(3)
-            let first = try await destination.prepareMentions(body: body, selections: [], client: client)
-                .send(using: client, scope: scope)
-            guard case .committed(_, let candidates) = first else { return XCTFail("Expected candidates") }
-            let unresolved = try OwnerNoteMentions(candidates, subject: subject, body: body)
-            XCTAssertFalse(unresolved.resolved)
-            let chosen = try XCTUnwrap(unresolved.matches.first?.selection(0))
-            let second = try await destination.prepareMentions(body: body, selections: [chosen], client: client)
-                .send(using: client, scope: scope)
-            guard case .committed(_, let resolved) = second else { return XCTFail("Expected resolved mention") }
-            let mention = try OwnerNoteMentions(resolved, subject: subject, body: body)
-            XCTAssertEqual(mention.resolvedNames, ["Fixture worker · mention-1"])
-            XCTAssertThrowsError(try destination.action(body: body + ".", mentions: mention, client: client))
-            let sent = try await destination.action(body: body, mentions: mention, client: client)
-                .send(using: client, scope: scope)
-            guard case .committed = sent else { return XCTFail("Expected signed note") }
-            XCTAssertEqual(fixture.requests("/v1/commands/message_send").count, 1)
         }
     }
 
@@ -203,31 +207,7 @@ extension ApprovalAndNoteTests {
 
     func testNotesBindResolvedDestinationAndProtectedDirection() async throws {
         let generations = Record<String>()
-        let fixture = try OwnerFixture { request, reply, service in
-            switch request.path {
-            case "/v1/projects/p/tickets/t/context", "/v1/projects/p/triages":
-                let generation = generations.values.last ?? "2"
-                let resource = request.path.hasSuffix("/triages") ? "triage_id" : "task_id"
-                OwnerFixture.respond(reply, data: ["owner_note_destination": [
-                    "project_id": "p", resource: resource == "triage_id" ? "triage-1" : "t", "writable": true,
-                    "token": "destination-\(generation)",
-                    "recipients": [
-                        ["session_id": "holder", "authorization_generation": generation, "display": "Fixture holder", "role": "holder"],
-                        ["session_id": "orchestrator", "authorization_generation": "3", "display": "Fixture orchestrator",
-                         "role": "triage_orchestrator"],
-                    ],
-                ]])
-            case "/v1/commands/message_send":
-                let id = request.fields["requires_action"] as? Bool == true ? "direction" : "note"
-                OwnerFixture.accept(request, using: service, reply, data: [
-                    "id": id, "origin": "human_ui", "deliveries": [
-                        ["id": "delivery", "recipient_session_id": "holder", "state": "queued"],
-                    ],
-                ], allowed: request.fields["origin"] == nil && request.fields["actor"] == nil)
-            default: return false
-            }
-            return true
-        }
+        let fixture = try noteDestinationFixture(generations: generations)
         try await fixture.withSession { scope in
             let client = fixture.client
             let subject = NoteSubject.ticket(WatchID("p", "t"))
@@ -256,6 +236,34 @@ extension ApprovalAndNoteTests {
             let triage = try await OwnerNoteDestination.read(client, subject: .triage(WatchID("p", "triage-1")))
             _ = try await triage.action(body: "Triage note", client: client).send(using: client, scope: scope)
             assertNoteWrites(fixture.requests("/v1/commands/message_send"))
+        }
+    }
+
+    private func noteDestinationFixture(generations: Record<String>) throws -> OwnerFixture {
+        try OwnerFixture { request, reply, service in
+            switch request.path {
+            case "/v1/projects/p/tickets/t/context", "/v1/projects/p/triages":
+                let generation = generations.values.last ?? "2"
+                let resource = request.path.hasSuffix("/triages") ? "triage_id" : "task_id"
+                OwnerFixture.respond(reply, data: ["owner_note_destination": [
+                    "project_id": "p", resource: resource == "triage_id" ? "triage-1" : "t", "writable": true,
+                    "token": "destination-\(generation)",
+                    "recipients": [
+                        ["session_id": "holder", "authorization_generation": generation, "display": "Fixture holder", "role": "holder"],
+                        ["session_id": "orchestrator", "authorization_generation": "3", "display": "Fixture orchestrator",
+                         "role": "triage_orchestrator"],
+                    ],
+                ]])
+            case "/v1/commands/message_send":
+                let id = request.fields["requires_action"] as? Bool == true ? "direction" : "note"
+                OwnerFixture.accept(request, using: service, reply, data: [
+                    "id": id, "origin": "human_ui", "deliveries": [
+                        ["id": "delivery", "recipient_session_id": "holder", "state": "queued"],
+                    ],
+                ], allowed: request.fields["origin"] == nil && request.fields["actor"] == nil)
+            default: return false
+            }
+            return true
         }
     }
 

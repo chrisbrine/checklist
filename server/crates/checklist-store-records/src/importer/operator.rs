@@ -168,41 +168,8 @@ impl Invocation {
             .and_then(|item| item.to_str())
             .filter(|item| matches!(*item, "move-import" | "move-restore"))
             .ok_or(Error::Invalid("private operator mode"))?;
-        let mut iter = args[1..].iter();
-        let mut invocation = Self {
-            flags: BTreeMap::new(),
-            operation: None,
-        };
-        while let Some(arg) = iter.next() {
-            let value = arg
-                .to_str()
-                .ok_or(Error::Invalid("private operator flag"))?;
-            let Some(flag) = value.strip_prefix("--") else {
-                invocation.set_operation(mode, value)?;
-                continue;
-            };
-            let next = iter
-                .next()
-                .filter(|next| !next.as_encoded_bytes().starts_with(b"--"))
-                .ok_or(Error::Invalid("private operator flag value"))?;
-            if invocation
-                .flags
-                .insert(flag.to_owned(), next.into())
-                .is_some()
-            {
-                return Err(Error::Invalid("duplicate private operator flag"));
-            }
-        }
-        Ok((mode, invocation))
-    }
-
-    fn set_operation(&mut self, mode: &str, value: &str) -> Result<()> {
-        if mode != "move-import" || self.operation.replace(value.to_owned()).is_some() {
-            return Err(Error::Invalid(
-                "duplicate or unexpected private operator operation",
-            ));
-        }
-        Ok(())
+        let (flags, operation) = parse_operator_args(mode, &args[1..])?;
+        Ok((mode, Self { flags, operation }))
     }
 
     fn take(&mut self, key: &str) -> Result<PathBuf> {
@@ -222,4 +189,43 @@ impl Invocation {
             Err(Error::Invalid("unknown private operator flag"))
         }
     }
+}
+
+fn parse_operator_args(
+    mode: &str,
+    args: &[OsString],
+) -> Result<(BTreeMap<String, PathBuf>, Option<String>)> {
+    let mut iter = args.iter();
+    let mut flags = BTreeMap::new();
+    let mut operation = None;
+    while let Some(arg) = iter.next() {
+        let value = arg
+            .to_str()
+            .ok_or(Error::Invalid("private operator flag"))?;
+        let Some(flag) = value.strip_prefix("--") else {
+            record_operator_operation(mode, value, &mut operation)?;
+            continue;
+        };
+        let next = iter
+            .next()
+            .filter(|next| !next.as_encoded_bytes().starts_with(b"--"))
+            .ok_or(Error::Invalid("private operator flag value"))?;
+        if flags.insert(flag.to_owned(), next.into()).is_some() {
+            return Err(Error::Invalid("duplicate private operator flag"));
+        }
+    }
+    Ok((flags, operation))
+}
+
+fn record_operator_operation(
+    mode: &str,
+    value: &str,
+    operation: &mut Option<String>,
+) -> Result<()> {
+    if mode != "move-import" || operation.replace(value.to_owned()).is_some() {
+        return Err(Error::Invalid(
+            "duplicate or unexpected private operator operation",
+        ));
+    }
+    Ok(())
 }

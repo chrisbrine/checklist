@@ -42,6 +42,36 @@ fn echo_projection(_: &Extensions, value: &Value) -> Response {
     Json(value).into_response()
 }
 
+fn read_path(method: &str, project: Option<&str>, args: &mut Map<String, Value>) -> String {
+    let scope = || format!("/v1/projects/{}", project.expect("scoped fixture"));
+    match method {
+        "project_list" => "/v1/projects".into(),
+        "taxonomy_get" => format!("{}/taxonomy", scope()),
+        "epic_list" => format!("{}/epics", scope()),
+        "policy_get" => format!("{}/policy", scope()),
+        "relation_list" if !args.contains_key("task_id") && !args.contains_key("key") => {
+            format!("{}/relations", scope())
+        }
+        "relation_list" | "task_get" => {
+            let id = args
+                .remove("task_id")
+                .or_else(|| args.remove("key"))
+                .expect("fixture task reference");
+            let tail = if method == "relation_list" {
+                "/relations"
+            } else {
+                ""
+            };
+            format!("{}/tickets/{}{tail}", scope(), id.as_str().unwrap())
+        }
+        "task_list" => project.map_or_else(
+            || "/v1/tickets".to_owned(),
+            |_| format!("{}/tickets", scope()),
+        ),
+        _ => panic!("unknown read"),
+    }
+}
+
 impl Server {
     async fn start() -> Self {
         Self::start_routes(|fixture| {
@@ -129,33 +159,7 @@ impl Server {
         let mut args = args.as_object().unwrap().clone();
         let p = args.remove("project_id");
         let project = p.as_ref().and_then(Value::as_str);
-        let scope = || format!("/v1/projects/{}", project.expect("scoped fixture"));
-        let path = match method {
-            "project_list" => "/v1/projects".into(),
-            "taxonomy_get" => format!("{}/taxonomy", scope()),
-            "epic_list" => format!("{}/epics", scope()),
-            "policy_get" => format!("{}/policy", scope()),
-            "relation_list" if !args.contains_key("task_id") && !args.contains_key("key") => {
-                format!("{}/relations", scope())
-            }
-            "relation_list" | "task_get" => {
-                let id = args
-                    .remove("task_id")
-                    .or_else(|| args.remove("key"))
-                    .expect("fixture task reference");
-                let tail = if method == "relation_list" {
-                    "/relations"
-                } else {
-                    ""
-                };
-                format!("{}/tickets/{}{tail}", scope(), id.as_str().unwrap())
-            }
-            "task_list" => project.map_or_else(
-                || "/v1/tickets".to_owned(),
-                |_| format!("{}/tickets", scope()),
-            ),
-            _ => panic!("unknown read"),
-        };
+        let path = read_path(method, project, &mut args);
         let params = args
             .into_iter()
             .map(|(key, value)| {

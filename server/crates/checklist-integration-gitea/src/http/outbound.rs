@@ -1,12 +1,13 @@
 //! `OutboundHttp` transport helpers for `GiteaTransport`.
 
 use checklist_integration_core as core;
+use core::{OutboundAttachment, ProviderHttp};
 use reqwest::{
     StatusCode,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
 
-use crate::http::{GiteaRequest, parse_url_host};
+use crate::http::GiteaRequest;
 
 const AGENT_HEADER: &str = concat!("checklist-integration-gitea/", env!("CARGO_PKG_VERSION"));
 
@@ -18,17 +19,15 @@ pub(super) async fn send_outbound(
     url: String,
     req: &GiteaRequest,
 ) -> Result<(StatusCode, HeaderMap, Vec<u8>), core::SourceError> {
-    let mut headers = vec![
-        ("accept".into(), "application/json".into()),
-        ("user-agent".into(), AGENT_HEADER.into()),
-        ("authorization".into(), format!("token {token}")),
-    ];
-    if let Some(etag) = &req.if_none_match {
-        headers.push(("if-none-match".into(), etag.clone()));
-    }
-    if req.json_body.is_some() {
-        headers.push(("content-type".into(), "application/json".into()));
-    }
+    let headers = ProviderHttp::build_api_headers(
+        vec![
+            ("accept".into(), "application/json".into()),
+            ("user-agent".into(), AGENT_HEADER.into()),
+        ],
+        Some(format!("token {token}")),
+        req.if_none_match.as_deref(),
+        req.json_body.is_some(),
+    );
     let mut out_req = core::OutboundHttpRequest::api(
         req.method.as_str(),
         url,
@@ -60,20 +59,18 @@ pub(crate) async fn stream_attachment_outbound(
     (attachment, max_bytes): (&core::ExternalAttachmentRef, u64),
     sink: &mut dyn core::AttachmentSink,
 ) -> Result<core::DownloadedAttachment, core::SourceError> {
-    let mut headers = vec![("user-agent".into(), AGENT_HEADER.into())];
-    if attachment.requires_provider_auth {
-        headers.push(("authorization".into(), format!("token {token}")));
-    }
-    let out_req = core::OutboundHttpRequest::attachment(
-        attachment.download_url.clone(),
-        headers,
-        max_bytes,
-        Some(configured_host.to_owned()),
-        ctx.correlation_id.clone(),
-    );
-    let host = parse_url_host(&attachment.download_url).unwrap_or_default();
-    out_req.ensure_attachment_allowed(manifest, &attachment.filename, host)?;
-    outbound
-        .stream_attachment(out_req, &attachment.filename, sink)
-        .await
+    ProviderHttp::stream_attachment_outbound(
+        OutboundAttachment {
+            manifest,
+            outbound: outbound.as_ref(),
+            ctx,
+            user_agent: AGENT_HEADER,
+            auth_header: Some(format!("token {token}")),
+            configured_host: Some(configured_host),
+            attachment,
+            max_bytes,
+        },
+        sink,
+    )
+    .await
 }

@@ -1,9 +1,11 @@
 use super::{
-    Error, Fault, HeaderValue, KIB, Request, Response, Router, Routes, State, StatusCode,
-    StrictJson, Uuid, Value, bearer, error, fault_status, header, json, post, reply, singleton,
-    to_bytes,
+    Error, Fault, KIB, Reply, Request, Response, Router, Routes, State, Value, bearer,
+    intake_fault, json, post, single,
 };
+use crate::{base::receipt::ReceiptKind, identity::StrictJson};
+use axum::{body::to_bytes, http::StatusCode};
 use serde::de::DeserializeOwned;
+use uuid::Uuid;
 
 #[derive(Clone, Copy)]
 enum Reader {
@@ -38,12 +40,13 @@ fn input<T: DeserializeOwned>(value: Value) -> Result<T, Fault> {
 
 async fn handle(routes: Routes, reader: Reader, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    let reply = Reply::new(routes.respond, &parts.extensions, ReceiptKind::Media);
     let result = async {
         let access = bearer(&parts.headers)?;
         if parts.uri.query().is_some() {
             return Err(Error::InvalidInput.into());
         }
-        if singleton(&parts.headers, "content-encoding")?
+        if single(&parts.headers, "content-encoding")?
             .is_some_and(|encoding| !encoding.trim().eq_ignore_ascii_case("identity"))
         {
             return Err(Fault::Rule("UNSUPPORTED_ENCODING", json!({})));
@@ -59,27 +62,11 @@ async fn handle(routes: Routes, reader: Reader, request: Request) -> Response {
         }
     }
     .await;
-    let mut response = match result {
-        Ok(data) => reply(
-            &routes,
-            &parts.extensions,
+    match result {
+        Ok(data) => reply.json(
             StatusCode::OK,
-            &json!({"data":data,"request_id":Uuid::new_v4()}),
+            &json!({ "data": data, "request_id": Uuid::new_v4() }),
         ),
-        Err(fault) => {
-            let (code, status, details) = fault_status(fault);
-            error(
-                &routes,
-                &parts.extensions,
-                status,
-                (code, details),
-                None,
-                "unknown",
-            )
-        }
-    };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+        Err(fault) => intake_fault(&reply, fault, None),
+    }
 }

@@ -93,22 +93,7 @@ impl Page {
         if self.cursor.as_ref().is_some_and(|p| p.digest != dig) {
             return Err(Error::CursorReset);
         }
-        let mut rows = rows.into_iter().peekable();
-        let mut sel = Vec::with_capacity(self.limit);
-        let mut budget = PAGE_BYTES - MAX_CURSOR_BYTES - 512;
-        while sel.len() < self.limit {
-            let Some(r) = rows.peek() else { break };
-            let n = serde_json::to_vec(&r.item)
-                .map_err(|_| Error::Conflict)?
-                .len()
-                + 1;
-            if n > budget {
-                break;
-            }
-            budget -= n;
-            sel.push(rows.next().ok_or(Error::Conflict)?);
-        }
-        let more = rows.peek().is_some();
+        let (sel, more) = select_page_rows(self.limit, rows)?;
         let next = if more {
             Some(self.seal(&sel.last().ok_or(Error::Conflict)?.boundary, &dig)?)
         } else {
@@ -189,6 +174,29 @@ impl Page {
         };
         self.seal(&b, "my_work_v2")
     }
+}
+
+fn select_page_rows(
+    limit: usize,
+    rows: impl IntoIterator<Item = PageRow>,
+) -> Result<(Vec<PageRow>, bool), Error> {
+    let mut rows = rows.into_iter().peekable();
+    let mut sel = Vec::with_capacity(limit);
+    let mut budget = PAGE_BYTES - MAX_CURSOR_BYTES - 512;
+    while sel.len() < limit {
+        let Some(r) = rows.peek() else { break };
+        let n = serde_json::to_vec(&r.item)
+            .map_err(|_| Error::Conflict)?
+            .len()
+            + 1;
+        if n > budget {
+            break;
+        }
+        budget -= n;
+        sel.push(rows.next().ok_or(Error::Conflict)?);
+    }
+    let more = rows.peek().is_some();
+    Ok((sel, more))
 }
 
 fn now() -> i64 {

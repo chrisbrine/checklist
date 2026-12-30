@@ -35,17 +35,7 @@ impl Receipt {
         lints: &BTreeSet<String>,
         invocation: String,
     ) -> Result<Option<Self>> {
-        let mut options = args.iter().filter_map(|arg| arg.to_str());
-        let mut codegen = BTreeMap::new();
-        let mut out_dir = None;
-        while let Some(option) = options.next() {
-            if option == "--out-dir" {
-                out_dir = options.next().map(PathBuf::from);
-            }
-            if let Some((key, value)) = codegen_assignment(option, &mut options) {
-                codegen.insert(key, value);
-            }
-        }
+        let (out_dir, codegen) = parse_compiled_options(args);
         let Some(metadata) = codegen.get("metadata") else {
             return Ok(None); // Cargo also asks rustc for version and target information.
         };
@@ -133,11 +123,8 @@ pub(super) fn missing(
                 package_id,
                 message,
             } if members.contains(&package_id) => {
-                if let Some(receipt) =
-                    verified_marker(directory, table, toolchain, message, &mut digests)?
-                {
-                    verified.entry(package_id).or_default().push(receipt);
-                }
+                let marker = verified_marker(directory, table, toolchain, message, &mut digests)?;
+                verified.entry(package_id).or_default().extend(marker);
             }
             Event::CompilerArtifact(Artifact {
                 package_id,
@@ -145,22 +132,54 @@ pub(super) fn missing(
                 filenames,
                 ..
             }) if members.contains(&package_id) => {
-                let matching = verified.entry(package_id.clone()).or_default();
-                if let Some(index) = matching.iter().position(|receipt| {
-                    receipt.edition.as_deref() == Some(target.edition.as_str())
-                        && filenames
-                            .iter()
-                            .any(|path| receipt.matches_file(path, target.is_build_script()))
-                }) {
-                    matching.swap_remove(index);
-                } else {
-                    missing.insert(package_id);
-                }
+                consume_verified_artifact(
+                    &mut verified,
+                    &mut missing,
+                    package_id,
+                    (target.edition.as_str(), target.is_build_script()),
+                    &filenames,
+                );
             }
             _ => {}
         }
     }
     Ok(missing)
+}
+
+fn parse_compiled_options(args: &[OsString]) -> (Option<PathBuf>, BTreeMap<&str, &str>) {
+    let mut options = args.iter().filter_map(|arg| arg.to_str());
+    let mut codegen = BTreeMap::new();
+    let mut out_dir = None;
+    while let Some(option) = options.next() {
+        if option == "--out-dir" {
+            out_dir = options.next().map(PathBuf::from);
+        }
+        if let Some((key, value)) = codegen_assignment(option, &mut options) {
+            codegen.insert(key, value);
+        }
+    }
+    (out_dir, codegen)
+}
+
+fn consume_verified_artifact(
+    verified: &mut BTreeMap<String, Vec<Receipt>>,
+    missing: &mut BTreeSet<String>,
+    package_id: String,
+    (edition, is_build_script): (&str, bool),
+    filenames: &[PathBuf],
+) {
+    let matching = verified.entry(package_id.clone()).or_default();
+    let found = matching.iter().position(|receipt| {
+        receipt.edition.as_deref() == Some(edition)
+            && filenames
+                .iter()
+                .any(|path| receipt.matches_file(path, is_build_script))
+    });
+    if let Some(index) = found {
+        matching.swap_remove(index);
+    } else {
+        missing.insert(package_id);
+    }
 }
 
 fn verified_marker(

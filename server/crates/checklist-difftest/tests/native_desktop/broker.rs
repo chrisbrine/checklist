@@ -471,13 +471,13 @@ async fn unqualified_create_has_fallback_and_only_correlated_owner_input_marks_s
     let expected = json!({"kind":"owner_send","task_id":TASK,"preparation_id":preparation});
     let event = json!({"kind":"owner_send","task_id":TASK,"preparation_id":preparation,
         "thread_id":target.conversation});
-    for field in ["kind", "preparation_id", "thread_id"] {
+    for (field, replacement) in [
+        ("kind", json!("composer_opened")),
+        ("preparation_id", json!(Uuid::new_v4())),
+        ("thread_id", json!(Uuid::new_v4())),
+    ] {
         let mut unrelated = event.clone();
-        unrelated[field] = if field == "kind" {
-            json!("composer_opened")
-        } else {
-            json!(Uuid::new_v4())
-        };
+        unrelated[field] = replacement;
         assert_eq!(
             report(&mut broker, &mut provider, &scope, &expected, unrelated).await,
             json!({"published":false})

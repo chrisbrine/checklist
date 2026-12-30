@@ -4,8 +4,8 @@ use checklist_domain::{
     retention_records::Method,
 };
 use checklist_store_admission::{
-    AdmissionStore, Authorize, Caller, CommandId, OperationRun, Receipt, RemovalScope,
-    Scope, authority::check_caller, queues::Lease,
+    AdmissionStore, Authorize, Caller, CommandId, OperationRun, Receipt, RemovalScope, Scope,
+    authority::check_caller, queues::Lease,
 };
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_identity_access::{
@@ -115,41 +115,24 @@ impl Retention {
         let subject = self.identity.authenticate(access, auth).await?;
         let command_id = &command_id;
         let principal = subject.principal().to_owned();
-        Ok(self
-            .identity
-            .submit_agent_boxed(
-                access,
-                AgentCommand {
-                    project,
-                    action: action(method),
-                    mutation,
-                    args,
-                },
-                (
-                    project.to_owned(),
-                    args.clone(),
-                    command_id.clone(),
-                    principal.clone(),
-                    method,
-                ),
-                |db, (project, args, command_id, principal, method)| {
-                    Box::pin(async move {
-                        Work {
-                            ingress: Ingress {
-                                project,
-                                method: *method,
-                                args,
-                                command_id,
-                            },
-                            actor: principal.clone(),
-                            proof: None,
-                        }
-                        .admit(db)
-                        .await
-                    })
-                },
-            )
-            .await?)
+        submit_agent_retention(
+            self,
+            access,
+            AgentCommand {
+                project,
+                action: action(method),
+                mutation,
+                args,
+            },
+            (
+                project.to_owned(),
+                args.clone(),
+                command_id.clone(),
+                principal,
+                method,
+            ),
+        )
+        .await
     }
 
     async fn submit_signed(
@@ -160,30 +143,7 @@ impl Retention {
         command: OwnerCommand<'_>,
         command_id: String,
     ) -> Result<Receipt, RetentionError> {
-        let owned_project = project.to_owned();
-        let owned_args = command.args.clone();
-        Ok(self
-            .identity
-            .submit_owner(access, command, move |db, proof| {
-                let project = owned_project.clone();
-                let args = owned_args.clone();
-                let command_id = command_id.clone();
-                Box::pin(async move {
-                    Work {
-                        ingress: Ingress {
-                            project: &project,
-                            method,
-                            args: &args,
-                            command_id: &command_id,
-                        },
-                        actor: proof.principal().into(),
-                        proof: Some(proof.proof_id()),
-                    }
-                    .admit(db)
-                    .await
-                })
-            })
-            .await?)
+        submit_signed_retention(self, access, project, method, command, command_id).await
     }
 
     pub async fn read(
@@ -273,37 +233,62 @@ fn audience(access: &str, method: Method) -> Result<Audience, RetentionError> {
 }
 
 fn action(method: Method) -> AgentAction {
-    AgentAction {
-        method: method.name(),
-        capability: method.name(),
-        role: "worker",
-        permission: if method.read() {
-            Permission::Read
-        } else {
-            Permission::Write
-        },
-    }
+    let permission = if method.read() { Permission::Read } else { Permission::Write };
+    AgentAction { method: method.name(), capability: method.name(), role: "worker", permission }
 }
 
-fn caller(subject: &Subject) -> Caller<'_> {
-    subject.caller()
+async fn submit_agent_retention(
+    retention: &Retention,
+    access: &str,
+    command: AgentCommand<'_>,
+    context: (String, Value, String, String, Method),
+) -> Result<Receipt, RetentionError> {
+    Ok(retention
+        .identity
+        .submit_agent_boxed(
+            access,
+            command,
+            context,
+            |db, (project, args, command_id, principal, method)| {
+                Box::pin(async move {
+                    let ingress = Ingress { project, method: *method, args, command_id };
+                    Work { ingress, actor: principal.clone(), proof: None }.admit(db).await
+                })
+            },
+        )
+        .await?)
 }
 
-fn owner_request<'a>(
-    project: &'a str,
+async fn submit_signed_retention(
+    retention: &Retention,
+    access: &str,
+    project: &str,
     method: Method,
-    args: &'a Value,
-    mutation: Mutation<'a>,
-) -> OwnerCommand<'a> {
-    OwnerCommand {
-        method: method.name(),
-        project: Some(project),
-        command_id: mutation.command_id,
-        admission: mutation.admission,
-        signature: mutation.signature,
-        args,
-        legacy_digest: None,
-        removal_scope: RemovalScope::Project,
-        removes_content: method == Method::Purge,
-    }
+    command: OwnerCommand<'_>,
+    command_id: String,
+) -> Result<Receipt, RetentionError> {
+    let (owned_project, owned_args) = (project.to_owned(), command.args.clone());
+    Ok(retention
+        .identity
+        .submit_owner(access, command, move |db, proof| {
+            let (project, args, command_id) =
+                (owned_project.clone(), owned_args.clone(), command_id.clone());
+            Box::pin(async move {
+                let ingress = Ingress { project: &project, method, args: &args, command_id: &command_id };
+                Work { ingress, actor: proof.principal().into(), proof: Some(proof.proof_id()) }
+                    .admit(db)
+                    .await
+            })
+        })
+        .await?)
+}
+
+fn caller(subject: &Subject) -> Caller<'_> { subject.caller() }
+
+fn owner_request<'a>(project: &'a str, method: Method, args: &'a Value, mutation: Mutation<'a>) -> OwnerCommand<'a> {
+    let mut cmd = mutation.owner_command(method.name(), args);
+    cmd.project = Some(project);
+    cmd.removal_scope = RemovalScope::Project;
+    cmd.removes_content = method == Method::Purge;
+    cmd
 }

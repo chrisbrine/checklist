@@ -21,7 +21,7 @@ use crate::identity_fixture::{
     Fixture, OTHER_PROJECT, OWNER_ID, OWNER_PRINCIPAL, PROJECT, sign_command,
 };
 use checklist_api::backup_records as backup_api;
-use checklist_api_objects::object_retention::{self as api, Routes};
+use checklist_api_backup::object_retention::{self as api, Routes};
 use checklist_domain::backup_records::Method;
 use checklist_object_operations::{
     backups::{ExactStorage, StoredObject},

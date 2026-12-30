@@ -387,14 +387,14 @@ async fn enrolled_and_reviewer_catalogs_omit_private_and_owner_tools() {
         ("combined", &["worker", "reviewer"][..]),
     ] {
         let catalog = collect_role_catalog(&server, scope, roles).await;
-        assert!(!catalog.is_empty(), "{scope} catalog must not be empty");
-        for hook in PRIVATE_HOOKS {
-            assert!(!catalog.contains_key(*hook), "{scope} exposes {hook}");
-        }
-        for name in OWNER_ONLY {
-            assert!(!catalog.contains_key(*name), "{scope} exposes owner tool {name}");
-        }
+        assert_catalog_omits_restricted(scope, &catalog);
     }
+}
+
+fn assert_catalog_omits_restricted(scope: &str, catalog: &BTreeMap<String, Value>) {
+    assert!(!catalog.is_empty(), "{scope} catalog must not be empty");
+    for hook in PRIVATE_HOOKS { assert!(!catalog.contains_key(*hook), "{scope} exposes {hook}"); }
+    for name in OWNER_ONLY { assert!(!catalog.contains_key(*name), "{scope} exposes owner tool {name}"); }
 }
 
 async fn collect_role_catalog(

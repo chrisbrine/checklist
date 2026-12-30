@@ -23,52 +23,34 @@ impl FetchedMovie {
 
 impl Source<'_> {
     pub async fn fetch_movie(&self, beginning: &[u8]) -> Option<FetchedMovie> {
-        let mut window = Window::new(self, beginning);
-        let (mut offset, mut movie, mut data) = (0, None, Vec::new());
-        for _ in 0..HEADER_LIMIT {
-            if offset == self.size {
-                return Some(FetchedMovie { moov: movie?, data });
-            }
-            offset = read_top_box(&mut window, self.size, offset, &mut movie, &mut data).await?;
-        }
-        None
+        fetch_movie_boxes(self, beginning).await
     }
 }
 
-async fn read_top_box(
-    window: &mut Window<'_>,
-    total: u64,
-    offset: u64,
-    movie: &mut Option<Vec<u8>>,
-    data: &mut Vec<Range<u64>>,
-) -> Option<u64> {
+async fn fetch_movie_boxes(source: &Source<'_>, beginning: &[u8]) -> Option<FetchedMovie> {
+    let mut window = Window::new(source, beginning);
+    let (mut offset, mut movie, mut data) = (0, None, Vec::new());
+    for _ in 0..HEADER_LIMIT {
+        if offset == source.size {
+            return Some(FetchedMovie { moov: movie?, data });
+        }
+        offset = read_top_box(&mut window, source.size, offset, &mut movie, &mut data).await?;
+    }
+    None
+}
+
+async fn read_top_box(window: &mut Window<'_>, total: u64, offset: u64, movie: &mut Option<Vec<u8>>, data: &mut Vec<Range<u64>>) -> Option<u64> {
     let header = window.read(offset, (total - offset).min(16)).await?;
     let info = BoxInfo::parse(&header, total - offset, true)?;
-    let body = offset.checked_add(info.header)?;
-    let length = info.length - info.header;
-    if offset == 0 {
-        let valid_ftyp =
-            &info.kind == b"ftyp" && length >= 8 && valid_brand(&window.read(body, 4).await?);
-        if !valid_ftyp {
-            return None;
-        }
-    }
+    let (body, length) = (offset.checked_add(info.header)?, info.length - info.header);
+    if offset == 0 && !(&info.kind == b"ftyp" && length >= 8 && valid_brand(&window.read(body, 4).await?)) { return None; }
     classify_top_box(window, &info.kind, body, length, movie, data).await?;
     offset.checked_add(info.length)
 }
 
-async fn classify_top_box(
-    window: &mut Window<'_>,
-    kind: &[u8; 4],
-    body: u64,
-    length: u64,
-    movie: &mut Option<Vec<u8>>,
-    data: &mut Vec<Range<u64>>,
-) -> Option<()> {
+async fn classify_top_box(window: &mut Window<'_>, kind: &[u8; 4], body: u64, length: u64, movie: &mut Option<Vec<u8>>, data: &mut Vec<Range<u64>>) -> Option<()> {
     match kind {
-        b"moov" if movie.is_none() && length <= METADATA_LIMIT => {
-            *movie = Some(window.read(body, length).await?);
-        }
+        b"moov" if movie.is_none() && length <= METADATA_LIMIT => *movie = Some(window.read(body, length).await?),
         b"moov" | b"rmra" | b"rmda" | b"cmov" | b"moof" | b"mvex" | b"sidx" => return None,
         b"mdat" if length != 0 => data.push(body..body.checked_add(length)?),
         _ => (),
@@ -77,21 +59,7 @@ async fn classify_top_box(
 }
 
 fn valid_brand(brand: &[u8]) -> bool {
-    matches!(
-        brand,
-        b"isom"
-            | b"iso2"
-            | b"iso4"
-            | b"iso5"
-            | b"iso6"
-            | b"mp41"
-            | b"mp42"
-            | b"avc1"
-            | b"M4V "
-            | b"M4VH"
-            | b"M4VP"
-            | b"qt  "
-    )
+    matches!(brand, b"isom" | b"iso2" | b"iso4" | b"iso5" | b"iso6" | b"mp41" | b"mp42" | b"avc1" | b"M4V " | b"M4VH" | b"M4VP" | b"qt  ")
 }
 
 #[derive(Default)]
@@ -152,21 +120,8 @@ impl<'a> Movie<'a> {
         video.then_some(()).ok_or(Malformed)
     }
 
-    fn walk(&mut self, mut bytes: &'a [u8], parent: &[u8; 4], depth: u8) -> Option<()> {
-        if depth > 8 {
-            return None;
-        }
-        while !bytes.is_empty() {
-            self.boxes += 1;
-            if self.boxes > 100_000 {
-                return None;
-            }
-            let info = BoxInfo::parse(bytes, bytes.len() as u64, false)?;
-            let (part, rest) = bytes.split_at(info.length as usize);
-            self.visit(&info.kind, parent, &part[info.header as usize..], depth)?;
-            bytes = rest;
-        }
-        Some(())
+    fn walk(&mut self, bytes: &'a [u8], parent: &[u8; 4], depth: u8) -> Option<()> {
+        walk_movie_boxes(self, bytes, parent, depth)
     }
 
     fn visit(&mut self, kind: &[u8; 4], parent: &[u8; 4], part: &'a [u8], depth: u8) -> Option<()> {
@@ -272,61 +227,79 @@ impl<'a> Track<'a> {
         Some(samples.count)
     }
 
-    fn validate_chunks(
-        &self,
-        data: &[Range<u64>],
-        descriptions: u32,
-        samples: &Samples<'_>,
-    ) -> Option<()> {
-        let (offsets, width) = self.offsets?;
-        let offsets = table_rows(offsets, width)?;
-        let chunks = table_rows(self.chunks?, 12)?;
-        let mut maps = chunks.chunks_exact(12).peekable();
-        let mut consumed = 0u32;
-        let mut samples_per_chunk = 0u32;
-        let mut last_end = 0;
-        for (index, offset) in offsets.chunks_exact(width).enumerate() {
-            let number = index as u32 + 1;
-            if let Some(row) = maps.peek()
-                && be32(row, 0)? == number
-            {
-                samples_per_chunk = mapped_samples(row, descriptions)?;
-                maps.next();
-            }
-            let next = consumed.checked_add(samples_per_chunk)?;
-            if samples_per_chunk == 0 || next > samples.count {
-                return None;
-            }
-            let length = samples.byte_length(consumed..next)?;
-            let start = chunk_offset(offset, width)?;
-            last_end = chunk_end(start, length, last_end, data)?;
-            consumed = next;
-        }
-        (consumed == samples.count && maps.next().is_none()).then_some(())
+    fn validate_chunks(&self, data: &[Range<u64>], descriptions: u32, samples: &Samples<'_>) -> Option<()> {
+        validate_track_chunks(self, data, descriptions, samples)
     }
 
-    fn validate_descriptions(&self, handler: &[u8; 4]) -> Result<u32, MovieIssue> {
-        use MovieIssue::Malformed;
-        let descriptions = self.descriptions.ok_or(Malformed)?;
-        let mut entries = descriptions.get(8..).ok_or(Malformed)?;
-        let count = be32(descriptions, 4).ok_or(Malformed)?;
-        if !(1..=32).contains(&count) {
+    fn validate_descriptions(&self, handler: &[u8; 4]) -> Result<u32, MovieIssue> { validate_track_descriptions(self, handler) }
+}
+
+fn walk_movie_boxes<'a>(movie: &mut Movie<'a>, mut bytes: &'a [u8], parent: &[u8; 4], depth: u8) -> Option<()> {
+    if depth > 8 { return None; }
+    while !bytes.is_empty() {
+        movie.boxes += 1;
+        if movie.boxes > 100_000 { return None; }
+        let info = BoxInfo::parse(bytes, bytes.len() as u64, false)?;
+        let (part, rest) = bytes.split_at(info.length as usize);
+        movie.visit(&info.kind, parent, &part[info.header as usize..], depth)?;
+        bytes = rest;
+    }
+    Some(())
+}
+
+fn advance_chunk_span(
+    (consumed, samples_per_chunk, last_end): (&mut u32, u32, &mut u64),
+    (offset, width): (&[u8], usize),
+    samples: &Samples<'_>,
+    data: &[Range<u64>],
+) -> Option<()> {
+    let next = consumed.checked_add(samples_per_chunk)?;
+    if samples_per_chunk == 0 || next > samples.count { return None; }
+    let length = samples.byte_length(*consumed..next)?;
+    *last_end = chunk_end(chunk_offset(offset, width)?, length, *last_end, data)?;
+    *consumed = next;
+    Some(())
+}
+
+fn validate_track_chunks(
+    track: &Track<'_>, data: &[Range<u64>], descriptions: u32, samples: &Samples<'_>,
+) -> Option<()> {
+    let (offsets, width) = track.offsets?;
+    let (offsets, chunks) = (table_rows(offsets, width)?, table_rows(track.chunks?, 12)?);
+    let mut maps = chunks.chunks_exact(12).peekable();
+    let (mut consumed, mut samples_per_chunk, mut last_end) = (0u32, 0u32, 0u64);
+    for (index, offset) in offsets.chunks_exact(width).enumerate() {
+        let number = index as u32 + 1;
+        if let Some(row) = maps.peek() && be32(row, 0)? == number {
+            samples_per_chunk = mapped_samples(row, descriptions)?;
+            maps.next();
+        }
+        advance_chunk_span((&mut consumed, samples_per_chunk, &mut last_end), (offset, width), samples, data)?;
+    }
+    (consumed == samples.count && maps.next().is_none()).then_some(())
+}
+
+fn validate_track_descriptions(track: &Track<'_>, handler: &[u8; 4]) -> Result<u32, MovieIssue> {
+    use MovieIssue::Malformed;
+    let descriptions = track.descriptions.ok_or(Malformed)?;
+    let mut entries = descriptions.get(8..).ok_or(Malformed)?;
+    let count = be32(descriptions, 4).ok_or(Malformed)?;
+    if !(1..=32).contains(&count) {
+        return Err(Malformed);
+    }
+    let local = track.local_references.ok_or(Malformed)?;
+    for _ in 0..count {
+        let info = BoxInfo::parse(entries, entries.len() as u64, false).ok_or(Malformed)?;
+        let (entry, rest) = entries.split_at(info.length as usize);
+        let entry = &entry[info.header as usize..];
+        let reference = u16::from_be_bytes(read(entry, 6).ok_or(Malformed)?) as usize;
+        if entry.get(..6) != Some(&[0; 6]) || !(1..=local).contains(&reference) {
             return Err(Malformed);
         }
-        let local = self.local_references.ok_or(Malformed)?;
-        for _ in 0..count {
-            let info = BoxInfo::parse(entries, entries.len() as u64, false).ok_or(Malformed)?;
-            let (entry, rest) = entries.split_at(info.length as usize);
-            let entry = &entry[info.header as usize..];
-            let reference = u16::from_be_bytes(read(entry, 6).ok_or(Malformed)?) as usize;
-            if entry.get(..6) != Some(&[0; 6]) || !(1..=local).contains(&reference) {
-                return Err(Malformed);
-            }
-            codecs::validate(handler, &info.kind, entry)?;
-            entries = rest;
-        }
-        entries.is_empty().then_some(count).ok_or(Malformed)
+        codecs::validate(handler, &info.kind, entry)?;
+        entries = rest;
     }
+    entries.is_empty().then_some(count).ok_or(Malformed)
 }
 
 fn validate_track(track: &Track<'_>, data: &[Range<u64>]) -> Result<bool, MovieIssue> {

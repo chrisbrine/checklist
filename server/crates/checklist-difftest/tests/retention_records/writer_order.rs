@@ -60,27 +60,21 @@ pub(super) async fn wait_for_blocked_query(
     exclude: Option<i32>,
 ) -> i32 {
     use std::time::Duration;
-    tokio::time::timeout(Duration::from_millis(375), async {
-        loop {
-            if let Some(pid) = sqlx::query_scalar(
-                "SELECT pid FROM pg_stat_activity WHERE datname=current_database()
-                 AND pid IS DISTINCT FROM $3 AND query LIKE ANY($2)
-                 AND pg_blocking_pids(pid) && $1::integer[]",
-            )
-            .bind(blockers)
-            .bind(query_patterns)
-            .bind(exclude)
-            .fetch_optional(&f.pool)
-            .await
-            .unwrap()
-            {
-                break pid;
-            }
-            tokio::time::sleep(Duration::from_millis(3)).await;
+    tokio::time::timeout(Duration::from_millis(375), poll_blocked_query(f, blockers, query_patterns, exclude))
+        .await.expect("expected PostgreSQL blocker was not observed")
+}
+
+async fn poll_blocked_query(f: &Fixture, blockers: &[i32], query_patterns: &[&str], exclude: Option<i32>) -> i32 {
+    loop {
+        if let Some(pid) = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+             AND pid IS DISTINCT FROM $3 AND query LIKE ANY($2)
+             AND pg_blocking_pids(pid) && $1::integer[]",
+        ).bind(blockers).bind(query_patterns).bind(exclude).fetch_optional(&f.pool).await.unwrap() {
+            break pid;
         }
-    })
-    .await
-    .expect("expected PostgreSQL blocker was not observed")
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    }
 }
 
 pub(super) async fn while_unrelated_commits<T>(f: &Fixture, work: impl Future<Output = T>) -> T {

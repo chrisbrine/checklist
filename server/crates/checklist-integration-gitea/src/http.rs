@@ -18,7 +18,7 @@ use crate::config::GiteaClientConfig;
 use crate::manifest::GITEA_API_VERSION_PIN;
 
 use parse::classify_status_error;
-pub(crate) use parse::{build_query, compute_next_page, parse_url_host, read_header};
+pub(crate) use parse::{build_query, compute_next_page, read_header};
 
 #[derive(Clone, Debug)]
 pub(crate) enum MissingPolicy {
@@ -208,21 +208,19 @@ impl GiteaTransport {
     }
 
     pub(crate) fn decode_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, SourceError> {
-        serde_json::from_slice(body).map_err(|err| SourceError::ProviderUnreachable {
-            status: None,
-            message: format!("failed to parse Gitea JSON response: {err}"),
-        })
+        checklist_integration_core::ProviderHttp::decode_json(
+            body,
+            "failed to parse Gitea JSON response",
+        )
     }
 
     pub(crate) fn decode_json_with_raw<T: DeserializeOwned>(
         body: &[u8],
     ) -> Result<(T, Value), SourceError> {
-        let raw: Value = Self::decode_json(body)?;
-        let parsed = T::deserialize(&raw).map_err(|err| SourceError::ProviderUnreachable {
-            status: None,
-            message: format!("failed to parse Gitea JSON response: {err}"),
-        })?;
-        Ok((parsed, raw))
+        checklist_integration_core::ProviderHttp::decode_json_with_raw(
+            body,
+            "failed to parse Gitea JSON response",
+        )
     }
 
     /// Decode a Gitea JSON array endpoint, treating Go's serialized nil-slice `null` as empty.
@@ -235,9 +233,9 @@ impl GiteaTransport {
     pub(crate) fn decode_json_list_with_raw<T: DeserializeOwned>(
         body: &[u8],
     ) -> Result<(Vec<T>, Vec<Value>), SourceError> {
-        let raw_list = Self::decode_json::<Option<Vec<Value>>>(body)?.unwrap_or_default();
-        checklist_integration_core::transport::deserialize_json_list_with_raw(
-            raw_list,
+        checklist_integration_core::ProviderHttp::decode_json_list_with_raw(
+            body,
+            true,
             "failed to parse Gitea JSON response",
         )
     }

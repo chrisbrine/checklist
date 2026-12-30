@@ -13,10 +13,10 @@ pub use browser_owner::{
     with_verified_browser_owner,
 };
 pub use browser_validator::validator_tag;
-pub use error::{AuthError, Error, SqlState};
+pub use error::{AuthError, Error, SqlState, is_lock_contention_sqlstate};
 pub use fence::{
     PoolBeginMetrics, begin_exclusive, begin_shared, lock_project_work, lock_projects_work,
-    lock_record_order, try_lock_project_work,
+    lock_record_order, retry_discovery, try_lock_project_work,
 };
 pub use installation::{
     Identity, InitialMode, Installation, Lane, check_identity, configure_migrator, initialize,

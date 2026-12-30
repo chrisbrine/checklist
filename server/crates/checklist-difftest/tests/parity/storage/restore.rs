@@ -150,22 +150,27 @@ async fn check_refused_restore_sources(server: &Assembly, backup: &Value, encryp
     wait_for_failed_restore_hold_release(server).await;
 }
 
-async fn wait_for_failed_restore_hold_release(server: &Assembly) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let held: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM checklist.storage_holds
-                WHERE kind='restore_backup' AND state='active')",
-            )
-            .fetch_one(&server.db.pool)
-            .await
-            .unwrap();
-            if !held {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+async fn poll_restore_hold_released(pool: &sqlx::PgPool) {
+    loop {
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM checklist.storage_holds
+            WHERE kind='restore_backup' AND state='active')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if !held {
+            break;
         }
-    })
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_for_failed_restore_hold_release(server: &Assembly) {
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        poll_restore_hold_released(&server.db.pool),
+    )
     .await
     .expect("release the failed operation's source hold");
 }

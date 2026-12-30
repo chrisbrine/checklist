@@ -20,19 +20,29 @@ async fn storage_reviewer_and_combined_calls_reach_scoped_evidence() {
         )
         .await;
         assert_eq!(reply["error"]["code"], "NOT_FOUND");
-        for (tool, args) in [
-            (
-                "attachment_read",
-                json!({"attachment_id":"absent-storage-fixture","representation":representation,"object_version":2}),
-            ),
-            (
-                "attachment_read_release",
-                json!({"read_hold_id":"absent-storage-hold"}),
-            ),
-        ] {
-            assert!(catalog.contains_key(tool), "{role}/{tool}");
-            assert_storage_selection(&server, &caller, tool, args).await;
-        }
+        assert_storage_tools(&server, &caller, &catalog, role, representation).await;
+    }
+}
+
+async fn assert_storage_tools(
+    server: &Assembly,
+    caller: &Credentials,
+    catalog: &BTreeMap<String, Value>,
+    role: &str,
+    representation: &str,
+) {
+    for (tool, args) in [
+        (
+            "attachment_read",
+            json!({"attachment_id":"absent-storage-fixture","representation":representation,"object_version":2}),
+        ),
+        (
+            "attachment_read_release",
+            json!({"read_hold_id":"absent-storage-hold"}),
+        ),
+    ] {
+        assert!(catalog.contains_key(tool), "{role}/{tool}");
+        assert_storage_selection(server, caller, tool, args).await;
     }
 }
 
@@ -43,10 +53,14 @@ async fn storage_reviewer_and_combined_calls_reach_scoped_evidence() {
 )]
 async fn storage_object_authority_rechecks_each_grant_layer() {
     for role in ["worker", "reviewer", "combined"] {
-        let (server, caller) = evidence_caller("authority", role).await;
-        for &capability in EVIDENCE_TOOLS {
-            assert_storage_grant_layers(&server, &caller, role, capability).await;
-        }
+        assert_role_storage_grant_layers(role).await;
+    }
+}
+
+async fn assert_role_storage_grant_layers(role: &str) {
+    let (server, caller) = evidence_caller("authority", role).await;
+    for &capability in EVIDENCE_TOOLS {
+        assert_storage_grant_layers(&server, &caller, role, capability).await;
     }
 }
 

@@ -10,8 +10,7 @@ const HISTORY: &str =
     include_str!("../../../checklist-store-retention/src/retention_records/history_candidates.sql");
 const PURGE: &str =
     include_str!("../../../checklist-store-retention/src/retention_records/purge_edges.sql");
-const MEDIA: &str =
-    include_str!("../../../checklist-store-media-decisions/src/engine/deletion_edges.sql");
+const MEDIA: &str = include_str!("../../../checklist-store-media-deletion/src/deletion_edges.sql");
 const CANDIDATE: &str =
     include_str!("../../../checklist-store-operations/src/maintenance/clear_candidate.sql");
 const SCHEDULE: &str = include_str!("../../../checklist-object-recovery/src/cleanup/schedule.sql");

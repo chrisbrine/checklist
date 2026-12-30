@@ -4,7 +4,7 @@
 mod dispatch;
 pub(crate) use crate::base::{
     ProjectResponse, StrictJson,
-    headers::{agent_bearer, agent_error_status, bearer, field, no_store, owner_headers},
+    headers::{agent_bearer, agent_error_status, bearer, no_store, owner_headers, single as field},
 };
 use dispatch::dispatch;
 
@@ -346,10 +346,12 @@ mod bounds_tests {
 
     fn invalid_proof_headers(names: [&'static str; 3], mask: u8) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        for (index, name) in names.into_iter().enumerate() {
-            if mask & (1 << index) != 0 {
-                headers.insert(name, HeaderValue::from_static("invalid"));
-            }
+        for (_, name) in names
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| mask & (1 << index) != 0)
+        {
+            headers.insert(name, HeaderValue::from_static("invalid"));
         }
         headers
     }
@@ -363,10 +365,11 @@ mod bounds_tests {
         let refused = issue_slot(Route::OwnerReauthChallenge, &slots).expect_err("at capacity");
         assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(refused.headers()[header::CACHE_CONTROL], "no-store");
-        for (_, route) in UNSCOPED_ROUTES {
-            if !matches!(route, Route::OwnerReauthChallenge) {
-                assert!(issue_slot(*route, &slots).expect("other route").is_none());
-            }
+        for (_, route) in UNSCOPED_ROUTES
+            .iter()
+            .filter(|(_, route)| !matches!(route, Route::OwnerReauthChallenge))
+        {
+            assert!(issue_slot(*route, &slots).expect("other route").is_none());
         }
         drop(permits);
         assert!(

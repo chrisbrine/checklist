@@ -28,16 +28,13 @@ async fn project_readers_reach_each_scoped_route() {
     let caps: Vec<_> = READS.iter().map(|(_, cap)| *cap).collect();
     let (key, machine) = server.machine(&caps).await;
     let task = catalog_ticket(&server, "Synthetic project read").await;
-    for roles in [&["reviewer"][..], &["worker", "reviewer"][..]] {
-        for (method, capability) in READS {
-            let label = format!("project-read-{}-{method}", roles[0]);
-            let mut attested = binding(roles[0], &label, &[*capability]);
-            attested
-                .roles
-                .extend(roles.iter().map(|role| (*role).to_owned()));
-            let caller = server.enroll(&machine, &key, &attested).await;
-            assert_project_read(&server, &caller, method, &task).await;
-        }
+    let cases = [&["reviewer"][..], &["worker", "reviewer"][..]].into_iter().flat_map(|r| READS.iter().map(move |p| (r, *p)));
+    for (roles, (method, capability)) in cases {
+        let label = format!("project-read-{}-{method}", roles[0]);
+        let mut attested = binding(roles[0], &label, &[capability]);
+        attested.roles.extend(roles.iter().map(|role| (*role).to_owned()));
+        let caller = server.enroll(&machine, &key, &attested).await;
+        assert_project_read(&server, &caller, method, &task).await;
     }
 }
 

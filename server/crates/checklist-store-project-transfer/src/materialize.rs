@@ -81,37 +81,8 @@ impl<'a> Mapper<'a> {
         let mut keys = Keys::read(current)?;
         let mut taxonomy = Taxonomy::default();
         for entry in &bundle.entries {
-            let raw = &entry.payload;
-            let mapped = self.rows[entry.family.as_str()][entry.id.as_str()].clone();
-            match entry.family.as_str() {
-                "status" => {
-                    let category = raw["category"]
-                        .as_str()
-                        .filter(|c| status_category(c))
-                        .ok_or_else(|| Fault::code("IMPORT_MAPPING_REQUIRED"))?;
-                    taxonomy
-                        .status(
-                            db,
-                            self.project,
-                            StatusInput {
-                                id: &mapped,
-                                name: label(entry),
-                                category,
-                                raw,
-                            },
-                        )
-                        .await?;
-                    self.record("statuses", mapped);
-                }
-                "tag" => {
-                    taxonomy
-                        .tag(db, self.project, &mapped, label(entry), raw)
-                        .await?;
-                    self.record("tags", mapped);
-                }
-                "group" => self.group(db, raw, label(entry), mapped, &mut keys).await?,
-                _ => {}
-            }
+            self.apply_taxonomy_entry(db, entry, &mut taxonomy, &mut keys)
+                .await?;
         }
         for entry in bundle.entries.iter().filter(|row| row.family == "task") {
             self.task(
@@ -191,18 +162,11 @@ impl<'a> Mapper<'a> {
     }
 
     async fn links(&mut self, db: &mut PgConnection, bundle: &Bundle) -> Result<(), Fault> {
-        for entry in &bundle.entries {
-            self.link_entry(db, entry, bundle).await?;
-        }
+        for entry in &bundle.entries { self.link_entry(db, entry, bundle).await?; }
         Ok(())
     }
 
-    async fn link_entry(
-        &mut self,
-        db: &mut PgConnection,
-        entry: &Entry,
-        bundle: &Bundle,
-    ) -> Result<(), Fault> {
+    async fn link_entry(&mut self, db: &mut PgConnection, entry: &Entry, bundle: &Bundle) -> Result<(), Fault> {
         let raw = &entry.payload;
         match entry.family.as_str() {
             "group" if raw["kind"] == "triage" => self.link_triage(db, entry).await?,
@@ -215,101 +179,63 @@ impl<'a> Mapper<'a> {
         Ok(())
     }
 
-    async fn link_prerequisites(
-        &mut self,
-        db: &mut PgConnection,
-        entry: &Entry,
-    ) -> Result<(), Fault> {
-        let raw = &entry.payload;
+    async fn link_prerequisites(&mut self, db: &mut PgConnection, entry: &Entry) -> Result<(), Fault> {
         let source = self.rows["task"][entry.id.as_str()].clone();
-        for reference in strings(&raw["depends_on"]) {
-            self.relation(
-                db,
-                RelationInput {
-                    source: &source,
-                    explicit_target: Some(reference),
-                    legacy_reference: reference,
-                    kind: "depends_on",
-                    required: true,
-                    state: "active",
-                },
-            )
-            .await?;
+        for r in strings(&entry.payload["depends_on"]) {
+            self.relation(db, RelationInput { source: &source, explicit_target: Some(r), legacy_reference: r, kind: "depends_on", required: true, state: "active" }).await?;
+        }
+        Ok(())
+    }
+
+    async fn apply_taxonomy_entry(&mut self, db: &mut PgConnection, entry: &Entry, taxonomy: &mut Taxonomy, keys: &mut Keys) -> Result<(), Fault> {
+        let raw = &entry.payload;
+        let mapped = self.rows[entry.family.as_str()][entry.id.as_str()].clone();
+        match entry.family.as_str() {
+            "status" => {
+                let category = raw["category"].as_str().filter(|c| status_category(c)).ok_or_else(|| Fault::code("IMPORT_MAPPING_REQUIRED"))?;
+                taxonomy.status(db, self.project, StatusInput { id: &mapped, name: label(entry), category, raw }).await?;
+                self.record("statuses", mapped);
+            }
+            "tag" => { taxonomy.tag(db, self.project, &mapped, label(entry), raw).await?; self.record("tags", mapped); }
+            "group" => self.group(db, raw, label(entry), mapped, keys).await?,
+            _ => {}
         }
         Ok(())
     }
 
     async fn link_alias(&mut self, db: &mut PgConnection, raw: &Value) -> Result<(), Fault> {
-        if let (Some(task), Some(alias)) = (
-            self.mapped("task", &raw["task_id"]).map(str::to_owned),
-            string(&raw["alias"], 4_000),
-        ) {
-            let state = if raw["state"] == "retired" {
-                "retired"
-            } else {
-                "active"
-            };
-            self.alias(db, &task, alias, state).await?;
-        }
-        Ok(())
+        let (Some(task), Some(alias)) = (self.mapped("task", &raw["task_id"]).map(str::to_owned), string(&raw["alias"], 4_000)) else { return Ok(()) };
+        self.alias(db, &task, alias, if raw["state"] == "retired" { "retired" } else { "active" }).await
     }
 
     async fn link_triage(&mut self, db: &mut PgConnection, entry: &Entry) -> Result<(), Fault> {
-        let raw = &entry.payload;
         let triage = self.rows["group"][entry.id.as_str()].clone();
-        for reference in strings(&raw["task_ids"]) {
-            let Some(task) = self.lookup("task", reference) else {
-                continue;
-            };
-            let id = id();
-            let inserted = sqlx::query(
-                            "INSERT INTO checklist.triage_memberships
-                             (project_id,id,revision,triage_id,task_id,joined_at,details)
-                             SELECT $1,$2,1,$3,t.id,statement_timestamp(),$5
-                             FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id)
-                             WHERE t.project_id=$1 AND t.id=$4 AND s.category NOT IN ('done','canceled')
-                             ON CONFLICT DO NOTHING"
-                        ).bind(self.project).bind(&id).bind(&triage).bind(task).bind(self.origin()).execute(&mut *db).await?;
-            if inserted.rows_affected() != 0 {
-                self.record("triage_memberships", id);
-            }
-        }
+        for reference in strings(&entry.payload["task_ids"]) { self.link_triage_task(db, &triage, reference).await?; }
         Ok(())
     }
 
-    async fn link_legacy_relation(
-        &mut self,
-        db: &mut PgConnection,
-        raw: &Value,
-    ) -> Result<(), Fault> {
-        if let Some(source) = self
-            .mapped("task", &raw["source_task_id"])
-            .map(str::to_owned)
-        {
-            let explicit_target = raw["target_task_id"].as_str();
-            let legacy_reference = raw["target_legacy_ref"]
-                .as_str()
-                .or(explicit_target)
-                .unwrap_or("missing");
-            let kind = raw["relation"].as_str().unwrap_or("related_to");
-            let state = raw["state"]
-                .as_str()
-                .filter(|state| matches!(*state, "removed" | "unresolved"))
-                .unwrap_or("active");
-            self.relation(
-                db,
-                RelationInput {
-                    source: &source,
-                    explicit_target,
-                    legacy_reference,
-                    kind,
-                    required: raw["required"] == true,
-                    state,
-                },
-            )
-            .await?;
-        }
+    async fn link_triage_task(&mut self, db: &mut PgConnection, triage: &str, reference: &str) -> Result<(), Fault> {
+        let Some(task) = self.lookup("task", reference) else { return Ok(()) };
+        let id = id();
+        let inserted = sqlx::query(
+            "INSERT INTO checklist.triage_memberships
+             (project_id,id,revision,triage_id,task_id,joined_at,details)
+             SELECT $1,$2,1,$3,t.id,statement_timestamp(),$5
+             FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id)
+             WHERE t.project_id=$1 AND t.id=$4 AND s.category NOT IN ('done','canceled')
+             ON CONFLICT DO NOTHING",
+        ).bind(self.project).bind(&id).bind(triage).bind(task).bind(self.origin()).execute(&mut *db).await?;
+        if inserted.rows_affected() != 0 { self.record("triage_memberships", id); }
         Ok(())
+    }
+
+    async fn link_legacy_relation(&mut self, db: &mut PgConnection, raw: &Value) -> Result<(), Fault> {
+        let Some(source) = self.mapped("task", &raw["source_task_id"]).map(str::to_owned) else { return Ok(()) };
+        let explicit_target = raw["target_task_id"].as_str();
+        let legacy_reference = raw["target_legacy_ref"].as_str().or(explicit_target).unwrap_or("missing");
+        let kind = raw["relation"].as_str().unwrap_or("related_to");
+        let state = raw["state"].as_str().filter(|s| matches!(*s, "removed" | "unresolved")).unwrap_or("active");
+        self.relation(db, RelationInput { source: &source, explicit_target, legacy_reference, kind, required: raw["required"] == true, state }).await
     }
 
     async fn relation(

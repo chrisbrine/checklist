@@ -29,6 +29,7 @@ checklist-store-triage = { path = "../checklist-store-triage" }
 checklist-store-communication = { path = "../checklist-store-communication" }
 checklist-store-communication-service = { path = "../checklist-store-communication-service" }
 checklist-store-routing = { path = "../checklist-store-routing" }
+checklist-store-review-batches = { path = "../checklist-store-review-batches" }
 checklist-store-review-mutations = { path = "../checklist-store-review-mutations" }
 checklist-store-media-intake = { path = "../checklist-store-media-intake" }
 checklist-store-media-service = { path = "../checklist-store-media-service" }

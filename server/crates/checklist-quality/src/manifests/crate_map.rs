@@ -95,21 +95,25 @@ impl CrateMap {
     }
 
     fn validate(&self) -> Result<()> {
-        for (name, owner) in &self.crates {
-            if name.is_empty() || owner.area.trim().is_empty() {
-                return Err(format!("missing crate name or area: {name}").into());
-            }
-            let invalid_peer = owner
-                .dependencies
-                .iter()
-                .chain(&owner.dev_dependencies)
-                .find(|peer| !self.owns(peer) || *peer == name);
-            if let Some(peer) = invalid_peer {
-                return Err(format!("invalid crate map dependency: {name} -> {peer}").into());
-            }
-        }
-        Ok(())
+        validate_crate_map(self)
     }
+}
+
+fn validate_crate_map(map: &CrateMap) -> Result<()> {
+    for (name, owner) in &map.crates {
+        if name.is_empty() || owner.area.trim().is_empty() {
+            return Err(format!("missing crate name or area: {name}").into());
+        }
+        let invalid_peer = owner
+            .dependencies
+            .iter()
+            .chain(&owner.dev_dependencies)
+            .find(|peer| !map.owns(peer) || *peer == name);
+        if let Some(peer) = invalid_peer {
+            return Err(format!("invalid crate map dependency: {name} -> {peer}").into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

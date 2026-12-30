@@ -61,10 +61,12 @@ async fn fence_response(request: Request, next: Next) -> Response {
     }
     let mut response = next.run(request).await;
     let Some(authority) = response.extensions_mut().remove::<StreamAuthority>() else {
-        if !proof_required || !response.status().is_success() {
-            return finish_response(response, false);
-        }
-        return finish_response(StatusCode::SERVICE_UNAVAILABLE.into_response(), false);
+        let resp = if !proof_required || !response.status().is_success() {
+            response
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        };
+        return finish_response(resp, false);
     };
     if !transport.is_some_and(|ConnectInfo(output)| output.install(authority, streaming)) {
         return finish_response(StatusCode::SERVICE_UNAVAILABLE.into_response(), false);

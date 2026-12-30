@@ -27,18 +27,22 @@ pub(in crate::review) async fn normalize_checks(
     let causes = tickets::raw_many(db, work.project, &uniq).await?;
     let mut output = Vec::with_capacity(checks.len());
     for c in checks {
-        let mut c = c.clone();
-        if let Some(id) = validate_cause_task(&c, work.task)? {
-            let other = causes.get(id).ok_or(Error::NotFound)?;
-            if other["purged"] == true {
-                return Err(Fault::code("NOT_FOUND"));
-            }
-            (c["cause_task_key"], c["cause_task_title"]) =
-                (other["key"].clone(), other["title"].clone());
+        let mut cloned = c.clone();
+        if let Some(id) = validate_cause_task(c, work.task)? {
+            apply_cause_metadata(&mut cloned, causes.get(id).ok_or(Error::NotFound)?)?;
         }
-        output.push(c);
+        output.push(cloned);
     }
     Ok(output)
+}
+
+fn apply_cause_metadata(check: &mut Value, other: &Value) -> Result<()> {
+    if other["purged"] == true {
+        return Err(Fault::code("NOT_FOUND"));
+    }
+    (check["cause_task_key"], check["cause_task_title"]) =
+        (other["key"].clone(), other["title"].clone());
+    Ok(())
 }
 
 fn prepare_assessment_contract(

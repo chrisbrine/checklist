@@ -307,10 +307,7 @@ async fn broker_refuses_to_sign_for_a_different_origin_or_incarnation() {
         let approved = installation();
         let other = installation();
         let finishes = Arc::new(AtomicUsize::new(0));
-        let fixture = Tls::spawn(|origin| {
-            mismatched_challenge_router(origin, approved, other, change_origin, finishes.clone())
-        })
-        .await;
+        let fixture = spawn_mismatched_challenge(approved, other, change_origin, finishes.clone()).await;
         let mut machine = Machine::resume(
             fixture.server(),
             &fixture.origin,
@@ -412,6 +409,10 @@ async fn broker_reply(shim: &mut BufReader<UnixStream>) -> Value {
             .await
             .unwrap();
     }
+}
+
+async fn spawn_mismatched_challenge(approved: Installation, other: Installation, change_origin: bool, finishes: Arc<AtomicUsize>) -> Tls {
+    Tls::spawn(|origin| mismatched_challenge_router(origin, approved, other, change_origin, finishes.clone())).await
 }
 
 async fn channel_frame(shim: &mut BufReader<UnixStream>) -> Value {

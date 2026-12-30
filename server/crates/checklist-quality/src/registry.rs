@@ -293,14 +293,7 @@ impl Assessment {
             && !measured
             && let Some(entry) = recorded
         {
-            if coverage.covers(&entry.compiler_configurations) {
-                self.issues.push(format!(
-                    "{} {} at {location}: expectation has no observed lint diagnostic in its file",
-                    finding.rule, finding.subject
-                ));
-            } else {
-                self.clippy_pending += 1;
-            }
+            self.record_unobserved_expectation(finding, location, entry, coverage);
             return;
         }
         let recorded = recorded.map(|entry| entry.cap);
@@ -313,6 +306,14 @@ impl Assessment {
             "{} {} at {location}: {} (limit {}{cap})",
             finding.rule, finding.subject, finding.value, finding.limit
         ));
+    }
+
+    fn record_unobserved_expectation(&mut self, finding: &Finding, location: &str, entry: &Entry, coverage: &Coverage) {
+        if coverage.covers(&entry.compiler_configurations) {
+            self.issues.push(format!("{} {} at {location}: expectation has no observed lint diagnostic in its file", finding.rule, finding.subject));
+        } else {
+            self.clippy_pending += 1;
+        }
     }
 }
 

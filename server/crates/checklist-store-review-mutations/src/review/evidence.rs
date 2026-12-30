@@ -161,19 +161,16 @@ async fn verify_coverage(
 }
 
 fn coverage_attachment_ids(map: &[Value]) -> Vec<&str> {
-    let mut ids = Vec::new();
-    for row in map {
-        for r in row["evidence_refs"].as_array().into_iter().flatten() {
-            if matches!(
+    map.iter()
+        .flat_map(|row| row["evidence_refs"].as_array().into_iter().flatten())
+        .filter(|r| {
+            matches!(
                 r["kind"].as_str(),
                 Some("attachment" | "check_runner_report")
-            ) && let Some(id) = r["attachment_id"].as_str()
-            {
-                ids.push(id);
-            }
-        }
-    }
-    ids
+            )
+        })
+        .filter_map(|r| r["attachment_id"].as_str())
+        .collect()
 }
 
 async fn capture_record(
@@ -279,22 +276,32 @@ async fn acceptance_attachments(
 ) -> Result<()> {
     let (mut pairs, mut seen) = (Vec::new(), BTreeSet::new());
     for row in map {
-        for e in input(array(row, "evidence_refs", 100))? {
-            if matches!(
-                e["kind"].as_str(),
-                Some("attachment" | "check_runner_report")
-            ) {
-                let id = text(e, "attachment_id", 512)?;
-                if seen.insert((id, input(exact_sha(&e["sha256"]))?)) {
-                    pairs.push((id, &e["sha256"]));
-                }
-            }
-        }
+        collect_row_attachments(row, &mut seen, &mut pairs)?;
     }
     let ids: Vec<&str> = pairs.iter().map(|(id, _)| *id).collect();
     let loaded = PrefetchedAttachments::load(db, attachment_scope(work), &ids).await?;
     for (id, sha) in pairs {
         loaded.resolve(id, sha)?;
+    }
+    Ok(())
+}
+
+fn collect_row_attachments<'a>(
+    row: &'a Value,
+    seen: &mut BTreeSet<(&'a str, &'a str)>,
+    pairs: &mut Vec<(&'a str, &'a Value)>,
+) -> Result<()> {
+    for e in input(array(row, "evidence_refs", 100))? {
+        if !matches!(
+            e["kind"].as_str(),
+            Some("attachment" | "check_runner_report")
+        ) {
+            continue;
+        }
+        let id = text(e, "attachment_id", 512)?;
+        if seen.insert((id, input(exact_sha(&e["sha256"]))?)) {
+            pairs.push((id, &e["sha256"]));
+        }
     }
     Ok(())
 }

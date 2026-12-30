@@ -35,17 +35,15 @@ pub(super) fn starter_fields(value: Option<&Value>, kind: &str) -> Result<Option
 }
 
 pub(super) fn validate_kind(value: &str) -> Result<(), Fault> {
-    if !matches!(value, "work" | "bug" | "asset" | "playtest" | "question") {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    Ok(())
+    matches!(value, "work" | "bug" | "asset" | "playtest" | "question")
+        .then_some(())
+        .ok_or_else(|| Fault::code("INVALID_INPUT"))
 }
 
 pub(super) fn validate_priority(value: &str) -> Result<(), Fault> {
-    if !matches!(value, "urgent" | "high" | "normal" | "low" | "none") {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    Ok(())
+    matches!(value, "urgent" | "high" | "normal" | "low" | "none")
+        .then_some(())
+        .ok_or_else(|| Fault::code("INVALID_INPUT"))
 }
 
 pub(super) async fn assignment<'a>(
@@ -104,7 +102,7 @@ pub(super) async fn validate_tags(
     };
     let tags = value
         .as_array()
-        .filter(|tags| tags.len() <= 200)
+        .filter(|t| t.len() <= 200)
         .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
     let mut seen = std::collections::HashSet::new();
     let mut ids = Vec::new();
@@ -157,15 +155,20 @@ async fn agent_assignment<'a>(
     if value["access_mode"] == "observer_messenger" {
         return Err(Fault::code("FORBIDDEN"));
     }
-    if value.as_object().is_some_and(|fields| {
-        fields
-            .keys()
-            .any(|key| !matches!(key.as_str(), "kind" | "provider" | "session_id"))
-    }) {
-        return Err(Fault::code("INVALID_INPUT"));
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct AgentAssignment {
+        #[serde(rename = "kind")]
+        _kind: Option<serde::de::IgnoredAny>,
+        provider: Option<Value>,
+        #[serde(rename = "session_id")]
+        _session_id: Option<serde::de::IgnoredAny>,
     }
-    let declared = value
-        .get("provider")
+    let parsed: AgentAssignment =
+        serde_json::from_value(value.clone()).map_err(|_| Fault::code("INVALID_INPUT"))?;
+    let declared = parsed
+        .provider
+        .as_ref()
         .map(|v| string(v, 100, false))
         .transpose()?;
     let recorded = if let Some(session) = session {

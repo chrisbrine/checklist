@@ -294,30 +294,12 @@ async fn warning(
     body_fragment: &str,
     expected: Option<(&Credentials, &str)>,
 ) -> Value {
-    let rows: Vec<(String, String, bool, bool, i64)> =
-        tokio::time::timeout(Duration::from_secs(15), async {
-            loop {
-                let rows: Vec<_> = sqlx::query_as(
-                    "SELECT m.id,m.body,m.pickup_pending,
-                m.author='system' AND m.origin='system' AND m.kind='note'
-                    AND COALESCE(m.audience='orchestrator',false) AND NOT m.requires_action,
-                (SELECT count(*) FROM checklist.events e WHERE e.project_id=m.project_id
-                   AND e.entity_id=m.id AND e.kind='message_saved' AND e.actor='system')
-         FROM checklist.messages m WHERE m.project_id=$1 AND m.task_id=$2",
-                )
-                .bind(PROJECT)
-                .bind(ticket)
-                .fetch_all(&server.db.pool)
-                .await
-                .unwrap();
-                if !rows.is_empty() {
-                    break rows;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("registered worker dispatches the durable terminal warning");
+    let rows: Vec<(String, String, bool, bool, i64)> = tokio::time::timeout(
+        Duration::from_secs(15),
+        poll_terminal_warning(&server.db.pool, ticket),
+    )
+    .await
+    .expect("registered worker dispatches the durable terminal warning");
     let [(id, body, pickup, ordinary_warning, saved_events)] = rows.as_slice() else {
         panic!("expected exactly one saved terminal warning for {ticket}");
     };
@@ -348,6 +330,31 @@ async fn warning(
     assert_eq!(routed, expected_routes);
     json!({"notice":true,"system":ordinary_warning,"pickup":pickup,
            "roles":recipients.iter().map(|(_, role)| role).collect::<Vec<_>>()})
+}
+
+async fn poll_terminal_warning(
+    pool: &sqlx::PgPool,
+    ticket: &str,
+) -> Vec<(String, String, bool, bool, i64)> {
+    loop {
+        let rows: Vec<_> = sqlx::query_as(
+            "SELECT m.id,m.body,m.pickup_pending,
+                m.author='system' AND m.origin='system' AND m.kind='note'
+                    AND COALESCE(m.audience='orchestrator',false) AND NOT m.requires_action,
+                (SELECT count(*) FROM checklist.events e WHERE e.project_id=m.project_id
+                   AND e.entity_id=m.id AND e.kind='message_saved' AND e.actor='system')
+             FROM checklist.messages m WHERE m.project_id=$1 AND m.task_id=$2",
+        )
+        .bind(PROJECT)
+        .bind(ticket)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        if !rows.is_empty() {
+            break rows;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn warning_count(server: &Assembly, ticket: &str) -> i64 {

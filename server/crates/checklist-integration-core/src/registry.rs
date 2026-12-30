@@ -20,7 +20,6 @@ pub struct IntegrationProviderRegistryBuilder {
 }
 
 impl IntegrationProviderRegistryBuilder {
-    /// Register an `IssueSource` adapter using its manifest's `enabled` flag.
     pub fn register_source(
         self,
         source: Arc<dyn IssueSource>,
@@ -29,7 +28,6 @@ impl IntegrationProviderRegistryBuilder {
         self.register_source_with_enabled(source, enabled)
     }
 
-    /// Register an `IssueSource` adapter with an explicit host-owned `enabled` override.
     pub fn register_source_with_enabled(
         mut self,
         source: Arc<dyn IssueSource>,
@@ -41,7 +39,6 @@ impl IntegrationProviderRegistryBuilder {
         Ok(self)
     }
 
-    /// Register metadata-only provider manifest (used by components without network adapters).
     pub fn register_manifest(
         mut self,
         manifest: IntegrationProviderManifest,
@@ -50,7 +47,6 @@ impl IntegrationProviderRegistryBuilder {
         Ok(self)
     }
 
-    /// Finalize the validated, immutable registry.
     pub fn build(self) -> IntegrationProviderRegistry {
         IntegrationProviderRegistry {
             registry_version: REGISTRY_VERSION,
@@ -81,91 +77,68 @@ pub struct IntegrationProviderRegistry {
 }
 
 impl IntegrationProviderRegistry {
-    /// Create a fresh atomic registry builder.
     pub fn builder() -> IntegrationProviderRegistryBuilder {
         IntegrationProviderRegistryBuilder::default()
     }
-
-    /// Contract major version enforced by this registry (`1`).
     pub const fn registry_version(&self) -> u32 {
         self.registry_version
     }
-
-    /// Return all registered provider manifests in deterministic `id` order (including disabled).
     pub fn manifests(&self) -> Vec<&IntegrationProviderManifest> {
-        self.entries.values().map(|entry| &entry.manifest).collect()
+        self.entries.values().map(|e| &e.manifest).collect()
     }
-
-    /// Read manifest metadata for any known provider (enabled or disabled).
-    /// Unknown providers refuse with `INTEGRATION_PROVIDER_UNKNOWN`.
     pub fn manifest(
         &self,
-        provider_id: &str,
+        id: &str,
     ) -> Result<&IntegrationProviderManifest, IntegrationRefusalCode> {
         self.entries
-            .get(provider_id)
-            .map(|entry| &entry.manifest)
+            .get(id)
+            .map(|e| &e.manifest)
             .ok_or(IntegrationRefusalCode::IntegrationProviderUnknown)
     }
-
-    /// Resolve an operational adapter for dispatch.
-    /// Unknown providers refuse with `INTEGRATION_PROVIDER_UNKNOWN`;
-    /// disabled providers refuse with `INTEGRATION_PROVIDER_DISABLED`.
     pub fn operational_source(
         &self,
-        provider_id: &str,
+        id: &str,
     ) -> Result<Arc<dyn IssueSource>, IntegrationRefusalCode> {
-        let entry = self
+        let e = self
             .entries
-            .get(provider_id)
+            .get(id)
             .ok_or(IntegrationRefusalCode::IntegrationProviderUnknown)?;
-        if !entry.manifest.enabled {
-            return Err(IntegrationRefusalCode::IntegrationProviderDisabled);
-        }
-        entry
-            .source
-            .as_ref()
+        e.manifest
+            .enabled
+            .then_some(e.source.as_ref())
+            .flatten()
             .map(Arc::clone)
             .ok_or(IntegrationRefusalCode::IntegrationProviderDisabled)
     }
-
-    /// Verify provider is known, enabled, and declares `capability`.
     pub fn require_capability(
         &self,
-        provider_id: &str,
+        id: &str,
         capability: ProviderCapability,
     ) -> Result<&IntegrationProviderManifest, IntegrationRefusalCode> {
-        let manifest = self.require_enabled(provider_id)?;
-        manifest
-            .capabilities
+        let m = self.require_enabled(id)?;
+        m.capabilities
             .supports(capability)
-            .then_some(manifest)
+            .then_some(m)
             .ok_or(IntegrationRefusalCode::IntegrationActionUnsupported)
     }
-
-    /// Verify provider is known, enabled, and supports outbound `action`.
     pub fn require_action_supported(
         &self,
-        provider_id: &str,
+        id: &str,
         action: ExternalActionKind,
     ) -> Result<&IntegrationProviderManifest, IntegrationRefusalCode> {
-        let manifest = self.require_enabled(provider_id)?;
-        manifest
-            .capabilities
+        let m = self.require_enabled(id)?;
+        m.capabilities
             .supports_action(action)
-            .then_some(manifest)
+            .then_some(m)
             .ok_or(IntegrationRefusalCode::IntegrationActionUnsupported)
     }
-
-    /// Verify provider exists and is enabled (returns `INTEGRATION_PROVIDER_UNKNOWN` or `INTEGRATION_PROVIDER_DISABLED`).
     pub fn require_enabled(
         &self,
-        provider_id: &str,
+        id: &str,
     ) -> Result<&IntegrationProviderManifest, IntegrationRefusalCode> {
-        let manifest = self.manifest(provider_id)?;
-        manifest
-            .enabled
-            .then_some(manifest)
+        let m = self.manifest(id)?;
+        m.enabled
+            .then_some(m)
             .ok_or(IntegrationRefusalCode::IntegrationProviderDisabled)
     }
 }

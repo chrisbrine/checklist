@@ -11,12 +11,7 @@ fn scan(tokens: TokenStream, spans: &mut Vec<Span>) {
     for token in tokens {
         match token {
             TokenTree::Group(group) => {
-                if attribute && group.delimiter() == Delimiter::Bracket {
-                    spans.extend(suppression_span(
-                        &group.stream().into_iter().collect::<Vec<_>>(),
-                    ));
-                }
-                scan(group.stream(), spans);
+                scan_group(group, attribute, spans);
                 attribute = false;
             }
             TokenTree::Punct(punct) if attribute && punct.as_char() == '!' => (),
@@ -24,6 +19,15 @@ fn scan(tokens: TokenStream, spans: &mut Vec<Span>) {
             _ => attribute = false,
         }
     }
+}
+
+fn scan_group(group: proc_macro2::Group, attribute: bool, spans: &mut Vec<Span>) {
+    if attribute && group.delimiter() == Delimiter::Bracket {
+        spans.extend(suppression_span(
+            &group.stream().into_iter().collect::<Vec<_>>(),
+        ));
+    }
+    scan(group.stream(), spans);
 }
 
 fn suppression_span(tokens: &[TokenTree]) -> Option<Span> {

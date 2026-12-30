@@ -108,18 +108,15 @@ impl Maintenance {
         proof: &ObjectProof,
         bytes: Vec<u8>,
     ) -> Result<(), Error> {
-        let started = std::time::Instant::now();
-        let reply = self
+        let req = self
             .client
             .put_object()
             .bucket(locator.bucket())
             .key(locator.key())
             .if_none_match("*")
             .checksum_sha256(super::checksum(&proof.sha256))
-            .body(aws_sdk_s3::primitives::ByteStream::from(bytes))
-            .send()
-            .await;
-        super::metrics::record_s3_op(super::metrics::S3Op::Put, reply.is_ok(), started.elapsed());
+            .body(aws_sdk_s3::primitives::ByteStream::from(bytes));
+        let _ = super::metrics::timed_s3(super::metrics::S3Op::Put, req.send()).await;
         self.verify(locator, proof).await
     }
 

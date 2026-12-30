@@ -21,6 +21,7 @@ checklist-store-native = { path = "../checklist-store-native" }
 checklist-store-native-service = { path = "../checklist-store-native-service" }
 checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-store-project-service = { path = "../checklist-store-project-service" }
+checklist-store-review-batches = { path = "../checklist-store-review-batches" }
 checklist-store-review-mutations = { path = "../checklist-store-review-mutations" }
 checklist-store-tickets = { path = "../checklist-store-tickets" }
 futures-util.workspace = true

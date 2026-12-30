@@ -1,21 +1,24 @@
 //! Reservation and replay of exact staging uploads.
 
 mod operation;
+mod pending;
 pub mod publication;
 
 use crate::{
-    backend::{Locator, ObjectProof, SignedTransfer, Transfer},
+    backend::{Locator, SignedTransfer, Transfer},
     versions::{
         Authority, Error, GRANT_SECONDS, Grant, HOLD_SECONDS, Issuer, Kind, Objects, hash_bytes,
-        hash_text, lock_series, lock_ticket, timestamp,
+        lock_series, lock_ticket, timestamp,
     },
 };
+use pending::load;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, Row, postgres::PgRow};
+use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub use operation::{CommitOperation, commit_proof_digest, lock_commit_scope};
+pub use pending::Pending;
 pub use publication::{
     Commit, CommitOutcome, CopyResult, Rejection, ReportCommit, ReportStage, VerifiedReportStage,
 };
@@ -54,6 +57,13 @@ pub struct Upload {
     pub state: String,
 }
 
+pub(super) fn require_report_issuer(issuer: &Issuer<'_>) -> Result<(), Error> {
+    if issuer.owner || issuer.capability != "review_evidence_add" {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
 impl Objects {
     pub async fn reserve(
         &self,
@@ -75,25 +85,19 @@ impl Objects {
         issuer: &Issuer<'_>,
         report: ReportReservation,
     ) -> Result<Uuid, Error> {
-        if issuer.owner || issuer.capability != "review_evidence_add" {
-            return Err(Error::Forbidden);
-        }
-        self.reserve_scoped(
-            db,
-            project,
-            issuer,
-            &Reserve {
-                task_id: Some(report.task),
-                kind: Kind::Attachment,
-                object_series_id: None,
-                expected_object_id: None,
-                name: "review-report.txt".into(),
-                size: report.size,
-                sha256: report.sha256,
-            },
-        )
-        .await
-        .map(|upload| upload.upload_id)
+        require_report_issuer(issuer)?;
+        let req = Reserve {
+            task_id: Some(report.task),
+            kind: Kind::Attachment,
+            object_series_id: None,
+            expected_object_id: None,
+            name: "review-report.txt".into(),
+            size: report.size,
+            sha256: report.sha256,
+        };
+        self.reserve_scoped(db, project, issuer, &req)
+            .await
+            .map(|u| u.upload_id)
     }
 
     async fn reserve_scoped(
@@ -125,16 +129,13 @@ impl Objects {
             &format!("staging/{upload}/{}", args.name),
         )
         .map_err(|_| Error::InvalidInput)?;
-        sqlx::query(include_str!("reserve_object.sql"))
-            .bind(object).bind(series).bind(project).bind(ticket).bind(args.kind.as_str()).bind(version)
-        .bind(final_key.bucket()).bind(final_key.key()).bind(&args.name).bind(args.size as i64)
-        .bind(digest.as_slice()).execute(&mut *db).await?;
-        let expiry: OffsetDateTime = sqlx::query_scalar(include_str!("reserve_upload.sql"))
-            .bind(upload).bind(object).bind(&authority.principal).bind(authority.grant_generation)
-        .bind(staging.key()).bind(issuer.id).bind(authority.issuer_generation).bind(authority.epoch)
-        .bind(authority.incarnation).bind(issuer.capability).bind(args.expected_object_id)
-        .bind(ticket_revision).fetch_one(db).await?;
-
+        let expiry = insert_reservation(
+            db,
+            (project, ticket, issuer, &authority),
+            (upload, object, series, version),
+            (&final_key, &staging, args, &digest, ticket_revision),
+        )
+        .await?;
         Ok(Upload {
             upload_id: upload,
             object_id: object,
@@ -197,6 +198,49 @@ impl Objects {
         )
         .await
     }
+}
+
+async fn insert_reservation(
+    db: &mut PgConnection,
+    (project, ticket, issuer, authority): (&str, Option<&str>, &Issuer<'_>, &Authority),
+    (upload, object, series, version): (Uuid, Uuid, Uuid, i64),
+    (final_key, staging, args, digest, ticket_revision): (
+        &Locator,
+        &Locator,
+        &Reserve,
+        &[u8; 32],
+        Option<i64>,
+    ),
+) -> Result<OffsetDateTime, Error> {
+    sqlx::query(include_str!("reserve_object.sql"))
+        .bind(object)
+        .bind(series)
+        .bind(project)
+        .bind(ticket)
+        .bind(args.kind.as_str())
+        .bind(version)
+        .bind(final_key.bucket())
+        .bind(final_key.key())
+        .bind(&args.name)
+        .bind(args.size as i64)
+        .bind(digest.as_slice())
+        .execute(&mut *db)
+        .await?;
+    Ok(sqlx::query_scalar(include_str!("reserve_upload.sql"))
+        .bind(upload)
+        .bind(object)
+        .bind(&authority.principal)
+        .bind(authority.grant_generation)
+        .bind(staging.key())
+        .bind(issuer.id)
+        .bind(authority.issuer_generation)
+        .bind(authority.epoch)
+        .bind(authority.incarnation)
+        .bind(issuer.capability)
+        .bind(args.expected_object_id)
+        .bind(ticket_revision)
+        .fetch_one(db)
+        .await?)
 }
 
 fn validate_reservation(issuer: &Issuer<'_>, args: &Reserve) -> Result<[u8; 32], Error> {
@@ -299,82 +343,6 @@ async fn any_admission(db: &mut PgConnection, upload: Uuid) -> Result<bool, Erro
     .bind(upload)
     .fetch_one(db)
     .await?)
-}
-
-pub struct Pending {
-    pub object: Uuid,
-    principal: String,
-    pub series: Uuid,
-    version: i64,
-    pub ticket: Option<String>,
-    ticket_revision: Option<i64>,
-    previous: Option<Uuid>,
-    pub command: Option<Uuid>,
-    pub staging: Locator,
-    pub final_key: Locator,
-    pub proof: ObjectProof,
-    expires: OffsetDateTime,
-    pub expired: bool,
-    pub state: String,
-    pub kind: String,
-    name: String,
-}
-
-impl Pending {
-    pub fn from_row(row: PgRow) -> Result<Self, Error> {
-        let bucket: &str = row.try_get("bucket")?;
-        Ok(Self {
-            object: row.try_get("object_id")?,
-            principal: row.try_get("principal")?,
-            series: row.try_get("object_series_id")?,
-            version: row.try_get("version")?,
-            ticket: row.try_get("ticket")?,
-            ticket_revision: row.try_get("ticket_revision")?,
-            previous: row.try_get("previous_object_id")?,
-            command: row.try_get("commit_command_id")?,
-            staging: Locator::new(bucket, row.try_get("staging_key")?)?,
-            final_key: Locator::new(bucket, row.try_get("object_key")?)?,
-            proof: ObjectProof {
-                bytes: row.try_get::<i64, _>("size")? as u64,
-                sha256: row
-                    .try_get::<Vec<u8>, _>("sha256")?
-                    .try_into()
-                    .map_err(|_| Error::SourceChanged)?,
-            },
-            expires: row.try_get("expires_at")?,
-            expired: row.try_get("expired")?,
-            state: row.try_get("state")?,
-            kind: row.try_get("kind")?,
-            name: row.try_get("display_name")?,
-        })
-    }
-
-    fn receipt(&self, upload: Uuid) -> Upload {
-        Upload {
-            upload_id: upload,
-            object_id: self.object,
-            object_series_id: self.series,
-            object_version: self.version,
-            size: self.proof.bytes,
-            sha256: hash_text(&self.proof.sha256),
-            expires_at: timestamp(self.expires),
-            state: self.state.clone(),
-        }
-    }
-}
-
-async fn load(
-    db: &mut PgConnection,
-    project: &str,
-    issuer: &Issuer<'_>,
-    upload: Uuid,
-    current: &Authority,
-) -> Result<Option<Pending>, Error> {
-    let row = sqlx::query(include_str!("load_pending.sql"))
-        .bind(upload).bind(project).bind(issuer.id).bind(&current.principal).bind(current.issuer_generation)
-    .bind(current.grant_generation).bind(current.epoch).bind(current.incarnation).bind(issuer.capability)
-    .fetch_optional(db).await?;
-    row.map(Pending::from_row).transpose()
 }
 
 #[cfg(test)]

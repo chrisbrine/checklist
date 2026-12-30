@@ -213,20 +213,17 @@ async fn rust_stdio_compares_disconnected_and_enrolled_catalogs() {
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let actual = initialize_stdio_catalog(&mut stdin, &mut stdout).await;
-        if scope == "worker" {
-            assert_eq!(
-                actual, expected,
-                "Rust stdio and direct HTTPS tool catalogs differ"
-            );
-        } else if scope == "disconnected" {
-            assert!(actual.contains_key("service_info"));
-            assert_eq!(actual.len(), 1);
-            assert_disconnected_stdio_call(&mut stdin, &mut stdout).await;
-        } else {
-            assert_stdio_workspace_setup(&mut stdin, &mut stdout, &actual).await;
-        }
+        assert_stdio_scope_catalog(scope, &actual, &expected, &mut stdin, &mut stdout).await;
         drop(stdin);
         await_stdio_shutdown(child, broker).await;
+    }
+}
+
+async fn assert_stdio_scope_catalog(scope: &str, actual: &BTreeMap<String, Value>, expected: &BTreeMap<String, Value>, stdin: &mut tokio::process::ChildStdin, stdout: &mut BufReader<tokio::process::ChildStdout>) {
+    match scope {
+        "worker" => assert_eq!(actual, expected, "Rust stdio and direct HTTPS tool catalogs differ"),
+        "disconnected" => { assert!(actual.contains_key("service_info") && actual.len() == 1); assert_disconnected_stdio_call(stdin, stdout).await; }
+        _ => assert_stdio_workspace_setup(stdin, stdout, actual).await,
     }
 }
 

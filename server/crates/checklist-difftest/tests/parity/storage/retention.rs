@@ -55,23 +55,28 @@ async fn capture_generations(
     generations
 }
 
+async fn poll_retired_generation(pool: &sqlx::PgPool, worker: &mut PrivateWorker, oldest: &str) {
+    loop {
+        worker.ensure_running();
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM checklist.backup_generations WHERE id=$1")
+                .bind(oldest)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        if state == "retired" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn wait_for_retired_generation(server: &Assembly, worker: &mut PrivateWorker, oldest: &str) {
     let deadline = Duration::from_secs(25);
-    tokio::time::timeout(deadline, async {
-        loop {
-            worker.ensure_running();
-            let state: String =
-                sqlx::query_scalar("SELECT state FROM checklist.backup_generations WHERE id=$1")
-                    .bind(oldest)
-                    .fetch_one(&server.db.pool)
-                    .await
-                    .unwrap();
-            if state == "retired" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
+    tokio::time::timeout(
+        deadline,
+        poll_retired_generation(&server.db.pool, worker, oldest),
+    )
     .await
     .expect("automatic count retirement finished");
 }

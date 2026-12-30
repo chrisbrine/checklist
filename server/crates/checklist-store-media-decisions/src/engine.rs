@@ -3,14 +3,15 @@
 mod bulk;
 mod context;
 mod decisions;
-mod deletion;
 mod examples;
 mod results;
 mod rework;
 mod successor;
 mod terminal;
 
+use checklist_domain::media_decisions::entity;
 pub use checklist_domain::media_decisions::{METHODS, Method};
+use checklist_store_media_deletion as deletion;
 pub use deletion::{check_deletion_projection, project_deletion_result, recheck_round_item};
 pub use examples::{
     approved_example, example_current_matches, example_decision_matches, example_manifest_matches,
@@ -21,13 +22,13 @@ pub use terminal::{TerminalMediaNotes, ticket_terminated};
 mod warning_dispatch;
 
 pub use bulk::{apply as apply_bulk, prepare as prepare_bulk, reserved_chunk_command};
-use checklist_domain::media_decisions::{entity, revision};
 use checklist_store_core::media_round_refusal;
 pub use checklist_store_media_authoring::Fault;
-use checklist_store_media_authoring::{self as media, Admission, Record, get_record};
+use checklist_store_media_authoring::{self as media, Admission, Record};
 pub use checklist_store_retention_effects::ReceiptScan;
 pub use context::{apply as apply_context, build_manifest};
 pub use decisions::apply as apply_decision;
+use deletion::helpers::{actor, exact_revision, get, round, rule, string, timestamp};
 pub use deletion::{
     Context as DeletionContext, Prepared as PreparedDeletionPlan, Step as DeletionStep,
     finalize as finalize_deletion, import_blockers, lock_graph as lock_deletion_graph,
@@ -56,35 +57,8 @@ const RECORDED: [&str; 7] = [
 const DECISION: &str = "media_owner_decision";
 const LINK: &str = "media_rework_link";
 
-fn rule(code: &'static str) -> Fault {
-    Fault::rule(code)
-}
-
-fn string(value: &Value) -> Result<&str, Fault> {
-    value
-        .as_str()
-        .ok_or_else(|| rule("CANONICAL_RECORD_INVALID"))
-}
-
 fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
-}
-
-async fn get(
-    db: &mut PgConnection,
-    project: &str,
-    family: &'static str,
-    arg: &Value,
-) -> Result<Record, Fault> {
-    get_record(db, project, family, entity(arg).map_err(rule)?).await
-}
-
-async fn round(db: &mut PgConnection, project: &str, args: &Value) -> Result<Record, Fault> {
-    let round = get(db, project, media::ROUND, &args["round_id"]).await?;
-    if matches!(round.body["state"].as_str(), Some("deleting" | "tombstone")) {
-        return Err(rule("NOT_FOUND"));
-    }
-    Ok(round)
 }
 
 async fn item(db: &mut PgConnection, round: &Record, arg: &Value) -> Result<Record, Fault> {
@@ -93,16 +67,6 @@ async fn item(db: &mut PgConnection, round: &Record, arg: &Value) -> Result<Reco
         return Err(rule("NOT_FOUND"));
     }
     Ok(item)
-}
-
-fn exact_revision(args: &Value, record: &Record) -> Result<(), Fault> {
-    if revision(args).map_err(rule)? != record.revision() {
-        return Err(Fault::Rule(
-            "REVISION_CONFLICT",
-            json!({"current_revision":record.revision()}),
-        ));
-    }
-    Ok(())
 }
 
 async fn observe(
@@ -173,21 +137,6 @@ async fn pinned_manifest(
     let none = json!({"round_id":round.id(),"current_manifest_id":null,"current_manifest_digest":null,
         "next_step":"A Draft has no manifest: leave out manifest_id and manifest_digest."});
     Err(Fault::Rule("MEDIA_MANIFEST_CHANGED", none))
-}
-
-fn actor(auth: &Admission) -> Value {
-    let mut value = json!({"actor":auth.principal,"actor_kind":if auth.owner {"owner"} else {"agent"},
-        "origin":if auth.owner {"human_ui"} else {"agent_mcp"}, "at":timestamp()});
-    if !auth.owner {
-        value["session_id"] = json!(auth.issuer);
-    }
-    value
-}
-
-fn timestamp() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .expect("UTC time")
 }
 
 fn new_record(

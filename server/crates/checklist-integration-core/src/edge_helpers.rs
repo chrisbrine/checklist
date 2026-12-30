@@ -27,7 +27,7 @@ pub fn max_time(cur: Option<OffsetDateTime>, cand: OffsetDateTime) -> Option<Off
     Some(cur.map_or(cand, |e| e.max(cand)))
 }
 
-fn parse_http_date(raw: &str) -> Option<OffsetDateTime> {
+pub(crate) fn parse_http_date(raw: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(raw, &Rfc2822).ok().or_else(|| {
         let norm = format!("{} +0000", raw.strip_suffix(" GMT")?);
         OffsetDateTime::parse(&norm, &Rfc2822).ok()
@@ -40,17 +40,12 @@ fn clamp_future(dt: OffsetDateTime, now: OffsetDateTime) -> OffsetDateTime {
 
 pub fn sanitize_provider_id(raw: &str) -> &str {
     if raw.is_empty() || raw == "none" {
-        return "none";
+        "none"
+    } else if crate::manifest::validate::is_valid_provider_id(raw) {
+        raw
+    } else {
+        "invalid"
     }
-    let ok = raw.len() <= 64
-        && raw
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
-    if ok { raw } else { "invalid" }
 }
 
 pub fn sanitize_correlation_id(raw: &str) -> &str {

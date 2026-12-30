@@ -230,45 +230,50 @@ impl AdmissionStore {
 
     async fn replay_command_inner(
         &self,
-        mut tx: Transaction<'static, Postgres>,
+        tx: Transaction<'static, Postgres>,
         input: &Submission<'_, '_, '_>,
         existing: CommandRow,
     ) -> Result<Receipt, Error> {
         let command = input.command;
-        let scope = input.scope;
         let canonical = &input.canonical;
-        let project = scope.project();
         if existing.digest.as_deref() != Some(command.digest.bytes())
-            || existing.project_id.as_deref() != project
+            || existing.project_id.as_deref() != input.scope.project()
             || existing.method.as_deref() != Some(command.method)
         {
             return Err(Error::IdempotencyConflict);
         }
-        async {
-            if !input.designated
-                && input.writable
-                && let Some(restarted) = crate::operations::try_readmit(
-                    &mut tx,
-                    self,
-                    command,
-                    input.id,
-                    &existing,
-                    input.epoch,
-                )
-                .await?
-            {
-                finish_transaction(tx, Vec::new(), true).await?;
-                return Ok(Receipt {
-                    command_id: canonical.clone(),
-                    outcome: ReceiptOutcome::Operation(restarted),
-                });
-            }
-            let receipt = project_receipt(&mut tx, existing).await?;
-            tx.commit().await?;
-            Ok(receipt)
+        self.finish_replay_command(tx, input, existing)
+            .await
+            .map_err(|error| committed_receipt_error(command.caller, canonical, error))
+    }
+
+    async fn finish_replay_command(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        input: &Submission<'_, '_, '_>,
+        existing: CommandRow,
+    ) -> Result<Receipt, Error> {
+        if !input.designated
+            && input.writable
+            && let Some(restarted) = crate::operations::try_readmit(
+                &mut tx,
+                self,
+                input.command,
+                input.id,
+                &existing,
+                input.epoch,
+            )
+            .await?
+        {
+            finish_transaction(tx, Vec::new(), true).await?;
+            return Ok(Receipt {
+                command_id: input.canonical.clone(),
+                outcome: ReceiptOutcome::Operation(restarted),
+            });
         }
-        .await
-        .map_err(|error| committed_receipt_error(command.caller, canonical, error))
+        let receipt = project_receipt(&mut tx, existing).await?;
+        tx.commit().await?;
+        Ok(receipt)
     }
     async fn apply_submission<F>(
         &self,

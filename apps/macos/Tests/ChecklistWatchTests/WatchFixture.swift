@@ -85,11 +85,16 @@ final class WatchFixture: @unchecked Sendable {
         var previous: String?
     }
 
+    struct PageCounts {
+        var matched = 31
+        var scoped = 50
+    }
+
     static func page(tasks: [[String: Any]], triages: [[String: Any]] = [], ordinary: [String]? = nil,
-                     matched: Int = 31, scoped: Int = 50, cursors: PageCursors = .init()) -> [String: Any] {
+                     counts: PageCounts = .init(), cursors: PageCursors = .init()) -> [String: Any] {
         ["data": ["schema_version": 1, "tickets_page": [
             "tasks": tasks, "triages": triages, "ordinary_ids": ordinary ?? tasks.compactMap { $0["id"] as? String },
-            "matched_count": matched, "scoped_count": scoped, "next_cursor": cursors.next as Any? ?? NSNull(),
+            "matched_count": counts.matched, "scoped_count": counts.scoped, "next_cursor": cursors.next as Any? ?? NSNull(),
             "previous_cursor": cursors.previous as Any? ?? NSNull(), "has_more": cursors.next != nil,
             "statuses": [["id": "active-one", "project_id": "p", "name": "Editing"]],
             "tags": [["id": "tag-a", "project_id": "p", "name": "Tools"]],

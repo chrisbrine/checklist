@@ -4,14 +4,13 @@ use std::sync::Arc;
 
 use checklist_integration_core::{
     AttachmentSink, DownloadedAttachment, EdgeRequestContext, ExternalAttachmentRef,
-    IntegrationProviderManifest, OutboundHttp, OutboundHttpRequest, ResolvedCredential,
-    SourceError,
+    IntegrationProviderManifest, OutboundAttachment, OutboundHttp, OutboundHttpRequest,
+    ProviderHttp, ResolvedCredential, SourceError,
 };
 use futures_util::StreamExt;
 use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Response, StatusCode};
 
-use crate::http::headers;
 use crate::manifest::SENTRY_ADAPTER_VERSION;
 
 pub(super) async fn send_direct(
@@ -93,20 +92,18 @@ pub(super) async fn send_outbound(
     credential: &ResolvedCredential,
     req_parts: (Method, String, Option<Vec<u8>>),
 ) -> Result<(StatusCode, HeaderMap, Vec<u8>), SourceError> {
-    let mut hdrs = vec![
-        (
-            "authorization".into(),
-            format!("Bearer {}", credential.secret()),
-        ),
-        ("accept".into(), "application/json".into()),
-        (
-            "user-agent".into(),
-            format!("checklist-integration-sentry/{SENTRY_ADAPTER_VERSION}"),
-        ),
-    ];
-    if req_parts.2.is_some() {
-        hdrs.push(("content-type".into(), "application/json".into()));
-    }
+    let hdrs = ProviderHttp::build_api_headers(
+        vec![
+            ("accept".into(), "application/json".into()),
+            (
+                "user-agent".into(),
+                format!("checklist-integration-sentry/{SENTRY_ADAPTER_VERSION}"),
+            ),
+        ],
+        Some(format!("Bearer {}", credential.secret())),
+        None,
+        req_parts.2.is_some(),
+    );
     let req = OutboundHttpRequest::api(
         req_parts.0.as_str(),
         req_parts.1,
@@ -138,32 +135,19 @@ pub(super) async fn stream_attachment_outbound(
     sink: &mut dyn AttachmentSink,
 ) -> Result<DownloadedAttachment, SourceError> {
     let (attachment, max_bytes) = target;
-    let host =
-        headers::extract_url_host(&attachment.download_url).unwrap_or_else(|| "unknown".into());
-    if !manifest.url_allowed(&attachment.download_url, None) {
-        return Err(SourceError::AttachmentHostDisallowed {
-            filename: attachment.filename.clone(),
-            host,
-        });
-    }
-    let mut hdrs = vec![(
-        header::USER_AGENT.as_str().into(),
-        format!("checklist-integration-sentry/{SENTRY_ADAPTER_VERSION}"),
-    )];
-    if attachment.requires_provider_auth {
-        hdrs.push((
-            header::AUTHORIZATION.as_str().into(),
-            format!("Bearer {}", credential.secret()),
-        ));
-    }
-    let req = OutboundHttpRequest::attachment(
-        attachment.download_url.clone(),
-        hdrs,
-        max_bytes,
-        None,
-        ctx.correlation_id.clone(),
-    );
-    outbound
-        .stream_attachment(req, &attachment.filename, sink)
-        .await
+    let ua = format!("checklist-integration-sentry/{SENTRY_ADAPTER_VERSION}");
+    ProviderHttp::stream_attachment_outbound(
+        OutboundAttachment {
+            manifest,
+            outbound: outbound.as_ref(),
+            ctx,
+            user_agent: &ua,
+            auth_header: Some(format!("Bearer {}", credential.secret())),
+            configured_host: None,
+            attachment,
+            max_bytes,
+        },
+        sink,
+    )
+    .await
 }

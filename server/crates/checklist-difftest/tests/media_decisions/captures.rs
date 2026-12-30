@@ -17,9 +17,7 @@ pub(crate) async fn check(h: &Harness) {
 }
 
 async fn exclusive_capture_and_finalized_files(h: &Harness) {
-    let round = h
-        .canceled_round("Capture inventory", "Capture fixture")
-        .await;
+    let round = h.canceled_round("Capture inventory", "Capture fixture").await;
     let round_id = round["id"].as_str().unwrap();
     capture_owner(h, round_id, "capture-owned-intake", "capture-owned-anchor").await;
     let db = &h.fixture.pool;
@@ -37,23 +35,26 @@ async fn delete_across_capture_boundary(h: &Harness, round: &Value, attachment: 
                       "reason":"Delete capture fixture across an interruption"});
     let mut interrupted = false;
     for attempt in 0..2 {
-        let (signed, _, pending) = h.start_owner_deletion(&args).await;
-        let mut prepared = pending.prepare_deletion(h).await;
-        for pass in 0..50 {
-            let progress = pending.advance_deletion(h, &mut prepared).await.unwrap();
-            check_capture_boundary_step(h, attempt == 1 && pass == 0, &progress, attachment).await;
-            if progress == DeletionProgress::Finished {
-                assert!(interrupted, "deletion bypassed the capture boundary");
-                assert_capture_history(h, attachment).await;
-                return h.deletion_receipt(&args, &signed).await.unwrap();
-            }
-            assert_eq!(progress, DeletionProgress::Committed);
-            if interrupt_at_capture_boundary(h, &mut interrupted, attachment).await {
-                break;
-            }
-        }
+        if let Some(r) = run_capture_deletion_attempt(h, &args, attempt, &mut interrupted, attachment).await { return r; }
     }
     panic!("capture deletion did not finish");
+}
+
+async fn run_capture_deletion_attempt(h: &Harness, args: &Value, attempt: usize, interrupted: &mut bool, attachment: &str) -> Option<Value> {
+    let (signed, _, pending) = h.start_owner_deletion(args).await;
+    let mut prepared = pending.prepare_deletion(h).await;
+    for pass in 0..50 {
+        let progress = pending.advance_deletion(h, &mut prepared).await.unwrap();
+        check_capture_boundary_step(h, attempt == 1 && pass == 0, &progress, attachment).await;
+        if progress == DeletionProgress::Finished {
+            assert!(*interrupted, "deletion bypassed the capture boundary");
+            assert_capture_history(h, attachment).await;
+            return Some(h.deletion_receipt(args, &signed).await.unwrap());
+        }
+        assert_eq!(progress, DeletionProgress::Committed);
+        if interrupt_at_capture_boundary(h, interrupted, attachment).await { break; }
+    }
+    None
 }
 
 const SETTLED: &str = "storage_managed_file_loss_settled";

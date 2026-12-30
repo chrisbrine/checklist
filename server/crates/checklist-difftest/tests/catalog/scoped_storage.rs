@@ -4,26 +4,30 @@ use super::*;
 #[cfg_attr(not(feature = "assembled-3i"), ignore = "needs L2: scoped metadata")]
 async fn attachment_metadata_default_does_not_admit_a_byte_read() {
     for role in ["worker", "reviewer", "combined"] {
-        let (server, caller) = evidence_caller("metadata-default", role).await;
-        for mut args in [
-            json!({"project_id":PROJECT,"attachment_id":"absent-attachment"}),
-            json!({"project_id":PROJECT,"attachment_id":"absent-attachment","representation":"metadata"}),
-        ] {
-            let reply = catalog_tool(&server, &caller, "attachment_read", args.clone()).await;
-            let data = &reply["result"]["structuredContent"];
-            assert_eq!(data["error"]["code"], "NOT_FOUND");
-            assert!(data.get("command_id").is_none());
-            assert!(data.get("command_outcome").is_none());
-            args["project_id"] = json!(OTHER_PROJECT);
-            assert_assembled_refusal(
-                &server,
-                &caller.access_token,
-                "attachment_read",
-                args,
-                "FORBIDDEN",
-            )
-            .await;
-        }
+        assert_metadata_default_for_role(role).await;
+    }
+}
+
+async fn assert_metadata_default_for_role(role: &str) {
+    let (server, caller) = evidence_caller("metadata-default", role).await;
+    for mut args in [
+        json!({"project_id":PROJECT,"attachment_id":"absent-attachment"}),
+        json!({"project_id":PROJECT,"attachment_id":"absent-attachment","representation":"metadata"}),
+    ] {
+        let reply = catalog_tool(&server, &caller, "attachment_read", args.clone()).await;
+        let data = &reply["result"]["structuredContent"];
+        assert_eq!(data["error"]["code"], "NOT_FOUND");
+        assert!(data.get("command_id").is_none());
+        assert!(data.get("command_outcome").is_none());
+        args["project_id"] = json!(OTHER_PROJECT);
+        assert_assembled_refusal(
+            &server,
+            &caller.access_token,
+            "attachment_read",
+            args,
+            "FORBIDDEN",
+        )
+        .await;
     }
 }
 

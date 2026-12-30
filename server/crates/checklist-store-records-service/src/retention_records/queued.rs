@@ -49,26 +49,14 @@ impl Queued<'_> {
             proof,
         };
         let prescan = self.prescan(&work).await?;
-        let prescan = prescan.as_ref();
-        self.admission
-            .finish_operation((caller, scope), run, lease, policy, async |db| {
-                // Publication already holds the removal fences for this operation.
-                // Build and apply the current plan under the corpus and work fences.
-                if !lock_plan_inputs(db, project).await? {
-                    let code = plan_conflict(method);
-                    return terminal(Err(failure(code)));
-                }
-                let owner = matches!(
-                    caller,
-                    Caller::Issuer {
-                        kind: IssuerKind::OwnerDevice | IssuerKind::BrowserReader,
-                        ..
-                    }
-                );
-                work.apply_queued(db, owner, self.primary.identity().incarnation, prescan)
-                    .await
-            })
-            .await
+        finish_queued_work(
+            self,
+            (caller, scope),
+            (run, lease, policy),
+            &work,
+            prescan.as_ref(),
+        )
+        .await
     }
 
     async fn prescan(
@@ -81,6 +69,37 @@ impl Queued<'_> {
         snap.commit().await?;
         Ok(prescan)
     }
+}
+
+async fn finish_queued_work(
+    queued: &Queued<'_>,
+    (caller, scope): (Caller<'_>, Scope<'_>),
+    (run, lease, policy): (&OperationRun, &Lease, &impl Authorize),
+    work: &Work<'_>,
+    prescan: Option<&checklist_store_retention::retention_records::queued::QueuedPrescan>,
+) -> Result<(), Error> {
+    let project = work.ingress.project;
+    let method = work.ingress.method;
+    let incarnation = queued.primary.identity().incarnation;
+    queued
+        .admission
+        .finish_operation((caller, scope), run, lease, policy, async |db| {
+            // Publication already holds the removal fences for this operation.
+            // Build and apply the current plan under the corpus and work fences.
+            if !lock_plan_inputs(db, project).await? {
+                let code = plan_conflict(method);
+                return terminal(Err(failure(code)));
+            }
+            let owner = matches!(
+                caller,
+                Caller::Issuer {
+                    kind: IssuerKind::OwnerDevice | IssuerKind::BrowserReader,
+                    ..
+                }
+            );
+            work.apply_queued(db, owner, incarnation, prescan).await
+        })
+        .await
 }
 
 fn plan_conflict(method: Method) -> &'static str {

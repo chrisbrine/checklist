@@ -67,30 +67,41 @@ impl WritebackHooks for RuntimeHooks {
         task_id: &'a str,
         clear_planned: bool,
     ) -> BoxFuture<'a, Result<Vec<ExternalCardSummary>, Error>> {
-        Box::pin(async move {
-            let mut cards = crate::hooks::review_context_external_cards(db, project_id, task_id)
-                .await
-                .map_err(|_| Error::Conflict)?;
-            if clear_planned {
-                cards.iter_mut().for_each(|c| c.item.planned = None);
-            }
-            cards
-                .into_iter()
-                .map(|c| {
-                    let category = serde_json::to_value(c.item.category)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_owned))
-                        .unwrap_or_else(|| "issue_tracker".to_owned());
-                    let value = serde_json::to_value(&c).map_err(|_| Error::Conflict)?;
-                    Ok(ExternalCardSummary {
-                        provider_id: c.item.provider_id,
-                        provider_name: c.item.provider_name,
-                        category,
-                        host: c.host,
-                        value,
-                    })
-                })
-                .collect()
-        })
+        Box::pin(load_review_external_cards(
+            db,
+            project_id,
+            task_id,
+            clear_planned,
+        ))
     }
+}
+
+async fn load_review_external_cards(
+    db: &mut PgConnection,
+    project_id: &str,
+    task_id: &str,
+    clear_planned: bool,
+) -> Result<Vec<ExternalCardSummary>, Error> {
+    let mut cards = crate::hooks::review_context_external_cards(db, project_id, task_id)
+        .await
+        .map_err(|_| Error::Conflict)?;
+    if clear_planned {
+        cards.iter_mut().for_each(|c| c.item.planned = None);
+    }
+    cards.into_iter().map(card_summary).collect()
+}
+
+fn card_summary(c: crate::ExternalItemCardView) -> Result<ExternalCardSummary, Error> {
+    let category = serde_json::to_value(c.item.category)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "issue_tracker".to_owned());
+    let value = serde_json::to_value(&c).map_err(|_| Error::Conflict)?;
+    Ok(ExternalCardSummary {
+        provider_id: c.item.provider_id,
+        provider_name: c.item.provider_name,
+        category,
+        host: c.host,
+        value,
+    })
 }

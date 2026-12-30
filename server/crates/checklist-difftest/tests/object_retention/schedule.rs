@@ -16,8 +16,12 @@ pub(super) async fn retirement_order(g: &Gear, generation: Uuid, object: Uuid, w
     let pruned = g.capture.retire(generation, &intent).await.unwrap();
     let replay = g.capture.retire(generation, &intent).await.unwrap();
     let mut tx = g.f.pool.begin().await.unwrap();
-    api::finish_prune(&mut tx, pruned).await.unwrap();
-    api::finish_prune(&mut tx, replay).await.unwrap();
+    checklist_api_backup::finish_prune(&mut tx, pruned)
+        .await
+        .unwrap();
+    checklist_api_backup::finish_prune(&mut tx, replay)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     let actual: (String, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT g.state,g.cleanup_proof_order,j.last_backup_proof_order,p.last_backup_proof_order,

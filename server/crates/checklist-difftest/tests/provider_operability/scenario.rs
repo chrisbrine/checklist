@@ -140,7 +140,7 @@ impl Scenario {
             .post(url)
             .bearer_auth(&self.fixture.owner.access_token);
         response(
-            checklist_difftest_support::identity::apply_signed_headers(req, &signed)
+            checklist_difftest_support::identity::apply_signed_headers(req, signed)
                 .header("content-type", "application/json")
                 .body(args.to_string()),
         )

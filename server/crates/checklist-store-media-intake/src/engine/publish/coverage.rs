@@ -49,11 +49,12 @@ async fn check_intake(
             continue;
         }
         match coverage {
-            Coverage::Explicit(selection) => {
-                if included.iter().any(|id| !selection.contains(id.as_str())) {
-                    return Err(rule("MEDIA_CAPTURE_REQUIRED"));
-                }
+            Coverage::Explicit(selection)
+                if included.iter().any(|id| !selection.contains(id.as_str())) =>
+            {
+                return Err(rule("MEDIA_CAPTURE_REQUIRED"));
             }
+            Coverage::Explicit(_) => {}
             Coverage::Manifest(manifest) => {
                 let included: Vec<_> = included.into_iter().collect();
                 check_manifest(db, round, manifest, &included).await?;

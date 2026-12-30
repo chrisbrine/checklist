@@ -39,7 +39,7 @@ pub struct Registry {
     pub(super) core: RegistryCore,
     pub(super) dispatch: Arc<dyn RegistryDispatch>,
     pub(super) mcp: McpService,
-    pub(super) object_retention: Option<Arc<checklist_api_objects::object_retention::Routes>>,
+    pub(super) object_retention: Option<Arc<checklist_api_backup::object_retention::Routes>>,
 }
 
 struct CoreDispatch(RegistryCore);
@@ -124,7 +124,7 @@ impl Registry {
         reserve: ReserveOutput,
     ) -> Self {
         let object_retention = config.objects.as_ref().map(|services| {
-            Arc::new(checklist_api_objects::object_retention::Routes::new(
+            Arc::new(checklist_api_backup::object_retention::Routes::new(
                 config.identity.clone(),
                 config.pool.clone(),
                 config.store.identity().incarnation,

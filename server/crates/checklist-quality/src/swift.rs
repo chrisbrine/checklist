@@ -92,12 +92,12 @@ pub(crate) fn findings(path: &str, code: &str) -> Vec<Finding> {
             name.push_str(&format!("#{occurrence}"));
         }
         let subject = format!("{path}::{name}");
-        for (rule, value, limit) in measurements(declaration, &tokens, &line_counts) {
-            if value > limit {
-                result.push(
-                    Finding::new(rule, subject.clone(), value, limit).at(path, declaration.line),
-                );
-            }
+        for (rule, value, limit) in measurements(declaration, &tokens, &line_counts)
+            .into_iter()
+            .filter(|&(_, value, limit)| value > limit)
+        {
+            result
+                .push(Finding::new(rule, subject.clone(), value, limit).at(path, declaration.line));
         }
     }
     result

@@ -1,4 +1,5 @@
-use checklist_object_operations::versions::{Error, missing::Family};
+use checklist_object_census::Family;
+use checklist_object_operations::versions::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -21,23 +22,18 @@ impl Lists {
             return Err(Error::InvalidInput);
         }
         let list: Self = serde_json::from_value(value).map_err(|_| Error::InvalidInput)?;
-        if list.limit.is_some_and(|limit| !(1..=200).contains(&limit))
+        let bad = list.limit.is_some_and(|l| !(1..=200).contains(&l))
             || list
                 .after
                 .as_ref()
-                .is_some_and(|value| value.is_empty() || value.len() > 32768)
+                .is_some_and(|v| v.is_empty() || v.len() > 32768)
             || list
                 .after_attachment_id
                 .as_ref()
-                .is_some_and(|value| value.is_empty() || value.len() > 512)
-        {
-            return Err(Error::InvalidInput);
-        }
-        Ok(list)
+                .is_some_and(|v| v.is_empty() || v.len() > 512);
+        (!bad).then_some(list).ok_or(Error::InvalidInput)
     }
-}
 
-impl Lists {
     pub(super) fn criteria(&self) -> (usize, bool, Option<&str>) {
         (
             self.limit.unwrap_or(100),
@@ -96,7 +92,7 @@ pub(super) fn report(
             render(item, original)
         })
         .collect();
-    let mut result = json!({"project_id":project,"checked_at":checklist_object_operations::versions::missing::checked_now(),
+    let mut result = json!({"project_id":project,"checked_at":checklist_object_census::checked_now(),
         "totals_scope":"examined_range","examined_count":examined,
         "missing_count":total.missing_count,"unsettled_count":total.unsettled_count,
         "uncheckable_count":total.uncheckable_count});

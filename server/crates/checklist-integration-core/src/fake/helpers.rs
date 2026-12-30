@@ -1,7 +1,4 @@
 //! Credential, attachment, record lookup and write-back helpers for `FakeIssueSource`.
-
-use time::OffsetDateTime;
-
 use crate::error::SourceError;
 use crate::fake::{
     FakeAttachmentBehavior, FakeCredentialBehavior, FakeItemRecord, FakeSourceConfig,
@@ -17,6 +14,7 @@ use crate::source::{
     ValidatedAccount,
 };
 use crate::text::{MarkerStyle, append_idempotency_marker, has_idempotency_marker};
+use time::OffsetDateTime;
 
 const STREAM_CHUNK_BYTES: usize = 4096;
 
@@ -24,9 +22,9 @@ pub(super) fn check_credential(
     config: &FakeSourceConfig,
     credential: &ResolvedCredential,
 ) -> Result<ValidatedAccount, SourceError> {
-    use FakeCredentialBehavior as Cred;
+    use FakeCredentialBehavior as C;
     match config.credentials.get(credential.secret()) {
-        Some(Cred::Valid { account }) => {
+        Some(C::Valid { account }) => {
             let mut resolved = account.clone();
             if resolved.account_display.is_empty()
                 && let Some(hint) = &credential.account_hint
@@ -35,34 +33,34 @@ pub(super) fn check_credential(
             }
             Ok(resolved)
         }
-        Some(Cred::Rejected { message }) => Err(SourceError::CredentialRejected {
+        Some(C::Rejected { message }) => Err(SourceError::CredentialRejected {
             message: message.clone(),
         }),
-        Some(Cred::Expired {
+        Some(C::Expired {
             expired_at,
             message,
         }) => Err(SourceError::CredentialExpired {
             expired_at: *expired_at,
             message: message.clone(),
         }),
-        Some(Cred::PermissionMissing {
+        Some(C::PermissionMissing {
             missing_permissions,
             message,
         }) => Err(SourceError::PermissionMissing {
             missing_permissions: missing_permissions.clone(),
             message: message.clone(),
         }),
-        Some(Cred::ApprovalPending { message }) => Err(SourceError::ApprovalPending {
+        Some(C::ApprovalPending { message }) => Err(SourceError::ApprovalPending {
             message: message.clone(),
         }),
-        Some(Cred::InstallationMissing {
+        Some(C::InstallationMissing {
             install_url,
             message,
         }) => Err(SourceError::InstallationMissing {
             install_url: install_url.clone(),
             message: message.clone(),
         }),
-        Some(Cred::VaultUnavailable { message }) => Err(SourceError::VaultUnavailable {
+        Some(C::VaultUnavailable { message }) => Err(SourceError::VaultUnavailable {
             message: message.clone(),
         }),
         None => Err(SourceError::CredentialRejected {
@@ -108,14 +106,13 @@ fn locate_record_index(
     records: &[FakeItemRecord],
     external_id: &str,
 ) -> Result<usize, SourceError> {
-    let idx = records
+    records
         .iter()
         .position(|rec| rec.item.external_id == external_id && !rec.deleted_or_transferred)
         .ok_or_else(|| SourceError::ItemDeletedOrTransferred {
             external_id: external_id.to_owned(),
             message: format!("item {external_id} not found or deleted/transferred"),
-        })?;
-    Ok(idx)
+        })
 }
 
 pub(super) fn find_record<'a>(
@@ -147,34 +144,38 @@ pub(super) fn resolve_attachment_bytes(
     request: AttachmentDownloadRequest<'_>,
 ) -> Result<Vec<u8>, SourceError> {
     let att = request.attachment;
+    let filename = || att.filename.clone();
     if !manifest.url_allowed(&att.download_url, Some(&ctx.host)) {
+        let host = crate::ProviderHttp::extract_http_host(&att.download_url)
+            .unwrap_or_else(|| att.download_url.clone());
         return Err(SourceError::AttachmentHostDisallowed {
-            filename: att.filename.clone(),
-            host: extract_url_host(&att.download_url).to_owned(),
+            filename: filename(),
+            host,
         });
     }
-    if let Some(declared) = att.declared_bytes
-        && declared > request.max_bytes
-    {
+    if let Some(declared) = att.declared_bytes.filter(|&d| d > request.max_bytes) {
         return Err(SourceError::AttachmentTooLarge {
-            filename: att.filename.clone(),
+            filename: filename(),
             max_bytes: request.max_bytes,
             observed_bytes: Some(declared),
         });
     }
-    use FakeAttachmentBehavior as Att;
     match config.attachments.get(&att.download_url) {
-        Some(Att::Bytes { data }) => Ok(data.clone()),
-        Some(Att::AccessDenied { message }) => Err(SourceError::AttachmentAccessDenied {
-            filename: att.filename.clone(),
-            message: message.clone(),
-        }),
-        Some(Att::HostDisallowed { host }) => Err(SourceError::AttachmentHostDisallowed {
-            filename: att.filename.clone(),
-            host: host.clone(),
-        }),
+        Some(FakeAttachmentBehavior::Bytes { data }) => Ok(data.clone()),
+        Some(FakeAttachmentBehavior::AccessDenied { message }) => {
+            Err(SourceError::AttachmentAccessDenied {
+                filename: filename(),
+                message: message.clone(),
+            })
+        }
+        Some(FakeAttachmentBehavior::HostDisallowed { host }) => {
+            Err(SourceError::AttachmentHostDisallowed {
+                filename: filename(),
+                host: host.clone(),
+            })
+        }
         None => Err(SourceError::AttachmentAccessDenied {
-            filename: att.filename.clone(),
+            filename: filename(),
             message: "attachment not found".to_owned(),
         }),
     }
@@ -186,11 +187,12 @@ pub(super) async fn stream_to_sink(
     max_bytes: u64,
     sink: &mut dyn AttachmentSink,
 ) -> Result<DownloadedAttachment, SourceError> {
-    if payload.len() as u64 > max_bytes {
+    let bytes_written = payload.len() as u64;
+    if bytes_written > max_bytes {
         return Err(SourceError::AttachmentTooLarge {
             filename: attachment.filename.clone(),
             max_bytes,
-            observed_bytes: Some(payload.len() as u64),
+            observed_bytes: Some(bytes_written),
         });
     }
     for chunk in payload.chunks(STREAM_CHUNK_BYTES) {
@@ -200,7 +202,7 @@ pub(super) async fn stream_to_sink(
     Ok(DownloadedAttachment {
         filename: attachment.filename.clone(),
         media_type: attachment.media_type.clone(),
-        bytes_written: payload.len() as u64,
+        bytes_written,
         sha256_hex: None,
     })
 }
@@ -213,42 +215,48 @@ pub(super) fn apply_record_action(
     at: OffsetDateTime,
     seq: u64,
 ) -> ExternalActionReceipt {
-    let existing = record.item.comments.iter().any(|comment| {
-        comment.checklist_marker.as_deref() == Some(action.idempotency_marker.as_str())
-            || has_idempotency_marker(&comment.body_markdown, &action.idempotency_marker)
+    let existing = record.item.comments.iter().any(|c| {
+        c.checklist_marker.as_deref() == Some(action.idempotency_marker.as_str())
+            || has_idempotency_marker(&c.body_markdown, &action.idempotency_marker)
     });
     update_item_state(manifest, &mut record.item, action.kind);
-    if existing {
-        return ExternalActionReceipt {
-            state: ActionReceiptState::Applied,
-            applied_via: Some(ActionAppliedVia::AlreadyAppliedMarker),
-            text: "Action marker already present; skipped duplicate comment.".to_owned(),
-            at,
-            external_action_id: None,
-            reason_code: None,
-        };
-    }
-    let body = append_idempotency_marker(&action.comment_body, &action.idempotency_marker, style);
-    let comment_id = format!("fake-action-{seq}");
-    record.item.comments.push(ExternalComment {
-        external_comment_id: comment_id.clone(),
-        author: ExternalActor {
-            handle: "checklist-bot".to_owned(),
-            display_name: Some("Checklist".to_owned()),
-            is_bot: true,
-        },
-        body_markdown: body,
-        created_at: at,
-        updated_at: Some(at),
-        checklist_marker: Some(action.idempotency_marker.clone()),
-    });
-    record.item.updated_at = at;
+    let (applied_via, text, external_action_id) = if existing {
+        (
+            Some(ActionAppliedVia::AlreadyAppliedMarker),
+            "Action marker already present; skipped duplicate comment.".to_owned(),
+            None,
+        )
+    } else {
+        let comment_id = format!("fake-action-{seq}");
+        record.item.comments.push(ExternalComment {
+            external_comment_id: comment_id.clone(),
+            author: ExternalActor {
+                handle: "checklist-bot".to_owned(),
+                display_name: Some("Checklist".to_owned()),
+                is_bot: true,
+            },
+            body_markdown: append_idempotency_marker(
+                &action.comment_body,
+                &action.idempotency_marker,
+                style,
+            ),
+            created_at: at,
+            updated_at: Some(at),
+            checklist_marker: Some(action.idempotency_marker.clone()),
+        });
+        record.item.updated_at = at;
+        (
+            Some(ActionAppliedVia::Executed),
+            format!("Applied {:?} on {}", action.kind, record.item.external_key),
+            Some(comment_id),
+        )
+    };
     ExternalActionReceipt {
         state: ActionReceiptState::Applied,
-        applied_via: Some(ActionAppliedVia::Executed),
-        text: format!("Applied {:?} on {}", action.kind, record.item.external_key),
+        applied_via,
+        text,
         at,
-        external_action_id: Some(comment_id),
+        external_action_id,
         reason_code: None,
     }
 }
@@ -272,12 +280,4 @@ fn update_item_state(
     item.state_reason = reason.map(str::to_owned);
     item.normalized_state = next;
     item.state_label = manifest.state_label(next).to_owned();
-}
-
-fn extract_url_host(url: &str) -> &str {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url);
-    rest.split(['/', '?', '#', ':']).next().unwrap_or(url)
 }

@@ -18,9 +18,8 @@ use checklist_integration_intake::{
     MemoryAttachmentStager,
 };
 use checklist_store_core::Error;
-use checklist_store_integrations::IntegrationStoreError;
 use checklist_store_projects::ReadError;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub(crate) fn ensure_provider_meta_synced() {
     static SYNC: Once = Once::new();
@@ -107,40 +106,6 @@ async fn read_external_item(
     let result = intake
         .external_item_get_with_snapshot(&req, Some(&snapshot_reader))
         .await
-        .map_err(map_intake_error)?;
+        .map_err(IntakeError::into_read_error)?;
     serde_json::to_value(result).map_err(|_| Error::Conflict.into())
-}
-
-fn map_intake_error(err: IntakeError) -> ReadError {
-    if let Some(code) = err.refusal_code() {
-        return ReadError::Rule(code.as_str(), json!({ "detail": err.to_string() }));
-    }
-    match err {
-        IntakeError::InvalidInput(msg) => {
-            ReadError::Rule("INVALID_INPUT", json!({ "detail": msg }))
-        }
-        IntakeError::Store(IntegrationStoreError::NotFound) => Error::NotFound.into(),
-        IntakeError::Store(IntegrationStoreError::InvalidInput(msg)) => {
-            ReadError::Rule("INVALID_INPUT", json!({ "detail": msg }))
-        }
-        IntakeError::Store(IntegrationStoreError::RevisionConflict { current_revision }) => {
-            ReadError::Rule(
-                "REVISION_CONFLICT",
-                json!({ "current_revision": current_revision }),
-            )
-        }
-        IntakeError::Store(IntegrationStoreError::Store(e)) | IntakeError::Database(e) => e.into(),
-        IntakeError::Edge {
-            reason_code,
-            message,
-            ..
-        } => {
-            let mut d = json!({ "detail": message });
-            if let Some(r) = reason_code {
-                d["reason_code"] = json!(r.as_str());
-            }
-            ReadError::Rule("INTEGRATION_PROVIDER_UNAVAILABLE", d)
-        }
-        _ => ReadError::Rule("CONFLICT", json!({ "detail": err.to_string() })),
-    }
 }

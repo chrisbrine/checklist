@@ -3,17 +3,17 @@ pub mod links;
 mod rejection;
 
 pub use rejection::Rejection;
+use rejection::{cleanup_outcome, quarantine};
 
 pub use checklist_store_media_inspection::attachment_media;
 
 use links::{publish, verify_target};
 
-use super::{Pending, Upload, any_admission, load};
+use super::{Pending, Upload, any_admission, load, require_report_issuer};
 use crate::{
     backend::{self, Locator, ObjectProof},
-    versions::{Error, Issuer, Objects, hash_text, lock_series},
+    versions::{Error, Issuer, Objects, lock_series},
 };
-use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -85,9 +85,7 @@ impl Objects {
         upload: Uuid,
         command: Uuid,
     ) -> Result<Option<ReportStage>, Error> {
-        if issuer.owner || issuer.capability != "review_evidence_add" {
-            return Err(Error::Forbidden);
-        }
+        require_report_issuer(issuer)?;
         let row = locked(db, project, issuer, upload).await?;
         if row.kind != "attachment" || row.previous.is_some() {
             return Err(Error::Conflict);
@@ -177,9 +175,7 @@ impl Objects {
         verified: Option<&VerifiedReportStage>,
     ) -> Result<Upload, Error> {
         let ReportCommit { upload, command } = report;
-        if issuer.owner || issuer.capability != "review_evidence_add" {
-            return Err(Error::Forbidden);
-        }
+        require_report_issuer(issuer)?;
         let row = claimable(db, project, issuer, upload, command, verified).await?;
         claim(db, upload, command, row).await
     }
@@ -234,7 +230,8 @@ impl Objects {
                 (Some(state), head)
             }
             CommitMode::ReadBack => {
-                let (state, head) = self.read_back(commit).await?;
+                let (state, head) =
+                    read_back(&self.maintenance, &commit.destination, &commit.proof).await?;
                 (Some(state), head)
             }
             CommitMode::Terminal => (None, None),
@@ -246,14 +243,14 @@ impl Objects {
         let limit = attachment_media::SNIFF_BYTES;
         match self.maintenance.finalize_with_head(&commit.staged, &commit.destination, &commit.proof, limit).await {
             Ok(head) => Ok((CopyState::Verified, Some(head))),
-            Err(backend::Error::Unverified | backend::Error::Missing) => Ok((CopyState::Unusable, None)),
-            Err(backend::Error::Conflict | backend::Error::Store) => self.read_back(commit).await,
+            Err(backend::Error::Unverified | backend::Error::Missing) => {
+                Ok((CopyState::Unusable, None))
+            }
+            Err(backend::Error::Conflict | backend::Error::Store) => {
+                read_back(&self.maintenance, &commit.destination, &commit.proof).await
+            }
             Err(other) => Err(other.into()),
         }
-    }
-
-    async fn read_back(&self, commit: &Commit) -> Result<(CopyState, Option<Vec<u8>>), Error> {
-        read_back(&self.maintenance, &commit.destination, &commit.proof).await
     }
 
     /// Compare the original ticket and logical head again. Only publish a
@@ -287,7 +284,7 @@ impl Objects {
             _ => return Err(Error::InFlight),
         };
         if let Some(reason) = rejection {
-            quarantine(db, project, &row, commit, reason).await?;
+            quarantine(db, project, &row, (commit.upload, commit.command), reason).await?;
             return Ok(CommitOutcome::Rejected(reason));
         }
 
@@ -392,59 +389,6 @@ async fn claimable(
         return Err(Error::InFlight);
     }
     Ok(row)
-}
-
-async fn quarantine(
-    db: &mut PgConnection,
-    project: &str,
-    row: &Pending,
-    commit: &Commit,
-    reason: Rejection,
-) -> Result<(), Error> {
-    let updated = sqlx::query(
-        "UPDATE checklist.objects SET state='quarantined',revision=revision+1,updated_at=clock_timestamp()
-         WHERE id=$1 AND state='verifying'",
-    )
-    .bind(row.object)
-    .execute(&mut *db)
-    .await?;
-    if updated.rows_affected() != 1 {
-        return Err(Error::Conflict);
-    }
-    sqlx::query("UPDATE checklist.uploads SET state='quarantined',revision=revision+1 WHERE id=$1")
-        .bind(commit.upload)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query(
-        "INSERT INTO checklist.internal_receipts
-         (id,project_id,family,revision,subject_id,state,created_at,details)
-         VALUES($1,$2,'upload_cleanup',1,$3,'quarantined',clock_timestamp(),$4)",
-    )
-    .bind(format!("upload-cleanup:{}", commit.upload))
-    .bind(project)
-    .bind(commit.upload.to_string())
-    .bind(json!({
-        "object_id": row.object, "command_id": commit.command,
-        "staging": row.staging, "destination": row.final_key,
-        "size": row.proof.bytes, "sha256": hash_text(&row.proof.sha256),
-        "reason": reason.error().code()
-    }))
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
-async fn cleanup_outcome(db: &mut PgConnection, upload: Uuid) -> Result<CommitOutcome, Error> {
-    let reason: String = sqlx::query_scalar(
-        "SELECT details->>'reason' FROM checklist.internal_receipts
-         WHERE id=$1 AND family='upload_cleanup' AND state='quarantined'",
-    )
-    .bind(format!("upload-cleanup:{upload}"))
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Conflict)?;
-    let reason = Rejection::from_code(&reason).ok_or(Error::Conflict)?;
-    Ok(CommitOutcome::Rejected(reason))
 }
 
 async fn locked(

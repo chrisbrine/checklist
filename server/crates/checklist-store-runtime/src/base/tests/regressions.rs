@@ -57,24 +57,29 @@ async fn competing_starts_and_a_lost_reply_yield_only_one_execution_permit() {
 }
 
 pub(super) async fn wait_for_blocked_backend(pool: &PgPool, blocking_pid: i32) {
-    timeout(Duration::from_secs(2), async {
-        loop {
-            let blocked: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM pg_stat_activity
-                  WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
-            )
-            .bind(blocking_pid)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if blocked {
-                break;
-            }
-            sleep(Duration::from_millis(2)).await;
-        }
-    })
+    timeout(
+        Duration::from_secs(2),
+        poll_blocked_backend(pool, blocking_pid),
+    )
     .await
     .expect("a worker must be waiting on the fixture lock");
+}
+
+async fn poll_blocked_backend(pool: &PgPool, blocking_pid: i32) {
+    loop {
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+              WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocking_pid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if blocked {
+            break;
+        }
+        sleep(Duration::from_millis(2)).await;
+    }
 }
 
 async fn expire_while_waiting<T>(
@@ -292,18 +297,22 @@ async fn retryable_sqlstates_get_one_retry() {
         ("DO $$ BEGIN RAISE SQLSTATE '40P01'; END $$", "40P01"),
         ("DO $$ BEGIN RAISE SQLSTATE '55P03'; END $$", "55P03"),
     ] {
-        let admit = store.mint_command(caller(1), &Policy).await.unwrap();
-        let id = admit.command_id.to_string();
-        let mut attempts = 0;
-        let failure = store
-            .submit(&command(&id, Some(&admit), METHOD), &Policy, async |db| {
-                attempts += 1;
-                sqlx::query(sql).execute(db).await?;
-                unreachable!("the fixture always raises a database error");
-            })
-            .await
-            .expect_err("the retry also fails");
-        assert_eq!(failure.sqlstate(), Some(state));
-        assert_eq!(attempts, 2);
+        assert_retryable_sqlstate(store, sql, state).await;
     }
+}
+
+async fn assert_retryable_sqlstate(store: &crate::base::Store, sql: &'static str, state: &str) {
+    let admit = store.mint_command(caller(1), &Policy).await.unwrap();
+    let id = admit.command_id.to_string();
+    let mut attempts = 0;
+    let failure = store
+        .submit(&command(&id, Some(&admit), METHOD), &Policy, async |db| {
+            attempts += 1;
+            sqlx::query(sql).execute(db).await?;
+            unreachable!("the fixture always raises a database error");
+        })
+        .await
+        .expect_err("the retry also fails");
+    assert_eq!(failure.sqlstate(), Some(state));
+    assert_eq!(attempts, 2);
 }

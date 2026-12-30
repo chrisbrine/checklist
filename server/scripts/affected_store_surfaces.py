@@ -97,7 +97,7 @@ _API_MCP_COMMAND_GATES = (
 
 SURFACE_GATES = {
     "checklist-api-backup": (
-        "activity", "backup_capture", "backup_records", "incremental_backups",
+        "activity", "backup_capture", "backup_records", "identity", "incremental_backups",
         "job_wakeups", "large_board", "mcp_recovery_roles", "object_retention", *_PARITY,
         "pass36_skill_catalog", "project_transfer", "projects",
         "retention_job_scope", "scenarios", "store_admission", "triages", "workload_budgets",

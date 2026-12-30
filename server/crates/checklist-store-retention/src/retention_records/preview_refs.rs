@@ -50,7 +50,7 @@ pub(super) async fn matches<'a>(
     if let Some(scan) = earlier.filter(|scan| scan.covers(targets)) {
         return scan::matches_since(db, scan, targets, &skip, &mut visit).await;
     }
-    let token_limit = token_limit(targets);
+    let token_limit = 2 + 6 * targets.iter().map(|t| t.len()).max().unwrap_or(0);
     let mut cursor = (String::new(), String::new());
     loop {
         let page = sqlx::query_as::<_, Preview>(include_str!("preview_refs_all.sql"))
@@ -64,18 +64,14 @@ pub(super) async fn matches<'a>(
             return Ok(());
         };
         cursor = (last.project.clone(), last.id.clone());
-        for row in page {
-            if skip(&row.project, &row.source) {
-                continue;
-            }
+        for row in page.into_iter().filter(|r| !skip(&r.project, &r.source)) {
             let found =
                 scan_document(db, &row.inline, &row.body, targets, token_limit, false).await?;
-            if !found.is_empty() {
-                // The envelope identifies the detached payload, and its
-                // checked SHA identifies the exact body under that ID.
-                let hash = source_hash(&row.inline, &row.body, &row.alias)?;
-                visit(row.project, row.source, hash, found)?;
-            }
+            let hash = (!found.is_empty())
+                .then(|| source_hash(&row.inline, &row.body, &row.alias))
+                .transpose()?;
+            hash.map(|h| visit(row.project, row.source, h, found))
+                .transpose()?;
         }
     }
 }
@@ -116,8 +112,7 @@ async fn scan_document<'a>(
 }
 
 fn token_limit(targets: &HashSet<&str>) -> usize {
-    // A single decoded byte can take up to six encoded bytes (\uXXXX).
-    2 + 6 * targets.iter().map(|token| token.len()).max().unwrap_or(0)
+    2 + 6 * targets.iter().map(|t| t.len()).max().unwrap_or(0)
 }
 
 fn source_hash(inline: &[u8], body: &Body, alias: &str) -> Result<Digest, Fault> {
@@ -130,21 +125,13 @@ fn source_hash(inline: &[u8], body: &Body, alias: &str) -> Result<Digest, Fault>
     Digest::from_slice(hash.finish().as_ref()).map_err(unproved)
 }
 
+type JsonValidator = (mpsc::Sender<Vec<u8>>, tokio::task::JoinHandle<serde_json::Result<IgnoredAny>>);
+
 /// Stream the detached body into `finder` and check it against its metadata.
 /// Returns the part-version fingerprint of what it read (see
 /// `large_record_parts.sql`), empty when there is no detached body.
-async fn read_body(
-    db: &mut PgConnection,
-    body: &Body,
-    finder: &mut Strings<'_, '_>,
-    validate_json: bool,
-) -> Result<Vec<u8>, Fault> {
-    let Some(payload) = body.payload else {
-        return Ok(Vec::new());
-    };
-    // The overflow body did not pass the index's JSON parse. Check its
-    // syntax with an iterative parser and at most one queued payload part.
-    let validator = validate_json.then(|| {
+fn spawn_json_validator(validate_json: bool) -> Option<JsonValidator> {
+    validate_json.then(|| {
         let (send, incoming) = mpsc::channel(1);
         let task = tokio::task::spawn_blocking(move || {
             serde_json::from_reader::<_, IgnoredAny>(JsonParts {
@@ -154,42 +141,52 @@ async fn read_body(
             })
         });
         (send, task)
-    });
+    })
+}
+
+async fn finish_body_check(
+    body: &Body,
+    (count, bytes, hash): (i32, i64, Context),
+    validator: Option<JsonValidator>,
+) -> Result<(), Fault> {
+    if body.parts != Some(count)
+        || body.bytes != Some(bytes)
+        || body.sha.as_deref() != Some(hash.finish().as_ref())
+    {
+        return Err(unproved(()));
+    }
+    if let Some((send, task)) = validator {
+        drop(send);
+        task.await.map_err(unproved)?.map_err(unproved)?;
+    }
+    Ok(())
+}
+
+async fn read_body(
+    db: &mut PgConnection,
+    body: &Body,
+    finder: &mut Strings<'_, '_>,
+    validate_json: bool,
+) -> Result<Vec<u8>, Fault> {
+    let Some(payload) = body.payload else { return Ok(Vec::new()); };
+    let validator = spawn_json_validator(validate_json);
     let mut parts = sqlx::query_as::<_, (i32, String, Vec<u8>)>(
         "SELECT ordinal,xmin::text,data FROM checklist.payload_parts WHERE payload_id=$1 ORDER BY ordinal",
-    )
-    .bind(payload)
-    .fetch(db);
-    let (mut hash, mut versions) = (Context::new(&SHA256), Context::new(&SHA256));
-    let (mut count, mut bytes) = (0, 0);
+    ).bind(payload).fetch(db);
+    let (mut hash, mut versions, mut count, mut bytes) =
+        (Context::new(&SHA256), Context::new(&SHA256), 0, 0);
     while let Some((ordinal, xmin, data)) = parts.try_next().await? {
-        if ordinal != count {
-            return Err(unproved(()));
-        }
+        if ordinal != count { return Err(unproved(())); }
         versions.update(format!(",{ordinal}:{xmin}").as_bytes());
         count += 1;
         bytes += data.len() as i64;
         hash.update(&data);
         finder.read(&data)?;
-        if let Some((send, _)) = &validator {
-            send.send(data).await.map_err(unproved)?;
-        }
+        if let Some((send, _)) = &validator { send.send(data).await.map_err(unproved)?; }
     }
-    check_parts(body, count, bytes, hash)?;
-    if let Some((send, task)) = validator {
-        drop(send);
-        task.await.map_err(unproved)?.map_err(unproved)?;
-    }
+    finish_body_check(body, (count, bytes, hash), validator).await?;
     finder.end_document()?;
     Ok(versions.finish().as_ref().to_vec())
-}
-
-/// The streamed parts must match the body's stored part count, size and digest.
-fn check_parts(body: &Body, count: i32, bytes: i64, hash: Context) -> Result<(), Fault> {
-    let intact = body.parts == Some(count)
-        && body.bytes == Some(bytes)
-        && body.sha.as_deref() == Some(hash.finish().as_ref());
-    intact.then_some(()).ok_or_else(|| unproved(()))
 }
 
 fn unproved<T>(_: T) -> Fault {
@@ -235,13 +232,17 @@ mod tests {
         let limit = token_limit(&targets);
         let padding = "x".repeat(2_100_000);
         for prefix in ["", padding.as_str()] {
-            for (suffix, valid) in [
-                (r"\uD83D\uDE00tail", true),
-                (r"\uD83D", false),
-                (r"\uDE00", false),
-            ] {
-                check_surrogate_case(prefix, suffix, valid, &targets, limit);
-            }
+            check_surrogate_prefix(prefix, &targets, limit);
+        }
+    }
+
+    fn check_surrogate_prefix(prefix: &str, targets: &HashSet<&str>, limit: usize) {
+        for (suffix, valid) in [
+            (r"\uD83D\uDE00tail", true),
+            (r"\uD83D", false),
+            (r"\uDE00", false),
+        ] {
+            check_surrogate_case(prefix, suffix, valid, targets, limit);
         }
     }
 

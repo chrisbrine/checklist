@@ -87,58 +87,18 @@ impl Method {
 
     pub fn validate(self, args: &Value) -> Result<(), Rule> {
         self.validate_fields(args)?;
-        match self {
-            ContextApprove => validate_context_approval(args)?,
-            BulkGet | BulkApply => {
-                entity(&args["operation_id"])?;
-                if self == BulkApply {
-                    entity(&args["chunk_id"])?;
-                }
-            }
-            BulkPrepare => {
-                selected_all(args)?;
-                if let Some(id) = args.get("supersedes_operation_id") {
-                    entity(id)?;
-                }
-            }
-            RoundSuccessor => validate_successor(args)?,
-            RoundDelete => {
-                revision(args)?;
-                text(&args["reason"], 4000)?;
-            }
-            RoundSendResult => {
-                revision(args)?;
-            }
-            _ => {}
-        }
-        Ok(())
+        validate_method_body(self, args)
     }
 
     fn validate_fields(self, args: &Value) -> Result<(), Rule> {
-        let manifest = matches!(
-            self,
-            Decide
-                | Suggest
-                | AdoptSuggestion
-                | Withdraw
-                | FollowUp
-                | ReworkCreate
-                | RoundFinish
-                | RoundSuccessor
-                | BulkPrepare
-        );
-        let context = manifest || self == ContextReconcile;
         let round_id = !matches!(self, ContextApprove | BulkGet | BulkApply | RoundSuccessor);
-        if args.as_object().is_none_or(|args| {
-            args.keys().any(|key| {
-                !(self.extra_fields().contains(&key.as_str())
-                    || (round_id || self == ContextApprove) && key == "round_id"
-                    || context
-                        && matches!(key.as_str(), "expected_revision" | "observed_context_token")
-                    || manifest && matches!(key.as_str(), "manifest_id" | "manifest_digest")
-                    || self == RoundDelete && key == "expected_revision")
-            })
-        }) {
+        let Some(object) = args.as_object() else {
+            return Err(INVALID);
+        };
+        if object
+            .keys()
+            .any(|key| !method_field_allowed(self, round_id, key))
+        {
             return Err(INVALID);
         }
         if round_id {
@@ -306,21 +266,7 @@ pub fn selected_all(args: &Value) -> Result<&[Value], Rule> {
         .ok_or(INVALID)?;
     let mut ids = BTreeSet::new();
     for entry in items {
-        if !ids.insert(entity(&entry["item_id"])?)
-            || entry.as_object().is_none_or(|map| {
-                map.keys().any(|field| {
-                    !matches!(
-                        field.as_str(),
-                        "item_id"
-                            | "expected_revision"
-                            | "target_id"
-                            | "review_basis_signature"
-                            | "winner_id"
-                            | "none_fit"
-                    )
-                })
-            })
-        {
+        if !ids.insert(entity(&entry["item_id"])?) || !selected_entry_allowed(entry) {
             return Err(INVALID);
         }
         revision(entry)?;
@@ -328,4 +274,58 @@ pub fn selected_all(args: &Value) -> Result<&[Value], Rule> {
         text(&entry["review_basis_signature"], 64)?;
     }
     Ok(items)
+}
+
+fn validate_method_body(method: Method, args: &Value) -> Result<(), Rule> {
+    match method {
+        ContextApprove => validate_context_approval(args),
+        BulkGet | BulkApply | BulkPrepare => validate_bulk_body(method, args),
+        RoundSuccessor => validate_successor(args),
+        RoundDelete => {
+            revision(args)?;
+            text(&args["reason"], 4000).map(|_| ())
+        }
+        RoundSendResult => revision(args).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+fn validate_bulk_body(method: Method, args: &Value) -> Result<(), Rule> {
+    if method == BulkPrepare {
+        selected_all(args)?;
+        if let Some(id) = args.get("supersedes_operation_id") {
+            entity(id)?;
+        }
+        return Ok(());
+    }
+    entity(&args["operation_id"])?;
+    if method == BulkApply {
+        entity(&args["chunk_id"])?;
+    }
+    Ok(())
+}
+
+fn method_field_allowed(method: Method, round_id: bool, key: &str) -> bool {
+    let manifest = matches!(
+        method,
+        Decide | Suggest | AdoptSuggestion | Withdraw | FollowUp
+            | ReworkCreate | RoundFinish | RoundSuccessor | BulkPrepare
+    );
+    let context = manifest || method == ContextReconcile;
+    method.extra_fields().contains(&key)
+        || (round_id || method == ContextApprove) && key == "round_id"
+        || context && matches!(key, "expected_revision" | "observed_context_token")
+        || manifest && matches!(key, "manifest_id" | "manifest_digest")
+        || method == RoundDelete && key == "expected_revision"
+}
+
+fn selected_entry_allowed(entry: &Value) -> bool {
+    entry.as_object().is_some_and(|map| {
+        map.keys().all(|f| {
+            matches!(
+                f.as_str(),
+                "item_id" | "expected_revision" | "target_id" | "review_basis_signature" | "winner_id" | "none_fit"
+            )
+        })
+    })
 }

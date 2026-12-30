@@ -15,6 +15,14 @@ pub(super) struct Execution {
     pub(super) transient: Arc<Mutex<Option<Value>>>,
 }
 
+fn redact_claim_token(outcome: &Value) -> Value {
+    let mut redacted = outcome.clone();
+    if let Some(object) = redacted.as_object_mut() {
+        object.remove("claim_token");
+    }
+    redacted
+}
+
 impl Execution {
     pub(super) async fn apply(
         self,
@@ -43,11 +51,7 @@ impl Execution {
         let durable = if self.prep.method() == "batch_claim" {
             Some(batches::redact_claims(&work.outcome))
         } else if work.outcome.get("claim_token").is_some() {
-            let mut redacted = work.outcome.clone();
-            if let Some(object) = redacted.as_object_mut() {
-                object.remove("claim_token");
-            }
-            Some(redacted)
+            Some(redact_claim_token(&work.outcome))
         } else {
             None
         };
@@ -222,23 +226,18 @@ impl Execution {
         let project = self.prep.project();
         let method = self.prep.method();
         let review_takeover = method == "work_takeover" && work.outcome["phase"] == "review";
-        if (review || review_takeover)
-            && let Some(attempt) = work.outcome["id"].as_str()
-        {
-            let subject =
-                owner.map_or_else(|| agent_subject(&self.subject), authority::Subject::Owner);
-            if review_takeover {
-                review::validate_takeover_target(
-                    db,
-                    project,
-                    attempt,
-                    &subject,
-                    self.prep.archives(),
-                )
-                .await?;
-            }
-            review::pin_review_requirements(db, project, attempt, &subject).await?;
+        if !(review || review_takeover) {
+            return Ok(());
         }
+        let Some(attempt) = work.outcome["id"].as_str() else {
+            return Ok(());
+        };
+        let subject = owner.map_or_else(|| agent_subject(&self.subject), authority::Subject::Owner);
+        if review_takeover {
+            review::validate_takeover_target(db, project, attempt, &subject, self.prep.archives())
+                .await?;
+        }
+        review::pin_review_requirements(db, project, attempt, &subject).await?;
         Ok(())
     }
     fn actor(&self, owner: Option<&VerifiedOwner>) -> Actor {

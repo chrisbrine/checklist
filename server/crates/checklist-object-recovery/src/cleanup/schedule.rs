@@ -221,11 +221,9 @@ impl ClearSchedules {
         .bind(ordinal)
         .bind(ordinal + limit - 1)
         .fetch(db);
-        while let Some(Json(item)) = rows.try_next().await? {
-            if !push_page_item(&mut page, &mut bytes, item)? {
-                break;
-            }
-        }
+        while let Some(Json(item)) = rows.try_next().await?
+            && push_page_item(&mut page, &mut bytes, item)?
+        {}
         let end = ordinal + page.items.len() as i32;
         page.has_more = end < page.summary.item_count;
         page.next_cursor = page

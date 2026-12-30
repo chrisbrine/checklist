@@ -96,21 +96,17 @@ async fn prune_generation(g: &Gear, backups: &std::path::Path, trigger: Uuid, ex
     assert_eq!(admitted.len(), 1);
     assert_eq!(admitted[0].backup_id, expected.to_string());
     tx.commit().await.unwrap();
-    let retired = g
-        .capture
-        .retire(expected, &admitted[0].intent)
-        .await
-        .unwrap();
-    let replay = g
-        .capture
-        .retire(expected, &admitted[0].intent)
-        .await
-        .unwrap();
-    let mut tx = g.f.pool.begin().await.unwrap();
-    api::finish_prune(&mut tx, retired).await.unwrap();
-    api::finish_prune(&mut tx, replay).await.unwrap();
-    tx.commit().await.unwrap();
+    finish_replayed_prune(g, expected, &admitted[0].intent).await;
     assert!(!backups.join(expected.to_string()).exists());
+}
+
+async fn finish_replayed_prune(g: &Gear, generation: Uuid, intent: &serde_json::Value) {
+    let retired = g.capture.retire(generation, intent).await.unwrap();
+    let replay = g.capture.retire(generation, intent).await.unwrap();
+    let mut tx = g.f.pool.begin().await.unwrap();
+    checklist_api_backup::finish_prune(&mut tx, retired).await.unwrap();
+    checklist_api_backup::finish_prune(&mut tx, replay).await.unwrap();
+    tx.commit().await.unwrap();
 }
 
 async fn set_prune_count(g: &Gear, service: &BackupRecords) -> Uuid {
@@ -215,13 +211,8 @@ async fn assert_retirement_replays(
     intent: &serde_json::Value,
     directory: &std::path::Path,
 ) {
-    let retired = g.capture.retire(generation, intent).await.unwrap();
-    let replay = g.capture.retire(generation, intent).await.unwrap();
+    finish_replayed_prune(g, generation, intent).await;
     assert!(!directory.exists());
-    let mut tx = g.f.pool.begin().await.unwrap();
-    api::finish_prune(&mut tx, retired).await.unwrap();
-    api::finish_prune(&mut tx, replay).await.unwrap();
-    tx.commit().await.unwrap();
     let id = generation.to_string();
     let state: String =
         sqlx::query_scalar("SELECT state FROM checklist.backup_generations WHERE id=$1")

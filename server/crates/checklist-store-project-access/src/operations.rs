@@ -2,6 +2,14 @@ use super::*;
 use checklist_store_admission::{Access, Authorize, Caller};
 use checklist_store_identity_access::owner::check_agent_project;
 
+fn wrap_receipt_error(audience: Audience, command_id: &str, error: AuthError) -> AuthError {
+    if audience == Audience::Owner {
+        Error::receipt_unavailable(command_id, error.into()).into()
+    } else {
+        error
+    }
+}
+
 impl ProjectAccess<'_> {
     pub async fn project_operation(&self, access: &str, id: Uuid) -> Result<Receipt, AuthError> {
         let audience = request_audience(access)?;
@@ -50,13 +58,7 @@ impl ProjectAccess<'_> {
         };
         self.inline_project_receipt(access, audience, Some(&project), receipt)
             .await
-            .map_err(|error| {
-                if audience == Audience::Owner {
-                    Error::receipt_unavailable(&command_id, error.into()).into()
-                } else {
-                    error
-                }
-            })
+            .map_err(|error| wrap_receipt_error(audience, &command_id, error))
     }
     async fn project_operation_state(
         &self,

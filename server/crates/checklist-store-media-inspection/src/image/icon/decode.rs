@@ -230,46 +230,45 @@ fn lossless_scratch(payload: &[u8], size: Size, live: usize) -> Result<webp::Scr
     webp::scratch(payload, size, remaining)
 }
 
-fn webp_header(bytes: &[u8]) -> Result<WebpHeader<'_>, IconError> {
-    let declared = u32::from_le_bytes(read(bytes, 4).ok_or(IconError::Malformed)?) as usize;
-    if bytes.len().checked_sub(8) != Some(declared) {
-        return Err(IconError::Malformed);
+#[derive(Default)]
+struct WebpChunks<'a> { raster: Option<Size>, canvas: Option<Size>, lossless: Option<&'a [u8]>, alpha: Option<&'a [u8]> }
+
+fn apply_webp_raster<'a>(state: &mut WebpChunks<'a>, kind: [u8; 4], data: &'a [u8]) -> Result<(), IconError> {
+    if state.raster.is_some() { return Err(IconError::Malformed); }
+    state.raster = Some(webp_bitstream_size(kind, data)?);
+    if &kind == b"VP8L" { state.lossless = Some(data.get(5..).ok_or(IconError::Malformed)?); }
+    Ok(())
+}
+
+fn apply_webp_chunk<'a>(state: &mut WebpChunks<'a>, kind: [u8; 4], data: &'a [u8]) -> Result<(), IconError> {
+    match &kind {
+        b"ANIM" | b"ANMF" => return Err(IconError::Animated),
+        b"VP8X" if data.len() == 10 && state.canvas.is_none() => state.canvas = Some(webp_canvas_size(data)?),
+        b"VP8 " | b"VP8L" => apply_webp_raster(state, kind, data)?,
+        b"ALPH" if state.alpha.is_none() => state.alpha = Some(data),
+        b"VP8X" => return Err(IconError::Malformed),
+        _ => (),
     }
-    let mut chunks = bytes.get(12..).ok_or(IconError::Malformed)?;
-    let (mut raster, mut canvas) = (None, None);
-    let (mut lossless, mut alpha) = (None, None);
+    Ok(())
+}
+
+fn scan_webp_chunks<'a>(mut chunks: &'a [u8]) -> Result<WebpChunks<'a>, IconError> {
+    let mut state = WebpChunks::default();
     while !chunks.is_empty() {
         let (kind, data) = webp_chunk(&mut chunks)?;
-        match &kind {
-            b"ANIM" | b"ANMF" => return Err(IconError::Animated),
-            b"VP8X" if data.len() == 10 && canvas.is_none() => {
-                canvas = Some(webp_canvas_size(data)?);
-            }
-            b"VP8 " | b"VP8L" if raster.is_none() => {
-                raster = Some(webp_bitstream_size(kind, data)?);
-                if &kind == b"VP8L" {
-                    lossless = Some(data.get(5..).ok_or(IconError::Malformed)?);
-                }
-            }
-            b"ALPH" if alpha.is_none() => alpha = Some(data),
-            b"VP8X" | b"VP8 " | b"VP8L" => return Err(IconError::Malformed),
-            _ => (),
-        }
+        apply_webp_chunk(&mut state, kind, data)?;
     }
-    if canvas.is_some() && canvas != raster {
-        return Err(IconError::Malformed);
-    }
+    Ok(state)
+}
+
+fn webp_header(bytes: &[u8]) -> Result<WebpHeader<'_>, IconError> {
+    let declared = u32::from_le_bytes(read(bytes, 4).ok_or(IconError::Malformed)?) as usize;
+    if bytes.len().checked_sub(8) != Some(declared) { return Err(IconError::Malformed); }
+    let state = scan_webp_chunks(bytes.get(12..).ok_or(IconError::Malformed)?)?;
+    if state.canvas.is_some() && state.canvas != state.raster { return Err(IconError::Malformed); }
     let has_alpha = webp_has_alpha(bytes);
-    let compressed_alpha = alpha.and_then(|data| {
-        let (flag, payload) = data.split_first()?;
-        (has_alpha && flag & 3 == 1).then_some(payload)
-    });
-    Ok(WebpHeader {
-        size: raster.ok_or(IconError::Malformed)?,
-        lossless,
-        has_alpha,
-        compressed_alpha,
-    })
+    let compressed_alpha = state.alpha.and_then(|d| d.split_first().filter(|(f, _)| has_alpha && *f & 3 == 1).map(|(_, p)| p));
+    Ok(WebpHeader { size: state.raster.ok_or(IconError::Malformed)?, lossless: state.lossless, has_alpha, compressed_alpha })
 }
 
 fn webp_has_alpha(bytes: &[u8]) -> bool {

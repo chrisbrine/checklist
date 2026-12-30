@@ -8,24 +8,10 @@ use uuid::Uuid;
 const RECEIPT_BYTES: usize = 4096;
 
 #[derive(Deserialize)]
-enum Schema {
-    #[serde(rename = "checklist-transfer-qualification/1")]
-    V1,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Outcome {
-    Passed,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
-    #[serde(rename = "schema")]
-    _schema: Schema,
-    #[serde(rename = "outcome")]
-    _outcome: Outcome,
+    schema: String,
+    outcome: String,
     profile_sha256: Digest,
     transfer_origin: String,
     server_id: Uuid,
@@ -59,15 +45,25 @@ fn matched_origin(
     let profile = settings.transfer_profile_sha256.as_deref()?;
     let origin = Origin::parse(settings.transfer_origin.as_deref()?).ok()?;
     let receipt: Receipt = serde_json::from_slice(bytes).ok()?;
-    (receipt.profile_sha256.to_string() == profile
-        && receipt.transfer_origin == origin.as_str()
-        && receipt.server_id == identity.server_id
+    let header_ok = receipt.schema == "checklist-transfer-qualification/1"
+        && receipt.outcome == "passed"
+        && receipt.profile_sha256.to_string() == profile
+        && receipt.transfer_origin == origin.as_str();
+    (header_ok && matches_backend(&receipt, settings, identity, endpoint)).then_some(origin)
+}
+
+fn matches_backend(
+    receipt: &Receipt,
+    settings: &Settings,
+    identity: Identity,
+    endpoint: &Url,
+) -> bool {
+    receipt.server_id == identity.server_id
         && receipt.store_incarnation == identity.incarnation
         && receipt.s3_endpoint == endpoint.as_str().trim_end_matches('/')
         && receipt.s3_region == settings.s3_region
         && receipt.s3_bucket == settings.s3_bucket
-        && receipt.s3_export_bucket == settings.s3_export_bucket)
-        .then_some(origin)
+        && receipt.s3_export_bucket == settings.s3_export_bucket
 }
 
 #[cfg(test)]
@@ -135,18 +131,31 @@ mod tests {
             ("s3_bucket", json!("other-managed")),
             ("s3_export_bucket", json!("other-exports")),
         ] {
-            let mut modified = receipt.clone();
-            modified[field] = replacement;
-            let present = modified.to_string();
-            modified.as_object_mut().unwrap().remove(field);
-            let absent = modified.to_string();
-            for evidence in [present, absent] {
-                assert!(
-                    matched_origin(&settings, identity, &endpoint, evidence.as_bytes()).is_none(),
-                    "{field}"
-                );
-            }
+            assert_field_denied(&settings, identity, &endpoint, &receipt, field, replacement);
         }
+    }
+
+    fn assert_field_denied(
+        settings: &Settings,
+        identity: Identity,
+        endpoint: &Url,
+        receipt: &Value,
+        field: &str,
+        replacement: Value,
+    ) {
+        let mut modified = receipt.clone();
+        modified[field] = replacement;
+        let present = modified.to_string();
+        modified.as_object_mut().unwrap().remove(field);
+        let absent = modified.to_string();
+        assert!(
+            matched_origin(settings, identity, endpoint, present.as_bytes()).is_none(),
+            "{field}"
+        );
+        assert!(
+            matched_origin(settings, identity, endpoint, absent.as_bytes()).is_none(),
+            "{field}"
+        );
     }
 
     #[test]

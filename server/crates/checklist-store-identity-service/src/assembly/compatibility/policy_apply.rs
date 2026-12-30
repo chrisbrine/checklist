@@ -86,23 +86,7 @@ impl ProjectPolicy<'_> {
         let proposal = self.args.get("proposal_id").map(projects::id).transpose()?;
         let proposal_args;
         let args = if let Some(proposal) = proposal {
-            if self.args.get("policy").is_some() || self.args.get("mode").is_some() {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-            proposal_args = sqlx::query_scalar::<_, Value>(
-                "SELECT details FROM checklist.workflow_records WHERE id=$1 AND project_id=$2
-                    AND family='policy_proposal' AND state='proposed' FOR UPDATE",
-            )
-            .bind(proposal)
-            .bind(project)
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or_else(|| Fault::code("POLICY_CHANGED"))?;
-            if proposal_args["digest"].as_str().is_none()
-                || self.args["digest"] != proposal_args["digest"]
-            {
-                return Err(Fault::code("POLICY_CHANGED"));
-            }
+            proposal_args = self.load_proposal_args(db, proposal).await?;
             &proposal_args
         } else {
             self.args
@@ -114,28 +98,47 @@ impl ProjectPolicy<'_> {
         Ok((preview, proposal))
     }
 
+    async fn load_proposal_args(
+        &self,
+        db: &mut PgConnection,
+        proposal: &str,
+    ) -> Result<Value, Fault> {
+        if self.args.get("policy").is_some() || self.args.get("mode").is_some() {
+            return Err(Fault::code("INVALID_INPUT"));
+        }
+        let proposal_args = sqlx::query_scalar::<_, Value>(
+            "SELECT details FROM checklist.workflow_records WHERE id=$1 AND project_id=$2
+                AND family='policy_proposal' AND state='proposed' FOR UPDATE",
+        )
+        .bind(proposal)
+        .bind(self.project)
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or_else(|| Fault::code("POLICY_CHANGED"))?;
+        if proposal_args["digest"].as_str().is_none()
+            || self.args["digest"] != proposal_args["digest"]
+        {
+            return Err(Fault::code("POLICY_CHANGED"));
+        }
+        Ok(proposal_args)
+    }
+
     fn reconciliation_active<'a>(&self, preview: &'a Value) -> Result<&'a [Value], Fault> {
-        let checkpoint_active = preview["mode"] == "checkpoint_active";
+        let checkpoint = preview["mode"] == "checkpoint_active";
         let active = preview["active_rounds"].as_array().ok_or(Error::Conflict)?;
-        if checkpoint_active
+        if checkpoint
             && preview["submitted_rounds"]
                 .as_array()
-                .is_some_and(|rounds| !rounds.is_empty())
+                .is_some_and(|r| !r.is_empty())
         {
-            // The manifest is an immutable review target. Reconciliation must
-            // update its completion rules through the review transaction.
             return Err(Fault::Rule(
                 "POLICY_DENIED",
-                json!({
-                    "reason":"submitted_round_requires_reconciliation"
-                }),
+                json!({"reason":"submitted_round_requires_reconciliation"}),
             ));
         }
-        if checkpoint_active
+        if checkpoint
             && self.actor.proof.is_none()
-            && active
-                .iter()
-                .any(|round| round["session_id"] == self.actor.issuer)
+            && active.iter().any(|r| r["session_id"] == self.actor.issuer)
         {
             return Err(Fault::code("POLICY_DENIED"));
         }
@@ -154,21 +157,8 @@ impl ProjectPolicy<'_> {
         let (old_version, version) = versions;
         let policy = &preview["policy"];
         for (revision, policy) in [(old_version, &current["policy"]), (version, policy)] {
-            let saved = sqlx::query(
-                "INSERT INTO checklist.project_revisions
-                   (project_id,id,family,revision,version,created_at,details)
-                 VALUES($1,$2,'policy_revision',1,$3,statement_timestamp(),$4)
-                 ON CONFLICT(project_id,family,version) DO NOTHING",
-            )
-            .bind(project)
-            .bind(projects::new_id())
-            .bind(revision)
-            .bind(json!({"policy":policy}))
-            .execute(&mut *db)
-            .await?;
-            if revision == version && saved.rows_affected() != 1 {
-                return Err(Error::Conflict.into());
-            }
+            self.insert_policy_revision(db, revision, policy, revision == version)
+                .await?;
         }
         sqlx::query(
             "UPDATE checklist.projects SET revision=revision+1,settings_revision=settings_revision+1,policy_revision=$2,
@@ -191,6 +181,31 @@ impl ProjectPolicy<'_> {
         Ok(())
     }
 
+    async fn insert_policy_revision(
+        &self,
+        db: &mut PgConnection,
+        revision: i64,
+        policy: &Value,
+        must_insert: bool,
+    ) -> Result<(), Fault> {
+        let saved = sqlx::query(
+            "INSERT INTO checklist.project_revisions
+               (project_id,id,family,revision,version,created_at,details)
+             VALUES($1,$2,'policy_revision',1,$3,statement_timestamp(),$4)
+             ON CONFLICT(project_id,family,version) DO NOTHING",
+        )
+        .bind(self.project)
+        .bind(projects::new_id())
+        .bind(revision)
+        .bind(json!({"policy":policy}))
+        .execute(&mut *db)
+        .await?;
+        if must_insert && saved.rows_affected() != 1 {
+            return Err(Error::Conflict.into());
+        }
+        Ok(())
+    }
+
     async fn checkpoint_rounds(
         &self,
         db: &mut PgConnection,
@@ -200,18 +215,24 @@ impl ProjectPolicy<'_> {
         version: i64,
     ) -> Result<(), Fault> {
         let project = self.project;
-        for round in active {
+        for round in active
+            .iter()
+            .filter(|round| checkpoint_active || round["authority_revoked"] == true)
+        {
             let revoked = round["authority_revoked"] == true;
-            if checkpoint_active || revoked {
-                let patch = round_policy_patch(round, policy, checkpoint_active, version, revoked)?;
-                sqlx::query(
-                    "UPDATE checklist.attempts SET revision=revision+1,details=details || $3::jsonb ||
-                       CASE WHEN $4 THEN jsonb_build_object('pending_policy_checkpoint',details->'last_checkpoint')
-                            ELSE '{}'::jsonb END
-                     WHERE project_id=$1 AND id=$2 AND state='active'",
-                ).bind(project).bind(projects::id(&round["attempt_id"])?)
-                 .bind(patch).bind(checkpoint_active).execute(&mut *db).await?;
-            }
+            let patch = round_policy_patch(round, policy, checkpoint_active, version, revoked)?;
+            sqlx::query(
+                "UPDATE checklist.attempts SET revision=revision+1,details=details || $3::jsonb ||
+                   CASE WHEN $4 THEN jsonb_build_object('pending_policy_checkpoint',details->'last_checkpoint')
+                        ELSE '{}'::jsonb END
+                 WHERE project_id=$1 AND id=$2 AND state='active'",
+            )
+            .bind(project)
+            .bind(projects::id(&round["attempt_id"])?)
+            .bind(patch)
+            .bind(checkpoint_active)
+            .execute(&mut *db)
+            .await?;
         }
         Ok(())
     }
@@ -222,24 +243,28 @@ impl ProjectPolicy<'_> {
         preview: &Value,
         version: i64,
     ) -> Result<(), Fault> {
-        let project = self.project;
-        let policy = &preview["policy"];
-        let checkpoint_active = preview["mode"] == "checkpoint_active";
-        if !checkpoint_active {
+        if preview["mode"] != "checkpoint_active" {
             return Ok(());
         }
+        let policy = &preview["policy"];
         for task in preview["affected_tasks"]
             .as_array()
             .ok_or(Error::Conflict)?
+            .iter()
+            .filter(|task| task["active"] == true || task["current_manifest_id"].is_string())
         {
-            if task["active"] == true || task["current_manifest_id"].is_string() {
-                sqlx::query(
-                        "UPDATE checklist.tickets SET revision=revision+1,updated_at=statement_timestamp(),
-                           details=details || $3::jsonb WHERE project_id=$1 AND id=$2",
-                    ).bind(project).bind(projects::id(&task["task_id"])?)
-                     .bind(pending_task_policy(task, policy, version))
-                     .execute(&mut *db).await?;
-            }
+            let kind = task["kind"].as_str().unwrap_or("work");
+            let patch = json!({"pending_policy_revision": version,
+                "pending_policy_snapshot": projects::effective_policy(policy, kind)});
+            sqlx::query(
+                "UPDATE checklist.tickets SET revision=revision+1,updated_at=statement_timestamp(),
+                   details=details || $3::jsonb WHERE project_id=$1 AND id=$2",
+            )
+            .bind(self.project)
+            .bind(projects::id(&task["task_id"])?)
+            .bind(patch)
+            .execute(&mut *db)
+            .await?;
         }
         Ok(())
     }
@@ -264,9 +289,4 @@ fn round_policy_patch(
             json!(round["revision"].as_i64().ok_or(Error::Conflict)? + 1);
     }
     Ok(patch)
-}
-
-fn pending_task_policy(task: &Value, policy: &Value, version: i64) -> Value {
-    json!({"pending_policy_revision":version,
-        "pending_policy_snapshot":projects::effective_policy(policy, task["kind"].as_str().unwrap_or("work"))})
 }

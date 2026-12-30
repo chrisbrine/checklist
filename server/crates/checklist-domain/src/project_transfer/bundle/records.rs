@@ -120,8 +120,8 @@ fn synthetic_records(raw: &Value, records: &mut Records) -> Result<(), &'static 
         "sound_reviews",
         "story_reviews",
     ] {
+        let mapped = if family == "items" { "task" } else { family };
         for (ordinal, row) in array(raw, family)?.iter().enumerate() {
-            let mapped = if family == "items" { "task" } else { family };
             records.add(mapped, row, format!("/{family}/{ordinal}"))?;
         }
     }

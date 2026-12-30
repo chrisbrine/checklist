@@ -15,7 +15,7 @@ fn sample_read() -> Read {
 #[test]
 fn read_failures_attach_affected_selector_and_valid_next_step_without_preview_fallback() {
     let read = sample_read();
-    let selector = ReadSelector::from_read(&read);
+    let selector = read_selector(&read);
 
     let cleaned = Failure::from(Error::OriginalUnavailable("cleaned".into()))
         .with_read_context("proj-1", &selector);
@@ -63,7 +63,7 @@ fn read_failures_attach_affected_selector_and_valid_next_step_without_preview_fa
 #[test]
 fn stored_receipt_projection_refusals_keep_exact_unprojected_details() {
     let read = sample_read();
-    let selector = ReadSelector::from_read(&read);
+    let selector = read_selector(&read);
     let mut stored = Failure::new(StatusCode::FORBIDDEN, "FORBIDDEN");
     stored.details = json!({
         "replayable": false,

@@ -26,21 +26,20 @@ async fn previous(
         let Some(task) = send["task_id"].as_str() else {
             continue;
         };
-        for id in array(&send["decision_ids"]) {
-            let decision = get(db, round.project(), DECISION, id).await?;
-            if decision.body["round_id"] != round.id() {
-                return Err(rule("CANONICAL_RECORD_INVALID"));
-            }
-            previous.insert(
-                string(&decision.body["item_id"])?.into(),
-                Sent {
-                    task: task.into(),
-                    decision,
-                },
-            );
-        }
+        load_sent_decisions(db, round, task, array(&send["decision_ids"]), &mut previous).await?;
     }
     Ok(previous)
+}
+
+async fn load_sent_decisions(
+    db: &mut PgConnection, round: &media::Record, task: &str, ids: &[Value], previous: &mut BTreeMap<String, Sent>,
+) -> Result<(), Fault> {
+    for id in ids {
+        let decision = get(db, round.project(), DECISION, id).await?;
+        if decision.body["round_id"] != round.id() { return Err(rule("CANONICAL_RECORD_INVALID")); }
+        previous.insert(string(&decision.body["item_id"])?.into(), Sent { task: task.into(), decision });
+    }
+    Ok(())
 }
 
 pub fn decision_result_changed(old: &Value, current: &Value) -> bool {
@@ -197,16 +196,16 @@ async fn gather(
     fallback: Option<&str>,
     pending: &mut Pending,
 ) -> Result<(), Fault> {
-    if round.body["manifest_id"].is_string() {
-        let manifest = get(db, project, media::MANIFEST, &round.body["manifest_id"]).await?;
-        let mut page = 0;
-        while let Some(members) = media::manifest::manifest_member_page(db, &manifest, page).await?
-        {
-            for member in members {
-                gather_member(db, project, round, &member, fallback, pending).await?;
-            }
-            page += 1;
+    if !round.body["manifest_id"].is_string() {
+        return Ok(());
+    }
+    let manifest = get(db, project, media::MANIFEST, &round.body["manifest_id"]).await?;
+    let mut page = 0;
+    while let Some(members) = media::manifest::manifest_member_page(db, &manifest, page).await? {
+        for member in members {
+            gather_member(db, project, round, &member, fallback, pending).await?;
         }
+        page += 1;
     }
     Ok(())
 }

@@ -197,13 +197,15 @@ impl ProjectionDigest {
     }
     fn add_tickets(&mut self, project: &str, rows: &[PortableTicket]) -> Result<(), Error> {
         for row in rows {
-            if row.project_id != project
-                || self.last_ticket.as_ref().is_some_and(|id| id >= &row.id)
-            {
-                return Err(Error::Unproved);
-            }
-            self.last_ticket = Some(row.id.clone());
+            self.add_ticket(project, row)?;
         }
+        Ok(())
+    }
+    fn add_ticket(&mut self, project: &str, row: &PortableTicket) -> Result<(), Error> {
+        if row.project_id != project || self.last_ticket.as_ref().is_some_and(|id| id >= &row.id) {
+            return Err(Error::Unproved);
+        }
+        self.last_ticket = Some(row.id.clone());
         Ok(())
     }
     pub(super) fn finish(self) -> Result<[u8; 32], Error> {

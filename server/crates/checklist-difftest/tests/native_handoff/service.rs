@@ -490,6 +490,10 @@ async fn assert_attachment_replay(case: &Case, attached: &Credentials) {
     assert_eq!(case.event_count("session_context_attached").await, 1);
 }
 
+async fn reject_stale_previous_prepare(case: &Case, previous: Option<&Value>) {
+    if let Some(previous) = previous { rejected(case.prepare(previous, 1).await, "CODEX_HANDOFF_CHANGED"); }
+}
+
 #[checklist_test_pg::pg_test]
 async fn the_three_confirmed_failures_offer_the_app_fallback() {
     let case = Case::new("codex_desktop").await;
@@ -498,23 +502,10 @@ async fn the_three_confirmed_failures_offer_the_app_fallback() {
     for state in ["unavailable", "refused", "failed"] {
         let pending = case.start().await;
         let attempt = &pending["attempt_id"];
-        if let Some(previous) = &previous {
-            rejected(case.prepare(previous, 1).await, "CODEX_HANDOFF_CHANGED");
-        }
-        let fake = case
-            .observe(
-                &case.starter_target,
-                start_result(attempt, json!({"state":state,"thread_id":Uuid::new_v4()})),
-            )
-            .await;
+        reject_stale_previous_prepare(&case, previous.as_ref()).await;
+        let fake = case.observe(&case.starter_target, start_result(attempt, json!({"state":state,"thread_id":Uuid::new_v4()}))).await;
         assert!(matches!(fake, Err(AuthError::Store(Error::InvalidInput))));
-        let result = case
-            .observe(
-                &case.starter_target,
-                start_result(attempt, json!({"state":state})),
-            )
-            .await
-            .unwrap();
+        let result = case.observe(&case.starter_target, start_result(attempt, json!({"state":state}))).await.unwrap();
         assert_eq!(result["state"], state);
         assert_eq!(result["started"], false);
         assert_eq!(result["fallback"]["owner_send_required"], true);

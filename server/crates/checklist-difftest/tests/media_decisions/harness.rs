@@ -577,12 +577,11 @@ impl Pending {
         h: &Harness,
         mut prepared: PreparedDeletion,
     ) -> Result<DeletionProgress, Error> {
-        loop {
-            let progress = self.advance_deletion(h, &mut prepared).await?;
-            if !matches!(progress, DeletionProgress::Committed) {
-                return Ok(progress);
-            }
+        let mut progress = self.advance_deletion(h, &mut prepared).await?;
+        while matches!(progress, DeletionProgress::Committed) {
+            progress = self.advance_deletion(h, &mut prepared).await?;
         }
+        Ok(progress)
     }
 
     pub(super) async fn operation(&self, h: &Harness) -> checklist_store_admission::Operation {

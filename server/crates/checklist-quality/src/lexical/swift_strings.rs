@@ -22,28 +22,31 @@ impl Delimiter {
         Some(Self { marker, hashes })
     }
 
-    fn starts_escape(self, tail: &[u8]) -> bool {
-        tail.first() == Some(&b'\\') && leading(&tail[1..], b'#') >= self.hashes
+    fn end(self, tail: &[u8], interpolation: impl FnMut(usize, usize)) -> usize {
+        find_string_end(self.hashes, self.marker, tail, interpolation)
     }
+}
 
-    fn end(self, tail: &[u8], mut interpolation: impl FnMut(usize, usize)) -> usize {
-        let mut index = self.hashes + self.marker.len();
-        while index < tail.len() {
-            let rest = &tail[index..];
-            if rest.starts_with(self.marker)
-                && leading(&rest[self.marker.len()..], b'#') >= self.hashes
-            {
-                return index + self.marker.len() + self.hashes;
-            }
-            if self.starts_escape(rest) {
-                let segment = index + self.hashes + 1;
-                index = skip_escape(tail, segment, &mut interpolation);
-            } else {
-                index += 1;
-            }
+fn find_string_end(
+    hashes: usize,
+    marker: &[u8],
+    tail: &[u8],
+    mut interpolation: impl FnMut(usize, usize),
+) -> usize {
+    let mut index = hashes + marker.len();
+    while index < tail.len() {
+        let rest = &tail[index..];
+        if rest.starts_with(marker) && leading(&rest[marker.len()..], b'#') >= hashes {
+            return index + marker.len() + hashes;
         }
-        tail.len()
+        if rest.first() == Some(&b'\\') && leading(&rest[1..], b'#') >= hashes {
+            let segment = index + hashes + 1;
+            index = skip_escape(tail, segment, &mut interpolation);
+        } else {
+            index += 1;
+        }
     }
+    tail.len()
 }
 
 fn skip_escape(tail: &[u8], segment: usize, interpolation: &mut impl FnMut(usize, usize)) -> usize {

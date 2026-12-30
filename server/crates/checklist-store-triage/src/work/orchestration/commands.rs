@@ -19,6 +19,11 @@ fn invalid_field(field: &str, expected: &str) -> Fault {
     Fault::Rule("INVALID_INPUT", json!({"field": field, "expected": expected}))
 }
 
+fn required_orchestration_reason(args: &Value) -> Result<&str, Fault> {
+    string(&args["reason"], 4000, false)
+        .map_err(|_| invalid_field("reason", "non-empty string (required for takeover, resume, or owner finish)"))
+}
+
 fn parse_action(args: &Value) -> Result<&str, Fault> {
     args["action"].as_str()
         .filter(|a| matches!(*a, "start" | "checkpoint" | "finish" | "takeover" | "resume"))
@@ -45,28 +50,17 @@ impl TriageWrite<'_> {
             return Err(invalid_field("triage_id", "Triage ID or key (required for checkpoint, finish, takeover, and resume)"));
         };
         let reason = if matches!(action, "takeover" | "resume") || owner {
-            Some(string(&args["reason"], 4000, false).map_err(|_| {
-                invalid_field("reason", "non-empty string (required for takeover, resume, or owner finish)")
-            })?)
+            Some(required_orchestration_reason(args)?)
         } else {
             args.get("reason").map(|value| string(value, 4000, true)).transpose()?
         };
         Ok(Input { action, owner, acquiring, native, progress, selected, reason })
     }
-    pub(super) async fn check_orchestration_target(
-        &self,
-        db: &mut PgConnection,
-        args: &Value,
-        selected: Option<&str>,
-    ) -> Result<(), Fault> {
-        let Some(triage) = selected else {
-            return Ok(());
-        };
+    pub(super) async fn check_orchestration_target(&self, db: &mut PgConnection, args: &Value, selected: Option<&str>) -> Result<(), Fault> {
+        let Some(triage) = selected else { return Ok(()) };
         let group = projection::group(db, self.project, triage).await?;
         revision(args, row_revision(&group)?)?;
-        if group["archived"] == true {
-            return Err(Fault::code("INVALID_TRANSITION"));
-        }
+        if group["archived"] == true { return Err(Fault::code("INVALID_TRANSITION")); }
         Ok(())
     }
     pub(super) async fn check_orchestration_conflict(

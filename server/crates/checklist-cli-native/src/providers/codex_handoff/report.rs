@@ -112,17 +112,7 @@ impl Expected {
                 && !request_id.is_nil()
                 && request_id == echoed_request =>
             {
-                let outcome = match outcome {
-                    StartOutcome::Created { thread_id }
-                        if !thread_id.is_nil() && thread_id != target.conversation =>
-                    {
-                        json!({"state":"created","thread_id":thread_id})
-                    }
-                    StartOutcome::Created { .. } => return None,
-                    StartOutcome::Unavailable {} => json!({"state":"unavailable"}),
-                    StartOutcome::Refused {} => json!({"state":"refused"}),
-                    StartOutcome::Failed {} => json!({"state":"failed"}),
-                };
+                let outcome = start_outcome_json(outcome, target.conversation)?;
                 Some(
                     json!({"kind":"codex_handoff_start","task_id":task_id,"attempt_id":attempt_id,"outcome":outcome}),
                 )
@@ -148,5 +138,17 @@ impl Expected {
             }
             _ => None,
         }
+    }
+}
+
+fn start_outcome_json(outcome: StartOutcome, conversation: Uuid) -> Option<Value> {
+    match outcome {
+        StartOutcome::Created { thread_id } if !thread_id.is_nil() && thread_id != conversation => {
+            Some(json!({"state":"created","thread_id":thread_id}))
+        }
+        StartOutcome::Created { .. } => None,
+        StartOutcome::Unavailable {} => Some(json!({"state":"unavailable"})),
+        StartOutcome::Refused {} => Some(json!({"state":"refused"})),
+        StartOutcome::Failed {} => Some(json!({"state":"failed"})),
     }
 }

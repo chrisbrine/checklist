@@ -5,9 +5,9 @@
 //! every `RECEIPT_UNAVAILABLE` names its reason, whether a retry can help and
 //! where the caller can read the changed records instead.
 
-use crate::limits::{KIB, ORDINARY_OUTPUT_BYTES};
+use crate::limits::{ByteCounter, KIB, ORDINARY_OUTPUT_BYTES};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, io};
+use std::collections::BTreeSet;
 
 mod explain;
 pub use explain::{
@@ -103,22 +103,8 @@ pub fn is_batch_receipt(value: &Value) -> bool {
 }
 
 fn encoded_len(value: &Value) -> usize {
-    let mut count = Count(0);
+    let mut count = ByteCounter(0);
     serde_json::to_writer(&mut count, value).map_or(usize::MAX, |()| count.0)
-}
-
-/// Counts encoded JSON bytes without buffering them.
-struct Count(usize);
-
-impl io::Write for Count {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0 += bytes.len();
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

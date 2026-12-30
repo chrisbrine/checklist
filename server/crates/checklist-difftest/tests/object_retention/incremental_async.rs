@@ -306,10 +306,10 @@ async fn retire_one_generation(g: &Gear, generation: Uuid) {
         .into_iter()
         .find(|e| e.backup_id == generation.to_string())
         .unwrap();
-    let retired = g.capture.retire(generation, &item.intent).await.unwrap();
-    let mut tx = g.f.pool.begin().await.unwrap();
-    api::finish_prune(&mut tx, retired).await.unwrap();
-    tx.commit().await.unwrap();
+    let proof = g.capture.retire(generation, &item.intent).await.unwrap();
+    let mut finish = g.f.pool.begin().await.unwrap();
+    checklist_api_backup::finish_prune(&mut finish, proof).await.unwrap();
+    finish.commit().await.unwrap();
 }
 
 async fn set_keep_count(g: &Gear, service: &BackupRecords, count: u32) {

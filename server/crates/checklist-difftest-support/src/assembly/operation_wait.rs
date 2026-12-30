@@ -90,44 +90,50 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_pending_revision_fails_before_valid_terminal_reply() {
+        assert_malformed_pending_revisions_fail().await;
+    }
+
+    async fn assert_malformed_pending_revisions_fail() {
         let mut retried = Vec::new();
         for (case, revision) in [("zero", Some(0)), ("missing", None), ("negative", Some(-1))] {
-            let mut pending = json!({
-                "command_id": "command",
-                "operation_id": "operation",
-                "command_outcome": "accepted",
-                "data": {"id": "operation", "state": "queued"},
-                "wait": {"finished": false},
-            });
-            if let Some(revision) = revision {
-                pending["data"]["revision"] = json!(revision);
-            }
-            let terminal = json!({
-                "command_id": "command",
-                "operation_id": "operation",
-                "command_outcome": "succeeded",
-                "data": {"id": "result", "revision": 2},
-                "wait": {"finished": true},
-            });
-            let mut replies = [pending, terminal].into_iter();
-            let result = AssertUnwindSafe(wait_for_terminal_reply("command", "operation", || {
-                ready((StatusCode::OK, replies.next().unwrap()))
-            }))
-            .catch_unwind()
-            .await;
-
-            match result {
-                Ok(_) => retried.push(case),
-                Err(failure) => {
-                    assert_eq!(
-                        failure.downcast_ref::<String>().map(String::as_str),
-                        Some("/v1/operations/{operation_id}/wait: no error code"),
-                        "{case}"
-                    );
-                    assert_eq!(replies.len(), 1, "{case}: consumed the terminal reply");
-                }
-            }
+            let failed = check_invalid_revision_case(case, revision).await;
+            retried.extend(failed.then_some(case));
         }
         assert!(retried.is_empty(), "retried invalid revisions: {retried:?}");
+    }
+
+    async fn check_invalid_revision_case(case: &str, revision: Option<i64>) -> bool {
+        let mut pending = json!({
+            "command_id": "command",
+            "operation_id": "operation",
+            "command_outcome": "accepted",
+            "data": {"id": "operation", "state": "queued"},
+            "wait": {"finished": false},
+        });
+        if let Some(revision) = revision {
+            pending["data"]["revision"] = json!(revision);
+        }
+        let terminal = json!({
+            "command_id": "command",
+            "operation_id": "operation",
+            "command_outcome": "succeeded",
+            "data": {"id": "result", "revision": 2},
+            "wait": {"finished": true},
+        });
+        let mut replies = [pending, terminal].into_iter();
+        let observe = || ready((StatusCode::OK, replies.next().unwrap()));
+        let result = AssertUnwindSafe(wait_for_terminal_reply("command", "operation", observe))
+            .catch_unwind()
+            .await;
+        let Err(failure) = result else {
+            return true;
+        };
+        assert_eq!(
+            failure.downcast_ref::<String>().map(String::as_str),
+            Some("/v1/operations/{operation_id}/wait: no error code"),
+            "{case}"
+        );
+        assert_eq!(replies.len(), 1, "{case}: consumed the terminal reply");
+        false
     }
 }

@@ -34,22 +34,30 @@ impl McpService {
         access: &str,
         headers: &HeaderMap,
     ) -> Result<StreamAuthority, AuthError> {
-        let observation = status_request(headers);
-        let identity = self.core.config().identity.clone();
-        let expected = Arc::new(identity.mcp_response_coverage(access, observation).await?);
-        let access = Arc::<str>::from(access);
-        Ok(StreamAuthority::new(move || {
-            let (identity, expected, access) = (identity.clone(), expected.clone(), access.clone());
-            async move {
-                identity
-                    .mcp_response_coverage(&access, observation)
-                    .await
-                    .ok()
-                    .as_ref()
-                    == Some(expected.as_ref())
-            }
-        }))
+        build_mcp_response_authority(self, access, headers).await
     }
+}
+
+async fn build_mcp_response_authority(
+    mcp: &McpService,
+    access: &str,
+    headers: &HeaderMap,
+) -> Result<StreamAuthority, AuthError> {
+    let observation = status_request(headers);
+    let identity = mcp.core.config().identity.clone();
+    let expected = Arc::new(identity.mcp_response_coverage(access, observation).await?);
+    let access = Arc::<str>::from(access);
+    Ok(StreamAuthority::new(move || {
+        let (identity, expected, access) = (identity.clone(), expected.clone(), access.clone());
+        async move {
+            identity
+                .mcp_response_coverage(&access, observation)
+                .await
+                .ok()
+                .as_ref()
+                == Some(expected.as_ref())
+        }
+    }))
 }
 
 async fn protected_exchange(mcp: McpService, mut request: Request, next: Next) -> Response {

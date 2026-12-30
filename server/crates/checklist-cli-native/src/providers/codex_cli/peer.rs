@@ -221,6 +221,18 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
+    async fn read_peer_frame(
+        receiver: &UnixStream,
+        peer: &Peer,
+        buffer: &mut [u8],
+    ) -> io::Result<usize> {
+        receiver
+            .async_io(Interest::READABLE, || {
+                peer.read(receiver.as_raw_fd(), buffer)
+            })
+            .await
+    }
+
     #[tokio::test]
     async fn socket_frames_require_the_original_kernel_sender() {
         let (receiver, mut sender) = UnixStream::pair().unwrap();
@@ -229,20 +241,13 @@ mod tests {
         Peer::arm(&receiver).unwrap();
         let mut buffer = [0; 16];
         sender.write_all(b"one").await.unwrap();
-        let read = receiver
-            .async_io(Interest::READABLE, || {
-                peer.read(receiver.as_raw_fd(), &mut buffer)
-            })
+        let read = read_peer_frame(&receiver, &peer, &mut buffer)
             .await
             .unwrap();
         assert_eq!(&buffer[..read], b"one");
         peer.pid = 0;
         sender.write_all(b"two").await.unwrap();
-        let result = receiver
-            .async_io(Interest::READABLE, || {
-                peer.read(receiver.as_raw_fd(), &mut buffer)
-            })
-            .await;
+        let result = read_peer_frame(&receiver, &peer, &mut buffer).await;
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 }

@@ -16,10 +16,7 @@ const TAGS_SQL: &str = "SELECT jsonb_build_object('id',id,'project_id',project_i
   'revision',revision::text,'category',NULL::text,'color',color,'sort_order',sort_order::text,'retired',retired)
   FROM checklist.tags WHERE project_id=ANY($1::text[]) ORDER BY sort_order,project_id,id LIMIT $2";
 
-pub(crate) fn typed_row<T: DeserializeOwned + Serialize>(value: Value) -> Result<Value, Error> {
-    let value: T = serde_json::from_value(value).map_err(|_| Error::Conflict)?;
-    serde_json::to_value(value).map_err(|_| Error::Conflict)
-}
+pub(crate) use checklist_store_workspace_queries::typed_row;
 
 pub(crate) fn detail_envelope<T: DeserializeOwned + Serialize>(
     value: Value,

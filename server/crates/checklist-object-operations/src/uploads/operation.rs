@@ -165,11 +165,7 @@ async fn complete(
              recoverable=false,outcome_unknown=false
          WHERE id=$1",
     )
-    .bind(operation.id)
-    .bind(state)
-    .bind(error_slot)
-    .execute(&mut *db)
-    .await?;
+    .bind(operation.id).bind(state).bind(error_slot).execute(&mut *db).await?;
     sqlx::query(
         "UPDATE checklist.worker_jobs SET state='complete',lease_owner=NULL,lease_until=NULL
          WHERE kind='operation' AND target_id=$1 AND state IN ('ready','suspended')",
@@ -189,15 +185,14 @@ async fn published_result(
     if !pending.attachment_add {
         return Ok(json!(upload));
     }
-    let attachment = sqlx::query_scalar(include_str!("published_attachment.sql"))
-    .bind(project)
-    .bind(upload.object_series_id.to_string())
-    .bind(pending.description.as_deref())
-    .bind(upload.object_version)
-    .bind(upload.object_id)
-    .fetch_one(db)
-    .await?;
-    Ok(attachment)
+    Ok(sqlx::query_scalar(include_str!("published_attachment.sql"))
+        .bind(project)
+        .bind(upload.object_series_id.to_string())
+        .bind(pending.description.as_deref())
+        .bind(upload.object_version)
+        .bind(upload.object_id)
+        .fetch_one(db)
+        .await?)
 }
 
 async fn complete_receipt(
@@ -214,11 +209,7 @@ async fn complete_receipt(
                      replay_until=statement_timestamp()+interval '30 days'
                  WHERE principal=$1 AND command_id=$2",
             )
-            .bind(principal)
-            .bind(command.to_string())
-            .bind(data)
-            .execute(&mut *db)
-            .await?;
+            .bind(principal).bind(command.to_string()).bind(data).execute(&mut *db).await?;
             sqlx::query(
                 "UPDATE checklist.promotion_boundary SET semantic_write_seen=true
                  WHERE promoted_at IS NOT NULL AND NOT semantic_write_seen",

@@ -131,25 +131,7 @@ struct LockedPackage {
 
 impl Metadata {
     pub(crate) fn require_workspace_path_packages(&self) -> Result<()> {
-        let path = self.workspace_root.join("Cargo.lock");
-        let contents = fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let lock: Lockfile = toml::from_str(&contents)
-            .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
-        // Cargo cannot lock two path packages with the same name and version.
-        let members: BTreeSet<_> = self.members().map(|p| (&p.name, &p.version)).collect();
-        for package in lock.package {
-            if package.source.is_none() && !members.contains(&(&package.name, &package.version)) {
-                return Err(format!(
-                    "path package {} {} is not a workspace member (in {})",
-                    package.name,
-                    package.version,
-                    path.display()
-                )
-                .into());
-            }
-        }
-        Ok(())
+        check_workspace_path_packages(self)
     }
 
     pub(crate) fn member_directories(&self) -> BTreeSet<&str> {
@@ -216,22 +198,33 @@ pub(crate) fn is_fixture_feature(feature: &str) -> bool {
     matches!(feature, "difftest-fixture" | "media-intake-test-support")
 }
 
+fn check_workspace_path_packages(metadata: &Metadata) -> Result<()> {
+    let path = metadata.workspace_root.join("Cargo.lock");
+    let contents = fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let lock: Lockfile = toml::from_str(&contents)
+        .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
+    // Cargo cannot lock two path packages with the same name and version.
+    let members: BTreeSet<_> = metadata.members().map(|p| (&p.name, &p.version)).collect();
+    for package in lock.package {
+        if package.source.is_none() && !members.contains(&(&package.name, &package.version)) {
+            return Err(format!(
+                "path package {} {} is not a workspace member (in {})",
+                package.name,
+                package.version,
+                path.display()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 fn fixture_feature_findings(package: &Package) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (feature, entries) in &package.features {
-        if is_fixture_feature(feature) {
-            continue;
-        }
-        for entry in entries {
-            let selected = entry
-                .split_once('/')
-                .map_or(entry.as_str(), |(_, name)| name);
-            if is_fixture_feature(selected) {
-                findings.push(fixture_feature_finding(
-                    package,
-                    format!("feature/{feature}/{entry}"),
-                ));
-            }
+        if !is_fixture_feature(feature) {
+            collect_fixture_feature_entries(package, feature, entries, &mut findings);
         }
     }
     findings.extend(
@@ -241,6 +234,25 @@ fn fixture_feature_findings(package: &Package) -> Vec<Finding> {
             .flat_map(|dep| fixture_dependency_findings(package, dep)),
     );
     findings
+}
+
+fn collect_fixture_feature_entries(
+    package: &Package,
+    feature: &str,
+    entries: &[String],
+    findings: &mut Vec<Finding>,
+) {
+    for entry in entries {
+        let selected = entry
+            .split_once('/')
+            .map_or(entry.as_str(), |(_, name)| name);
+        if is_fixture_feature(selected) {
+            findings.push(fixture_feature_finding(
+                package,
+                format!("feature/{feature}/{entry}"),
+            ));
+        }
+    }
 }
 
 fn fixture_dependency_findings<'a>(

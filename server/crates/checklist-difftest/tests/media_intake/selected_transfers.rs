@@ -274,53 +274,57 @@ impl FileVerifier for GarageInspection {
         &'a self,
         file: MediaFile<'a>,
     ) -> Pin<Box<dyn Future<Output = Option<MediaInspection>> + Send + 'a>> {
-        Box::pin(async move {
-            let audio = file.name.ends_with(".wav") && (44..=65_536).contains(&file.size);
-            if file.bucket != self.bucket_name || !(file.text_candidate() || audio) {
-                return None;
-            }
-            let locator = Locator::new(file.bucket, file.key).ok()?;
-            let mut hash = [0; 32];
-            for (index, byte) in hash.iter_mut().enumerate() {
-                *byte = u8::from_str_radix(file.sha256.get(2 * index..2 * index + 2)?, 16).ok()?;
-            }
-            self.backend
-                .verify(
-                    &locator,
-                    &ObjectProof {
-                        bytes: file.size,
-                        sha256: hash,
-                    },
-                )
-                .await
-                .ok()?;
-            let bytes = self.read_bounded(file.key, file.size).await?;
-            if audio
-                && bytes.starts_with(b"RIFF")
-                && bytes.get(8..12) == Some(b"WAVE")
-                && bytes.len() as u64 == file.size
-                && sha256(&bytes) == file.sha256
-            {
-                return Some(MediaInspection::Audio);
-            }
-            file.inspect_text(&bytes)
-        })
+        Box::pin(classify_garage_file(self, file))
     }
 }
 
 impl GarageInspection {
     async fn read_bounded(&self, key: &str, size: u64) -> Option<Vec<u8>> {
-        let path = Path::parse(key).ok()?;
-        let mut stream = self.bucket.get(&path).await.ok()?.into_stream();
-        let mut bytes = Vec::new();
-        while let Some(part) = stream.try_next().await.ok()? {
-            if bytes.len().checked_add(part.len())? as u64 > size {
-                return None;
-            }
-            bytes.extend_from_slice(&part);
-        }
-        Some(bytes)
+        read_bounded_object(&self.bucket, key, size).await
     }
+}
+
+fn parse_sha256_hex(hex: &str) -> Option<[u8; 32]> {
+    let mut hash = [0; 32];
+    for (index, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(2 * index..2 * index + 2)?, 16).ok()?;
+    }
+    Some(hash)
+}
+
+fn is_valid_wav(bytes: &[u8], size: u64, expected_sha: &str) -> bool {
+    bytes.starts_with(b"RIFF")
+        && bytes.get(8..12) == Some(b"WAVE")
+        && bytes.len() as u64 == size
+        && sha256(bytes) == expected_sha
+}
+
+async fn classify_garage_file(inspection: &GarageInspection, file: MediaFile<'_>) -> Option<MediaInspection> {
+    let audio = file.name.ends_with(".wav") && (44..=65_536).contains(&file.size);
+    if file.bucket != inspection.bucket_name || !(file.text_candidate() || audio) { return None; }
+    let locator = Locator::new(file.bucket, file.key).ok()?;
+    let proof = ObjectProof { bytes: file.size, sha256: parse_sha256_hex(file.sha256)? };
+    inspection.backend.verify(&locator, &proof).await.ok()?;
+    let bytes = inspection.read_bounded(file.key, file.size).await?;
+    if audio && is_valid_wav(&bytes, file.size, file.sha256) { return Some(MediaInspection::Audio); }
+    file.inspect_text(&bytes)
+}
+
+async fn read_bounded_object(
+    bucket: &checklist_object_operations::s3::Bucket,
+    key: &str,
+    size: u64,
+) -> Option<Vec<u8>> {
+    let path = Path::parse(key).ok()?;
+    let mut stream = bucket.get(&path).await.ok()?.into_stream();
+    let mut bytes = Vec::new();
+    while let Some(part) = stream.try_next().await.ok()? {
+        if bytes.len().checked_add(part.len())? as u64 > size {
+            return None;
+        }
+        bytes.extend_from_slice(&part);
+    }
+    Some(bytes)
 }
 
 pub(super) struct Stop(pub(super) tokio::task::JoinHandle<()>);

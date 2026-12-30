@@ -4,19 +4,7 @@ mod source_attempt;
 mod ticket_sources;
 
 use super::*;
-
-fn ticket_field(read: Read<'_>) -> &'static str {
-    if matches!(read, Read::TicketKey(..)) {
-        "key"
-    } else {
-        "task_id"
-    }
-}
-
-struct ReadGrants {
-    projects: Vec<(String, i64)>,
-    roles: Vec<(&'static str, String)>,
-}
+use checklist_store_projects::resolution::SessionProjectAccess;
 
 async fn preloaded_read_grants(
     db: &mut sqlx::PgConnection,
@@ -25,15 +13,16 @@ async fn preloaded_read_grants(
     args: &Value,
     base: AgentAction,
     roles: &[&'static str],
-) -> Result<(ReadGrants, Option<checklist_store_projects::resolution::SessionProjectAccess>), ReadError> {
+) -> Result<(authorization::RoleGrants, Option<SessionProjectAccess>), ReadError> {
     let explicit = if matches!(read, Read::Resolve) {
         resolve::explicit_project(args)?
     } else {
         None
     };
-    let loaded = checklist_store_projects::resolution::load_with_actions(db, issuer, explicit).await?;
-    let (projects, selected) = authorization::select_role_grants(&loaded.actions, base, roles);
-    Ok((ReadGrants { projects, roles: selected }, Some(loaded)))
+    let loaded =
+        checklist_store_projects::resolution::load_with_actions(db, issuer, explicit).await?;
+    let selected = authorization::select_role_grants(&loaded.actions, base, roles);
+    Ok((selected, Some(loaded)))
 }
 
 async fn owner_project_grants(
@@ -56,11 +45,18 @@ impl ProjectAccess<'_> {
     }
 
     pub fn read_project_resource_conditional<'a>(
-        &'a self, access: &'a str, read: Read<'a>, args: &'a Value, if_none_match: Option<&'a str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ResourceView, ReadError>> + Send + 'a>> {
-        Box::pin(self.read_project_resource_conditional_inner(access, read, args, if_none_match))
+        &'a self,
+        access: &'a str,
+        read: Read<'a>,
+        args: &'a Value,
+        if_none_match: Option<&'a str>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ResourceView, ReadError>> + Send + 'a>,
+    > {
+        Box::pin(self.read_project_resource_inner(access, read, args, if_none_match))
     }
-    async fn read_project_resource_conditional_inner(
+
+    async fn read_project_resource_inner(
         &self,
         access: &str,
         read: Read<'_>,
@@ -77,7 +73,7 @@ impl ProjectAccess<'_> {
         if !owner && args.get("view").is_some() {
             return Err(Error::Unauthorized.into());
         }
-        let (ReadGrants { projects: grants, roles }, preloaded) = self
+        let ((grants, roles), preloaded) = self
             .project_read_grants(&mut tx, &subject, read, args, owner)
             .await?;
         let signed = self.identity.credentials().project_cursor_key();
@@ -99,10 +95,7 @@ impl ProjectAccess<'_> {
     async fn dispatch_conditional_read(
         &self,
         db: &mut sqlx::PgConnection,
-        (read, preloaded): (
-            Read<'_>,
-            Option<&checklist_store_projects::resolution::SessionProjectAccess>,
-        ),
+        (read, preloaded): (Read<'_>, Option<&SessionProjectAccess>),
         args: &Value,
         state: &ReadState<'_>,
         if_none_match: Option<&str>,
@@ -140,6 +133,37 @@ impl ProjectAccess<'_> {
         )
     }
 
+    async fn read_ticket_result(
+        &self,
+        db: &mut sqlx::PgConnection,
+        read: Read<'_>,
+        (project, task): (&str, &str),
+        args: &Value,
+        state: &ReadState<'_>,
+    ) -> Result<(Value, Option<String>), ReadError> {
+        let field = if matches!(read, Read::TicketKey(..)) {
+            "key"
+        } else {
+            "task_id"
+        };
+        let mut data = projects::read_ticket(db, project, field, task).await?;
+        projects::project_ticket(
+            db,
+            project,
+            &mut data,
+            projects::Projection {
+                owner: state.owner,
+                origin: self.origin,
+            },
+            self.hooks,
+        )
+        .await?;
+        if args["source_attempt"] == "true" {
+            source_attempt::project(db, project, &mut data).await?;
+        }
+        Ok((data, None))
+    }
+
     async fn project_result(
         &self,
         db: &mut sqlx::PgConnection,
@@ -152,22 +176,8 @@ impl ProjectAccess<'_> {
     ) -> Result<(Value, Option<String>), ReadError> {
         let result = match read {
             Read::Ticket(project, task) | Read::TicketKey(project, task) => {
-                let mut data = projects::read_ticket(db, project, ticket_field(read), task).await?;
-                projects::project_ticket(
-                    db,
-                    project,
-                    &mut data,
-                    projects::Projection {
-                        owner: state.owner,
-                        origin: self.origin,
-                    },
-                    self.hooks,
-                )
-                .await?;
-                if args["source_attempt"] == "true" {
-                    source_attempt::project(db, project, &mut data).await?;
-                }
-                (data, None)
+                self.read_ticket_result(db, read, (project, task), args, state)
+                    .await?
             }
             Read::Tickets(project) => {
                 let (page, content) = ticket_sources::read_tickets(db, project, args, state).await?;
@@ -228,10 +238,10 @@ impl ProjectAccess<'_> {
         read: Read<'_>,
         args: &Value,
         owner: bool,
-    ) -> Result<(ReadGrants, Option<checklist_store_projects::resolution::SessionProjectAccess>), ReadError> {
+    ) -> Result<(authorization::RoleGrants, Option<SessionProjectAccess>), ReadError> {
         if owner {
             let projects = owner_project_grants(db, subject, read.project()).await?;
-            return Ok((ReadGrants { projects, roles: Vec::new() }, None));
+            return Ok(((projects, Vec::new()), None));
         }
         let base = action(read.method(), Permission::Read);
         let roles = &["worker", "reviewer"];
@@ -239,9 +249,9 @@ impl ProjectAccess<'_> {
             return preloaded_read_grants(db, subject.issuer_id(), read, args, base, roles).await;
         }
         // Both role checks and the projection use this transaction's snapshot.
-        let (projects, roles) =
+        let grants =
             verified_project_read_grants(db, subject.issuer_id(), read, base, roles).await?;
-        Ok((ReadGrants { projects, roles }, None))
+        Ok((grants, None))
     }
     async fn project_triage_view(
         &self,

@@ -161,22 +161,29 @@ fn run(command: &mut Command) -> Result<Option<Vec<u8>>, BoundedError> {
 fn wait_child(mut child: std::process::Child) -> Result<Option<Vec<u8>>, BoundedError> {
     let output = child.stdout.take();
     let result = wait(&mut child, output);
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    if result.is_err() { let _ = child.kill(); let _ = child.wait(); }
     result
+}
+
+fn drain_pipe(output: &mut Option<std::process::ChildStdout>, bytes: &mut Vec<u8>, overflow: &mut bool, buffer: &mut [u8; OUTPUT_LIMIT]) {
+    let Some(pipe) = output.as_mut() else { return };
+    match pipe.read(buffer) {
+        Ok(n) if bytes.len() + n <= OUTPUT_LIMIT && !*overflow => bytes.extend_from_slice(&buffer[..n]),
+        Ok(_) => *overflow = true,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+        Err(_) => *overflow = true,
+    }
 }
 
 fn wait(
     child: &mut std::process::Child,
     mut output: Option<std::process::ChildStdout>,
 ) -> Result<Option<Vec<u8>>, BoundedError> {
-    if let Some(pipe) = &output {
-        // SAFETY: the borrowed pipe is a valid descriptor. Only its flags change.
-        if unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
-            return Err(BoundedError::Uncertain);
-        }
+    // SAFETY: the borrowed pipe is a valid descriptor. Only its flags change.
+    if let Some(pipe) = &output
+        && unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0
+    {
+        return Err(BoundedError::Uncertain);
     }
     let until = Instant::now() + COMMAND_LIMIT;
     let mut bytes = Vec::new();
@@ -184,22 +191,12 @@ fn wait(
     let mut buffer = [0; OUTPUT_LIMIT];
     loop {
         let status = child.try_wait().map_err(|_| BoundedError::Uncertain)?;
-        if let Some(pipe) = &mut output {
-            match pipe.read(&mut buffer) {
-                Ok(n) if bytes.len() + n <= OUTPUT_LIMIT && !overflow => {
-                    bytes.extend_from_slice(&buffer[..n])
-                }
-                Ok(_) => overflow = true,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(_) => overflow = true,
-            }
-        }
+        drain_pipe(&mut output, &mut bytes, &mut overflow, &mut buffer);
         if let Some(status) = status {
-            return if status.success() {
-                Ok((!overflow).then_some(bytes))
-            } else {
-                Err(BoundedError::ExitedNonzero)
-            };
+            return status
+                .success()
+                .then(|| (!overflow).then_some(bytes))
+                .ok_or(BoundedError::ExitedNonzero);
         }
         if Instant::now() >= until {
             return Err(BoundedError::Uncertain);

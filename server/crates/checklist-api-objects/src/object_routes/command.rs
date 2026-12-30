@@ -11,7 +11,7 @@ mod wire;
 mod write;
 use super::{
     AttachmentCommandFailure, Caller, Failure, ObjectCommands, Routes, append_transfer,
-    failure::ReadSelector, scalar_header,
+    failure::read_selector, scalar_header,
 };
 use crate::base::headers::owner_headers;
 use axum::{
@@ -108,7 +108,7 @@ impl ObjectCommands {
 
 fn enrich_intent_failure(failure: Failure, project: &str, intent: &Intent) -> Failure {
     match intent {
-        Intent::Lease(read) => failure.with_read_context(project, &ReadSelector::from_read(read)),
+        Intent::Lease(read) => failure.with_read_context(project, &read_selector(read)),
         Intent::Commit(..) | Intent::Add(..) => {
             stalled_put::enrich_commit_failure(failure, project, intent)
         }

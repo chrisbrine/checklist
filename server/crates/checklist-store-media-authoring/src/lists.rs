@@ -189,24 +189,16 @@ impl PendingSnapshot {
     }
 }
 
-pub(super) struct PageRequest<'a> {
-    pub round: &'a Record,
-    pub manifest: Option<&'a Record>,
-    pub definition: &'a Record,
-    pub args: &'a Value,
-    pub method: Method,
-}
-
 pub(super) async fn page(
     db: &mut PgConnection,
-    request: PageRequest<'_>,
+    (round, manifest, definition): (&Record, Option<&Record>, &Record),
+    args: &Value,
     access: &mut PageAccess<'_>,
+    method: Method,
 ) -> Result<ItemPage, Fault> {
-    let (round, manifest) = (request.round, request.manifest);
-    let (args, method) = (request.args, request.method);
     let auth = access.auth;
     let limit = bound(args, "limit", 100, 1, 100)? as usize;
-    let schema = &request.definition.body["schema"];
+    let schema = &definition.body["schema"];
     let parsed = Definition::parse(schema, required(&round.body, "type_id")?)?;
     let list = config(args.get("list"), schema)?;
     let filter = filter(args, &parsed)?;
@@ -293,7 +285,7 @@ async fn load_page_rows(
     round: &Record,
     page_refs: Vec<Value>,
     owner: bool,
-    list: &List<'_>,
+    list: &List,
     groups: &[Vec<i64>],
 ) -> Result<Vec<ItemRow>, Fault> {
     if page_refs.is_empty() {
@@ -325,20 +317,20 @@ async fn load_page_rows(
         .collect()
 }
 
-fn owner_row(row: &mut ItemRow, list: &List<'_>, groups: &[i64], sugs: Vec<&str>) {
+fn owner_row(row: &mut ItemRow, list: &List, groups: &[i64], sugs: Vec<&str>) {
     let meta = &row.target.body["metadata"];
     row.reference["title"] = row.target.body["title"].clone();
     row.reference["metadata"] = Value::Object(
         list.columns
             .iter()
-            .map(|k| ((*k).to_owned(), meta[k].clone()))
+            .map(|k| (k.clone(), meta[k.as_str()].clone()))
             .collect(),
     );
     let path: Vec<_> = list
         .groups
         .iter()
         .enumerate()
-        .map(|(l, f)| json!({"field_id": f, "value": meta[f], "item_count": groups[l]}))
+        .map(|(l, f)| json!({"field_id": f, "value": meta[f.as_str()], "item_count": groups[l]}))
         .collect();
     row.reference["group_path"] = json!(path);
     if let Some(id) = row.item.body.get("task_id") {
@@ -364,14 +356,14 @@ pub(super) async fn owner_items(
     method: Method,
 ) -> Result<Value, Fault> {
     let (manifest, (definition, _)) = (manifest(db, round).await?, parts(db, round).await?);
-    let req = PageRequest {
-        round,
-        manifest: manifest.as_ref(),
-        definition: &definition,
+    let ItemPage { mut summary, rows } = page(
+        db,
+        (round, manifest.as_ref(), &definition),
         args,
+        access,
         method,
-    };
-    let ItemPage { mut summary, rows } = page(db, req, access).await?;
+    )
+    .await?;
     if method == Method::ItemPage {
         let out: Vec<_> = rows.into_iter().map(|r| r.reference).collect();
         summary["rows"] = json!(out);

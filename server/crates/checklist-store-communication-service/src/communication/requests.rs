@@ -44,12 +44,12 @@ impl Target {
     }
 
     fn recorded_inspection(&self) -> Result<Value, Error> {
-        let Some((attachment, digest)) = self.attachment.as_ref().zip(self.digest.as_deref())
-        else {
+        let Some((a, d)) = self.attachment.as_ref().zip(self.digest.as_deref()) else {
             return Ok(Value::Null);
         };
-        Ok(json!({"artifact_id":attachment,"name":attachment,
-            "sha256":Digest::from_slice(digest).map_err(|_| Error::Conflict)?}))
+        Ok(
+            json!({"artifact_id":a,"name":a,"sha256":Digest::from_slice(d).map_err(|_| Error::Conflict)?}),
+        )
     }
 
     async fn bind(
@@ -60,15 +60,17 @@ impl Target {
         approval: Option<&ApprovalContext<'_>>,
     ) -> Result<(), Fault> {
         if let Some(review) = &self.review {
-            let approval = approval.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-            approval
-                .gate
+            approval_gate(approval)?
                 .bind(db, project, request, review)
                 .await
                 .map_err(review_fault)?;
         }
         Ok(())
     }
+}
+
+fn approval_gate<'a>(a: Option<&'a ApprovalContext<'a>>) -> Result<&'a dyn HumanGate, Fault> {
+    a.map(|a| a.gate).ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))
 }
 
 async fn release(
@@ -78,9 +80,7 @@ async fn release(
     approval: Option<&ApprovalContext<'_>>,
 ) -> Result<(), Fault> {
     if request.details["review_request_id"].is_string() {
-        let approval = approval.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-        approval
-            .gate
+        approval_gate(approval)?
             .cancel(db, project, &request.id)
             .await
             .map_err(review_fault)?;
@@ -88,17 +88,7 @@ async fn release(
     Ok(())
 }
 
-const FORM_FIELDS: &[&str] = &[
-    "title",
-    "explanation",
-    "questions",
-    "file_requests",
-    "blocking",
-    "command",
-    "target_attachment_id",
-    "review_request_id",
-    "target_manifest_id",
-];
+const FORM_FIELDS: &str = "title explanation questions file_requests blocking command target_attachment_id review_request_id target_manifest_id";
 
 #[derive(sqlx::FromRow)]
 struct Request {
@@ -161,12 +151,12 @@ pub(super) async fn apply(
     if request.state != "pending" {
         return Err(Fault::code("REQUEST_CHANGED"));
     }
-    if owner.is_some()
+    let form_check = owner.is_some()
         && matches!(
             method,
             "human_request_answer" | "human_request_snooze" | "human_request_cancel"
-        )
-    {
+        );
+    if form_check {
         checklist_store_owner::request_detail::validate_form(db, work.project, &request.id, args)
             .await
             .map_err(review_fault)?;
@@ -265,6 +255,29 @@ async fn check_blocking(
     }
 }
 
+async fn bind_review_target(
+    db: &mut PgConnection, (project, task): (&str, &str),
+    (requested_review, requested_manifest): (Option<&str>, Option<&str>),
+    (approvals, has_attachment): (usize, bool), target: &mut Target,
+) -> Result<(), Fault> {
+    let mut matches: Vec<(String, String)> = sqlx::query_as(
+        "SELECT r.id::text,r.manifest_id::text FROM checklist.review_requests r
+         JOIN checklist.tickets t ON t.project_id=r.project_id AND t.id=r.task_id
+           AND t.current_manifest_id=r.manifest_id
+         WHERE r.project_id=$1 AND r.task_id=$2 AND r.state='queued' AND r.gate='human_approval'
+           AND ($3::text IS NULL OR r.id=$3) AND ($4::text IS NULL OR r.manifest_id=$4)
+         LIMIT 2",
+    ).bind(project).bind(task).bind(requested_review).bind(requested_manifest).fetch_all(db).await?;
+    if matches.len() == 1 && (approvals != 1 || !has_attachment) { return Err(Fault::code("INVALID_INPUT")); }
+    if let Some((review, manifest)) = (matches.len() == 1).then(|| matches.pop()).flatten() {
+        target.review = Some(review);
+        target.manifest = Some(manifest);
+    } else if requested_review.is_some() || requested_manifest.is_some() {
+        return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
+    }
+    Ok(())
+}
+
 async fn bind_target(
     db: &mut PgConnection,
     project: &str,
@@ -280,10 +293,7 @@ async fn bind_target(
         .flatten()
         .filter(|q| q["type"] == "approval")
         .count();
-    let mut target = Target {
-        attachment: attachment.map(str::to_owned),
-        ..Target::default()
-    };
+    let mut target = Target { attachment: attachment.map(str::to_owned), ..Target::default() };
     if let Some(attachment) = attachment {
         target.digest = managed_attachment(db, project, task, attachment)
             .await?
@@ -296,30 +306,14 @@ async fn bind_target(
         || requested_manifest.is_some()
         || (approvals != 0 && attachment.is_some())
     {
-        let mut matches: Vec<(String, String)> = sqlx::query_as(
-            "SELECT r.id::text,r.manifest_id::text FROM checklist.review_requests r
-             JOIN checklist.tickets t ON t.project_id=r.project_id AND t.id=r.task_id
-               AND t.current_manifest_id=r.manifest_id
-             WHERE r.project_id=$1 AND r.task_id=$2 AND r.state='queued' AND r.gate='human_approval'
-               AND ($3::text IS NULL OR r.id=$3) AND ($4::text IS NULL OR r.manifest_id=$4)
-             LIMIT 2",
+        bind_review_target(
+            db,
+            (project, task),
+            (requested_review, requested_manifest),
+            (approvals, attachment.is_some()),
+            &mut target,
         )
-        .bind(project)
-        .bind(task)
-        .bind(requested_review)
-        .bind(requested_manifest)
-        .fetch_all(db)
         .await?;
-        if matches.len() == 1 {
-            if approvals != 1 || attachment.is_none() {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-            let (review, manifest) = matches.pop().expect("exactly one eligible target");
-            target.review = Some(review);
-            target.manifest = Some(manifest);
-        } else if requested_review.is_some() || requested_manifest.is_some() {
-            return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
-        }
     }
     Ok(target)
 }
@@ -343,12 +337,10 @@ fn remember_form(
     old["form_identity"] = detail["form_identity"].clone();
     old["reason"] = json!(optional_text(args, "reason", 8000)?.unwrap_or_default());
     old["replaced_at"] = json!(time::OffsetDateTime::now_utc().unix_timestamp());
-    let mut history = detail["form_history"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    history.push(old);
-    detail["form_history"] = json!(history);
-
+    if let Some(history) = detail["form_history"].as_array_mut() {
+        history.push(old);
+    } else {
+        detail["form_history"] = json!([old]);
+    }
     Ok(())
 }

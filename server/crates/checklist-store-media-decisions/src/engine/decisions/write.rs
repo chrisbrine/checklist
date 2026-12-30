@@ -85,40 +85,40 @@ async fn apply_choice(
         fields["disposition"] = json!("withdrawn");
         fields["selection_outcome"] = json!("unselected");
         fields["withdraws_decision_id"] = json!(prior.id());
-    } else {
-        let input = if let Some(adopted) = adopted {
-            if adopted.body["round_id"] != round.id()
-                || adopted.body["item_id"] != item.id()
-                || !current_suggestion(adopted, target, round)
-            {
-                return Err(rule("MEDIA_BASIS_CHANGED"));
-            }
-            fields["adopted_suggestion_id"] = json!(adopted.id());
-            refs.push(adopted.reference());
-            &adopted.body
-        } else {
-            args
-        };
-        let candidates = fields["candidate_ids"].clone();
-        let only = match array(&candidates) {
-            [only] if method == Method::Suggest => only.as_str(),
-            _ => None,
-        };
-        let choice = Choice::check(input, entry, array(&candidates), only).map_err(|refused| {
-            Fault::Rule(
-                "INVALID_INPUT",
-                json!({"field":refused.field,"reason":refused.reason,
-                    "item_id":item.id(),"candidate_ids":candidates}),
-            )
-        })?;
-        set_choice(fields, input, choice);
-        if method == Method::Suggest {
-            let source = args.get("source").map_or(Some("agent"), Value::as_str);
-            if !matches!(source, Some("agent" | "check")) {
-                return Err(rule("INVALID_INPUT"));
-            }
-            fields["source"] = json!(source);
+        return Ok(());
+    }
+    let input = if let Some(adopted) = adopted {
+        if adopted.body["round_id"] != round.id()
+            || adopted.body["item_id"] != item.id()
+            || !current_suggestion(adopted, target, round)
+        {
+            return Err(rule("MEDIA_BASIS_CHANGED"));
         }
+        fields["adopted_suggestion_id"] = json!(adopted.id());
+        refs.push(adopted.reference());
+        &adopted.body
+    } else {
+        args
+    };
+    let candidates = fields["candidate_ids"].clone();
+    let only = match array(&candidates) {
+        [only] if method == Method::Suggest => only.as_str(),
+        _ => None,
+    };
+    let choice = Choice::check(input, entry, array(&candidates), only).map_err(|refused| {
+        Fault::Rule(
+            "INVALID_INPUT",
+            json!({"field":refused.field,"reason":refused.reason,
+                "item_id":item.id(),"candidate_ids":candidates}),
+        )
+    })?;
+    set_choice(fields, input, choice);
+    if method == Method::Suggest {
+        let source = args.get("source").map_or(Some("agent"), Value::as_str);
+        if !matches!(source, Some("agent" | "check")) {
+            return Err(rule("INVALID_INPUT"));
+        }
+        fields["source"] = json!(source);
     }
     Ok(())
 }

@@ -1,9 +1,9 @@
 //! Protected backup record effects within an admitted transaction.
 
 /// Schema-preserving SQL shared by private restore paths.
-pub const RESTORE_SQL: &str = include_str!("restore.sql");
+pub(crate) const RESTORE_SQL: &str = include_str!("restore.sql");
 /// Post-restore external integration pause SQL executed beside `RESTORE_SQL` (`CL-744`).
-pub const INTEGRATIONS_RESTORE_SQL: &str = include_str!("restore_integrations.sql");
+pub(crate) const INTEGRATIONS_RESTORE_SQL: &str = include_str!("restore_integrations.sql");
 
 pub mod attention;
 mod generation_plan;

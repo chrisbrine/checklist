@@ -36,35 +36,39 @@ pub(super) struct Head {
 
 impl Head {
     pub(super) async fn read<R: Receive>(reader: &mut R) -> Result<Self, Error> {
-        let mut buf = [0; HEAD_BYTES];
-        let mut used = 0;
-        loop {
-            let count = reader.receive(&mut buf[used..]).await?;
-            if count == 0 {
-                return Err(R::HEAD_ERROR);
-            }
-            let search_from = used.saturating_sub(3);
-            used += count;
-            if let Some(at) = buf[search_from..used]
-                .windows(4)
-                .position(|win| win == b"\r\n\r\n")
-            {
-                return Ok(Self {
-                    buf,
-                    end: search_from + at + 4,
-                    used,
-                });
-            }
-            if used == HEAD_BYTES {
-                return Err(R::HEAD_ERROR);
-            }
-        }
+        read_head(reader).await
     }
     pub(super) fn fields(&self) -> &[u8] {
         &self.buf[..self.end]
     }
     pub(super) fn tail(&self) -> &[u8] {
         &self.buf[self.end..self.used]
+    }
+}
+
+async fn read_head<R: Receive>(reader: &mut R) -> Result<Head, Error> {
+    let mut buf = [0; HEAD_BYTES];
+    let mut used = 0;
+    loop {
+        let count = reader.receive(&mut buf[used..]).await?;
+        if count == 0 {
+            return Err(R::HEAD_ERROR);
+        }
+        let search_from = used.saturating_sub(3);
+        used += count;
+        if let Some(at) = buf[search_from..used]
+            .windows(4)
+            .position(|win| win == b"\r\n\r\n")
+        {
+            return Ok(Head {
+                buf,
+                end: search_from + at + 4,
+                used,
+            });
+        }
+        if used == HEAD_BYTES {
+            return Err(R::HEAD_ERROR);
+        }
     }
 }
 
@@ -338,26 +342,35 @@ mod tests {
             assert!(upstream.starts_with(&format!("{method} /exact?query=literal HTTP/1.1\r\n")));
             assert!(upstream.contains(signed));
             assert_eq!(upstream.matches("Cache-Control: no-store\r\n").count(), 1);
-            for stripped in [
-                "Accept-Encoding",
-                "Accept-Language",
-                "Accept",
-                "User-Agent",
-                "keep-alive",
-            ] {
-                assert!(!upstream.contains(stripped));
-            }
-            for invalid in [
-                format!("{head}{APP_FIELDS}Cache-Control: no-store\r\n\r\n"),
-                format!("{head}{APP_FIELDS}Authorization: unknown\r\n\r\n"),
-                accepted.replace("no-store", "max-age=600"),
-                accepted.replace("identity", "gzip"),
-                accepted.replace(GRANT, &GRANT.repeat(2)),
-                accepted.replace(&format!("Host: {HOST}"), "Host: changed.test"),
-                accepted.replace(GRANT, ""),
-            ] {
-                assert!(parse(&invalid).is_err());
-            }
+            assert_stripped_and_invalid(&upstream, &head, &accepted, parse);
+        }
+    }
+
+    fn assert_stripped_and_invalid(
+        upstream: &str,
+        head: &str,
+        accepted: &str,
+        parse: impl Fn(&str) -> Result<Request, Error>,
+    ) {
+        for stripped in [
+            "Accept-Encoding",
+            "Accept-Language",
+            "Accept",
+            "User-Agent",
+            "keep-alive",
+        ] {
+            assert!(!upstream.contains(stripped));
+        }
+        for invalid in [
+            format!("{head}{APP_FIELDS}Cache-Control: no-store\r\n\r\n"),
+            format!("{head}{APP_FIELDS}Authorization: unknown\r\n\r\n"),
+            accepted.replace("no-store", "max-age=600"),
+            accepted.replace("identity", "gzip"),
+            accepted.replace(GRANT, &GRANT.repeat(2)),
+            accepted.replace(&format!("Host: {HOST}"), "Host: changed.test"),
+            accepted.replace(GRANT, ""),
+        ] {
+            assert!(parse(&invalid).is_err());
         }
     }
 

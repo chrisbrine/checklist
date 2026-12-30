@@ -78,20 +78,21 @@ impl LaunchFence for Change<'_> {
     }
 }
 
+struct ClosingFence {
+    runtime: Runtime,
+    reads: Cell<usize>,
+}
+
+impl LaunchFence for ClosingFence {
+    fn current(&self) -> Option<&Runtime> {
+        let reads = self.reads.get() + 1;
+        self.reads.set(reads);
+        (reads < 5).then_some(&self.runtime)
+    }
+}
+
 #[tokio::test]
 async fn t3_never_writes_prompt_if_fence_is_lost_at_spawn() {
-    struct ClosingFence {
-        runtime: Runtime,
-        reads: Cell<usize>,
-    }
-    impl LaunchFence for ClosingFence {
-        fn current(&self) -> Option<&Runtime> {
-            let reads = self.reads.get() + 1;
-            self.reads.set(reads);
-            (reads < 5).then_some(&self.runtime)
-        }
-    }
-
     let fence = ClosingFence {
         runtime: runtime(),
         reads: Cell::new(0),
@@ -125,47 +126,28 @@ async fn t3_launch_sends_only_the_authorized_stdin_and_verified_target() {
     assert!(show(&runtime, "fixture-thread").await.is_some());
 }
 
+async fn assert_binding_change_refused(approved: &Runtime, job: &Job, field: &str) {
+    let mut changed = approved.clone();
+    match field {
+        "environment" => changed.binding.environment_id = "other-environment".into(),
+        "workspace" => changed.binding.workspace_identity = Digest::hash(b"other workspace"),
+        "provider" => changed.binding.provider = "claude".into(),
+        "instance" => changed.binding.provider_instance_id = "other-codex".into(),
+        "model" => changed.binding.model = "other-model".into(),
+        _ => unreachable!(),
+    }
+    let refused = Some(Outcome::Refused { reason: "target_changed" });
+    assert_eq!(start(job, Some(&changed), async || panic!("no authorization may be requested for {field}")).await.unwrap(), refused);
+    let fence = Change { approved, changed: &changed, switch: Cell::new(false) };
+    assert_eq!(start(job, Some(&fence), async || { fence.switch.set(true); Ok(Some(permission())) }).await.unwrap(), refused);
+}
+
 #[tokio::test]
 async fn t3_refuses_each_binding_change_before_authorization_and_after_its_reply() {
     let approved = runtime();
     let job = lease_job(&approved);
     for field in ["environment", "workspace", "provider", "instance", "model"] {
-        let mut changed = approved.clone();
-        match field {
-            "environment" => changed.binding.environment_id = "other-environment".into(),
-            "workspace" => {
-                changed.binding.workspace_identity = Digest::hash(b"other workspace");
-            }
-            "provider" => changed.binding.provider = "claude".into(),
-            "instance" => changed.binding.provider_instance_id = "other-codex".into(),
-            "model" => changed.binding.model = "other-model".into(),
-            _ => unreachable!(),
-        }
-        let refused = Some(Outcome::Refused {
-            reason: "target_changed",
-        });
-        assert_eq!(
-            start(&job, Some(&changed), async || {
-                panic!("no authorization may be requested for {field}")
-            })
-            .await
-            .unwrap(),
-            refused,
-        );
-        let fence = Change {
-            approved: &approved,
-            changed: &changed,
-            switch: Cell::new(false),
-        };
-        assert_eq!(
-            start(&job, Some(&fence), async || {
-                fence.switch.set(true);
-                Ok(Some(permission()))
-            })
-            .await
-            .unwrap(),
-            refused,
-        );
+        assert_binding_change_refused(&approved, &job, field).await;
     }
 }
 
@@ -200,40 +182,44 @@ async fn t3_refuses_no_fence_unsupported_version_or_lost_authorization() {
     );
 }
 
+fn replay_host_step(observed: &RefCell<Vec<Value>>, request: Value) -> Result<Value, Error> {
+    let mut observed = observed.borrow_mut();
+    let next = match observed.len() {
+        0 => {
+            assert_eq!(request["kind"], "t3_thread_start_authorize");
+            Ok(json!({"data":{"prompt":PROMPT,"launch_within_ms":30_000}}))
+        }
+        1 => {
+            assert_eq!(request["kind"], "t3_thread_start_result");
+            assert_eq!(request["outcome"]["thread_id"], "fixture-thread");
+            Err(Error::Network)
+        }
+        2 => {
+            assert_eq!(request, observed[1]);
+            Ok(json!({"data":{"state":"recorded"}}))
+        }
+        3 => {
+            assert_eq!(request["kind"], "t3_thread_verified");
+            assert_eq!(request["thread_id"], "fixture-thread");
+            Err(Error::Protocol("fixture response interrupted"))
+        }
+        4 => {
+            assert_eq!(request, observed[3]);
+            Ok(json!({"data":{"state":"recorded"}}))
+        }
+        _ => panic!("unexpected repeated host request"),
+    };
+    observed.push(request);
+    next
+}
+
 #[tokio::test]
 async fn t3_replays_only_exact_observation_after_a_lost_reply() {
     let runtime = runtime();
     let job = lease_job(&runtime);
     let observed = RefCell::new(Vec::<Value>::new());
     start_job(&job, Some(&runtime), async |request| {
-        let mut observed = observed.borrow_mut();
-        let next = match observed.len() {
-            0 => {
-                assert_eq!(request["kind"], "t3_thread_start_authorize");
-                Ok(json!({"data":{"prompt":PROMPT,"launch_within_ms":30_000}}))
-            }
-            1 => {
-                assert_eq!(request["kind"], "t3_thread_start_result");
-                assert_eq!(request["outcome"]["thread_id"], "fixture-thread");
-                Err(Error::Network)
-            }
-            2 => {
-                assert_eq!(request, observed[1]);
-                Ok(json!({"data":{"state":"recorded"}}))
-            }
-            3 => {
-                assert_eq!(request["kind"], "t3_thread_verified");
-                assert_eq!(request["thread_id"], "fixture-thread");
-                Err(Error::Protocol("fixture response interrupted"))
-            }
-            4 => {
-                assert_eq!(request, observed[3]);
-                Ok(json!({"data":{"state":"recorded"}}))
-            }
-            _ => panic!("unexpected repeated host request"),
-        };
-        observed.push(request);
-        next
+        replay_host_step(&observed, request)
     })
     .await
     .unwrap();
@@ -288,30 +274,31 @@ async fn t3_recognizes_server_refusal_without_dispatch_or_auth_retry() {
     assert!(launch_permission(json!({"data":{"state":"refused","prompt":PROMPT}})).is_err());
 }
 
+async fn delayed_permit_step(calls: &Cell<usize>, request: Value) -> Result<Value, Error> {
+    let call = calls.get();
+    calls.set(call + 1);
+    match call {
+        0 => {
+            assert_eq!(request["kind"], "t3_thread_start_authorize");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Ok(json!({"data":{"prompt":PROMPT,"launch_within_ms":1}}))
+        }
+        1 => {
+            assert_eq!(request["kind"], "t3_thread_start_result");
+            assert_eq!(request["outcome"], json!({"state":"refused","reason":"launch_fence_unavailable"}));
+            Ok(json!({"data":{"state":"recorded"}}))
+        }
+        _ => panic!("an expired permit cannot start or verify a thread"),
+    }
+}
+
 #[tokio::test]
 async fn t3_delayed_permit_expires_before_cli_spawn() {
     let runtime = runtime();
     let job = lease_job(&runtime);
     let calls = Cell::new(0);
     start_job(&job, Some(&runtime), async |request: Value| {
-        let call = calls.get();
-        calls.set(call + 1);
-        match call {
-            0 => {
-                assert_eq!(request["kind"], "t3_thread_start_authorize");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                Ok(json!({"data":{"prompt":PROMPT,"launch_within_ms":1}}))
-            }
-            1 => {
-                assert_eq!(request["kind"], "t3_thread_start_result");
-                assert_eq!(
-                    request["outcome"],
-                    json!({"state":"refused","reason":"launch_fence_unavailable"})
-                );
-                Ok(json!({"data":{"state":"recorded"}}))
-            }
-            _ => panic!("an expired permit cannot start or verify a thread"),
-        }
+        delayed_permit_step(&calls, request).await
     })
     .await
     .unwrap();

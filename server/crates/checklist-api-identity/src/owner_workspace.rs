@@ -4,7 +4,7 @@ use crate::identity::ProjectResponse;
 use axum::{
     Router,
     extract::{Query, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::StatusCode,
     response::Response,
     routing::get,
 };
@@ -49,38 +49,14 @@ pub fn router(
 async fn read(State(state): State<Workspace>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        let mut values = parts.headers.get_all(header::AUTHORIZATION).iter();
-        let value = values.next().and_then(|value| value.to_str().ok());
-        let access = value
-            .and_then(|value| value.split_once(' '))
-            .filter(|(scheme, value)| {
-                scheme.eq_ignore_ascii_case("bearer")
-                    && !value.is_empty()
-                    && value.len() <= 256
-                    && !value.contains(' ')
-            })
-            .filter(|_| values.next().is_none())
-            .map(|(_, token)| token)
-            .ok_or(AuthError::Unauthenticated)?;
+        let access = checklist_api_base::headers::agent_bearer(&parts.headers)?;
         read_surface(&state, access, &parts.uri).await
     }
     .await;
     let (status, body) = match result {
         Ok(data) => (StatusCode::OK, json!({"data":data})),
         Err(error) => {
-            let status = match &error {
-                AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
-                AuthError::Store(error) => match error {
-                    Error::Unauthorized => StatusCode::FORBIDDEN,
-                    Error::InvalidInput => StatusCode::BAD_REQUEST,
-                    Error::NotFound => StatusCode::NOT_FOUND,
-                    Error::Database(_)
-                    | Error::Migration(_)
-                    | Error::Fenced
-                    | Error::ContinuityUnproved => StatusCode::SERVICE_UNAVAILABLE,
-                    _ => StatusCode::CONFLICT,
-                },
-            };
+            let status = checklist_api_base::headers::agent_error_status(&error);
             let details = if matches!(error, AuthError::Store(Error::CursorReset)) {
                 json!({"reason":"scope_or_window_changed"})
             } else {
@@ -92,14 +68,12 @@ async fn read(State(state): State<Workspace>, request: Request) -> Response {
             )
         }
     };
-    let mut response = (state.respond)(&parts.extensions, &body);
-    if response.status().is_success() {
-        *response.status_mut() = status;
-    }
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    checklist_api_base::http_reply::project_no_store(
+        state.respond,
+        &parts.extensions,
+        status,
+        &body,
+    )
 }
 
 #[derive(Deserialize)]

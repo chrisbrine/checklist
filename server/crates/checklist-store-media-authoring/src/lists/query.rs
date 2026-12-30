@@ -3,6 +3,7 @@ use crate::{
     manifest::{is_paged, push_pages},
     schema::Definition,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 use std::collections::BTreeSet;
@@ -17,194 +18,159 @@ const DISPOSITIONS: &[&str] = &[
 ];
 
 #[derive(Default)]
-pub(super) struct List<'a> {
-    pub(super) columns: Vec<&'a str>,
-    pub(super) groups: Vec<&'a str>,
-    sorts: Vec<Sort<'a>>,
+pub(super) struct List {
+    pub(super) columns: Vec<String>,
+    pub(super) groups: Vec<String>,
+    sorts: Vec<Sort>,
 }
-struct Sort<'a> {
-    field: &'a str,
-    key: Option<&'a str>,
-    order: &'a str,
+struct Sort {
+    field: String,
+    key: Option<String>,
+    order: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ListInput {
+    visible_columns: Vec<String>,
+    group_by: Vec<String>,
+    sort: Vec<SortInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SortInput {
+    field_id: Option<String>,
+    key: Option<String>,
+    order: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Filter {
+    dispositions: Vec<String>,
+    metadata: Option<serde_json::Map<String, Value>>,
+    hidden_item_ids: Vec<String>,
+    has_agent_suggestion: Option<bool>,
+    agent_suggestion_excludes: Vec<String>,
+    has_note: Option<bool>,
+    note_item_ids: Vec<String>,
 }
 
 fn invalid() -> Fault {
     Fault::rule("INVALID_INPUT")
 }
 
-fn closed<'a>(
-    value: Option<&'a Value>,
-    keys: &[&str],
-) -> Result<Option<&'a serde_json::Map<String, Value>>, Fault> {
-    value
-        .map(|v| {
-            v.as_object()
-                .filter(|o| o.keys().all(|k| keys.contains(&k.as_str())))
-                .ok_or_else(invalid)
-        })
-        .transpose()
-}
-
-pub(super) fn ids(value: Option<&Value>, max: usize) -> Result<Vec<&str>, Fault> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    let array = value
-        .as_array()
-        .filter(|a| a.len() <= max)
-        .ok_or_else(invalid)?;
-    let ids = array
-        .iter()
-        .map(|v| crate::text(v, 256))
-        .collect::<Result<Vec<_>, _>>()?;
-    if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
-        return Err(invalid());
-    }
-    Ok(ids)
-}
-
-pub(super) fn config<'a>(value: Option<&'a Value>, schema: &Value) -> Result<List<'a>, Fault> {
-    let Some(raw) = closed(value, &["visible_columns", "group_by", "sort"])? else {
-        return Ok(List::default());
-    };
-    let columns = ids(raw.get("visible_columns"), 8)?;
-    let groups = ids(raw.get("group_by"), 2)?;
-    if columns
-        .iter()
-        .chain(&groups)
-        .any(|id| field(schema, id).is_none())
+fn check_ids(ids: &[String], max: usize) -> Result<(), Fault> {
+    let invalid_id = |s: &String| s.trim().is_empty() || s.len() > 256;
+    if ids.len() > max
+        || ids.iter().any(invalid_id)
+        || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
     {
         return Err(invalid());
     }
-    let sorts = sorts(raw.get("sort"), schema)?;
+    Ok(())
+}
+
+pub(super) fn ids(value: Option<&Value>, max: usize) -> Result<Vec<String>, Fault> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let parsed: Vec<String> = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    check_ids(&parsed, max)?;
+    Ok(parsed)
+}
+
+pub(super) fn config(value: Option<&Value>, schema: &Value) -> Result<List, Fault> {
+    let Some(raw) = value else {
+        return Ok(List::default());
+    };
+    let input: ListInput = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
+    check_ids(&input.visible_columns, 8)?;
+    check_ids(&input.group_by, 2)?;
+    if input
+        .visible_columns
+        .iter()
+        .chain(&input.group_by)
+        .any(|id| field(schema, id).is_none())
+        || input.sort.len() > 3
+    {
+        return Err(invalid());
+    }
+    let mut seen = BTreeSet::new();
+    let mut sorts = Vec::with_capacity(input.sort.len());
+    for entry in input.sort {
+        let sort = parse_sort(entry, schema, &mut seen)?;
+        sorts.push(sort);
+    }
     Ok(List {
-        columns,
-        groups,
+        columns: input.visible_columns,
+        groups: input.group_by,
         sorts,
     })
 }
 
-fn sorts<'a>(value: Option<&'a Value>, schema: &Value) -> Result<Vec<Sort<'a>>, Fault> {
-    let mut sorts = Vec::new();
-    if let Some(entries) = value {
-        let entries = entries
-            .as_array()
-            .filter(|a| a.len() <= 3)
-            .ok_or_else(invalid)?;
-        let mut seen = BTreeSet::new();
-        for entry in entries {
-            let (name, key, order) = sort_fields(entry, schema)?;
-            if !seen.insert((name, key))
-                || (!matches!(order, "ascending" | "descending")
-                    && (order != "declared_choice_order"
-                        || !key
-                            .and_then(|name| field(schema, name))
-                            .is_some_and(|field| field["kind"] == "choice")))
-            {
-                return Err(invalid());
-            }
-            sorts.push(Sort {
-                field: name,
-                key,
-                order,
-            });
-        }
-    }
-    Ok(sorts)
-}
-
-fn sort_fields<'a>(
-    entry: &'a Value,
+fn parse_sort(
+    entry: SortInput,
     schema: &Value,
-) -> Result<(&'a str, Option<&'a str>, &'a str), Fault> {
-    closed(Some(entry), &["field_id", "key", "order"])?;
-    let (name, key) = match (entry.get("field_id"), entry.get("key")) {
-        (Some(field_id), None) => {
-            let name = field_id
-                .as_str()
-                .filter(|name| field(schema, name).is_some())
-                .ok_or_else(invalid)?;
-            (name, Some(name))
-        }
-        (None, Some(key)) => (
-            key.as_str()
-                .filter(|key| matches!(*key, "title" | "order"))
-                .ok_or_else(invalid)?,
-            None,
-        ),
+    seen: &mut BTreeSet<(String, Option<String>)>,
+) -> Result<Sort, Fault> {
+    let (name, key) = match (entry.field_id, entry.key) {
+        (Some(fid), None) if field(schema, &fid).is_some() => (fid.clone(), Some(fid)),
+        (None, Some(k)) if matches!(k.as_str(), "title" | "order") => (k, None),
         _ => return Err(invalid()),
     };
-    let order = match entry.get("order") {
-        None => "ascending",
-        Some(order) => order.as_str().ok_or_else(invalid)?,
-    };
-    Ok((name, key, order))
+    let order = entry.order.unwrap_or_else(|| "ascending".into());
+    let choice_field = key
+        .as_deref()
+        .and_then(|n| field(schema, n))
+        .is_some_and(|f| f["kind"] == "choice");
+    let valid_order = matches!(order.as_str(), "ascending" | "descending")
+        || (order == "declared_choice_order" && choice_field);
+    if !seen.insert((name.clone(), key.clone())) || !valid_order {
+        return Err(invalid());
+    }
+    Ok(Sort {
+        field: name,
+        key,
+        order,
+    })
 }
 
 fn field<'a>(schema: &'a Value, id: &str) -> Option<&'a Value> {
     array(&schema["fields"]).iter().find(|f| f["id"] == id)
 }
 
-pub(super) struct Filter<'a> {
-    dispositions: Vec<&'a str>,
-    metadata: Option<&'a serde_json::Map<String, Value>>,
-    hidden: Vec<&'a str>,
-    suggestion: Option<bool>,
-    excludes: Vec<&'a str>,
-    note: Option<bool>,
-    note_items: Vec<&'a str>,
-}
-
-pub(super) fn filter<'a>(request: &'a Value, schema: &Definition<'_>) -> Result<Filter<'a>, Fault> {
-    let filter = &request["filter"];
-    closed(
-        request.get("filter"),
-        &[
-            "dispositions",
-            "metadata",
-            "hidden_item_ids",
-            "has_agent_suggestion",
-            "agent_suggestion_excludes",
-            "has_note",
-            "note_item_ids",
-        ],
-    )?;
-    let dispositions = ids(filter.get("dispositions"), 6)?;
-    let excludes = ids(filter.get("agent_suggestion_excludes"), 4)?;
-    if dispositions.iter().any(|d| !DISPOSITIONS.contains(d))
-        || excludes.iter().any(|d| !DISPOSITIONS[1..5].contains(d))
+pub(super) fn filter(request: &Value, schema: &Definition<'_>) -> Result<Filter, Fault> {
+    let raw: Filter = match request.get("filter") {
+        None => Filter::default(),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| invalid())?,
+    };
+    check_ids(&raw.dispositions, 6)?;
+    check_ids(&raw.agent_suggestion_excludes, 4)?;
+    check_ids(&raw.hidden_item_ids, usize::MAX)?;
+    check_ids(&raw.note_item_ids, usize::MAX)?;
+    if raw
+        .dispositions
+        .iter()
+        .any(|d| !DISPOSITIONS.contains(&d.as_str()))
+        || raw
+            .agent_suggestion_excludes
+            .iter()
+            .any(|d| !DISPOSITIONS[1..5].contains(&d.as_str()))
+        || (raw.has_note.is_none() && !raw.note_item_ids.is_empty())
     {
         return Err(invalid());
     }
-    let flag = |key| {
-        filter
-            .get(key)
-            .map(|v| v.as_bool().ok_or_else(invalid))
-            .transpose()
-    };
-    let note = flag("has_note")?;
-    let note_items = ids(filter.get("note_item_ids"), usize::MAX)?;
-    if note.is_none() && !note_items.is_empty() {
-        return Err(invalid());
-    }
-    let metadata = filter
-        .get("metadata")
-        .map(|v| v.as_object().filter(|o| o.len() <= 3).ok_or_else(invalid))
-        .transpose()?;
-    if let Some(metadata) = metadata {
+    if let Some(ref metadata) = raw.metadata {
+        if metadata.len() > 3 {
+            return Err(invalid());
+        }
         for (id, value) in metadata {
             schema.metadata(id, value)?;
         }
     }
-    Ok(Filter {
-        dispositions,
-        metadata,
-        hidden: ids(filter.get("hidden_item_ids"), usize::MAX)?,
-        suggestion: flag("has_agent_suggestion")?,
-        excludes,
-        note,
-        note_items,
-    })
+    Ok(raw)
 }
 
 const SOURCE: &str = include_str!("listed_items.sql");
@@ -212,7 +178,7 @@ const SOURCE: &str = include_str!("listed_items.sql");
 pub(super) fn input(
     round: &Record,
     manifest: Option<&Record>,
-    filter: &Filter<'_>,
+    filter: &Filter,
     item_ids: Option<&[&str]>,
 ) -> QueryBuilder<Postgres> {
     let mut q = QueryBuilder::new("WITH member AS MATERIALIZED (");
@@ -221,19 +187,17 @@ pub(super) fn input(
         push_pages(&mut q, manifest);
         q.push(") AS page CROSS JOIN LATERAL jsonb_to_recordset(page.details->'items')");
     } else {
-        q.push("SELECT m.* FROM jsonb_to_recordset(").push_bind(
-            manifest
-                .map(|m| m.body["items"].clone())
-                .unwrap_or_else(|| json!([])),
-        );
-        q.push("::jsonb)");
+        let items = manifest
+            .map(|m| m.body["items"].clone())
+            .unwrap_or_else(|| json!([]));
+        q.push("SELECT m.* FROM jsonb_to_recordset(")
+            .push_bind(items)
+            .push("::jsonb)");
     }
-    q.push(" AS m(item_id text,target_id text,target_revision bigint,review_basis_signature text)), listed");
-    q.push(SOURCE)
-        .push(" AND i.project_id=")
-        .push_bind(round.project())
-        .push(" AND i.round_id=")
-        .push_bind(round.id())
+    q.push(" AS m(item_id text,target_id text,target_revision bigint,review_basis_signature text)), listed")
+        .push(SOURCE)
+        .push(" AND i.project_id=").push_bind(round.project())
+        .push(" AND i.round_id=").push_bind(round.id())
         .push("), selected AS (SELECT * FROM listed l WHERE true");
     if let Some(ids) = item_ids {
         q.push(" AND id=ANY(").push_bind(ids).push(")");
@@ -243,10 +207,12 @@ pub(super) fn input(
             .push_bind(&filter.dispositions)
             .push(")");
     }
-    if !filter.hidden.is_empty() {
-        q.push(" AND id<>ALL(").push_bind(&filter.hidden).push(")");
+    if !filter.hidden_item_ids.is_empty() {
+        q.push(" AND id<>ALL(")
+            .push_bind(&filter.hidden_item_ids)
+            .push(")");
     }
-    if let Some(metadata) = filter.metadata {
+    if let Some(ref metadata) = filter.metadata {
         q.push(" AND metadata @> ")
             .push_bind(Value::Object(metadata.clone()));
     }
@@ -255,33 +221,29 @@ pub(super) fn input(
     q
 }
 
-fn append_suggestion_filters(q: &mut QueryBuilder<Postgres>, round: &Record, filter: &Filter<'_>) {
-    let dismissed = round.body["dismissed_suggestions"]
+fn append_suggestion_filters(q: &mut QueryBuilder<Postgres>, round: &Record, filter: &Filter) {
+    let dismissed: Vec<&str> = round.body["dismissed_suggestions"]
         .as_object()
-        .map(|map| {
-            map.values()
-                .filter_map(|entry| entry["target_id"].as_str())
-                .collect::<Vec<_>>()
-        })
+        .map(|m| m.values().filter_map(|e| e["target_id"].as_str()).collect())
         .unwrap_or_default();
-    if let Some(has) = filter.suggestion {
+    if let Some(has) = filter.has_agent_suggestion {
         q.push(if has { " AND " } else { " AND NOT " });
         suggestion_clause(q, &dismissed);
         q.push(")");
     }
-    if !filter.excludes.is_empty() {
+    if !filter.agent_suggestion_excludes.is_empty() {
         q.push(" AND NOT ");
         suggestion_clause(q, &dismissed);
         q.push(" AND s.details->>'disposition'=ANY(")
-            .push_bind(&filter.excludes)
+            .push_bind(&filter.agent_suggestion_excludes)
             .push("))");
     }
-    if let Some(note) = filter.note {
+    if let Some(note) = filter.has_note {
         q.push(if note { " AND (" } else { " AND NOT (" });
         q.push("(decision_disposition IS DISTINCT FROM 'withdrawn' AND COALESCE(decision_note,'') <> '') OR ");
         suggestion_clause(q, &dismissed);
         q.push(" AND COALESCE(s.details->>'note','') <> '') OR id=ANY(")
-            .push_bind(&filter.note_items)
+            .push_bind(&filter.note_item_ids)
             .push("))");
     }
 }
@@ -301,34 +263,26 @@ fn order_field(
     choices: bool,
     descending: bool,
 ) {
-    if choices && let Some(entry) = field(schema, name).filter(|entry| entry["kind"] == "choice") {
+    if choices && let Some(entry) = field(schema, name).filter(|e| e["kind"] == "choice") {
+        let opts: Vec<String> = array(&entry["choices"])
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
         q.push("CASE WHEN (metadata ->> ")
             .push_bind(name)
             .push(") IS NULL THEN NULL ELSE COALESCE(array_position(")
-            .push_bind(
-                array(&entry["choices"])
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-            )
+            .push_bind(opts)
             .push("::text[], metadata ->> ")
             .push_bind(name)
             .push("),2147483647) END");
     } else {
-        match field(schema, name).and_then(|f| f["kind"].as_str()) {
-            Some("number") => {
-                q.push("(metadata ->> ").push_bind(name).push(")::numeric");
-            }
-            Some("boolean") => {
-                q.push("(metadata ->> ").push_bind(name).push(")::boolean");
-            }
-            _ => {
-                q.push("(metadata ->> ")
-                    .push_bind(name)
-                    .push(") COLLATE \"C\"");
-            }
-        }
+        let suffix = match field(schema, name).and_then(|f| f["kind"].as_str()) {
+            Some("number") => ")::numeric",
+            Some("boolean") => ")::boolean",
+            _ => ") COLLATE \"C\"",
+        };
+        q.push("(metadata ->> ").push_bind(name).push(suffix);
     }
     q.push(if descending {
         " DESC NULLS LAST,"
@@ -342,7 +296,7 @@ fn order_field(
 pub(super) async fn ordered_rows(
     db: &mut PgConnection,
     mut q: QueryBuilder<Postgres>,
-    list: &List<'_>,
+    list: &List,
     schema: &Value,
     limit: i64,
 ) -> Result<Vec<Value>, Fault> {
@@ -351,7 +305,7 @@ pub(super) async fn ordered_rows(
         order_field(&mut q, schema, name, true, false);
     }
     for sort in &list.sorts {
-        if let Some(name) = sort.key {
+        if let Some(ref name) = sort.key {
             order_field(
                 &mut q,
                 schema,
@@ -359,28 +313,39 @@ pub(super) async fn ordered_rows(
                 sort.order == "declared_choice_order",
                 sort.order == "descending",
             );
-        } else {
-            q.push(if sort.field == "title" {
-                "title COLLATE \"C\""
-            } else {
-                "item_order"
-            });
-            q.push(if sort.order == "descending" {
-                " DESC,"
-            } else {
-                " ASC,"
-            });
+            continue;
         }
+        q.push(if sort.field == "title" {
+            "title COLLATE \"C\""
+        } else {
+            "item_order"
+        });
+        q.push(if sort.order == "descending" {
+            " DESC,"
+        } else {
+            " ASC,"
+        });
     }
     q.push("id COLLATE \"C\" LIMIT ").push_bind(limit);
     Ok(q.build_query_scalar().fetch_all(&mut *db).await?)
+}
+
+fn push_group_partition(q: &mut QueryBuilder<Postgres>, fields: &[String]) {
+    for (i, field) in fields.iter().enumerate() {
+        if i > 0 {
+            q.push(",");
+        }
+        q.push("t.details->'metadata'->")
+            .push_bind(field.clone())
+            .push("::text");
+    }
 }
 
 pub(super) async fn group_counts(
     db: &mut PgConnection,
     project: &str,
     refs: &[Value],
-    groups: &[&str],
+    groups: &[String],
     offset: usize,
     limit: usize,
 ) -> Result<Vec<Vec<i64>>, Fault> {
@@ -394,14 +359,7 @@ pub(super) async fn group_counts(
             q.push(",");
         }
         q.push("count(*) OVER (PARTITION BY ");
-        for (i, field) in groups[..=level].iter().enumerate() {
-            if i > 0 {
-                q.push(",");
-            }
-            q.push("t.details->'metadata'->")
-                .push_bind(*field)
-                .push("::text");
-        }
+        push_group_partition(&mut q, &groups[..=level]);
         q.push(")");
     }
     q.push("] FROM jsonb_array_elements(")

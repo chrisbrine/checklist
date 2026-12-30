@@ -1,10 +1,10 @@
 //! Review transactions. The caller admits the scoped command, publishes events
 //! with the receipt, and commits. Acquire storage and project fences first.
 mod fences;
-use fences::{command_tasks, lock_tasks, method_touches_reservations};
+pub use fences::lock_tasks;
+use fences::{command_tasks, method_touches_reservations};
 
 mod attempts;
-pub mod batches;
 mod directions;
 mod evidence;
 mod findings;
@@ -40,7 +40,7 @@ pub use human::{
 pub use requirements::pin_review_requirements;
 pub use source::{Archives, capture_verified, hold_source_selection, source_selections, source_workflow};
 pub use targets::{
-    context, context_with_archives, owner_context_with_archives, prepare_review,
+    Manifest, context, context_with_archives, owner_context_with_archives, prepare_review,
     prepare_review_with_archives, request_view, validate_claim_target,
     validate_claim_target_with_archives, validate_takeover_target,
 };
@@ -219,13 +219,13 @@ struct TicketTransition<'a> {
     target_status: &'a Value,
 }
 
-struct MemberContext<'a, 'subject, 'store> {
-    subject: &'a Subject<'subject>,
-    store: Option<&'a DirectionProof<'store>>,
-    archives: &'a Archives,
+pub struct MemberContext<'a, 'subject, 'store> {
+    pub subject: &'a Subject<'subject>,
+    pub store: Option<&'a DirectionProof<'store>>,
+    pub archives: &'a Archives,
 }
 
-fn actor(subject: &Subject<'_>) -> Actor {
+pub fn actor(subject: &Subject<'_>) -> Actor {
     let (principal, issuer, generation, proof) = match subject {
         Subject::Agent {
             session,
@@ -244,9 +244,29 @@ fn actor(subject: &Subject<'_>) -> Actor {
     }
 }
 
-pub(super) async fn authorize(db: &mut PgConnection, project: &str, subject: &Subject<'_>) -> Result<()> {
+pub async fn authorize(db: &mut PgConnection, project: &str, subject: &Subject<'_>) -> Result<()> {
     attempts::authorized(db, project, &actor(subject)).await?;
     Ok(())
+}
+
+pub async fn check_batch_review_target(
+    db: &mut PgConnection,
+    (project, task, ticket, settings): (&str, &str, Value, Value),
+    (subject, archives): (&Subject<'_>, &Archives),
+    manifest: &Manifest,
+) -> Result<()> {
+    let work = Review {
+        project,
+        task,
+        ticket,
+        settings,
+        actor: actor(subject),
+        events: Vec::new(),
+        store: None,
+        write: false,
+        archives: archives.clone(),
+    };
+    evidence::check_target(db, &work, manifest).await
 }
 
 fn input<T>(value: std::result::Result<T, &'static str>) -> Result<T> {
@@ -273,89 +293,37 @@ pub async fn prepare(
     })
 }
 
-pub async fn apply(
-    db: &mut PgConnection,
-    prepared: &Prepared,
-    method: &str,
-    args: &Value,
-    subject: Subject<'_>,
-) -> std::result::Result<TransactionWork<Value>, ReadError> {
+pub async fn apply(db: &mut PgConnection, prepared: &Prepared, method: &str, args: &Value, subject: Subject<'_>) -> std::result::Result<TransactionWork<Value>, ReadError> {
     apply_inner(db, prepared, method, args, subject, None).await
 }
 
 pub async fn apply_with_store(
-    db: &mut PgConnection,
-    prepared: &Prepared,
-    method: &str,
-    args: &Value,
-    subject: Subject<'_>,
-    store: &DirectionProof<'_>,
+    db: &mut PgConnection, prepared: &Prepared, method: &str, args: &Value, subject: Subject<'_>, store: &DirectionProof<'_>,
 ) -> std::result::Result<TransactionWork<Value>, ReadError> {
     apply_inner(db, prepared, method, args, subject, Some(store)).await
 }
 
 async fn apply_inner(
-    db: &mut PgConnection,
-    prepared: &Prepared,
-    method: &str,
-    args: &Value,
-    subject: Subject<'_>,
-    store: Option<&DirectionProof<'_>>,
+    db: &mut PgConnection, prepared: &Prepared, method: &str, args: &Value, subject: Subject<'_>, store: Option<&DirectionProof<'_>>,
 ) -> std::result::Result<TransactionWork<Value>, ReadError> {
     let mut savepoint = db.begin().await?;
-    let result = apply_locked(&mut savepoint, prepared, method, args, &subject, store).await;
-    match result {
-        Ok(output) => {
-            savepoint.commit().await?;
-            Ok(output)
-        }
-        Err(error) => {
-            savepoint.rollback().await?;
-            Err(error.into())
-        }
+    match apply_locked(&mut savepoint, prepared, method, args, &subject, store).await {
+        Ok(output) => { savepoint.commit().await?; Ok(output) }
+        Err(error) => { savepoint.rollback().await?; Err(error.into()) }
     }
 }
 
 async fn apply_locked(
-    db: &mut PgConnection,
-    prepared: &Prepared,
-    method: &str,
-    args: &Value,
-    subject: &Subject<'_>,
-    store: Option<&DirectionProof<'_>>,
+    db: &mut PgConnection, prepared: &Prepared, method: &str, args: &Value, subject: &Subject<'_>, store: Option<&DirectionProof<'_>>,
 ) -> Result<TransactionWork<Value>> {
-    if command_tasks(db, &prepared.project, method, args).await? != prepared.tasks {
-        return Err(Fault::code("REVISION_CONFLICT"));
-    }
+    if command_tasks(db, &prepared.project, method, args).await? != prepared.tasks { return Err(Fault::code("REVISION_CONFLICT")); }
     if method == "release_set_complete" {
-        return verdicts::complete_release_set(
-            db,
-            &prepared.project,
-            &prepared.tasks,
-            args,
-            verdicts::CompletionContext {
-                subject,
-                store,
-                archives: &prepared.archives,
-            },
-        )
-        .await;
+        return verdicts::complete_release_set(db, &prepared.project, &prepared.tasks, args, verdicts::CompletionContext { subject, store, archives: &prepared.archives }).await;
     }
-    apply_member_with_store(
-        db,
-        &prepared.project,
-        method,
-        args,
-        crate::review::MemberContext {
-            subject,
-            store,
-            archives: &prepared.archives,
-        },
-    )
-    .await
+    apply_member_with_store(db, &prepared.project, method, args, crate::review::MemberContext { subject, store, archives: &prepared.archives }).await
 }
 
-async fn apply_member_with_store(
+pub async fn apply_member_with_store(
     db: &mut PgConnection,
     p: &str,
     method: &str,
@@ -405,42 +373,25 @@ async fn apply_member_with_store(
 
 /// Use after the Triage transaction has locked all member work fences.
 async fn lock_ticket(db: &mut PgConnection, p: &str, task: &str) -> Result<()> {
-    let found: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM checklist.tickets WHERE project_id=$1 AND id=$2 FOR UPDATE",
-    )
-    .bind(p)
-    .bind(task)
-    .fetch_optional(db)
-    .await?;
-    if found.is_none() {
-        return Err(Fault::code("NOT_FOUND"));
-    }
-    Ok(())
+    let found: Option<i32> = sqlx::query_scalar("SELECT 1 FROM checklist.tickets WHERE project_id=$1 AND id=$2 FOR UPDATE")
+        .bind(p).bind(task).fetch_optional(db).await?;
+    found.ok_or_else(|| Fault::code("NOT_FOUND")).map(|_| ())
 }
 
 pub async fn complete_under_fence_with_archives(
-    db: &mut PgConnection,
-    project: &str,
-    args: &Value,
-    subject: &Subject<'_>,
-    store: &DirectionProof<'_>,
-    archives: &Archives,
+    db: &mut PgConnection, project: &str, args: &Value, subject: &Subject<'_>, store: &DirectionProof<'_>, archives: &Archives,
 ) -> std::result::Result<TransactionWork<Value>, ReadError> {
     Ok(complete_member_with_store(db, project, args, subject, Some(store), archives).await?)
 }
 
-pub(super) async fn complete_member_with_store(
-    db: &mut PgConnection, p: &str, args: &Value, subject: &Subject<'_>,
-    store: Option<&DirectionProof<'_>>, archives: &Archives,
+pub async fn complete_member_with_store(
+    db: &mut PgConnection, p: &str, args: &Value, subject: &Subject<'_>, store: Option<&DirectionProof<'_>>, archives: &Archives,
 ) -> Result<TransactionWork<Value>> {
-    let ctx = crate::review::MemberContext { subject, store, archives };
-    apply_member_with_store(db, p, "task_complete", args, ctx).await
+    apply_member_with_store(db, p, "task_complete", args, crate::review::MemberContext { subject, store, archives }).await
 }
 
 fn policy_for(ticket: &Value, policy: &Value) -> Value {
     checklist_store_projects::effective_policy(policy, ticket["kind"].as_str().unwrap_or("work"))
 }
 
-fn attempt_id(value: &Value) -> Option<&str> {
-    value["active_attempt_id"].as_str()
-}
+fn attempt_id(value: &Value) -> Option<&str> { value["active_attempt_id"].as_str() }

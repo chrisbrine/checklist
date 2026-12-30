@@ -113,19 +113,20 @@ pub(crate) async fn head_verified_etag(
     bytes: u64,
     sha256: &[u8; 32],
 ) -> Result<String, Error> {
-    let started = std::time::Instant::now();
-    let req = client.head_object().bucket(loc.bucket()).key(loc.key());
-    let resp = req
-        .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
-        .send()
-        .await;
-    metrics::record_s3_op(metrics::S3Op::Head, resp.is_ok(), started.elapsed());
-    let resp = resp.map_err(
-        |e| match e.as_service_error().is_some_and(|s| s.is_not_found()) {
-            true => Error::Missing,
-            false => Error::Store,
-        },
-    )?;
+    let req = client
+        .head_object()
+        .bucket(loc.bucket())
+        .key(loc.key())
+        .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled);
+    let resp = metrics::timed_s3(metrics::S3Op::Head, req.send())
+        .await
+        .map_err(|e| {
+            if e.as_service_error().is_some_and(|s| s.is_not_found()) {
+                Error::Missing
+            } else {
+                Error::Store
+            }
+        })?;
     let ok = resp.content_length().and_then(|n| u64::try_from(n).ok()) == Some(bytes)
         && resp
             .checksum_sha256()
@@ -162,21 +163,19 @@ pub(crate) async fn copy_object_conditional(
     dst: &Locator,
     etag: String,
 ) -> Result<(), Error> {
-    let started = std::time::Instant::now();
     let cfg = aws_sdk_s3::Config::builder().timeout_config(copy_timeout_config());
-    let res = client
+    let req = client
         .copy_object()
         .copy_source(src.encoded_copy_source())
         .copy_source_if_match(etag)
         .bucket(dst.bucket())
         .key(dst.key())
         .customize()
-        .config_override(cfg)
-        .send()
-        .await;
-    metrics::record_s3_op(metrics::S3Op::Copy, res.is_ok(), started.elapsed());
-    res.map_err(|_| Error::Store)?;
-    Ok(())
+        .config_override(cfg);
+    metrics::timed_s3(metrics::S3Op::Copy, req.send())
+        .await
+        .map(|_| ())
+        .map_err(|_| Error::Store)
 }
 
 pub(super) fn client(

@@ -112,7 +112,7 @@ async fn clone_measured_database(ep: &PgConnectOptions) -> (&'static MeasuredTem
         ep.get_username(),
         ep.get_database().unwrap_or_default()
     );
-    let slot: &'static MeasuredSlot = *SLOTS
+    let slot: &'static MeasuredSlot = SLOTS
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

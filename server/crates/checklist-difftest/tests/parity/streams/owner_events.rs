@@ -53,30 +53,11 @@ impl OwnerEvents {
     }
 
     pub(super) async fn next(&mut self) -> Result<Option<Event>, Error> {
-        loop {
-            let Some(end) = self.frame_end().await? else {
-                return Ok(None);
-            };
-            let event = self.read_frame(end)?;
-            if event.is_some() {
-                return Ok(event);
-            }
-        }
+        read_next_event(self).await
     }
 
     async fn frame_end(&mut self) -> Result<Option<usize>, Error> {
-        loop {
-            if let Some(end) = self.buffer.windows(2).position(|bytes| bytes == b"\n\n") {
-                return Ok(Some(end));
-            }
-            let Some(chunk) = self.response.chunk().await.map_err(|_| Error::Network)? else {
-                return Ok(None);
-            };
-            if self.buffer.len() + chunk.len() > 512 * 1024 {
-                return Err(Error::Protocol("oversized SSE frame"));
-            }
-            self.buffer.extend_from_slice(&chunk);
-        }
+        read_frame_end(self).await
     }
 
     fn read_frame(&mut self, end: usize) -> Result<Option<Event>, Error> {
@@ -85,6 +66,33 @@ impl OwnerEvents {
         let event = parse_frame(frame)?;
         self.buffer.drain(..end + 2);
         Ok(event)
+    }
+}
+
+async fn read_next_event(events: &mut OwnerEvents) -> Result<Option<Event>, Error> {
+    loop {
+        let Some(end) = events.frame_end().await? else {
+            return Ok(None);
+        };
+        let event = events.read_frame(end)?;
+        if event.is_some() {
+            return Ok(event);
+        }
+    }
+}
+
+async fn read_frame_end(events: &mut OwnerEvents) -> Result<Option<usize>, Error> {
+    loop {
+        if let Some(end) = events.buffer.windows(2).position(|bytes| bytes == b"\n\n") {
+            return Ok(Some(end));
+        }
+        let Some(chunk) = events.response.chunk().await.map_err(|_| Error::Network)? else {
+            return Ok(None);
+        };
+        if events.buffer.len() + chunk.len() > 512 * 1024 {
+            return Err(Error::Protocol("oversized SSE frame"));
+        }
+        events.buffer.extend_from_slice(&chunk);
     }
 }
 

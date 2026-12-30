@@ -39,7 +39,7 @@ STORE_GATE_SPECS = {
     )),
     "owner_slice": ("registry", ("difftest",), (
         "owner", "owner-service", "communication-service", "authority", "review",
-        "review-mutations", "project-service", "project-access", "native",
+        "review-mutations", "review-batches", "project-service", "project-access", "native",
     )),
     "catalog": ("asm_native", (), ()),
     "catalog_scoped": ("assembled", ("checklist-cli", "object_operations", "edge"), ()),
@@ -50,25 +50,25 @@ STORE_GATE_SPECS = {
         "backup-records", "records-service",
     )),
     "pass31": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "authority", "activity", "activity-service", "agent-service", "project-service", "owner-service", "communication-service")),
-    "pass32_33": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "routing", "communication", "communication-service", "activity", "activity-service", "agent-service", "native-service", "authority", "owner-service", "project-service", "review-mutations")),
-    "pass34": ("registry", ("checklist-client", "object_operations", "edge"), ("projects", "tickets", "triage", "authority", "review", "review-mutations", "communication", "communication-service", "agent-service", "owner-service", "project-service", "project-access", "records-service", "retention", "retention-effects", "operations", "production-service", "media-intake", "media-service")),
-    "pass35": ("assembled", ("checklist-api-base", "checklist-api-objects", "object_operations", "checklist-client-transport", "checklist-cli-container-relay", "edge"), ("admission", "authority", "communication-service", "identity-service", "identity-access", "media-intake", "media-service", "native", "owner", "production-service", "project-access", "retention", "retention-effects", "records-service", "review", "review-mutations", "tickets", "triage", "project-service", "activity-service")),
-    "pass36_skill_catalog": ("registry", ("checklist-client", "checklist-client-transport", "object_operations", "edge"), ("agent-service", "authority", "backup-records", "communication-service", "media-intake", "media-service", "native", "owner", "project-service", "records-service", "retention", "retention-effects", "review", "review-mutations", "tickets", "triage")),
-    "pass36_delivery_resume": ("assembled", ("checklist-client", "checklist-client-transport", "object_operations", "edge"), ("activity-service", "agent-service", "authority", "communication-service", "media-intake", "media-service", "native", "native-service", "owner", "project-service", "retention", "retention-effects", "review", "review-mutations", "tickets", "triage")),
-    "pass36_triage_handoff": ("registry", ("checklist-client", "checklist-client-transport", "object_operations", "edge"), ("agent-service", "authority", "communication-service", "media-intake", "media-service", "native", "owner", "project-service", "retention", "retention-effects", "review", "review-mutations", "tickets", "triage")),
+    "pass32_33": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "routing", "communication", "communication-service", "activity", "activity-service", "agent-service", "native-service", "authority", "owner-service", "project-service", "review-mutations", "review-batches")),
+    "pass34": ("registry", ("checklist-client", "object_operations", "edge"), ("projects", "tickets", "triage", "authority", "review", "review-mutations", "review-batches", "communication", "communication-service", "agent-service", "owner-service", "project-service", "project-access", "records-service", "retention", "retention-effects", "operations", "production-service", "media-intake", "media-service")),
+    "pass35": ("assembled", ("checklist-api-base", "checklist-api-objects", "object_operations", "checklist-client-transport", "checklist-cli-container-relay", "edge"), ("admission", "authority", "communication-service", "identity-service", "identity-access", "media-intake", "media-service", "native", "owner", "production-service", "project-access", "retention", "retention-effects", "records-service", "review", "review-mutations", "review-batches", "tickets", "triage", "project-service", "activity-service")),
+    "pass36_skill_catalog": ("registry", ("checklist-client", "checklist-client-transport", "object_operations", "edge"), ("agent-service", "authority", "backup-records", "communication-service", "media-intake", "media-service", "native", "owner", "project-service", "records-service", "retention", "retention-effects", "review", "review-mutations", "review-batches", "tickets", "triage")),
+    "pass36_delivery_resume": ("assembled", ("checklist-client", "checklist-client-transport", "object_operations", "edge"), ("activity-service", "agent-service", "authority", "communication-service", "media-intake", "media-service", "native", "native-service", "owner", "project-service", "retention", "retention-effects", "review", "review-mutations", "review-batches", "tickets", "triage")),
+    "pass36_triage_handoff": ("registry", ("checklist-client", "checklist-client-transport", "object_operations", "edge"), ("agent-service", "authority", "communication-service", "media-intake", "media-service", "native", "owner", "project-service", "retention", "retention-effects", "review", "review-mutations", "review-batches", "tickets", "triage")),
     "scenarios": ("assembled", ("checklist-cli", "object_operations", "edge"), (
-        "tickets", "triage", "authority", "review", "review-mutations", "communication",
+        "tickets", "triage", "authority", "review", "review-mutations", "review-batches", "communication",
         "communication-service", "media-authoring", "media-decisions", "media-intake",
         "media-service", "backup-records", "records", "records-service", "retention",
         "production-service", "native-service", "project-access", "owner-service", "agent-service",
     )),
-    "workflow_effort_compare": ("registry", ("checklist-client", "object_operations", "edge"), ("tickets", "triage", "authority", "review", "review-mutations", "communication", "communication-service", "activity", "agent-service", "project-service", "project-access", "owner-service", "media-service")),
+    "workflow_effort_compare": ("registry", ("checklist-client", "object_operations", "edge"), ("tickets", "triage", "authority", "review", "review-mutations", "review-batches", "communication", "communication-service", "activity", "agent-service", "project-service", "project-access", "owner-service", "media-service")),
     "parity_projects": ("asm_native", (), (
         "tickets", "project-service", "project-access", "owner", "owner-service",
         "agent-service", "production-service",
     )),
     "parity_workflow": ("asm_native", (), (
-        "tickets", "triage", "authority", "review", "review-mutations",
+        "tickets", "triage", "authority", "review", "review-mutations", "review-batches",
         "communication", "communication-service", "activity-service", "project-access", "owner-service",
         "agent-service", "operations",
     )),
@@ -101,18 +101,18 @@ STORE_GATE_SPECS = {
     )),
     "ticket_context_parity": ("registry", ("object_operations",), (
         "tickets", "project-service", "project-access", "owner-service", "agent-service",
-        "review", "review-mutations", "communication", "communication-service", "activity",
+        "review", "review-mutations", "review-batches", "communication", "communication-service", "activity",
     )),
     "triages": ("registry", ("checklist-client",), (
         "triage", "tickets", "project-service", "project-access", "owner-service", "agent-service",
         "operations", "projects", "activity", "backup-records", "records-service",
     )),
     "authority": ("registry", ("checklist-client",), (
-        "authority", "tickets", "triage", "review", "review-mutations", "communication",
+        "authority", "tickets", "triage", "review", "review-mutations", "review-batches", "communication",
         "communication-service", "activity-service", "project-service", "project-access",
     )),
     "review": ("registry", (), (
-        "review", "review-mutations", "authority", "triage", "tickets",
+        "review", "review-mutations", "review-batches", "authority", "triage", "tickets",
         "project-service", "project-access", "owner-service", "communication-service", "agent-service",
     )),
     "communication": ("registry", ("checklist-client",), (
@@ -146,7 +146,7 @@ STORE_GATE_SPECS = {
     # CL-712/CL-714/CL-717: reference-layout oracle, routed job wakeups and workload budgets.
     "job_wakeups": (None, (STORE_CORE, STORE_MIGRATIONS, STORE_RUNTIME, "checklist-api-registry"), ("admission", "production-service", "records-service")),
     "reference_layout": ("registry", (), ("projects", "routing")),
-    "workload_budgets": ("registry", ("object_operations", "object_recovery"), ("admission", "projects", "tickets", "project-service", "retention", "retention-effects", "backup-records", "records-service", "production-service", "authority", "communication-service", "native", "owner", "owner-service", "project-access", "review", "review-mutations")),
+    "workload_budgets": ("registry", ("object_operations", "object_recovery"), ("admission", "projects", "tickets", "project-service", "retention", "retention-effects", "backup-records", "records-service", "production-service", "authority", "communication-service", "native", "owner", "owner-service", "project-access", "review", "review-mutations", "review-batches")),
     "project_transfer": ("registry", ("object_operations",), (
         "project-transfer", "project-access", "records", "backup-records",
         "records-service", "production-service", "retention", "owner-service",
@@ -169,7 +169,7 @@ STORE_GATE_SPECS = {
     "incremental_backups": ("registry", ("checklist-api-backup", "object_operations", "object_recovery", "checklist-object-delta"), (
         "backup-records", "records-service", "retention", "retention-effects",
     )),
-    "native_capture": ("asm_native", (), ("native", "native-service", "authority", "project-access", "owner-service")),
+    "native_capture": ("asm_native", (), ("native", "native-service", "authority", "review-batches", "project-access", "owner-service")),
     "native_cli": ("asm_native", (), ("native", "native-service", "agent-service", "project-access", "owner-service")),
     "native_desktop": ("registry", ("checklist-cli", "native", "checklist-client", "checklist-server"), (
         "native", "native-service", "agent-service", "project-access", "activity-service",
@@ -180,7 +180,7 @@ STORE_GATE_SPECS = {
     )),
     "native_t3": ("asm_native", (), ("native", "agent-service")),
     "native_container": ("registry", ("checklist-client", "object_operations"), (
-        "native", "native-service", "agent-service", "activity-service",
+        "native", "native-service", "agent-service", "activity-service", "review-batches",
         "communication-service", "owner-service", "project-access",
     )),
     # CL-1027: folder bindings of container conversations, with the harness of native_container.
@@ -197,7 +197,7 @@ STORE_GATE_SPECS = {
     )),
     # CL-1006: batched ticket/triage queries and keyset pagination.
     "cl1006_batch_and_keyset": ("registry", (), (
-        "agent-service", "communication-service", "project-service", "review-mutations",
+        "agent-service", "communication-service", "project-service", "review-mutations", "review-batches",
     )),
     # CL-638 / CL-729 / CL-1017: catalog discovery rules & compiled broker/index parity.
     "catalog_discovery": ("registry", ("checklist-client-transport",), (

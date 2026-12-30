@@ -73,16 +73,11 @@ impl ProjectClosure<'_> {
                 "released_attempt_ids":[],"pending_attempt_ids":[]}));
         observation["released_attempt_ids"] = json!(saved);
         observation["pending_attempt_ids"] = json!(pending);
-        let id = existing
-            .as_ref()
-            .map(|(id, _)| id.clone())
-            .unwrap_or_else(|| {
-                if p == proof.project {
-                    reference.to_owned()
-                } else {
-                    new_id()
-                }
-            });
+        let id = match existing.as_ref() {
+            Some((id, _)) => id.clone(),
+            None if p == proof.project => reference.to_owned(),
+            None => new_id(),
+        };
         sqlx::query(
                 "INSERT INTO checklist.workflow_records(project_id,id,family,revision,parent_id,state,actor,created_at,details)
                  VALUES ($1,$2,'native_closure',1,$3,$4,$5,statement_timestamp(),$6)

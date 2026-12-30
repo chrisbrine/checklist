@@ -164,29 +164,34 @@ async fn hold_project(h: &Harness) -> (sqlx::Transaction<'static, sqlx::Postgres
 }
 
 async fn waiting_writers(h: &Harness, fence: i32, count: i64, case: &str) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "WITH RECURSIVE blocked(pid) AS (
-                    VALUES($1::integer)
-                    UNION
-                    SELECT active.pid FROM pg_stat_activity active JOIN blocked predecessor
-                      ON predecessor.pid=ANY(pg_blocking_pids(active.pid))
-                    WHERE active.datname=current_database() AND active.wait_event_type='Lock'
-                 ) SELECT count(*)-1 FROM blocked",
-            )
-            .bind(fence)
-            .fetch_one(&h.fixture.pool)
-            .await
-            .unwrap();
-            if waiting >= count {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        poll_fence_waiters(&h.fixture.pool, fence, count),
+    )
     .await
     .unwrap_or_else(|_| panic!("{case}: {count} writers reach the project-work fence"));
+}
+
+async fn poll_fence_waiters(pool: &sqlx::PgPool, fence: i32, count: i64) {
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "WITH RECURSIVE blocked(pid) AS (
+                VALUES($1::integer)
+                UNION
+                SELECT active.pid FROM pg_stat_activity active JOIN blocked predecessor
+                  ON predecessor.pid=ANY(pg_blocking_pids(active.pid))
+                WHERE active.datname=current_database() AND active.wait_event_type='Lock'
+             ) SELECT count(*)-1 FROM blocked",
+        )
+        .bind(fence)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 async fn ordered<A: std::fmt::Debug, B: std::fmt::Debug>(

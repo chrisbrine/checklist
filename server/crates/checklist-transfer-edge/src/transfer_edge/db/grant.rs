@@ -188,27 +188,14 @@ impl Grant {
         allow_empty: bool,
     ) -> Result<(), Error> {
         if !self.put {
-            let removing: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM checklist.object_removal_intents
-             WHERE object_id=$1 AND state='admitted')",
-            )
-            .bind(self.object_id)
-            .fetch_one(&mut **tx)
-            .await?;
-            if removing {
-                return Err(Error::Forbidden);
-            }
+            ensure_not_removing(tx, self.object_id).await?;
         }
-        if self.put {
-            if self.binding.locator.staging_upload() != self.upload
-                || self.bytes != self.object_bytes
-            {
-                return Err(Error::Forbidden);
-            }
-        } else if self.binding.locator.key() != key || !self.valid_get_range(allow_empty) {
-            return Err(Error::Forbidden);
-        }
-        Ok(())
+        let valid = if self.put {
+            self.binding.locator.staging_upload() == self.upload && self.bytes == self.object_bytes
+        } else {
+            self.binding.locator.key() == key && self.valid_get_range(allow_empty)
+        };
+        valid.then_some(()).ok_or(Error::Forbidden)
     }
 
     fn valid_get_range(&self, allow_empty: bool) -> bool {
@@ -316,4 +303,13 @@ impl Grant {
             .ok_or(Error::Forbidden)?;
         Ok(())
     }
+}
+
+async fn ensure_not_removing(tx: &mut Transaction<'_, Postgres>, object_id: Uuid) -> Result<(), Error> {
+    let removing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM checklist.object_removal_intents
+         WHERE object_id=$1 AND state='admitted')",
+    ).bind(object_id).fetch_one(&mut **tx).await?;
+    if removing { return Err(Error::Forbidden); }
+    Ok(())
 }

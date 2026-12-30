@@ -66,8 +66,8 @@ impl Authorize for Policy<'_> {
             .service
             .verify_issuer_caller(db, self.access, audience, caller)
             .await?;
-        match (self.authority, access) {
-            (_, Access::Mint) if scope == Scope::Installation => Ok(()),
+        let action = match (self.authority, access) {
+            (_, Access::Mint) if scope == Scope::Installation => return Ok(()),
             (
                 Authority::Owner {
                     attempt: Some(attempt),
@@ -75,27 +75,27 @@ impl Authorize for Policy<'_> {
                 },
                 Access::Command { method },
             ) if attempt.method == method && attempt.project == scope.project() => {
-                self.service
+                return self
+                    .service
                     .admit_owner(db, &subject, attempt, scope.grant_generation())
-                    .await
+                    .await;
             }
             (
                 Authority::Owner {
                     receipt: Some(id), ..
                 },
                 Access::Receipt { .. },
-            ) => self.service.check_original_device(db, &subject, id).await,
+            ) => return self.service.check_original_device(db, &subject, id).await,
             (
                 Authority::Agent(Some(action)),
                 Access::Command { method } | Access::Receipt { method },
-            ) if action.method == method => {
-                if let Some(Preparation::Workflow(preparation)) = self.preparation {
-                    preparation.check_role(db, action.role).await?;
-                }
-                check_verified(db, &credential_identity(&subject), scope, action).await
-            }
-            _ => Err(Error::Unauthorized),
+            ) if action.method == method => action,
+            _ => return Err(Error::Unauthorized),
+        };
+        if let Some(Preparation::Workflow(preparation)) = self.preparation {
+            preparation.check_role(db, action.role).await?;
         }
+        check_verified(db, &credential_identity(&subject), scope, action).await
     }
 }
 
@@ -129,9 +129,9 @@ impl<'p> Preparation<'p> {
     }
 }
 
-impl OwnerPreparation for OwnerHooks<'_> {
-    fn prepares_new(&self, attempt: &OwnerAttempt<'_>) -> bool {
-        let policy = Policy {
+impl OwnerHooks<'_> {
+    fn policy<'a>(&'a self, attempt: &'a OwnerAttempt<'a>) -> Policy<'a> {
+        Policy {
             service: self.service,
             access: "",
             authority: Authority::Owner {
@@ -139,40 +139,27 @@ impl OwnerPreparation for OwnerHooks<'_> {
                 receipt: None,
             },
             preparation: self.preparation,
-        };
-        Authorize::prepares_new(&policy)
+        }
+    }
+}
+
+impl OwnerPreparation for OwnerHooks<'_> {
+    fn prepares_new(&self, attempt: &OwnerAttempt<'_>) -> bool {
+        Authorize::prepares_new(&self.policy(attempt))
     }
     async fn prepare_new(
         &self,
         db: &mut PgConnection,
         attempt: &OwnerAttempt<'_>,
     ) -> Result<(), Error> {
-        let policy = Policy {
-            service: self.service,
-            access: "",
-            authority: Authority::Owner {
-                attempt: Some(attempt),
-                receipt: None,
-            },
-            preparation: self.preparation,
-        };
-        Authorize::prepare_new(&policy, db).await
+        Authorize::prepare_new(&self.policy(attempt), db).await
     }
     async fn reserved_command_id(
         &self,
         db: &mut PgConnection,
         attempt: &OwnerAttempt<'_>,
     ) -> Result<bool, Error> {
-        let policy = Policy {
-            service: self.service,
-            access: "",
-            authority: Authority::Owner {
-                attempt: Some(attempt),
-                receipt: None,
-            },
-            preparation: self.preparation,
-        };
-        Authorize::reserved_command_id(&policy, db).await
+        Authorize::reserved_command_id(&self.policy(attempt), db).await
     }
 }
 
@@ -195,15 +182,11 @@ impl IdentityService {
         else {
             return Err(Error::Unauthorized);
         };
-        let subject = self
+        let s = self
             .check_access(db, access, audience, authority_epoch)
             .await?;
-        if subject.issuer_id() != id
-            || subject.principal() != principal
-            || subject.generation() != generation
-        {
-            return Err(Error::Unauthorized);
-        }
-        Ok(subject)
+        (s.issuer_id() == id && s.principal() == principal && s.generation() == generation)
+            .then_some(s)
+            .ok_or(Error::Unauthorized)
     }
 }

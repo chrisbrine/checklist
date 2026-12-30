@@ -65,16 +65,7 @@ async fn lock_epic_references(db: &mut PgConnection) -> Result<(), Error> {
 }
 
 pub async fn retry_discovery(db: &mut PgConnection) -> Error {
-    match sqlx::query(
-        "DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '40001',
-             MESSAGE = 'Triage lock set changed before the project work fence'; END $$",
-    )
-    .execute(db)
-    .await
-    {
-        Err(error) => error.into(),
-        Ok(_) => Error::Conflict,
-    }
+    checklist_store_core::retry_discovery(db).await
 }
 
 pub struct TriageWrite<'a> {

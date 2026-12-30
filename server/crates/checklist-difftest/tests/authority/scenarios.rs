@@ -255,18 +255,7 @@ impl Case {
                 let commit_start = Instant::now();
                 db.commit().await.unwrap();
                 let held = start.elapsed();
-                if args["task_id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("sample-"))
-                    && held > Duration::from_millis(100)
-                {
-                    println!(
-                        "3C slow sample prepare_us={} apply_us={} commit_us={}",
-                        start.duration_since(request_start).as_micros(),
-                        apply.as_micros(),
-                        commit_start.elapsed().as_micros()
-                    );
-                }
+                log_slow_sample(&args, (request_start, start, commit_start), (apply, held));
                 Ok((outcome.outcome, held))
             }
             Err(error @ ReadError::Rule(..)) => {
@@ -362,6 +351,25 @@ pub(crate) use scoped_claim::{
 pub(crate) use stale_claim::{
     pending_policy_survives_recovery, restarted_holder_recovers_and_submits,
 };
+
+fn log_slow_sample(
+    args: &Value,
+    (request_start, start, commit_start): (Instant, Instant, Instant),
+    (apply, held): (Duration, Duration),
+) {
+    if args["task_id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("sample-"))
+        && held > Duration::from_millis(100)
+    {
+        println!(
+            "3C slow sample prepare_us={} apply_us={} commit_us={}",
+            start.duration_since(request_start).as_micros(),
+            apply.as_micros(),
+            commit_start.elapsed().as_micros()
+        );
+    }
+}
 
 #[path = "independence.rs"]
 mod independence;

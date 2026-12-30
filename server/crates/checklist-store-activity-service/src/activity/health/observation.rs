@@ -150,14 +150,14 @@ async fn close_changed_observation(
                 .is_none_or(|old| p.token != old.token || p.at > old.at)
     });
     if !eligible || changed_target || settings.enabled && advanced {
+        let outcome = if !eligible {
+            ticket.inactive_outcome()
+        } else if changed_target {
+            "fresh_claim_or_handoff_required"
+        } else {
+            "progress_observed"
+        };
         if let Some(open) = state.open.take() {
-            let outcome = if !eligible {
-                ticket.inactive_outcome()
-            } else if changed_target {
-                "fresh_claim_or_handoff_required"
-            } else {
-                "progress_observed"
-            };
             close_request(db, input, &open.id, outcome, events).await?;
         }
         if state.observed.is_some() {

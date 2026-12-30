@@ -59,29 +59,26 @@ pub(super) async fn serve_setup(
             .await??;
             continue;
         };
-        let params = &request["params"];
-        let response = if request["method"] == "tools/call" && params["name"] == "project_create" {
-            let call = ProjectCall {
-                id,
-                arguments: &params["arguments"],
-                deadline,
-            };
-            let Some(response) =
-                create_project(machine, setup, reader, writer, check, call).await?
-            else {
-                return Ok(None);
-            };
-            response
-        } else {
-            (setup_response(request["method"].as_str(), params, id), None)
-        };
-        let (response, enrolled) = response;
+        let Some((response, enrolled)) = handle_setup_request(machine, setup, reader, writer, check, (&request, id, deadline)).await? else { return Ok(None) };
         timeout(FRAME_WRITE_BUDGET, write_frame(writer, &response)).await??;
         if enrolled.is_some() {
             return Ok(enrolled);
         }
     }
     Ok(None)
+}
+
+async fn handle_setup_request(
+    machine: &Machine, setup: &WorkspaceSetup,
+    reader: &mut (impl AsyncBufRead + Unpin), writer: &mut (impl AsyncWrite + Unpin),
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    (request, id, deadline): (&Value, Value, Instant),
+) -> io::Result<Option<SetupReply>> {
+    let params = &request["params"];
+    if request["method"] == "tools/call" && params["name"] == "project_create" {
+        return create_project(machine, setup, reader, writer, check, ProjectCall { id, arguments: &params["arguments"], deadline }).await;
+    }
+    Ok(Some((setup_response(request["method"].as_str(), params, id), None)))
 }
 
 fn setup_response(method: Option<&str>, params: &Value, id: Value) -> Value {
@@ -126,88 +123,38 @@ async fn create_project(
     check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     call: ProjectCall<'_>,
 ) -> io::Result<Option<SetupReply>> {
-    let ProjectCall {
-        id,
-        arguments,
-        deadline,
-    } = call;
-    if let Some(root) = arguments.get("root_path")
-        && root.as_str() != Some(setup.workspace_path.as_str())
-    {
-        let reply = tool_error(
-            id,
-            "WORKSPACE_MISMATCH",
-            "Use this conversation's verified workspace.",
-            None,
-        );
-        return Ok(Some((reply, None)));
+    let ProjectCall { id, arguments, deadline } = call;
+    if let Some(root) = arguments.get("root_path") && root.as_str() != Some(setup.workspace_path.as_str()) {
+        return Ok(Some((tool_error(id, "WORKSPACE_MISMATCH", "Use this conversation's verified workspace.", None), None)));
     }
-    let Some(command) = arguments["command_id"]
-        .as_str()
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .filter(|id| !id.is_nil())
-    else {
-        let reply = tool_error(
-            id,
-            "INVALID_INPUT",
-            "Project setup requires a command_id UUID.",
-            None,
-        );
-        return Ok(Some((reply, None)));
+    let Some(command) = arguments["command_id"].as_str().and_then(|id| Uuid::parse_str(id).ok()).filter(|id| !id.is_nil()) else {
+        return Ok(Some((tool_error(id, "INVALID_INPUT", "Project setup requires a command_id UUID.", None), None)));
     };
-    timeout_at(
-        deadline,
-        write_frame(writer, &json!({"id":id,"dispatch_command_id":command})),
-    )
-    .await??;
+    timeout_at(deadline, write_frame(writer, &json!({"id":id,"dispatch_command_id":command}))).await??;
     let control = match timeout_at(deadline, read_frame(reader, FRAME_BYTES)).await {
         Ok(Ok(Some(frame))) => decode_frame(&frame)?,
         Ok(Err(error)) => return Err(error),
         _ => return Ok(None),
     };
-    if control == cancel_request(&id) {
-        return Ok(Some((cancelled(id), None)));
-    }
+    if control == cancel_request(&id) { return Ok(Some((cancelled(id), None))); }
     if control != dispatch_acknowledgment(&id, Some(command)) {
         return Err(io::Error::other("invalid Checklist setup acknowledgment"));
     }
-    let call = ProjectCall {
-        id,
-        arguments,
-        deadline,
-    };
-    finish_project(machine, setup, reader, check, call, command).await
+    finish_project(machine, setup, reader, check, ProjectCall { id, arguments, deadline }, command).await
 }
 
 async fn finish_project(
-    machine: &Machine,
-    setup: &WorkspaceSetup,
-    reader: &mut (impl AsyncBufRead + Unpin),
+    machine: &Machine, setup: &WorkspaceSetup, reader: &mut (impl AsyncBufRead + Unpin),
     check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-    call: ProjectCall<'_>,
-    command: Uuid,
+    ProjectCall { id, arguments, deadline }: ProjectCall<'_>, command: Uuid,
 ) -> io::Result<Option<SetupReply>> {
-    let ProjectCall {
-        id,
-        arguments,
-        deadline,
-    } = call;
-    let created = timeout_at(
-        deadline,
-        while_shim_idle(
-            reader,
-            machine.create_first_project(setup, arguments, command, check, deadline),
-        ),
-    )
-    .await;
+    let created = timeout_at(deadline, while_shim_idle(reader, machine.create_first_project(setup, arguments, command, check, deadline))).await;
     let reply = match created {
         Ok(Some(result)) => Ok(result),
         Ok(None) => return Ok(None),
         Err(expired) => Err(expired),
     };
-    if check.lost {
-        return Ok(None);
-    }
+    if check.lost { return Ok(None); }
     Ok(Some(project_reply(id, command, reply)))
 }
 
@@ -267,30 +214,25 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> super::BrokerIo<'_, R, W> {
             return Ok(None);
         }
         match (enrollment, options.verified_workspace) {
-            (Ok(enrollment), _) => {
-                self.reply(&json!({"ready":true})).await?;
-                Ok(Some(enrollment))
-            }
+            (Ok(enrollment), _) => self.finish_enrollment(enrollment).await,
             (Err(Error::Http(StatusCode::FORBIDDEN)), Some(workspace_path)) => {
-                let setup = WorkspaceSetup {
-                    binding: binding.clone(),
-                    workspace_path: workspace_path.into(),
-                };
+                let setup = WorkspaceSetup { binding: binding.clone(), workspace_path: workspace_path.into() };
                 self.enter_setup(machine, &setup, &mut check).await
             }
             (Err(error), _) => Err(io::Error::other(error)),
         }
     }
 
+    async fn finish_enrollment(&mut self, enrollment: Enrollment) -> io::Result<Option<Enrollment>> {
+        self.reply(&json!({"ready":true})).await?;
+        Ok(Some(enrollment))
+    }
+
     async fn enter_setup(
-        &mut self,
-        machine: &Machine,
-        setup: &WorkspaceSetup,
+        &mut self, machine: &Machine, setup: &WorkspaceSetup,
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> io::Result<Option<Enrollment>> {
-        let Some(current) =
-            while_shim_idle(self.reader, check.send(machine.check_project_setup(setup))).await
-        else {
+        let Some(current) = while_shim_idle(self.reader, check.send(machine.check_project_setup(setup))).await else {
             return Ok(None);
         };
         current.map_err(io::Error::other)?;

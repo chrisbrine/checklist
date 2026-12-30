@@ -50,19 +50,7 @@ impl ServiceRead<'_> {
         };
         tx.commit().await?;
         if actions.is_none() {
-            let proved = self
-                .credentials
-                .owner_recovery_error(
-                    access,
-                    address.command_id.parse()?,
-                    address.project.as_deref(),
-                    None,
-                    Error::Unauthorized.into(),
-                )
-                .await;
-            if !matches!(proved, AuthError::Store(Error::ReceiptUnavailable { .. })) {
-                return Err(proved);
-            }
+            self.check_owner_recovery_error(access, address).await?;
         }
         Ok((
             subject.id,
@@ -71,6 +59,27 @@ impl ServiceRead<'_> {
             subject.epoch,
             coverage,
         ))
+    }
+
+    async fn check_owner_recovery_error(
+        &self,
+        access: &str,
+        address: &ReceiptAddress,
+    ) -> Result<(), AuthError> {
+        let proved = self
+            .credentials
+            .owner_recovery_error(
+                access,
+                address.command_id.parse()?,
+                address.project.as_deref(),
+                None,
+                Error::Unauthorized.into(),
+            )
+            .await;
+        if !matches!(proved, AuthError::Store(Error::ReceiptUnavailable { .. })) {
+            return Err(proved);
+        }
+        Ok(())
     }
 
     async fn receipt_scopes(

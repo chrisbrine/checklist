@@ -8,42 +8,41 @@ pub(super) async fn selected(
     context: (&Value, &staged::Window<'_>),
 ) -> Result<Selected, Fault> {
     let (observed, staged_window) = context;
-    let selected = if let Some(value) = args.get("selection") {
-        match publication_selection(value).map_err(rule)? {
-            PublicationSelection::Complete {
-                item_count,
-                digest,
-                window,
-            } => {
-                let ceiling = match window {
-                    Some(token) => {
-                        page::unseal(
-                            key,
-                            &complete_scope(auth, round, &observed["observed_context_token"]),
-                            &token,
-                        )?
-                        .0
-                    }
-                    None => ceiling(db, round).await?,
-                };
-                Selected::Complete {
-                    item_count,
-                    digest,
-                    ceiling,
-                }
-            }
-            PublicationSelection::Staged { staged } => {
-                let state = staged_window.admitted(&staged)?;
-                if observed["observed_context_token"] != state.observed {
-                    return Err(rule("MEDIA_CONTEXT_CHANGED"));
-                }
-                Selected::Staged(state)
-            }
-        }
-    } else {
+    let Some(value) = args.get("selection") else {
         let mut requested = selections(args).map_err(rule)?;
         requested.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
-        Selected::Explicit(requested)
+        return Ok(Selected::Explicit(requested));
+    };
+    let selected = match publication_selection(value).map_err(rule)? {
+        PublicationSelection::Complete {
+            item_count,
+            digest,
+            window,
+        } => {
+            let ceiling = match window {
+                Some(token) => {
+                    page::unseal(
+                        key,
+                        &complete_scope(auth, round, &observed["observed_context_token"]),
+                        &token,
+                    )?
+                    .0
+                }
+                None => ceiling(db, round).await?,
+            };
+            Selected::Complete {
+                item_count,
+                digest,
+                ceiling,
+            }
+        }
+        PublicationSelection::Staged { staged } => {
+            let state = staged_window.admitted(&staged)?;
+            if observed["observed_context_token"] != state.observed {
+                return Err(rule("MEDIA_CONTEXT_CHANGED"));
+            }
+            Selected::Staged(state)
+        }
     };
     Ok(selected)
 }

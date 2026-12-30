@@ -246,32 +246,34 @@ fn presentation(args: &Value, patch: &mut Value) -> Result<(), Fault> {
         ),
         ("alert_override", &["inherit", "needs_you", "quiet"]),
     ] {
-        if let Some(value) = args.get(field) {
-            if !value.as_str().is_some_and(|s| choices.contains(&s)) {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-            patch[field] = value.clone();
+        let Some(value) = args.get(field) else {
+            continue;
+        };
+        if !value.as_str().is_some_and(|s| choices.contains(&s)) {
+            return Err(Fault::code("INVALID_INPUT"));
         }
+        patch[field] = value.clone();
     }
 
     Ok(())
 }
 fn unchanged_context(current: &Value, args: &Value) -> Result<(), Fault> {
     for (field, default) in [("brief", json!("")), ("pinned_decisions", json!([]))] {
-        if let Some(value) = args.get(field) {
-            match field {
-                "brief" => {
-                    string(value, 65_536, true)?;
-                }
-                _ if !value.is_array() => return Err(Fault::code("INVALID_INPUT")),
-                _ => (),
+        let Some(value) = args.get(field) else {
+            continue;
+        };
+        match field {
+            "brief" => {
+                string(value, 65_536, true)?;
             }
-            if value != current.get(field).unwrap_or(&default) {
-                return Err(Fault::Rule(
-                    "CONTEXT_CHANGE_UNAVAILABLE",
-                    json!({"field":field}),
-                ));
-            }
+            _ if !value.is_array() => return Err(Fault::code("INVALID_INPUT")),
+            _ => (),
+        }
+        if value != current.get(field).unwrap_or(&default) {
+            return Err(Fault::Rule(
+                "CONTEXT_CHANGE_UNAVAILABLE",
+                json!({"field":field}),
+            ));
         }
     }
 

@@ -163,55 +163,67 @@ struct Raster {
 
 impl Raster {
     fn thumbnail(self) -> Result<Vec<u8>, IconError> {
-        let original = self.orientation.size(self.size);
-        let target = original.fit();
-        let mut pixels = Vec::with_capacity(target.pixels() * 4);
-        for y in 0..target.1 {
-            let rows = y * original.1 / target.1..(y + 1) * original.1 / target.1;
-            for x in 0..target.0 {
-                let columns = x * original.0 / target.0..(x + 1) * original.0 / target.0;
-                pixels.extend_from_slice(&self.average(rows.clone(), columns));
-            }
-        }
-        drop(self);
-        let mut png = Vec::new();
-        let mut output = png::Encoder::new(&mut png, target.0, target.1);
-        output.set_color(png::ColorType::Rgba);
-        let mut writer = output.write_header().map_err(|_| IconError::Malformed)?;
-        writer
-            .write_image_data(&pixels)
-            .map_err(|_| IconError::Malformed)?;
-        writer.finish().map_err(|_| IconError::Malformed)?;
-        Ok(png)
+        render_thumbnail(self)
     }
 
     fn average(&self, rows: std::ops::Range<u32>, columns: std::ops::Range<u32>) -> [u8; 4] {
-        let mut sum = [0_u64; 4];
-        let count = (rows.len() * columns.len()) as u64;
-        for y in rows {
-            for x in columns.clone() {
-                let (x, y) = self.orientation.source(self.size, x, y);
-                let [r, g, b, a] = self
-                    .samples
-                    .rgba(&self.pixels, (y * self.size.0 + x) as usize)
-                    .map(u64::from);
-                sum[0] += r * a;
-                sum[1] += g * a;
-                sum[2] += b * a;
-                sum[3] += a;
-            }
-        }
-        let alpha = rounded(sum[3], count);
-        if alpha == 0 {
-            return [0; 4];
-        }
-        [
-            rounded(sum[0], sum[3]),
-            rounded(sum[1], sum[3]),
-            rounded(sum[2], sum[3]),
-            alpha,
-        ]
+        average_region(self, rows, columns)
     }
+}
+
+fn render_thumbnail(raster: Raster) -> Result<Vec<u8>, IconError> {
+    let original = raster.orientation.size(raster.size);
+    let target = original.fit();
+    let mut pixels = Vec::with_capacity(target.pixels() * 4);
+    for y in 0..target.1 {
+        let rows = y * original.1 / target.1..(y + 1) * original.1 / target.1;
+        for x in 0..target.0 {
+            let columns = x * original.0 / target.0..(x + 1) * original.0 / target.0;
+            pixels.extend_from_slice(&raster.average(rows.clone(), columns));
+        }
+    }
+    drop(raster);
+    let mut png = Vec::new();
+    let mut output = png::Encoder::new(&mut png, target.0, target.1);
+    output.set_color(png::ColorType::Rgba);
+    let mut writer = output.write_header().map_err(|_| IconError::Malformed)?;
+    writer
+        .write_image_data(&pixels)
+        .map_err(|_| IconError::Malformed)?;
+    writer.finish().map_err(|_| IconError::Malformed)?;
+    Ok(png)
+}
+
+fn average_region(
+    raster: &Raster,
+    rows: std::ops::Range<u32>,
+    columns: std::ops::Range<u32>,
+) -> [u8; 4] {
+    let mut sum = [0_u64; 4];
+    let count = (rows.len() * columns.len()) as u64;
+    for y in rows {
+        for x in columns.clone() {
+            let (x, y) = raster.orientation.source(raster.size, x, y);
+            let [r, g, b, a] = raster
+                .samples
+                .rgba(&raster.pixels, (y * raster.size.0 + x) as usize)
+                .map(u64::from);
+            sum[0] += r * a;
+            sum[1] += g * a;
+            sum[2] += b * a;
+            sum[3] += a;
+        }
+    }
+    let alpha = rounded(sum[3], count);
+    if alpha == 0 {
+        return [0; 4];
+    }
+    [
+        rounded(sum[0], sum[3]),
+        rounded(sum[1], sum[3]),
+        rounded(sum[2], sum[3]),
+        alpha,
+    ]
 }
 
 fn rounded(sum: u64, count: u64) -> u8 {

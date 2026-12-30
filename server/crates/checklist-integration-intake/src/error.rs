@@ -6,6 +6,8 @@ use checklist_integration_core::{IntegrationReasonCode, IntegrationRefusalCode, 
 use checklist_integration_edge::EdgeClientError;
 use checklist_store_core::Error as StoreError;
 use checklist_store_integrations::IntegrationStoreError;
+use checklist_store_projects::ReadError;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 /// Errors returned during external item intake, dry-run preview, or atomic commit.
@@ -97,6 +99,50 @@ impl IntakeError {
             | EdgeClientError::ResponseTooLarge
             | EdgeClientError::InvalidResponse => Self::EdgeUnavailable(err.to_string()),
             EdgeClientError::InvalidConfig(msg) => Self::InvalidInput(msg.to_owned()),
+        }
+    }
+
+    /// Map an intake error to its canonical API refusal `(code, details)` pair.
+    pub fn failure_code(self) -> (&'static str, Value) {
+        if let Some(code) = self.refusal_code() {
+            return (code.as_str(), json!({ "detail": self.to_string() }));
+        }
+        match self {
+            Self::InvalidInput(msg) | Self::Store(IntegrationStoreError::InvalidInput(msg)) => {
+                ("INVALID_INPUT", json!({ "detail": msg }))
+            }
+            Self::Store(IntegrationStoreError::NotFound) => ("NOT_FOUND", json!({})),
+            Self::Store(IntegrationStoreError::RevisionConflict { current_revision }) => (
+                "REVISION_CONFLICT",
+                json!({ "current_revision": current_revision }),
+            ),
+            Self::Edge {
+                reason_code,
+                message,
+                ..
+            } => (
+                "INTEGRATION_PROVIDER_UNAVAILABLE",
+                match reason_code {
+                    Some(r) => json!({ "detail": message, "reason_code": r.as_str() }),
+                    None => json!({ "detail": message }),
+                },
+            ),
+            other => ("CONFLICT", json!({ "detail": other.to_string() })),
+        }
+    }
+
+    /// Convert an intake error into a project `ReadError` for HTTP/MCP handlers.
+    pub fn into_read_error(self) -> ReadError {
+        if let Some(code) = self.refusal_code() {
+            return ReadError::Rule(code.as_str(), json!({ "detail": self.to_string() }));
+        }
+        match self {
+            Self::Store(IntegrationStoreError::NotFound) => StoreError::NotFound.into(),
+            Self::Store(IntegrationStoreError::Store(e)) | Self::Database(e) => e.into(),
+            other => {
+                let (code, details) = other.failure_code();
+                ReadError::Rule(code, details)
+            }
         }
     }
 }

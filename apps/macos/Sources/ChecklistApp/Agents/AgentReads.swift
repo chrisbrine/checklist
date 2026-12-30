@@ -12,7 +12,8 @@ package struct AgentReads: LegacyAgentReads {
     }
 
     package func computers(project: String?, cursor: String?, generation: String?) async throws -> AgentPage<AgentComputer> {
-        let page = try await read(["v1", "agents"], project: project, cursor: cursor, generation: generation)
+        let scope = ReadScope(project: project, cursor: cursor, generation: generation)
+        let page = try await read(["v1", "agents"], scope: scope)
         return try AgentPage(page, rows: page.requireArray("items").map(AgentComputer.init))
     }
 
@@ -20,8 +21,8 @@ package struct AgentReads: LegacyAgentReads {
                   generation: String?) async throws -> AgentPage<AgentSession> {
         var arguments = [URLQueryItem(name: "machine_id", value: machine)]
         if includeEnded { arguments.append(.init(name: "include_ended", value: "true")) }
-        let page = try await read(["v1", "agents"], project: project, cursor: cursor,
-                                  generation: generation, arguments: arguments)
+        let scope = ReadScope(project: project, cursor: cursor, generation: generation)
+        let page = try await read(["v1", "agents"], scope: scope, arguments: arguments)
         let rows = try page.requireArray("items").map { try AgentSession($0, machine: machine) }
         return try AgentPage(page, rows: rows.filter { includeEnded || $0.state == "current" })
     }
@@ -29,13 +30,19 @@ package struct AgentReads: LegacyAgentReads {
     package static func receivedPath(_ session: String) -> [String] { ["v1", "agents", session, "received"] }
 
     package func recipientGeneration(session: String, project: String) async throws -> String {
-        let value = try await read(Self.receivedPath(session), project: project, cursor: nil, generation: nil,
-                                   options: .recipientGeneration)
+        let scope = ReadScope(project: project, cursor: nil, generation: nil)
+        let value = try await read(Self.receivedPath(session), scope: scope, options: .recipientGeneration)
         guard let generation = value["send_target"]["recipient_generation"].string,
               let number = UInt64(generation), number > 0, String(number) == generation else {
             throw WatchIssue.changed
         }
         return generation
+    }
+
+    private struct ReadScope {
+        let project: String?
+        let cursor: String?
+        let generation: String?
     }
 
     private enum ReadOptions {
@@ -46,14 +53,14 @@ package struct AgentReads: LegacyAgentReads {
     }
 
     private func read(
-        _ path: [String], project: String?, cursor: String?, generation: String?,
+        _ path: [String], scope: ReadScope,
         arguments: [URLQueryItem] = [], options: ReadOptions = .page
     ) async throws -> WatchValue {
         var args = arguments + [URLQueryItem(name: "limit", value: String(options.limit))]
-        if let project { args.append(.init(name: "project_id", value: project)) }
-        if let cursor { args.append(.init(name: "cursor", value: cursor)) }
-        let response = try await client.read(ProjectionQuery(path, arguments: args, projectID: project,
-                                                   scopeGeneration: generation, reusable: options.reusable).forWorkspaceReader(windowID))
+        if let project = scope.project { args.append(.init(name: "project_id", value: project)) }
+        if let cursor = scope.cursor { args.append(.init(name: "cursor", value: cursor)) }
+        let response = try await client.read(ProjectionQuery(path, arguments: args, projectID: scope.project,
+                                                   scopeGeneration: scope.generation, reusable: options.reusable).forWorkspaceReader(windowID))
         return try response.decode(WatchValue.self)
     }
 }

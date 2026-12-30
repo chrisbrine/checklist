@@ -22,16 +22,17 @@ const REG_CHECK: &str = "registry_and_manifest";
 const ACT_CHECK: &str = "idempotent_action_and_restore_replay";
 const MAP_CHECK: &str = "mapping_and_ref_projection";
 
+fn reg_err<E: std::fmt::Display>(ctx: &'static str) -> impl FnOnce(E) -> ConformanceFailure {
+    ConformanceFailure::wrap(REG_CHECK, ctx)
+}
+
 pub(super) fn check_registry_and_manifest(
     source: Arc<dyn IssueSource>,
 ) -> Result<(), ConformanceFailure> {
     let id = source.manifest().id.clone();
     let registry = IntegrationProviderRegistry::builder()
         .register_source(Arc::clone(&source))
-        .map_err(ConformanceFailure::wrap(
-            REG_CHECK,
-            "enabled registration failed",
-        ))?
+        .map_err(reg_err("enabled registration failed"))?
         .build();
     ensure(
         registry.registry_version() == REGISTRY_VERSION
@@ -42,50 +43,45 @@ pub(super) fn check_registry_and_manifest(
     )?;
     registry
         .require_enabled(&id)
-        .map_err(ConformanceFailure::wrap(REG_CHECK, "require_enabled"))?;
+        .map_err(reg_err("require_enabled"))?;
     registry
         .operational_source(&id)
-        .map_err(ConformanceFailure::wrap(REG_CHECK, "operational_source"))?;
+        .map_err(reg_err("operational_source"))?;
     registry
         .require_capability(&id, ProviderCapability::Intake)
-        .map_err(ConformanceFailure::wrap(REG_CHECK, "intake capability"))?;
+        .map_err(reg_err("intake capability"))?;
     ensure(
         registry.manifest("unknown_provider").err()
             == Some(IntegrationRefusalCode::IntegrationProviderUnknown),
         REG_CHECK,
         "unknown provider did not refuse cleanly",
     )?;
-    check_disabled_registry(source, &id)
+    check_disabled_and_metadata_registry(source, &id)
 }
 
-fn check_disabled_registry(
+fn check_disabled_and_metadata_registry(
     source: Arc<dyn IssueSource>,
-    provider_id: &str,
+    id: &str,
 ) -> Result<(), ConformanceFailure> {
     let disabled = IntegrationProviderRegistry::builder()
         .register_source_with_enabled(source, false)
-        .map_err(ConformanceFailure::wrap(REG_CHECK, "disabled registration"))?
+        .map_err(reg_err("disabled registration"))?
         .build();
     let manifest = disabled
-        .manifest(provider_id)
-        .map_err(ConformanceFailure::wrap(REG_CHECK, "disabled metadata"))?;
+        .manifest(id)
+        .map_err(reg_err("disabled metadata"))?;
+    let dis = Some(IntegrationRefusalCode::IntegrationProviderDisabled);
     ensure(
-        disabled.require_enabled(provider_id).err()
-            == Some(IntegrationRefusalCode::IntegrationProviderDisabled)
-            && disabled.operational_source(provider_id).err()
-                == Some(IntegrationRefusalCode::IntegrationProviderDisabled),
+        disabled.require_enabled(id).err() == dis && disabled.operational_source(id).err() == dis,
         REG_CHECK,
         "disabled provider did not refuse with INTEGRATION_PROVIDER_DISABLED",
     )?;
-    let metadata_only = IntegrationProviderRegistry::builder()
+    let meta = IntegrationProviderRegistry::builder()
         .register_manifest(manifest.clone())
-        .map_err(ConformanceFailure::wrap(
-            REG_CHECK,
-            "manifest-only registration",
-        ))?
+        .map_err(reg_err("manifest-only registration"))?
         .build();
     ensure(
-        metadata_only.manifest(provider_id).is_ok(),
+        meta.manifest(id).is_ok(),
         REG_CHECK,
         "metadata-only lookup failed",
     )
@@ -96,39 +92,42 @@ pub(super) async fn check_idempotent_action(
     scenario: &ConformanceScenario,
 ) -> Result<(), ConformanceFailure> {
     validate_action_preconditions(source, scenario)?;
-    run_apply_expect(source, scenario, "first", ActionAppliedVia::Executed).await?;
-    run_apply_expect(
-        source,
-        scenario,
-        "replay",
-        ActionAppliedVia::AlreadyAppliedMarker,
-    )
-    .await?;
-    verify_single_marker_comment(source, scenario).await
-}
-
-async fn run_apply_expect(
-    source: &dyn IssueSource,
-    scenario: &ConformanceScenario,
-    label: &str,
-    expected_via: ActionAppliedVia,
-) -> Result<(), ConformanceFailure> {
-    let receipt = source
-        .apply_action(
-            &scenario.ctx,
-            &scenario.valid_credential,
-            &scenario.primary_scope,
-            &scenario.action_item_id,
-            &scenario.action,
-        )
-        .await
-        .map_err(|err| {
-            ConformanceFailure::new(ACT_CHECK, format!("{label} apply_action failed: {err}"))
-        })?;
+    for (label, via) in [
+        ("first", ActionAppliedVia::Executed),
+        ("replay", ActionAppliedVia::AlreadyAppliedMarker),
+    ] {
+        let receipt = source
+            .apply_action(
+                &scenario.ctx,
+                &scenario.valid_credential,
+                &scenario.primary_scope,
+                &scenario.action_item_id,
+                &scenario.action,
+            )
+            .await
+            .map_err(|e| {
+                ConformanceFailure::new(ACT_CHECK, format!("{label} apply_action failed: {e}"))
+            })?;
+        ensure(
+            receipt.state == ActionReceiptState::Applied && receipt.applied_via == Some(via),
+            ACT_CHECK,
+            format!("expected {via:?} on {label} receipt, got {receipt:?}"),
+        )?;
+    }
+    let updated = fetch_primary_item(source, scenario, &scenario.action_item_id, ACT_CHECK).await?;
+    let marker = scenario.action.idempotency_marker.as_str();
+    let hits = updated
+        .comments
+        .iter()
+        .filter(|c| {
+            c.checklist_marker.as_deref() == Some(marker)
+                || has_idempotency_marker(&c.body_markdown, marker)
+        })
+        .count();
     ensure(
-        receipt.state == ActionReceiptState::Applied && receipt.applied_via == Some(expected_via),
+        hits == 1,
         ACT_CHECK,
-        format!("expected {expected_via:?} on {label} receipt, got {receipt:?}"),
+        format!("expected 1 marker comment, found {hits}"),
     )
 }
 
@@ -143,7 +142,7 @@ fn validate_action_preconditions(
         "action comment exceeds 4000 bytes or contains raw credential",
     )?;
     validate_public_safe_comment(body)
-        .map_err(|err| ConformanceFailure::new(ACT_CHECK, format!("not public-safe: {err:?}")))?;
+        .map_err(|e| ConformanceFailure::new(ACT_CHECK, format!("not public-safe: {e:?}")))?;
     let marker = &scenario.action.idempotency_marker;
     let html = format_idempotency_marker(marker, MarkerStyle::HtmlComment);
     let bracketed = append_idempotency_marker("ok", marker, MarkerStyle::Bracketed);
@@ -162,27 +161,6 @@ fn validate_action_preconditions(
         .require_action_supported(&source.manifest().id, scenario.action.kind)
         .map_err(ConformanceFailure::wrap(ACT_CHECK, "action unsupported"))?;
     Ok(())
-}
-
-async fn verify_single_marker_comment(
-    source: &dyn IssueSource,
-    scenario: &ConformanceScenario,
-) -> Result<(), ConformanceFailure> {
-    let updated = fetch_primary_item(source, scenario, &scenario.action_item_id, ACT_CHECK).await?;
-    let marker = scenario.action.idempotency_marker.as_str();
-    let hits = updated
-        .comments
-        .iter()
-        .filter(|c| {
-            c.checklist_marker.as_deref() == Some(marker)
-                || has_idempotency_marker(&c.body_markdown, marker)
-        })
-        .count();
-    ensure(
-        hits == 1,
-        ACT_CHECK,
-        format!("expected 1 marker comment, found {hits}"),
-    )
 }
 
 pub(super) async fn check_mapping_and_projection(
@@ -223,16 +201,16 @@ fn verify_ref_projection(
         ExternalItemRefContext {
             relation: ExternalItemRelation::Imported,
             planned: Some(ExternalItemPlannedActions {
-                on_done_text: "Closes issue on Done".to_owned(),
-                on_cancel_text: "Comments on Cancel".to_owned(),
+                on_done_text: "Closes issue on Done".into(),
+                on_cancel_text: "Comments on Cancel".into(),
             }),
             last_receipt: Some(ExternalItemLastReceipt {
                 state: ActionReceiptState::Applied,
-                text: "Resolved.".to_owned(),
+                text: "Resolved.".into(),
                 at: scenario.ctx.observed_at,
                 reason_code: None,
             }),
-            latest_activity_summary: Some("No new comments".to_owned()),
+            latest_activity_summary: Some("No new comments".into()),
         },
     );
     ensure(

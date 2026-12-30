@@ -48,23 +48,22 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    fn scan_literal(&mut self, index: usize, end: usize) {
+        blank(&mut self.code[index..end]);
+        if self.language == Language::Swift { swift_strings::preserve(&mut self.code[index..end], &self.input[index..end]); }
+        self.gap = false;
+        self.clean.extend_from_slice(&self.input[index..end]);
+        self.line += self.input[index..end].iter().filter(|&&b| b == b'\n').count();
+        self.index = end;
+    }
+
     fn step(&mut self) {
         let index = self.index;
         if let Some((end, doc)) = self.comment() {
             self.mask_comment(index, end, doc);
             self.index = end;
         } else if let Some(end) = literal_end(self.input, index, self.language) {
-            blank(&mut self.code[index..end]);
-            if self.language == Language::Swift {
-                swift_strings::preserve(&mut self.code[index..end], &self.input[index..end]);
-            }
-            self.gap = false;
-            self.clean.extend_from_slice(&self.input[index..end]);
-            self.line += self.input[index..end]
-                .iter()
-                .filter(|&&byte| byte == b'\n')
-                .count();
-            self.index = end;
+            self.scan_literal(index, end);
         } else {
             let byte = self.input[index];
             self.push_clean(byte);
@@ -226,10 +225,10 @@ fn sql_literal(tail: &[u8]) -> Option<usize> {
 fn sql_quoted(tail: &[u8], delimiter: u8) -> usize {
     let mut index = 1;
     while let Some(byte) = tail.get(index) {
+        if *byte == delimiter && tail.get(index + 1) != Some(&delimiter) {
+            return index + 1;
+        }
         if *byte == delimiter {
-            if tail.get(index + 1) != Some(&delimiter) {
-                return index + 1;
-            }
             index += 1;
         }
         index += 1;
@@ -277,20 +276,21 @@ fn leading(input: &[u8], byte: u8) -> usize {
 pub(crate) fn commented_findings(path: &str, lexed: &Lexed, language: Language) -> Vec<Finding> {
     let mut findings = std::collections::BTreeMap::new();
     for (line, comment) in &lexed.comments {
-        let lines = comment.lines().enumerate().filter_map(|(offset, body)| {
-            let body = body.trim().trim_start_matches('*').trim();
-            looks_like_code(body, language).then_some((offset, body))
-        });
-        for (offset, body) in lines {
-            let code: String = body.split_whitespace().collect();
-            let subject = format!("{path}::{}", fingerprint([code.as_str()]));
-            let finding = findings.entry(subject.clone()).or_insert_with(|| {
-                Finding::new("commented-code", subject, 0, 0).at(path, line + offset)
-            });
-            finding.value += 1;
-        }
+        record_commented_lines(path, *line, comment, language, &mut findings);
     }
     findings.into_values().collect()
+}
+
+fn record_commented_lines(path: &str, line: usize, comment: &str, language: Language, findings: &mut std::collections::BTreeMap<String, Finding>) {
+    let lines = comment.lines().enumerate().filter_map(|(offset, body)| {
+        let body = body.trim().trim_start_matches('*').trim();
+        looks_like_code(body, language).then_some((offset, body))
+    });
+    for (offset, body) in lines {
+        let code: String = body.split_whitespace().collect();
+        let subject = format!("{path}::{}", fingerprint([code.as_str()]));
+        findings.entry(subject.clone()).or_insert_with(|| Finding::new("commented-code", subject, 0, 0).at(path, line + offset)).value += 1;
+    }
 }
 
 fn looks_like_code(line: &str, language: Language) -> bool {
@@ -336,17 +336,8 @@ fn swift_commented(line: &str) -> bool {
 
 fn sql_commented(line: &str) -> bool {
     let upper = line.to_ascii_uppercase();
-    [
-        "CREATE TABLE ",
-        "ALTER TABLE ",
-        "DROP TABLE ",
-        "INSERT INTO ",
-        "DELETE FROM ",
-        "SELECT ",
-        "UPDATE ",
-    ]
-    .iter()
-    .any(|start| upper.starts_with(start))
+    ["CREATE TABLE ", "ALTER TABLE ", "DROP TABLE ", "INSERT INTO ", "DELETE FROM ", "SELECT ", "UPDATE "]
+        .iter().any(|start| upper.starts_with(start))
         && (upper.ends_with([';', '(']) || upper.contains(" WHERE "))
 }
 

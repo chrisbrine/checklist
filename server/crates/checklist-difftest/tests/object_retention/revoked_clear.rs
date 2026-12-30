@@ -48,11 +48,10 @@ async fn pause_trash_copy(
             let (mut client, _) = listener.accept().await.unwrap();
             let request = read_proxy_header(&mut client).await;
             let header = std::str::from_utf8(&request).unwrap().to_ascii_lowercase();
-            let wait = if header.contains("\r\nx-amz-copy-source:") {
-                pause.take()
-            } else {
-                None
-            };
+            let wait = header
+                .contains("\r\nx-amz-copy-source:")
+                .then(|| pause.take())
+                .flatten();
             let garage = garage.clone();
             connections.spawn(forward_proxy_copy(client, garage, request, wait));
         }

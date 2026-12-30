@@ -60,19 +60,27 @@ impl ObjectStageReader {
         if response.meta.size != size as u64 || response.range != (0..size as u64) {
             return Err(Error::Conflict);
         }
-        let mut stream = response.into_stream();
-        let mut document = Vec::with_capacity(size);
-        while let Some(part) = stream.try_next().await.map_err(|_| Error::NotFound)? {
-            if part.len() > size - document.len() {
-                return Err(Error::Conflict);
-            }
-            document.extend_from_slice(&part);
-        }
+        let document = read_exact_stream(response, size).await?;
         if document.len() != size || sha256(&document) != digest {
             return Err(Error::Conflict);
         }
         Ok(document)
     }
+}
+
+async fn read_exact_stream(
+    response: object_store::GetResult,
+    size: usize,
+) -> Result<Vec<u8>, Error> {
+    let mut stream = response.into_stream();
+    let mut document = Vec::with_capacity(size);
+    while let Some(part) = stream.try_next().await.map_err(|_| Error::NotFound)? {
+        if part.len() > size - document.len() {
+            return Err(Error::Conflict);
+        }
+        document.extend_from_slice(&part);
+    }
+    Ok(document)
 }
 
 pub(super) struct StagedCaller<'a> {

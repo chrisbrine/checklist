@@ -118,6 +118,14 @@ async fn capture_large_round(h: &Harness, round_id: &str, count: usize) {
     }
 }
 
+async fn stage_preview_selection(h: &Harness, round_id: &str, chosen: Vec<Value>, staged: Value) -> Value {
+    let mut stage = json!({"round_id":round_id,"selection_items":chosen});
+    if !staged.is_null() { stage["selection_cursor"] = staged; }
+    let next = h.preview_args(User::Owner, &stage).await.unwrap()["selection"]["staged"].clone();
+    assert!(next.is_string());
+    next
+}
+
 async fn collect_selection(
     h: &Harness,
     round: &Value,
@@ -136,13 +144,7 @@ async fn collect_selection(
         assert_eq!(header["revision"], round["revision"]);
         let chosen = collect_ready_rows(items, paged, &mut observed);
         if paged && !chosen.is_empty() {
-            let mut stage = json!({"round_id":round_id,"selection_items":chosen});
-            if !staged.is_null() {
-                stage["selection_cursor"] = staged;
-            }
-            staged =
-                h.preview_args(User::Owner, &stage).await.unwrap()["selection"]["staged"].clone();
-            assert!(staged.is_string());
+            staged = stage_preview_selection(h, round_id, chosen, staged).await;
         }
         if page["has_more"] == false {
             break page;
@@ -286,9 +288,7 @@ async fn assert_stored_manifest(
         assert!((1..=32).contains(&members.len()));
         for item in members {
             assert!(stored.insert(item["item_id"].as_str().unwrap().to_owned()));
-            if first_member.is_none() {
-                first_member = Some(item);
-            }
+            first_member.get_or_insert(item);
         }
         ordinal += 1;
     }

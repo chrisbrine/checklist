@@ -342,26 +342,23 @@ pub(super) async fn scopes(
     ).bind(project).bind(attempt).bind(ended).fetch_all(db).await?;
     let mut out = Scopes::default();
     for r in rows {
+        if r.permission == "reserve" && !r.lane_parent_valid {
+            return Err(Error::Conflict.into());
+        }
         if r.permission == "reserve" {
-            if !r.lane_parent_valid {
-                return Err(Error::Conflict.into());
-            }
             out.lanes.push(Lane {
                 lane_id: r.lane.ok_or(Error::Conflict)?,
                 units: r.units.ok_or(Error::Conflict)?,
             });
-        } else {
-            out.files.push(FileScope {
-                storage_id: r.storage.ok_or(Error::Conflict)?,
-                canonical_path: r.canonical_path.ok_or(Error::Conflict)?,
-                declared_path: r.declared_path.ok_or(Error::Conflict)?,
-                access: if r.permission == "write" {
-                    Access::Write
-                } else {
-                    Access::Read
-                },
-            });
+            continue;
         }
+        let access = if r.permission == "write" { Access::Write } else { Access::Read };
+        out.files.push(FileScope {
+            storage_id: r.storage.ok_or(Error::Conflict)?,
+            canonical_path: r.canonical_path.ok_or(Error::Conflict)?,
+            declared_path: r.declared_path.ok_or(Error::Conflict)?,
+            access,
+        });
     }
     Ok(out)
 }

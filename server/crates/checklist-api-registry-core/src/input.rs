@@ -156,14 +156,7 @@ fn apply_validator(
     ) {
         return Err(Error::InvalidInput);
     }
-    let revision = validator
-        .strip_prefix('"')
-        .and_then(|tag| tag.strip_suffix('"'))
-        .and_then(|tag| tag.split_once('-'))
-        .filter(|(_, digest)| digest.len() == 64 && digest.bytes().all(|ch| ch.is_ascii_hexdigit()))
-        .and_then(|(revision, _)| revision.parse::<i64>().ok())
-        .filter(|rev| *rev > 0)
-        .ok_or(Error::InvalidInput)?;
+    let revision = checklist_api_base::headers::parse_revision_etag(validator, false)?;
     if args
         .get("expected_revision")
         .is_some_and(|value| value.as_i64() != Some(revision))

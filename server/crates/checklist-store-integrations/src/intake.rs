@@ -1,7 +1,7 @@
 //! Atomic Draft ticket + `external_items` intake transaction (§2.1 #3, §4.2, §4.5, §5).
 mod lazy;
 mod persist;
-mod taxonomy;
+pub mod taxonomy;
 use crate::codec::{deterministic_intake_command_id, require_non_empty};
 use crate::error::IntegrationStoreError;
 use crate::items::{allocate_regression_generation, lookup_latest_external_item};

@@ -169,19 +169,14 @@ async fn append_retained_drafts(
         let ready_map = ready_by_project(db, &pairs).await?;
         for e in rows {
             let r = e.row.0["round_id"].as_str().ok_or(Error::Conflict)?;
-            let key = (e.project.clone(), r.to_owned(), e.id.clone());
-            let ok = ready_map.get(&key).copied().ok_or(Error::NotFound)?;
+            let ok = ready_map
+                .get(&(e.project.clone(), r.to_owned(), e.id.clone()))
+                .copied()
+                .ok_or(Error::NotFound)?;
             position = (e.kind, e.project, e.id);
-            if ok {
-                append_ready(
-                    (e.row.0, e.revisions.0),
-                    &position,
-                    request,
-                    page,
-                    digest,
-                    &mut selected,
-                )?;
-            }
+            let row = (e.row.0, e.revisions.0);
+            ok.then(|| append_ready(row, &position, request, page, digest, &mut selected))
+                .transpose()?;
         }
     }
     page.rows

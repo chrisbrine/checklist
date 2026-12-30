@@ -5,7 +5,6 @@ use super::fixture_seed::{QUEUE_EMPTY_KIND, QUEUE_PRODUCTIVE_KIND};
 use super::runner::{StepOutcome, WorkflowMeasurement, measure_workflow};
 use crate::identity_fixture::{OWNER_ID, OWNER_PRINCIPAL, sign_command};
 use checklist_api::backup_records as backup_api;
-use checklist_api_objects::object_retention as retention_api;
 use checklist_domain::backup_records::Method;
 use checklist_object_operations::StorageError;
 use checklist_object_recovery::backups::{CaptureFiles, SnapshotWriter};
@@ -226,7 +225,7 @@ async fn execute_backup_op(wf: &WorkloadFixture, op_id: Uuid) -> u64 {
             &run,
             &lease,
             &AllowRunner,
-            async |tx| retention_api::finish_capture(tx, op_id, cell.take().unwrap()).await,
+            async |tx| checklist_api_backup::finish_capture(tx, op_id, cell.take().unwrap()).await,
         )
         .await
         .unwrap();

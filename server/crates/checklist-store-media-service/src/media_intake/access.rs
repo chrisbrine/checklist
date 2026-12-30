@@ -1,4 +1,5 @@
 mod examples;
+mod work;
 
 use super::{MediaObjects, OriginalRead};
 use checklist_domain::identity::{Audience, Permission};
@@ -8,9 +9,9 @@ use checklist_store_admission::{
 };
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_identity_access::{
-    AgentAction, AgentCommand, AuthError, CommandFuture, IdentityService, Mutation, OwnerCommand,
-    Subject,
+    AgentCommand, IdentityService, Mutation, OwnerCommand, Subject,
 };
+use work::{AdmittedWork, action, audience, caller, read_intake_receipt_payload};
 use checklist_store_media_authoring::{Admission, Fault};
 use checklist_store_media_intake as engine;
 use checklist_store_projects::ResourceView;
@@ -201,41 +202,10 @@ impl MediaIntake {
             command_id: mutation.command_id.parse::<CommandId>()?.to_string(),
         };
         let receipt = if audience == Audience::Owner {
-            let command = OwnerCommand {
-                method: method.name(),
-                project: Some(project),
-                command_id: mutation.command_id,
-                admission: mutation.admission,
-                signature: mutation.signature,
-                args,
-                legacy_digest: None,
-                removal_scope: if engine::selected_files(method, args).unwrap_or(false) {
-                    RemovalScope::Store
-                } else {
-                    RemovalScope::Project
-                },
-                removes_content: false,
-            };
-            self.identity
-                .submit_owner(access, command, move |db, proof| {
-                    work.execute(db, Some(proof.proof_id()))
-                })
+            self.submit_owner_intake(access, (project, method, args), mutation, work)
                 .await?
         } else {
-            if mutation.signature.is_some() {
-                return Err(Fault::rule("INVALID_INPUT"));
-            }
-            self.identity
-                .submit_agent(
-                    access,
-                    AgentCommand {
-                        project,
-                        action: action(method, Permission::Write),
-                        mutation,
-                        args,
-                    },
-                    async move |db| work.execute(db, None).await,
-                )
+            self.submit_agent_intake(access, (project, method, args), mutation, work)
                 .await?
         };
         Ok(receipt)
@@ -289,23 +259,8 @@ impl MediaIntake {
         let audience = audience(access, method)?;
         let subject = self.identity.authenticate(access, audience).await?;
         let read = async |db: &mut PgConnection| {
-            scope(db, caller(&subject), project).await?;
-            let id: Option<Uuid> = sqlx::query_scalar(
-                "SELECT payload_id FROM checklist.commands WHERE principal=$1 AND project_id=$2
-                 AND method=$3 AND command_id=$4 AND state='succeeded'
-                 AND (replay_until > clock_timestamp() OR protected_refcount > 0)",
-            )
-            .bind(subject.principal())
-            .bind(project)
-            .bind(method.name())
-            .bind(&receipt.command_id)
-            .fetch_optional(&mut *db)
-            .await?
-            .flatten();
-            if id != Some(payload) {
-                return Err(Error::ResultExpired);
-            }
-            checklist_store_admission::read_receipt_payload(db, payload).await
+            read_intake_receipt_payload(db, &subject, project, method, &receipt.command_id, payload)
+                .await
         };
         let data = if audience == Audience::Agent {
             self.identity
@@ -320,66 +275,60 @@ impl MediaIntake {
         *result = ReceiptBody::Inline(data);
         Ok(receipt)
     }
-}
 
-struct AdmittedWork {
-    service: MediaIntake,
-    subject: Subject,
-    method: Method,
-    project: String,
-    args: Value,
-    command_id: String,
-}
-
-impl AdmittedWork {
-    fn execute<'db>(&self, db: &'db mut PgConnection, proof: Option<Uuid>) -> CommandFuture<'db> {
-        let service = self.service.clone();
-        let subject = self.subject.clone();
-        let method = self.method;
-        let project = self.project.clone();
-        let args = self.args.clone();
-        let command_id = self.command_id.clone();
-        Box::pin(async move {
-            service
-                .submit(
-                    db,
-                    caller(&subject),
-                    Work {
-                        method,
-                        project: &project,
-                        args: &args,
-                        command_id: &command_id,
-                    },
-                    proof,
-                )
-                .await
-        })
-    }
-}
-
-fn action(method: Method, permission: Permission) -> AgentAction {
-    AgentAction {
-        method: method.name(),
-        capability: method.name(),
-        role: "worker",
-        permission,
-    }
-}
-
-fn audience(access: &str, method: Method) -> Result<Audience, Fault> {
-    if checklist_store_core::is_owner_token(access) {
-        Ok(Audience::Owner)
-    } else if access.starts_with("agent.access.") {
-        if method.worker() {
-            Ok(Audience::Agent)
+    async fn submit_owner_intake(
+        &self,
+        access: &str,
+        (project, method, args): (&str, Method, &Value),
+        mutation: Mutation<'_>,
+        work: AdmittedWork,
+    ) -> Result<Receipt, Fault> {
+        let removal_scope = if engine::selected_files(method, args).unwrap_or(false) {
+            RemovalScope::Store
         } else {
-            Err(Fault::rule("FORBIDDEN"))
-        }
-    } else {
-        Err(AuthError::Unauthenticated.into())
+            RemovalScope::Project
+        };
+        let command = OwnerCommand {
+            method: method.name(),
+            project: Some(project),
+            command_id: mutation.command_id,
+            admission: mutation.admission,
+            signature: mutation.signature,
+            args,
+            legacy_digest: None,
+            removal_scope,
+            removes_content: false,
+        };
+        Ok(self
+            .identity
+            .submit_owner(access, command, move |db, proof| {
+                work.execute(db, Some(proof.proof_id()))
+            })
+            .await?)
     }
-}
 
-fn caller(subject: &Subject) -> Caller<'_> {
-    subject.caller()
+    async fn submit_agent_intake(
+        &self,
+        access: &str,
+        (project, method, args): (&str, Method, &Value),
+        mutation: Mutation<'_>,
+        work: AdmittedWork,
+    ) -> Result<Receipt, Fault> {
+        if mutation.signature.is_some() {
+            return Err(Fault::rule("INVALID_INPUT"));
+        }
+        Ok(self
+            .identity
+            .submit_agent(
+                access,
+                AgentCommand {
+                    project,
+                    action: action(method, Permission::Write),
+                    mutation,
+                    args,
+                },
+                async move |db| work.execute(db, None).await,
+            )
+            .await?)
+    }
 }

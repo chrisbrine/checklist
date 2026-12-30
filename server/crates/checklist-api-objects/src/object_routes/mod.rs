@@ -23,7 +23,7 @@ use axum::{
     Router,
     extract::{Path, Request, State},
     http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{get, post},
 };
 use checklist_api_base::ReserveOutput;
@@ -152,9 +152,7 @@ impl<'a> Caller<'a> {
     }
 
     fn bearer(headers: &HeaderMap) -> Result<&str, Failure> {
-        scalar_header(headers, "authorization")?
-            .and_then(|value| crate::base::headers::parse_bearer_token(value, 256))
-            .ok_or_else(|| AuthError::Unauthenticated.into())
+        Ok(crate::base::headers::bearer(headers)?)
     }
 
     async fn from_access(identity: &IdentityService, access: &'a str) -> Result<Self, Failure> {
@@ -236,46 +234,58 @@ impl ObjectCommands {
 
 impl Routes {
     fn respond(&self, ext: &Extensions, result: Result<Value, Failure>) -> Response {
-        let (status, body, location) = match result {
-            Ok(body) => {
-                let location = body["operation_id"]
-                    .as_str()
-                    .and_then(|value| value.parse::<Uuid>().ok())
-                    .map(|id| {
-                        HeaderValue::from_str(&format!("/v1/operations/{id}")).expect("UUID path")
-                    });
-                let status = if location.is_some() {
-                    StatusCode::ACCEPTED
-                } else {
-                    StatusCode::OK
-                };
-                (status, body, location)
-            }
-            Err(fault) => {
-                let fault = match fault.receipt_response() {
-                    Ok(refusal) => return refusal,
-                    Err(fault) => fault,
-                };
-                let mut body = json!({ "error": { "code": fault.code, "message": fault.code, "details": fault.details } });
-                if let Some((id, outcome)) = fault.command {
-                    body["command_id"] = json!(id);
-                    body["command_outcome"] = json!(outcome);
-                }
-                (fault.status, body, None)
-            }
-        };
-        let mut response = (self.project_response)(ext, &body);
-        if response.status().is_success() {
-            *response.status_mut() = status;
-            if let Some(location) = location {
-                response.headers_mut().insert(header::LOCATION, location);
-            }
-        }
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        response
+        project_route_reply(self.project_response, ext, result)
     }
+}
+
+fn project_route_reply(
+    project: ProjectResponse,
+    ext: &Extensions,
+    result: Result<Value, Failure>,
+) -> Response {
+    let (status, body, location) = match result {
+        Ok(body) => ok_reply(body),
+        Err(fault) => match err_reply(fault) {
+            Ok(refusal) => return refusal,
+            Err((status, body)) => (status, body, None),
+        },
+    };
+    let mut response = project(ext, &body);
+    if response.status().is_success() {
+        *response.status_mut() = status;
+        if let Some(location) = location {
+            response.headers_mut().insert(header::LOCATION, location);
+        }
+    }
+    crate::base::headers::no_store(&mut response);
+    response
+}
+
+fn ok_reply(body: Value) -> (StatusCode, Value, Option<HeaderValue>) {
+    let loc = body["operation_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .map(|id| HeaderValue::from_str(&format!("/v1/operations/{id}")).expect("UUID"));
+    let status = if loc.is_some() {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    (status, body, loc)
+}
+
+fn err_reply(fault: Failure) -> Result<Response, (StatusCode, Value)> {
+    let fault = match fault.receipt_response() {
+        Ok(refusal) => return Ok(refusal),
+        Err(fault) => fault,
+    };
+    let mut body =
+        json!({ "error": { "code": fault.code, "message": fault.code, "details": fault.details } });
+    if let Some((id, outcome)) = fault.command {
+        body["command_id"] = json!(id);
+        body["command_outcome"] = json!(outcome);
+    }
+    Err((fault.status, body))
 }
 
 fn append_transfer(data: &mut Value, signed: Option<(SignedTransfer, String)>) {
@@ -285,26 +295,12 @@ fn append_transfer(data: &mut Value, signed: Option<(SignedTransfer, String)>) {
     let headers: serde_json::Map<String, Value> = signed
         .headers
         .iter()
-        .map(|(name, header)| {
-            (
-                name.to_string(),
-                json!(header.to_str().expect("ASCII signed transfer header")),
-            )
-        })
+        .map(|(n, h)| (n.to_string(), json!(h.to_str().expect("ASCII header"))))
         .collect();
     data["transfer"] =
         json!({ "url": signed.url.as_str(), "headers": headers, "expires_at": expiry });
 }
 
 fn scalar_header<'a>(headers: &'a HeaderMap, field: &str) -> Result<Option<&'a str>, Failure> {
-    let mut values = headers.get_all(field).iter();
-    let value = values
-        .next()
-        .map(HeaderValue::to_str)
-        .transpose()
-        .map_err(|_| Failure::invalid())?;
-    if values.next().is_some() {
-        return Err(Failure::invalid());
-    }
-    Ok(value)
+    crate::base::headers::single(headers, field).map_err(|_| Failure::invalid())
 }

@@ -258,15 +258,29 @@ async fn check_ticket_validator(
         .into_response()
 }
 
+async fn handle_clamped_operation_wait(OriginalUri(uri): OriginalUri) -> Json<Value> {
+    assert_eq!(uri.query(), Some("project_id=project-1&wait_seconds=45"));
+    Json(json!({"data":{"wait":{"finished":false},"operation_id":"op-1"}}))
+}
+
+async fn handle_mcp_sse_read(headers: HeaderMap, Json(request): Json<Value>) -> Response {
+    assert_eq!(headers["accept"], "application/json, text/event-stream");
+    assert_eq!(headers["mcp-method"], "resources/read");
+    assert_eq!(headers["mcp-name"], "checklist://projects");
+    assert_eq!(request["params"]["uri"], "checklist://projects");
+    event_stream(concat!(
+        ": heartbeat\r\n",
+        "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\n",
+        "data: {\"jsonrpc\":\"2.0\",\"id\":\"read\",\"result\":{\"contents\":[]}}\n\n"
+    ))
+}
+
 #[tokio::test]
 async fn operation_wait_observes_the_exact_resource_with_a_clamped_time() {
     let fixture = Tls::spawn(|_| {
         Router::new().route(
             "/v1/operations/op-1/wait",
-            get(|OriginalUri(uri): OriginalUri| async move {
-                assert_eq!(uri.query(), Some("project_id=project-1&wait_seconds=45"));
-                Json(json!({"data":{"wait":{"finished":false},"operation_id":"op-1"}}))
-            }),
+            get(handle_clamped_operation_wait),
         )
     })
     .await;
@@ -280,19 +294,7 @@ async fn operation_wait_observes_the_exact_resource_with_a_clamped_time() {
 
 #[tokio::test]
 async fn mcp_request_scoped_sse_returns_the_matching_final_response() {
-    let fixture = Tls::spawn(|_| {
-        Router::new().route("/mcp", post(|headers: HeaderMap, Json(request): Json<Value>| async move {
-            assert_eq!(headers["accept"], "application/json, text/event-stream");
-            assert_eq!(headers["mcp-method"], "resources/read");
-            assert_eq!(headers["mcp-name"], "checklist://projects");
-            assert_eq!(request["params"]["uri"], "checklist://projects");
-            event_stream(concat!(
-                ": heartbeat\r\n",
-                "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\n",
-                "data: {\"jsonrpc\":\"2.0\",\"id\":\"read\",\"result\":{\"contents\":[]}}\n\n"
-            ))
-        }))
-    }).await;
+    let fixture = Tls::spawn(|_| Router::new().route("/mcp", post(handle_mcp_sse_read))).await;
     let reply = Mcp::new(fixture.session())
         .exchange(json!({
             "jsonrpc":"2.0","id":"read","method":"resources/read",

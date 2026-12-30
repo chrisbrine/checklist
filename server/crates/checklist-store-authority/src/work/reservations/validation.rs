@@ -97,13 +97,31 @@ async fn validate_paths(
         let Some(writer) = active_writer(db, &other).await? else {
             continue;
         };
-        for scope in std::iter::once(first).chain(shared_paths) {
-            if !shares_frozen(db, work, candidate, scope, &writer).await? {
-                return Err(conflict(work, candidate, scope, &writer));
-            }
-        }
+        check_shared_scopes(
+            db,
+            work,
+            candidate,
+            &writer,
+            std::iter::once(*first).chain(shared_paths.copied()),
+        )
+        .await?;
     }
 
+    Ok(())
+}
+
+async fn check_shared_scopes<'a>(
+    db: &mut PgConnection,
+    work: &Work<'_>,
+    candidate: &Attempt,
+    writer: &Writer,
+    scopes: impl Iterator<Item = &'a FileScope>,
+) -> Result<()> {
+    for scope in scopes {
+        if !shares_frozen(db, work, candidate, scope, writer).await? {
+            return Err(conflict(work, candidate, scope, writer));
+        }
+    }
     Ok(())
 }
 async fn validate_lanes(

@@ -134,12 +134,7 @@ impl Manifest {
         auth: &Admission,
     ) -> Result<Record, Fault> {
         if let Some(hash) = self.hash.take() {
-            if !self.items.is_empty() {
-                self.save_page(db, auth).await?;
-            }
-            self.root.body["digest"] = json!(hash.finish());
-            self.root.body["item_count"] = json!(self.count);
-            self.root.body["page_count"] = json!(self.pages);
+            self.finish_paged_body(db, auth, hash).await?;
         } else {
             let mut basis = self.head.body();
             basis["items"] = json!(self.items);
@@ -155,6 +150,21 @@ impl Manifest {
         references.extend(self.previous);
         media::insert_record(db, &self.root, auth.proof).await?;
         Ok(self.root)
+    }
+
+    async fn finish_paged_body(
+        &mut self,
+        db: &mut PgConnection,
+        auth: &Admission,
+        hash: ManifestDigest,
+    ) -> Result<(), Fault> {
+        if !self.items.is_empty() {
+            self.save_page(db, auth).await?;
+        }
+        self.root.body["digest"] = json!(hash.finish());
+        self.root.body["item_count"] = json!(self.count);
+        self.root.body["page_count"] = json!(self.pages);
+        Ok(())
     }
 }
 

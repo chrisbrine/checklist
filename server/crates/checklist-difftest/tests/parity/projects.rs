@@ -63,15 +63,7 @@ async fn ticket_filters_keep_a_literal_plus_on_both_routes() {
         assert_eq!(legacy["data"]["tickets_page"]["matched_count"], 1);
         assert_eq!(legacy["data"]["tickets_page"]["tasks"][0]["id"], matching);
 
-        for malformed in [
-            format!("{path}?filter={filter}%3D"),
-            format!("{path}?filter={filter}&filter={filter}"),
-            format!("{path}?filter={}", encode_secret(br#"{"view": {}}"#)),
-            format!("{path}?filter={}", encode_secret(br#"{"foreign":{}}"#)),
-        ] {
-            let reply = send(server.get(&malformed, owner)).await;
-            assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
-        }
+        assert_malformed_filters_rejected(&server, owner, &path, &filter).await;
         let both = send(server.get_query(
             &path,
             owner,
@@ -79,6 +71,23 @@ async fn ticket_filters_keep_a_literal_plus_on_both_routes() {
         ))
         .await;
         assert_eq!(both.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+async fn assert_malformed_filters_rejected(
+    server: &Assembly,
+    owner: &checklist_store_identity::Credentials,
+    path: &str,
+    filter: &str,
+) {
+    for malformed in [
+        format!("{path}?filter={filter}%3D"),
+        format!("{path}?filter={filter}&filter={filter}"),
+        format!("{path}?filter={}", encode_secret(br#"{"view": {}}"#)),
+        format!("{path}?filter={}", encode_secret(br#"{"foreign":{}}"#)),
+    ] {
+        let reply = send(server.get(&malformed, owner)).await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     }
 }
 

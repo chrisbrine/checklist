@@ -70,6 +70,23 @@ pub enum SourceError {
 impl SourceError {
     /// Structured diagnostic reason code when this error maps to §1.7 `reason_code`.
     pub const fn reason_code(&self) -> Option<IntegrationReasonCode> {
+        if let Some(code) = self.auth_reason_code() {
+            return Some(code);
+        }
+        use IntegrationReasonCode as C;
+        match self {
+            Self::ScopeNotFound { .. } => Some(C::ScopeNotFound),
+            Self::RateLimited { .. } => Some(C::RateLimited),
+            Self::ProviderUnreachable { .. } => Some(C::ProviderUnreachable),
+            Self::ItemDeletedOrTransferred { .. } => Some(C::ItemDeletedOrTransferred),
+            Self::AttachmentAccessDenied { .. } => Some(C::AttachmentAccessDenied),
+            Self::AttachmentTooLarge { .. } => Some(C::AttachmentTooLarge),
+            Self::AttachmentHostDisallowed { .. } => Some(C::AttachmentHostDisallowed),
+            _ => None,
+        }
+    }
+
+    const fn auth_reason_code(&self) -> Option<IntegrationReasonCode> {
         use IntegrationReasonCode as C;
         match self {
             Self::CredentialRejected { .. } => Some(C::CredentialRejected),
@@ -78,20 +95,6 @@ impl SourceError {
             Self::ApprovalPending { .. } => Some(C::ApprovalPending),
             Self::InstallationMissing { .. } => Some(C::InstallationMissing),
             Self::VaultUnavailable { .. } => Some(C::VaultUnavailable),
-            Self::ScopeNotFound { .. } => Some(C::ScopeNotFound),
-            other => other.item_reason_code(),
-        }
-    }
-
-    const fn item_reason_code(&self) -> Option<IntegrationReasonCode> {
-        use IntegrationReasonCode as C;
-        match self {
-            Self::RateLimited { .. } => Some(C::RateLimited),
-            Self::ProviderUnreachable { .. } => Some(C::ProviderUnreachable),
-            Self::ItemDeletedOrTransferred { .. } => Some(C::ItemDeletedOrTransferred),
-            Self::AttachmentAccessDenied { .. } => Some(C::AttachmentAccessDenied),
-            Self::AttachmentTooLarge { .. } => Some(C::AttachmentTooLarge),
-            Self::AttachmentHostDisallowed { .. } => Some(C::AttachmentHostDisallowed),
             _ => None,
         }
     }
@@ -116,7 +119,6 @@ impl SourceError {
         }
     }
 
-    /// Rate-limit retry timestamp when `SourceError::RateLimited` carries one.
     pub const fn retry_after(&self) -> Option<OffsetDateTime> {
         match self {
             Self::RateLimited { retry_after_at, .. } => *retry_after_at,
@@ -124,7 +126,6 @@ impl SourceError {
         }
     }
 
-    /// Missing permissions reported by `SourceError::PermissionMissing`.
     pub fn missing_permissions(&self) -> &[String] {
         match self {
             Self::PermissionMissing {
@@ -154,7 +155,9 @@ impl fmt::Display for SourceError {
                 filename,
                 max_bytes,
                 ..
-            } => write!(f, "attachment {filename} exceeds {max_bytes} byte limit"),
+            } => {
+                write!(f, "attachment {filename} exceeds {max_bytes} byte limit")
+            }
             Self::AttachmentHostDisallowed { filename, host } => {
                 write!(f, "attachment {filename} host {host} is not allowlisted")
             }

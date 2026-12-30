@@ -10,8 +10,10 @@ base64.workspace = true
 checklist-domain = { path = "../checklist-domain" }
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-media-schema = { path = "../checklist-store-media-schema" }
 checklist-store-projects = { path = "../checklist-store-projects" }
 ring.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["macros", "uuid", "time", "json"] }
 time.workspace = true

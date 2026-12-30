@@ -115,7 +115,7 @@ async fn select(db: &mut PgConnection, project: &str, id: &str) -> Result<Attach
     .ok_or(Error::Missing)?;
     let task = task.ok_or(Error::Rule("MEDIA_STORAGE_UNAVAILABLE"))?;
     super::lock_ticket(db, project, Some(&task)).await?;
-    let row = sqlx::query_as(
+    sqlx::query_as(
         "SELECT revision::bigint,keep_original,unlinked,details::jsonb FROM checklist.attachments
          WHERE project_id=$1 AND id=$2 AND task_id=$3 FOR UPDATE",
     )
@@ -124,8 +124,7 @@ async fn select(db: &mut PgConnection, project: &str, id: &str) -> Result<Attach
     .bind(task)
     .fetch_optional(db)
     .await?
-    .ok_or(Error::Conflict)?;
-    Ok(row)
+    .ok_or(Error::Conflict)
 }
 
 async fn save(
@@ -134,17 +133,14 @@ async fn save(
     id: &str,
     (keep, unlinked, details): (bool, bool, Value),
 ) -> Result<Value, Error> {
-    // The attachment flag and visibility do not change another authority's
-    // object references, reader leases, backup proofs or retention holds.
-    let value = sqlx::query_scalar(include_str!("save_attachment.sql"))
-    .bind(project)
-    .bind(id)
-    .bind(keep)
-    .bind(unlinked)
-    .bind(details)
-    .fetch_one(db)
-    .await?;
-    Ok(value)
+    Ok(sqlx::query_scalar(include_str!("save_attachment.sql"))
+        .bind(project)
+        .bind(id)
+        .bind(keep)
+        .bind(unlinked)
+        .bind(details)
+        .fetch_one(db)
+        .await?)
 }
 
 #[cfg(test)]

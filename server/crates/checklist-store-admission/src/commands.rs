@@ -261,7 +261,7 @@ async fn authorize_submission<'a>(
 
 fn is_retryable_submit_error(error: &Error) -> bool {
     matches!(error, Error::Database(_) | Error::ReceiptUnavailable { .. })
-        && matches!(error.sqlstate(), Some("40001" | "40P01" | "55P03"))
+        && error.is_lock_contention()
 }
 
 #[cfg(test)]

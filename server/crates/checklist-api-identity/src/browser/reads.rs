@@ -1,7 +1,7 @@
 use super::*;
 use checklist_domain::identity::BrowserCapability;
 use checklist_store_runtime::identity::browser_protocol::{
-    ReadKind, ReadPath, ReadQuery, TARGET_BYTES, strong_etag,
+    ReadKind, ReadPath, ReadQuery, TARGET_BYTES,
 };
 use checklist_store_runtime::identity::{BrowserBody, BrowserReadSpec, BrowserResponse};
 
@@ -95,10 +95,7 @@ pub(super) fn read_target<'a>(
 }
 
 pub(super) fn validator(headers: &HeaderMap) -> Option<&str> {
-    field(headers, header::IF_NONE_MATCH.as_str())
-        .ok()
-        .flatten()
-        .filter(|value| strong_etag(value))
+    checklist_api_base::headers::strong_if_none_match(headers)
 }
 
 pub(super) fn respond(

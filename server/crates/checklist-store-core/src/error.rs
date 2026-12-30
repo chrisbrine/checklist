@@ -93,12 +93,21 @@ impl Error {
         }
     }
 
+    pub fn is_lock_contention(&self) -> bool {
+        is_lock_contention_sqlstate(self.sqlstate())
+    }
+
     pub fn receipt_unavailable(command_id: &str, cause: Self) -> Self {
         Self::ReceiptUnavailable {
             command_id: command_id.to_owned(),
             cause: Box::new(cause),
         }
     }
+}
+
+/// True for transient PostgreSQL lock, serialization, or deadlock contention (`55P03`/`40001`/`40P01`).
+pub fn is_lock_contention_sqlstate(sqlstate: Option<&str>) -> bool {
+    matches!(sqlstate, Some("55P03" | "40001" | "40P01"))
 }
 
 impl fmt::Display for Error {

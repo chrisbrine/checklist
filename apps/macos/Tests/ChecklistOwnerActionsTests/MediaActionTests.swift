@@ -130,14 +130,35 @@ final class MediaActionTests: XCTestCase, @unchecked Sendable {
             }
         }
     }
+}
 
+extension MediaActionTests {
     func testMediaReadsTwoByteDistinctLegacyAttachments() async throws {
+        let versions = [3, 7]
+        let content = [MediaFixture.attached, MediaFixture.original]
+        let fixture = try distinctLegacyAttachmentFixture(versions: versions, content: content)
+        try await fixture.withSession { _ in
+            let entry = try XCTUnwrap(InboxEntry(wire(mediaEntry())))
+            let result = try await MediaReview.read(fixture.client, entry: entry)
+            XCTAssertEqual(result.evidence.map(\.objectVersion), versions.map { Int64($0) })
+            XCTAssertEqual(result.evidence.map(\.sha256), content.map(\.ownerDigest))
+            fixture.device.permit(4)
+            for (target, bytes) in zip(result.evidence, content) {
+                let file = try await target.readOriginal(using: fixture.client)
+                defer { file.discard() }
+                XCTAssertEqual(try Data(contentsOf: file.url), bytes)
+                XCTAssertTrue(file.released)
+            }
+            XCTAssertEqual(fixture.requests("/v1/commands/attachment_read").count, 2)
+            XCTAssertTrue(fixture.requests("/v1/queries/attachment_read").isEmpty)
+        }
+    }
+
+    private func distinctLegacyAttachmentFixture(versions: [Int], content: [Data]) throws -> OwnerFixture {
         let media = MediaFixture([])
         let ids = ["health-é", "health-e\u{301}"]
-        let versions = [3, 7]
         let references = [MediaFixture.attachmentReference, MediaFixture.managedReference]
-        let content = [MediaFixture.attached, MediaFixture.original]
-        let fixture = try OwnerFixture { request, reply, service in
+        return try OwnerFixture { request, reply, service in
             switch request.path {
             case "/v1/queries/media_round_header":
                 OwnerFixture.respond(reply, data: media.round())
@@ -171,21 +192,6 @@ final class MediaActionTests: XCTestCase, @unchecked Sendable {
             default: return media.route(request, reply, service)
             }
             return true
-        }
-        try await fixture.withSession { _ in
-            let entry = try XCTUnwrap(InboxEntry(wire(mediaEntry())))
-            let result = try await MediaReview.read(fixture.client, entry: entry)
-            XCTAssertEqual(result.evidence.map(\.objectVersion), versions.map { Int64($0) })
-            XCTAssertEqual(result.evidence.map(\.sha256), content.map(\.ownerDigest))
-            fixture.device.permit(4)
-            for (target, bytes) in zip(result.evidence, content) {
-                let file = try await target.readOriginal(using: fixture.client)
-                defer { file.discard() }
-                XCTAssertEqual(try Data(contentsOf: file.url), bytes)
-                XCTAssertTrue(file.released)
-            }
-            XCTAssertEqual(fixture.requests("/v1/commands/attachment_read").count, 2)
-            XCTAssertTrue(fixture.requests("/v1/queries/attachment_read").isEmpty)
         }
     }
 
@@ -224,29 +230,35 @@ final class MediaActionTests: XCTestCase, @unchecked Sendable {
             } catch { XCTAssertEqual(error as? WatchIssue, .changed) }
             XCTAssertEqual(fixture.requests("/checklist-managed/projects/p/attachment").count, 1)
 
-            let metadataReads = fixture.requests("/v1/queries/attachment_read").count
-            model.changes.add("raw-originals")
-            let raw = try await MediaReview.read(client, entry: entry)
-            let held = try XCTUnwrap(raw.evidence.first)
-            XCTAssertNil(held.objectVersion)
-            XCTAssertNil(raw.inspection)
-            XCTAssertEqual(fixture.requests("/v1/queries/attachment_read").count, metadataReads)
-            XCTAssertThrowsError(try plan.action(review: raw, client: client, inspected: raw.inspection)) {
-                XCTAssertEqual($0 as? MediaInspectionIssue, .heldVersionMissing)
-            }
-            XCTAssertThrowsError(try raw.decision("needs_look", note: "", winner: nil, inspected: nil, client: client)) {
-                XCTAssertEqual($0 as? MediaInspectionIssue, .heldVersionMissing)
-            }
-            let leases = fixture.requests("/v1/commands/attachment_read").count
-            do {
-                let unpinned = try await held.readOriginal(using: client)
-                unpinned.discard()
-                XCTFail("An original without a held version received a lease")
-            } catch { XCTAssertEqual(error as? MediaInspectionIssue, .heldVersionMissing) }
-            XCTAssertEqual(fixture.requests("/v1/commands/attachment_read").count, leases)
-
+            try await assertRawOriginalsRequireHeldVersion(model: model, fixture: fixture, entry: entry, plan: plan)
             try await assertDirectOriginalLease(model: model, fixture: fixture, entry: entry, direct: direct)
         }
+    }
+
+    private func assertRawOriginalsRequireHeldVersion(
+        model: MediaFixture, fixture: OwnerFixture, entry: InboxEntry, plan: MediaPublication
+    ) async throws {
+        let client = fixture.client
+        let metadataReads = fixture.requests("/v1/queries/attachment_read").count
+        model.changes.add("raw-originals")
+        let raw = try await MediaReview.read(client, entry: entry)
+        let held = try XCTUnwrap(raw.evidence.first)
+        XCTAssertNil(held.objectVersion)
+        XCTAssertNil(raw.inspection)
+        XCTAssertEqual(fixture.requests("/v1/queries/attachment_read").count, metadataReads)
+        XCTAssertThrowsError(try plan.action(review: raw, client: client, inspected: raw.inspection)) {
+            XCTAssertEqual($0 as? MediaInspectionIssue, .heldVersionMissing)
+        }
+        XCTAssertThrowsError(try raw.decision("needs_look", note: "", winner: nil, inspected: nil, client: client)) {
+            XCTAssertEqual($0 as? MediaInspectionIssue, .heldVersionMissing)
+        }
+        let leases = fixture.requests("/v1/commands/attachment_read").count
+        do {
+            let unpinned = try await held.readOriginal(using: client)
+            unpinned.discard()
+            XCTFail("An original without a held version received a lease")
+        } catch { XCTAssertEqual(error as? MediaInspectionIssue, .heldVersionMissing) }
+        XCTAssertEqual(fixture.requests("/v1/commands/attachment_read").count, leases)
     }
 
     private func assertDirectOriginalLease(model: MediaFixture, fixture: OwnerFixture, entry: InboxEntry,

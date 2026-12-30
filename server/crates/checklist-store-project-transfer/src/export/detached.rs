@@ -81,11 +81,7 @@ fn detached_fields(
         }
         family if MEDIA.contains(&family) => {
             merge_details(row, payload)?;
-            for (field, column) in [("created_at", "authored_at"), ("origin", "origin")] {
-                if row["details"].get(field).is_none() && !row[column].is_null() {
-                    row["details"][field] = row[column].clone();
-                }
-            }
+            backfill_media_details(row);
             &["type_id", "round_id", "item_id", "task_id", "state"]
         }
         "profiles" => {
@@ -93,16 +89,28 @@ fn detached_fields(
             &["created_at"]
         }
         "import_receipt" => {
-            if let Some(details) = row["details"].as_object_mut() {
-                for name in ["post_digest", "import_event", "previous_project"] {
-                    details.remove(name);
-                }
-            }
+            strip_import_receipt_details(row);
             &["state", "actor", "created_at"]
         }
         _ => workflow_fields(family, row, payload)?,
     };
     Ok(fields)
+}
+
+fn backfill_media_details(row: &mut Value) {
+    for (field, column) in [("created_at", "authored_at"), ("origin", "origin")] {
+        if row["details"].get(field).is_none() && !row[column].is_null() {
+            row["details"][field] = row[column].clone();
+        }
+    }
+}
+
+fn strip_import_receipt_details(row: &mut Value) {
+    if let Some(details) = row["details"].as_object_mut() {
+        for name in ["post_digest", "import_event", "previous_project"] {
+            details.remove(name);
+        }
+    }
 }
 
 fn workflow_fields(

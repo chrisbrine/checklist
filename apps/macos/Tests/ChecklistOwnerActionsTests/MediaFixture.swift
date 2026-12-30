@@ -153,38 +153,37 @@ final class MediaFixture: @unchecked Sendable {
         return ["round": compact, "items": rows, "has_more": false, "next_cursor": NSNull(),
                 "selection": ["item_count": readyCount, "digest": fixtureDigest, "window": "fixture-window"]]
     }
+}
 
+extension MediaFixture {
     func route(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
         switch request.path {
-        case "/v1/workspace":
-            replyWorkspace(request, reply)
+        case "/v1/workspace": replyWorkspace(request, reply)
         case "/v1/queries/media_round_header": OwnerFixture.respond(reply, data: round())
         case "/v1/queries/media_item_get": OwnerFixture.respond(reply, data: item())
-        case "/v1/commands/media_publication_preview":
-            return replyPreview(request, reply)
-        case "/v1/commands/media_original_read":
-            return replyOriginalLease(request, reply, service)
-        case "/v1/queries/attachment_read":
-            replyAttachmentMetadata(reply)
-        case "/v1/commands/attachment_read":
-            return replyAttachmentLease(request, reply, service)
-        case "/v1/commands/attachment_read_release":
-            return replyAttachmentRelease(request, reply, service)
+        case "/v1/queries/attachment_read": replyAttachmentMetadata(reply)
         case "/checklist-managed/projects/p/original", "/checklist-managed/projects/p/attachment",
              "/checklist-managed/projects/p/attachment-v1", "/checklist-managed/projects/p/attachment-v2":
             return replyManagedTransfer(request, reply)
-        case "/v1/commands/media_context_approve":
-            return replyContextApproval(request, reply, service)
-        case "/v1/commands/media_context_reconcile":
-            return replyContextReconciliation(request, reply, service)
-        case "/v1/commands/media_round_publish":
-            return replyPublication(request, reply, service)
-        case "/v1/commands/media_decide":
-            return replyDecision(request, reply, service)
         default:
-            return replyReceipt(request, reply)
+            return routeCommand(request, reply, service)
         }
         return true
+    }
+
+    private func routeCommand(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply,
+                              _ service: ScriptedService) -> Bool {
+        switch request.path {
+        case "/v1/commands/media_publication_preview": return replyPreview(request, reply)
+        case "/v1/commands/media_original_read": return replyOriginalLease(request, reply, service)
+        case "/v1/commands/attachment_read": return replyAttachmentLease(request, reply, service)
+        case "/v1/commands/attachment_read_release": return replyAttachmentRelease(request, reply, service)
+        case "/v1/commands/media_context_approve": return replyContextApproval(request, reply, service)
+        case "/v1/commands/media_context_reconcile": return replyContextReconciliation(request, reply, service)
+        case "/v1/commands/media_round_publish": return replyPublication(request, reply, service)
+        case "/v1/commands/media_decide": return replyDecision(request, reply, service)
+        default: return replyReceipt(request, reply)
+        }
     }
 
     private func replyWorkspace(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) {

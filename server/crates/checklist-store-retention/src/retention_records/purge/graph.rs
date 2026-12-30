@@ -144,11 +144,14 @@ fn shared_sources(
     }
     let mut pending: Vec<_> = shared.iter().copied().collect();
     while let Some(source) = pending.pop() {
-        for &target in outgoing.get(source).into_iter().flatten() {
-            if shared.insert(target) {
-                pending.push(target);
-            }
-        }
+        pending.extend(
+            outgoing
+                .get(source)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&target| shared.insert(target)),
+        );
     }
     shared.into_iter().map(str::to_owned).collect()
 }

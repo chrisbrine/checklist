@@ -274,27 +274,37 @@ async fn portable_export_requires_the_media_holds_recorded_original() {
     let c = portable_fixture().await;
     let original = json!({"sha256":"bb".repeat(32), "size":10, "owner_kind":"media_intake"});
     for (field, value) in [("sha256", None), ("size", None), ("size", Some(json!(11)))] {
-        let mut details = original.clone();
-        if let Some(value) = value {
-            details[field] = value;
-        } else {
-            details.as_object_mut().unwrap().remove(field);
-        }
-        sqlx::query("UPDATE checklist.storage_holds SET details=$2 WHERE project_id=$1 AND id='portable-hold'")
-            .bind(PROJECT)
-            .bind(details)
-            .execute(&c.fixture.pool)
-            .await
-            .unwrap();
-        let ReceiptOutcome::Operation(operation) =
-            c.command(Method::Export, &json!({})).await.outcome
-        else {
-            panic!("expected an export operation")
-        };
-        assert!(
-            matches!(operation.state, OperationState::Failed(Terminal::Failure { code, .. })
-                if code == "MEDIA_CAPTURE_INCOMPLETE"),
-            "export must refuse an invalid recorded {field} with MEDIA_CAPTURE_INCOMPLETE"
-        );
+        assert_invalid_media_hold_refused(&c, &original, field, value).await;
     }
+}
+
+async fn assert_invalid_media_hold_refused(
+    c: &Case,
+    original: &Value,
+    field: &str,
+    value: Option<Value>,
+) {
+    let mut details = original.clone();
+    if let Some(value) = value {
+        details[field] = value;
+    } else {
+        details.as_object_mut().unwrap().remove(field);
+    }
+    sqlx::query(
+        "UPDATE checklist.storage_holds SET details=$2 WHERE project_id=$1 AND id='portable-hold'",
+    )
+    .bind(PROJECT)
+    .bind(details)
+    .execute(&c.fixture.pool)
+    .await
+    .unwrap();
+    let ReceiptOutcome::Operation(operation) = c.command(Method::Export, &json!({})).await.outcome
+    else {
+        panic!("expected an export operation")
+    };
+    assert!(
+        matches!(operation.state, OperationState::Failed(Terminal::Failure { code, .. })
+            if code == "MEDIA_CAPTURE_INCOMPLETE"),
+        "export must refuse an invalid recorded {field} with MEDIA_CAPTURE_INCOMPLETE"
+    );
 }

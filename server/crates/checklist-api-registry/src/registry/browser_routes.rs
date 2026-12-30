@@ -5,7 +5,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use checklist_api_base::ProjectResponse;
-use checklist_api_base::headers::field;
+use checklist_api_base::headers::strong_if_none_match;
 pub use checklist_api_identity::browser::BrowserRoute;
 use checklist_api_identity::browser::{BrowserApi, harden, reject};
 use checklist_api_integrations::browser::{BrowserIntegrationsQuery, browser_integrations_read};
@@ -14,7 +14,6 @@ use checklist_domain::identity::BrowserCapability;
 use checklist_store_core::Error as StoreError;
 use checklist_store_runtime::Store;
 use checklist_store_runtime::identity::IdentityService;
-use checklist_store_runtime::identity::browser_protocol::strong_etag;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -133,10 +132,7 @@ fn render_browser_integrations(
     respond: ProjectResponse,
     read: checklist_api_integrations::browser::BrowserIntegrationsRead,
 ) -> Response {
-    let if_none_match = field(&parts.headers, header::IF_NONE_MATCH.as_str())
-        .ok()
-        .flatten()
-        .filter(|v| strong_etag(v));
+    let if_none_match = strong_if_none_match(&parts.headers);
     let mut resp = if if_none_match == Some(read.etag.as_str()) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {

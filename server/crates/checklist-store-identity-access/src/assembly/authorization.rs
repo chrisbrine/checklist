@@ -43,13 +43,7 @@ impl AgentScope {
     }
 }
 
-pub async fn project_generation(
-    db: &mut PgConnection,
-    subject: &CredentialIdentity,
-    project: &str,
-) -> Result<i64, Error> {
-    checklist_store_identity::owner::project_generation(db, subject, project).await
-}
+pub use checklist_store_identity::owner::project_generation;
 
 pub async fn agent_scope(
     db: &mut PgConnection,

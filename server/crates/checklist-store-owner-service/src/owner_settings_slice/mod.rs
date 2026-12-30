@@ -36,22 +36,22 @@ pub struct SettingsPatch {
 
 impl SettingsPatch {
     pub fn from_arguments(args: &Value) -> Result<Self, Error> {
-        let mut patch = serde_json::Map::new();
-        for field in ["ticket_cleanup", "work_health_settings"] {
-            let Some(value) = args.get(field) else {
-                continue;
-            };
-            if value.is_null() {
-                return Err(Error::InvalidInput);
-            }
-            patch.insert(field.into(), value.clone());
-        }
-        serde_json::from_value(Value::Object(patch)).map_err(|_| Error::InvalidInput)
+        parse_settings_patch(args)
     }
 
     fn changes_work(&self) -> bool {
         self.ticket_cleanup.is_some() || self.work_health_settings.is_some()
     }
+}
+
+fn parse_settings_patch(args: &Value) -> Result<SettingsPatch, Error> {
+    let mut patch = serde_json::Map::new();
+    for field in ["ticket_cleanup", "work_health_settings"] {
+        let Some(value) = args.get(field) else { continue };
+        if value.is_null() { return Err(Error::InvalidInput); }
+        patch.insert(field.into(), value.clone());
+    }
+    serde_json::from_value(Value::Object(patch)).map_err(|_| Error::InvalidInput)
 }
 
 pub async fn view(db: &mut PgConnection, project: &str, issuer: &str) -> Result<View, Error> {
@@ -62,9 +62,11 @@ pub async fn owner_view(db: &mut PgConnection, project: &str, issuer: &str) -> R
     scoped_view(db, project, issuer, true).await
 }
 
+type ViewRow = (i64, i64, i64, String, Value);
+
 async fn scoped_view(db: &mut PgConnection, project: &str, issuer: &str, owner: bool) -> Result<View, Error> {
     let browser_owner = owner && checklist_store_core::current_browser_owner().is_some();
-    let (revision, settings_revision, policy_revision, agent_rule_changes, binding): (i64, i64, i64, String, Value) =
+    let (revision, settings_revision, policy_revision, agent_rule_changes, binding): ViewRow =
         sqlx::query_as(
             "SELECT p.revision::bigint, p.settings_revision::bigint, p.policy_revision::bigint,
                     p.agent_rule_changes,
@@ -95,10 +97,9 @@ async fn scoped_view(db: &mut PgConnection, project: &str, issuer: &str, owner: 
     };
     let extended = extended_view(db, project, owner).await?;
     // Archive policy writes increment both revisions in the signed ETag basis.
-    let digest = if let Some(workspace) = extended.get("workspace_binding") {
-        Digest::canonical(&(GET, binding, &data, workspace))?
-    } else {
-        Digest::canonical(&(GET, binding, &data))?
+    let digest = match extended.get("workspace_binding") {
+        Some(workspace) => Digest::canonical(&(GET, binding, &data, workspace))?,
+        None => Digest::canonical(&(GET, binding, &data))?,
     };
     Ok(View {
         etag: format!("\"{}-{digest}\"", data.revision),

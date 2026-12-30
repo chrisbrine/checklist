@@ -62,25 +62,7 @@ impl AuthoringAccess<'_> {
             args,
         } = *request;
         if audience == Audience::Owner {
-            let command = OwnerCommand {
-                method: method.name(),
-                project: Some(project),
-                command_id: mutation.command_id,
-                admission: mutation.admission,
-                signature: mutation.signature,
-                args,
-                legacy_digest: None,
-                removal_scope: RemovalScope::Project,
-                removes_content: false,
-            };
-            return Ok(self
-                .identity
-                .submit_owner(access, command, move |db, proof| {
-                    let mut input = input.clone();
-                    input.auth.proof = Some(proof.proof_id());
-                    Box::pin(super::operations::submit(db, input))
-                })
-                .await?);
+            return self.admit_owner_media_write(request, mutation, input).await;
         }
         if mutation.signature.is_some() {
             return Err(Fault::rule("INVALID_INPUT"));
@@ -114,35 +96,69 @@ impl AuthoringAccess<'_> {
             }) => body,
             _ => return Ok(()),
         };
-        if let ReceiptBody::Payload(payload) = *body {
-            let (mut db, installation) = self.primary.begin(Lane::Snapshot).await?;
-            let (subject, _) = self
-                .authorize_media_scope(
-                    &mut db,
-                    request,
-                    audience,
-                    installation.authority_epoch,
-                    Permission::Write,
-                )
-                .await?;
-            let expected: Option<uuid::Uuid> = sqlx::query_scalar(
-                "SELECT payload_id FROM checklist.commands WHERE principal=$1 AND project_id=$2
-                 AND method=$3 AND command_id=$4 AND state='succeeded'",
+        let ReceiptBody::Payload(payload) = *body else {
+            return Ok(());
+        };
+        let (mut db, installation) = self.primary.begin(Lane::Snapshot).await?;
+        let (subject, _) = self
+            .authorize_media_scope(
+                &mut db,
+                request,
+                audience,
+                installation.authority_epoch,
+                Permission::Write,
             )
-            .bind(subject.principal())
-            .bind(request.project)
-            .bind(request.method.name())
-            .bind(&receipt.command_id)
-            .fetch_optional(&mut *db)
-            .await?
-            .flatten();
-            if expected != Some(payload) {
-                return Err(Error::ResultExpired.into());
-            }
-            let data = checklist_store_admission::read_receipt_payload(&mut db, payload).await?;
-            db.commit().await?;
-            *body = ReceiptBody::Inline(data);
+            .await?;
+        let expected: Option<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT payload_id FROM checklist.commands WHERE principal=$1 AND project_id=$2
+             AND method=$3 AND command_id=$4 AND state='succeeded'",
+        )
+        .bind(subject.principal())
+        .bind(request.project)
+        .bind(request.method.name())
+        .bind(&receipt.command_id)
+        .fetch_optional(&mut *db)
+        .await?
+        .flatten();
+        if expected != Some(payload) {
+            return Err(Error::ResultExpired.into());
         }
+        let data = checklist_store_admission::read_receipt_payload(&mut db, payload).await?;
+        db.commit().await?;
+        *body = ReceiptBody::Inline(data);
         Ok(())
+    }
+
+    async fn admit_owner_media_write(
+        &self,
+        request: &MediaRequest<'_>,
+        mutation: Mutation<'_>,
+        input: Input,
+    ) -> Result<Receipt, Fault> {
+        let MediaRequest {
+            access,
+            method,
+            project,
+            args,
+        } = *request;
+        let command = OwnerCommand {
+            method: method.name(),
+            project: Some(project),
+            command_id: mutation.command_id,
+            admission: mutation.admission,
+            signature: mutation.signature,
+            args,
+            legacy_digest: None,
+            removal_scope: RemovalScope::Project,
+            removes_content: false,
+        };
+        Ok(self
+            .identity
+            .submit_owner(access, command, move |db, proof| {
+                let mut input = input.clone();
+                input.auth.proof = Some(proof.proof_id());
+                Box::pin(super::operations::submit(db, input))
+            })
+            .await?)
     }
 }

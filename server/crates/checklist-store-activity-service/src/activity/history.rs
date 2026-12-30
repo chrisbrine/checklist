@@ -222,6 +222,46 @@ async fn subject(
     Ok((value, revision))
 }
 
+fn write_row_closing(
+    output: &mut impl Write,
+    position: Option<i64>,
+    count: i64,
+    retracted: bool,
+    parent_open: &mut bool,
+) -> Result<(), ReadError> {
+    if position.is_some() {
+        return output.write_all(b"}").map_err(output_error);
+    }
+    *parent_open = true;
+    let state = match (retracted, count) {
+        (true, _) => "retracted",
+        (false, 0) => "original",
+        (false, _) => "corrected",
+    };
+    let truncated = count > NOTE_REVISIONS;
+    write!(output, ",\"note_revision_state\":\"{state}\",\"note_revision_count\":{count},\"note_revisions_truncated\":{truncated},\"note_revisions\":[")
+        .map_err(output_error)
+}
+
+fn write_hydrated_row(
+    output: &mut impl Write,
+    (fields, rich, position, count, retracted): (String, Option<String>, Option<i64>, i64, bool),
+    parent_open: &mut bool,
+) -> Result<(), ReadError> {
+    if let Some(position) = position && position != count.min(NOTE_REVISIONS) {
+        output.write_all(b",").map_err(output_error)?;
+    } else if position.is_none() && *parent_open {
+        output.write_all(b"]},").map_err(output_error)?;
+    }
+    write_fields(output, &fields)?;
+    if let Some(source) = rich.as_deref() {
+        let content: &RawValue = serde_json::from_str(source).map_err(|_| Error::Conflict)?;
+        output.write_all(b",\"content\":").map_err(output_error)?;
+        output.write_all(content.get().as_bytes()).map_err(output_error)?;
+    }
+    write_row_closing(output, position, count, retracted, parent_open)
+}
+
 async fn hydrate(
     db: &mut PgConnection,
     mode: &str,
@@ -244,35 +284,8 @@ async fn hydrate(
         .bind(NOTE_REVISIONS)
         .fetch(db);
     let mut parent_open = false;
-    while let Some((fields, rich, position, count, retracted)) = rows.try_next().await? {
-        if let Some(position) = position {
-            if position != count.min(NOTE_REVISIONS) {
-                output.write_all(b",").map_err(output_error)?;
-            }
-        } else if parent_open {
-            output.write_all(b"]},").map_err(output_error)?;
-        }
-        write_fields(output, &fields)?;
-        if let Some(source) = rich.as_deref() {
-            let content: &RawValue = serde_json::from_str(source).map_err(|_| Error::Conflict)?;
-            output.write_all(b",\"content\":").map_err(output_error)?;
-            output
-                .write_all(content.get().as_bytes())
-                .map_err(output_error)?;
-        }
-        if position.is_some() {
-            output.write_all(b"}").map_err(output_error)?;
-        } else {
-            parent_open = true;
-            let state = match (retracted, count) {
-                (true, _) => "retracted",
-                (false, 0) => "original",
-                (false, _) => "corrected",
-            };
-            let truncated = count > NOTE_REVISIONS;
-            write!(output, ",\"note_revision_state\":\"{state}\",\"note_revision_count\":{count},\"note_revisions_truncated\":{truncated},\"note_revisions\":[")
-                .map_err(output_error)?;
-        }
+    while let Some(row) = rows.try_next().await? {
+        write_hydrated_row(output, row, &mut parent_open)?;
     }
     if parent_open {
         output.write_all(b"]}").map_err(output_error)?;

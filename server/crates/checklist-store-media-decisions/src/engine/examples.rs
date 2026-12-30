@@ -8,69 +8,40 @@ use sqlx::PgConnection;
 use std::collections::BTreeSet;
 
 pub(super) async fn list(
-    db: &mut PgConnection,
-    project: &str,
-    args: &Value,
-    auth: &Admission,
-    key: &aead::LessSafeKey,
+    db: &mut PgConnection, project: &str, args: &Value, auth: &Admission, key: &aead::LessSafeKey,
 ) -> Result<Value, Fault> {
     let display = round(db, project, args).await?;
     let selected = item(db, &display, &args["item_id"]).await?;
-    let options = args
-        .get("examples")
-        .cloned()
-        .unwrap_or_else(|| json!({"enabled":false}));
-    let Options {
-        enabled,
-        expanded,
-        size,
-        targets,
-        matching,
-    } = parse_options(&options, args)?;
+    let options = args.get("examples").cloned().unwrap_or_else(|| json!({"enabled":false}));
+    let Options { enabled, expanded, size, targets, matching } = parse_options(&options, args)?;
     if !enabled || !expanded {
         return Ok(json!({"collapsed":true,"examples":[],"has_more":false,"next_cursor":null}));
     }
     let mut metadata = json!({});
     if !matching.is_empty() {
         let (source, _) = media::reads::selected_target(db, &display, &selected).await?;
-        for field in matching {
-            let Some(value) = source.body["metadata"].get(field) else {
-                return Ok(
-                    json!({"collapsed":false,"examples":[],"has_more":false,"next_cursor":null}),
-                );
-            };
-            metadata[field] = value.clone();
-        }
+        let Some(found) = matching.iter().try_fold(json!({}), |mut acc, field| {
+            acc[field] = source.body["metadata"].get(field)?.clone();
+            Some(acc)
+        }) else {
+            return Ok(json!({"collapsed":false,"examples":[],"has_more":false,"next_cursor":null}));
+        };
+        metadata = found;
     }
-    // Page positions bind the exact list and removal epoch. Contents are always
-    // revalidated before projection, including changed applicability and bytes.
     let candidates = candidates(db, project, &display, &options, &targets, &metadata).await?;
-    let scope = json!([
-        "media-examples",
-        auth.binding,
-        display.id(),
-        selected.id(),
-        options,
-        candidates
-    ]);
+    let scope = json!(["media-examples", auth.binding, display.id(), selected.id(), options, candidates]);
     let from = decisions::open_cursor(key, &scope, args, 0)?;
     let end = (from + size).min(candidates.len().min(64) as i64);
     let mut examples = Vec::new();
-    for (target, decision) in candidates
-        .iter()
-        .skip(from as usize)
-        .take((end - from).max(0) as usize)
-    {
+    for (target, decision) in candidates.iter().skip(from as usize).take((end - from).max(0) as usize) {
         if let Some(example) = approved_example(db, &display, target, decision).await? {
             examples.push(example);
         }
     }
     let more = end < candidates.len().min(64) as i64;
-    Ok(
-        json!({"collapsed":false,"examples":examples,"has_more":more,
-        "capped":candidates.len()>64,"candidate_cap":64,"display_only":true,"grants_current_approval":false,
-        "next_cursor":if more {json!(decisions::seal_cursor(key,&scope,end)?)}else{Value::Null}}),
-    )
+    let next = if more { json!(decisions::seal_cursor(key, &scope, end)?) } else { Value::Null };
+    Ok(json!({"collapsed":false,"examples":examples,"has_more":more,"capped":candidates.len()>64,
+        "candidate_cap":64,"display_only":true,"grants_current_approval":false,"next_cursor":next}))
 }
 
 fn ids<'a>(options: &'a Value, key: &str, max: usize) -> Result<Vec<&'a str>, Fault> {
@@ -120,9 +91,28 @@ pub async fn approved_example(
     let (current, published) = media::reads::selected_target(db, &source, &item).await?;
     if !example_current_matches(published, &current.body, basis) { return Ok(None); }
     let candidates = media::targets::target_candidates(db, &item, &target).await?;
-    let Some(winner) = candidates.iter().find(|c| decision.body["winner_id"] == c.id()) else { return Ok(None); };
-    if !managed_originals(db, &target, &candidates).await? { return Ok(None); }
-    Ok(Some(json!({
+    let Some(winner) = candidates
+        .iter()
+        .find(|c| decision.body["winner_id"] == c.id())
+    else {
+        return Ok(None);
+    };
+    if !managed_originals(db, &target, &candidates).await? {
+        return Ok(None);
+    }
+    Ok(Some(approved_example_json(
+        (target_id, decision_id, basis),
+        (&source, &item, &target),
+        (&decision, winner),
+    )))
+}
+
+fn approved_example_json(
+    (target_id, decision_id, basis): (&str, &str, &Value),
+    (source, item, target): (&Record, &Record, &Record),
+    (decision, winner): (&Record, &Record),
+) -> Value {
+    json!({
         "target_id":target_id,"item_id":item.id(),"round_id":source.id(),
         "type_id":source.body["type_id"],"decision_id":decision_id,"title":target.body["title"],
         "metadata":target.body["metadata"],"winner_id":winner.id(),"slots":winner.body["slots"],
@@ -132,7 +122,8 @@ pub async fn approved_example(
         "decision_author_session_id":"human","round_title":source.body["title"],
         "source_name":winner.body["source_name"].as_str().unwrap_or("Captured text"),
         "historical_context_label":"Historical owner-accepted example — no current approval",
-        "display_only":true,"grants_current_approval":false})))
+        "display_only":true,"grants_current_approval":false
+    })
 }
 
 async fn contains(

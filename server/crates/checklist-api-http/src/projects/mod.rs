@@ -5,12 +5,12 @@ mod conditional;
 mod receipt;
 
 use crate::base::{QueryJson, receipt::ReceiptKind};
-use crate::identity::{ProjectResponse, bearer, field};
+use crate::identity::{ProjectResponse, bearer, single};
 use axum::{
     Router,
     extract::{Path, Request, State},
-    http::{Extensions, HeaderValue, StatusCode, header, request::Parts},
-    response::{IntoResponse, Response},
+    http::request::Parts,
+    response::Response,
     routing::{get, post},
 };
 use checklist_store_admission::CommandId;
@@ -125,7 +125,7 @@ pub(crate) async fn read(routes: Routes, read: Read<'_>, request: Request) -> Re
     let (parts, _) = request.into_parts();
     let result = async {
         let (token, args) = (bearer(&parts.headers)?, read_arguments(&parts, read)?);
-        let if_none_match = field(&parts.headers, "if-none-match")?;
+        let if_none_match = single(&parts.headers, "if-none-match")?;
         let view = routes
             .service
             .read_project_resource_conditional(token, read, &args, if_none_match)
@@ -133,19 +133,14 @@ pub(crate) async fn read(routes: Routes, read: Read<'_>, request: Request) -> Re
         conditional::respond(routes.project, &parts, read, view)
     }
     .await;
-    result.unwrap_or_else(|error| match error {
-        ReadError::Auth(error) => {
-            let reply = Reply::new(routes.project, &parts.extensions, ReceiptKind::Command);
-            reject_auth(&reply, error, None)
+    result.unwrap_or_else(|error| {
+        let reply = Reply::new(routes.project, &parts.extensions, ReceiptKind::Command);
+        match error {
+            ReadError::Auth(error) => reject_auth(&reply, error, None),
+            ReadError::Rule(code, details) => {
+                reply.refuse(rule_status(code), (code, details), None, "rejected")
+            }
         }
-        ReadError::Rule(code, details) => refuse(
-            routes.project,
-            &parts.extensions,
-            rule_status(code),
-            (code, details),
-            None,
-            "rejected",
-        ),
     })
 }
 
@@ -173,12 +168,12 @@ fn read_arguments(parts: &Parts, read: Read<'_>) -> Result<Value, ReadError> {
         }
     }
     if tickets {
-        let prev = field(&parts.headers, "if-none-match")?.unwrap_or_default();
+        let prev = single(&parts.headers, "if-none-match")?.unwrap_or_default();
         if result.insert("http_summary".into(), json!(prev)).is_some() {
             return Err(Error::InvalidInput.into());
         }
     }
-    let locale = field(&parts.headers, "accept-language")?
+    let locale = single(&parts.headers, "accept-language")?
         .and_then(|raw| raw.split([',', ';']).next())
         .map(str::trim)
         .filter(|l| tickets && !l.is_empty() && *l != "*");
@@ -224,76 +219,13 @@ fn parse_scalar<T: std::str::FromStr>(value: &str) -> Result<T, Error> {
 }
 
 fn reject_auth(reply: &receipt::Reply<'_>, error: AuthError, id: Option<CommandId>) -> Response {
-    let (project, ext) = (reply.project, reply.ext);
-    if let Some(refusal) = crate::base::auth_receipt_response(&error, reply.kind) {
-        return refusal;
-    }
-    let status = match &error {
-        AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
-        AuthError::Store(Error::Unauthorized | Error::OwnerProofRefused) => StatusCode::FORBIDDEN,
-        AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
-        AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
-        AuthError::Store(Error::ResultExpired) => StatusCode::GONE,
-        AuthError::Store(
-            Error::CursorReset
-            | Error::Conflict
-            | Error::IdempotencyConflict
-            | Error::AdmissionRequired,
-        ) => StatusCode::CONFLICT,
-        _ => StatusCode::SERVICE_UNAVAILABLE,
-    };
-    let details = match error {
-        AuthError::Store(Error::CursorReset) => json!({"reason":"projection_invalidated"}),
-        _ => json!({}),
-    };
-    let id = id.filter(|_| matches!(error, AuthError::Store(Error::AdmissionRequired)));
-    refuse(project, ext, status, (error.code(), details), id, "unknown")
-}
-
-fn refuse(
-    render: ProjectResponse,
-    ext: &Extensions,
-    status: StatusCode,
-    (code, details): (&str, Value),
-    id: Option<CommandId>,
-    outcome: &str,
-) -> Response {
-    error_response(render, ext, status, &error_wire(code, details, id, outcome))
-}
-
-fn error_wire(code: &str, details: Value, id: Option<CommandId>, outcome: &str) -> Value {
-    let mut data =
-        json!({"error":{"code":code,"message":code,"details":details},"request_id":Uuid::new_v4()});
-    if let Some(id) = id {
-        data["command_id"] = json!(id.as_uuid());
-        data["command_outcome"] = json!(outcome);
-    }
-    data
-}
-
-fn error_response(
-    project: ProjectResponse,
-    ext: &Extensions,
-    status: StatusCode,
-    data: &Value,
-) -> Response {
-    let mut response = project(ext, data);
-    if response.status().is_success() {
-        *response.status_mut() = status;
-    }
-    cache(&mut response, "no-store");
-    response
-}
-
-fn cache(response: &mut Response, value: &'static str) {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    reply.reject_auth(error, id, false, true)
 }
 
 #[cfg(test)]
 mod query_bounds_tests {
     use super::*;
+    use axum::http::Extensions;
 
     #[test]
     fn ticket_http_reads_use_summary_for_both_list_routes_only() {

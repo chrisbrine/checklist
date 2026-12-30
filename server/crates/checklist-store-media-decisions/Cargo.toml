@@ -11,6 +11,7 @@ checklist-store-communication = { path = "../checklist-store-communication" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-events = { path = "../checklist-store-events" }
 checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
+checklist-store-media-deletion = { path = "../checklist-store-media-deletion" }
 checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-store-retention-effects = { path = "../checklist-store-retention-effects" }
 base64.workspace = true

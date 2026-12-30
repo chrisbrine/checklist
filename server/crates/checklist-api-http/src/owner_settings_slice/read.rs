@@ -1,5 +1,6 @@
 use super::*;
 use axum::extract::{Path, Query};
+use checklist_api_base::http_reply::conditional_view_response;
 use checklist_domain::identity::Audience;
 use checklist_store_owner_service::owner_settings_slice::{View, owner_view};
 
@@ -16,59 +17,49 @@ pub(super) async fn read(
     request: Request,
 ) -> Response {
     let (parts, _) = request.into_parts();
-    let result = async {
-        let Query(args) = query.map_err(|_| Error::InvalidInput)?;
-        if !identifier_valid(&project) {
-            return Err(Error::InvalidInput.into());
-        }
-        let access = bearer(&parts.headers)?;
-        let conditional = field(&parts.headers, "if-none-match")?;
-        let view = if routes.extended && checklist_store_core::is_owner_token(access) {
-            read_owner_settings(&routes.identity, access, &project).await?
-        } else {
-            settings::read(&routes.identity, access, &project).await?
-        };
-        if let Some(details) = view.missing_revision(args.revision) {
-            return Ok(refusal(
-                routes.project,
-                &parts.extensions,
-                StatusCode::NOT_FOUND,
-                ("NOT_FOUND", details),
-                None,
-                "unknown",
-            ));
-        }
-        Ok(view_response(&routes, &parts.extensions, conditional, view))
-    }
-    .await;
-    result.unwrap_or_else(|error| auth_error(routes.project, &parts.extensions, error, None, false))
+    read_inner(&routes, &project, query, &parts)
+        .await
+        .unwrap_or_else(|error| auth_error(routes.project, &parts.extensions, error, None, false))
 }
 
-fn view_response(
+async fn read_inner(
     routes: &Routes,
-    extensions: &Extensions,
-    conditional: Option<&str>,
-    view: View,
-) -> Response {
-    let mut response =
-        if conditional.is_some_and(|tags| checklist_api_base::tags_match(tags, &view.etag)) {
-            StatusCode::NOT_MODIFIED.into_response()
-        } else {
-            let data = if routes.extended {
-                view.projection()
-            } else {
-                json!(view.data)
-            };
-            (routes.project)(extensions, &json!({"data":data}))
-        };
-    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
-        response.headers_mut().insert(
-            header::ETAG,
-            HeaderValue::from_str(&view.etag).expect("ASCII settings tag"),
-        );
-        cache_control(&mut response, "private, no-cache");
+    project: &str,
+    query: Result<Query<ReadArgs>, axum::extract::rejection::QueryRejection>,
+    parts: &Parts,
+) -> Result<Response, AuthError> {
+    let Query(args) = query.map_err(|_| Error::InvalidInput)?;
+    if !identifier_valid(project) {
+        return Err(Error::InvalidInput.into());
     }
-    response
+    let access = bearer(&parts.headers)?;
+    let view = if routes.extended && checklist_store_core::is_owner_token(access) {
+        read_owner_settings(&routes.identity, access, project).await?
+    } else {
+        settings::read(&routes.identity, access, project).await?
+    };
+    if let Some(details) = view.missing_revision(args.revision) {
+        return Ok(refusal(
+            routes.project,
+            &parts.extensions,
+            StatusCode::NOT_FOUND,
+            ("NOT_FOUND", details),
+            None,
+            "unknown",
+        ));
+    }
+    let data = if routes.extended {
+        view.projection()
+    } else {
+        json!(view.data)
+    };
+    Ok(conditional_view_response(
+        routes.project,
+        &parts.extensions,
+        &parts.headers,
+        &data,
+        Some(&view.etag),
+    )?)
 }
 
 async fn read_owner_settings(

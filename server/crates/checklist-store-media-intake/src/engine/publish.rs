@@ -156,32 +156,31 @@ pub(super) async fn prepare_admission(
     auth: &Admission,
     key: &ring::aead::LessSafeKey,
 ) -> Result<Option<Value>, Fault> {
-    if let Some(value) = args.get("selection") {
-        let round = get(db, project, media::ROUND, &args["round_id"]).await?;
-        exact_revision(args, &round)?;
-        let (header, _) = compact_round(db, &round, auth).await?;
-        if args["observed_context_token"] != header["observed_context_token"] {
-            return Err(rule("MEDIA_CONTEXT_CHANGED"));
-        }
-        let token = &header["observed_context_token"];
-        match publication_selection(value).map_err(rule)? {
-            PublicationSelection::Staged { staged } => {
-                let context = basic_context_token(db, &round, auth).await?;
-                let window = staged::Window::new(key, auth, &round, &context);
-                let state = window.open(&staged)?;
-                if *token != state.observed {
-                    return Err(rule("MEDIA_CONTEXT_CHANGED"));
-                }
-                return Ok(Some(window.admission(db, &state).await?));
+    let Some(value) = args.get("selection") else { return Ok(None) };
+    let round = get(db, project, media::ROUND, &args["round_id"]).await?;
+    exact_revision(args, &round)?;
+    let (header, _) = compact_round(db, &round, auth).await?;
+    if args["observed_context_token"] != header["observed_context_token"] {
+        return Err(rule("MEDIA_CONTEXT_CHANGED"));
+    }
+    let token = &header["observed_context_token"];
+    match publication_selection(value).map_err(rule)? {
+        PublicationSelection::Staged { staged } => {
+            let context = basic_context_token(db, &round, auth).await?;
+            let window = staged::Window::new(key, auth, &round, &context);
+            let state = window.open(&staged)?;
+            if *token != state.observed {
+                return Err(rule("MEDIA_CONTEXT_CHANGED"));
             }
-            PublicationSelection::Complete {
-                window: Some(window),
-                ..
-            } => {
-                page::open::<i64>(key, &complete_scope(auth, &round, token), &window)?;
-            }
-            PublicationSelection::Complete { window: None, .. } => {}
+            return Ok(Some(window.admission(db, &state).await?));
         }
+        PublicationSelection::Complete {
+            window: Some(window),
+            ..
+        } => {
+            page::open::<i64>(key, &complete_scope(auth, &round, token), &window)?;
+        }
+        PublicationSelection::Complete { window: None, .. } => {}
     }
     Ok(None)
 }

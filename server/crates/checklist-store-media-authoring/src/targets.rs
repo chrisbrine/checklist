@@ -102,20 +102,25 @@ fn material_metadata<'a>(
     let mut material = Map::new();
     for (key, value) in metadata {
         if let Err(error) = schema.metadata(key, value) {
-            if !historical {
-                return Err(error.into());
-            }
-            *ready = false;
+            record_or_fail(historical, error.into(), ready)?;
         }
-        if let Some(material_flag) = schema.field_material(key) {
+        let material_flag = schema.field_material(key);
+        if material_flag.is_some() {
             used.insert(key.as_str());
-            if !material_flag {
-                continue;
-            }
         }
-        material.insert(key.clone(), value.clone());
+        if material_flag != Some(false) {
+            material.insert(key.clone(), value.clone());
+        }
     }
     Ok((used, material))
+}
+
+fn record_or_fail(historical: bool, fault: Fault, ready: &mut bool) -> Result<(), Fault> {
+    if !historical {
+        return Err(fault);
+    }
+    *ready = false;
+    Ok(())
 }
 
 fn present_slots<'a>(
@@ -160,13 +165,18 @@ fn candidate_slots<'a>(
             None => false,
         };
         if !compatible || !candidate_slots.insert(id) {
-            if !historical {
-                return Err(Fault::rule("INVALID_INPUT"));
-            }
-            *ready = false;
+            record_or_fail(historical, Fault::rule("INVALID_INPUT"), ready)?;
         }
     }
     Ok(candidate_slots)
+}
+
+fn copy_prev_attachments(shape: &mut Value, prev: &Record) {
+    for field in ["attachment_owner_id", "attachment_reference_ids"] {
+        if let Some(value) = prev.body.get(field) {
+            shape[field] = value.clone();
+        }
+    }
 }
 
 pub async fn save_target(
@@ -189,11 +199,7 @@ pub async fn save_target(
     );
     if let Some(prev) = prev {
         refs.push(prev.reference());
-        for field in ["attachment_owner_id", "attachment_reference_ids"] {
-            if let Some(value) = prev.body.get(field) {
-                shape[field] = value.clone();
-            }
-        }
+        copy_prev_attachments(&mut shape, prev);
     }
     if let Some(owner) = shape["attachment_owner_id"].as_str() {
         refs.push(json!({"type":"storage_job","id":owner}));

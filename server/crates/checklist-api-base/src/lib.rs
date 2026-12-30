@@ -3,6 +3,7 @@
 pub mod communication_input;
 pub mod framing;
 pub mod headers;
+pub mod http_reply;
 pub mod limits;
 pub mod mcp;
 mod query_json;
@@ -53,7 +54,7 @@ pub fn tags_match(header_value: &str, etag: &str) -> bool {
 }
 
 /// True when any `If-None-Match` header matches `etag` (rejecting wildcard `*`).
-fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
     !etag.is_empty()
         && etag != "*"
         && headers

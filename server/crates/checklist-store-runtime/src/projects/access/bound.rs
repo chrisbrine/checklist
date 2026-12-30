@@ -88,22 +88,7 @@ impl BoundOperation<'_> {
         lease: &mut Lease,
     ) -> Result<(), Error> {
         if self.method == "project_icon_import" {
-            let ctx = IconImport {
-                store: &self.service.store.admission,
-                caller: self.subject.caller(),
-                scope: self.scope,
-                run: self.run,
-                policy: self.policy,
-                project: self.project,
-            };
-            let validate = |bytes: &[u8]| {
-                validated_png_size(bytes, checklist_store_media_intake::validate_project_icon)
-            };
-            let stages = services.and_then(|s| s.stages.as_ref().map(|r| r.inner()));
-            return import_icon(ctx, stages, lease, validate, async |db, proof| {
-                self.actor(db, &proof).await
-            })
-            .await;
+            return self.run_icon_import(services, lease).await;
         }
         if let Some(services) = services
             && self.dispatch(services, lease).await?
@@ -111,6 +96,12 @@ impl BoundOperation<'_> {
             return Ok(());
         }
         self.finish(lease).await
+    }
+
+    async fn run_icon_import(&self, services: Option<&OperationServices>, lease: &mut Lease) -> Result<(), Error> {
+        let ctx = IconImport { store: &self.service.store.admission, caller: self.subject.caller(), scope: self.scope, run: self.run, policy: self.policy, project: self.project };
+        let stages = services.and_then(|s| s.stages.as_ref().map(|r| r.inner()));
+        import_icon(ctx, stages, lease, validate_icon_png, async |db, proof| self.actor(db, &proof).await).await
     }
     async fn dispatch(&self, svc: &OperationServices, lease: &mut Lease) -> Result<bool, Error> {
         let (caller, scope, run, policy) =
@@ -149,35 +140,7 @@ impl BoundOperation<'_> {
         Ok(false)
     }
     async fn delete(&self, svc: &OperationServices, lease: &mut Lease) -> Result<(), Error> {
-        let (caller, scope, run, policy) =
-            (self.subject.caller(), self.scope, self.run, self.policy);
-        use crate::media_decisions::{DeletionProgress, DeletionRun};
-        let dec = &svc.decisions;
-        let mut prep = dec.prepare_deletion(caller, scope, run).await?;
-        let store = &self.service.store;
-        for _ in 0..4 {
-            store.renew_job(lease).await?;
-            let del = DeletionRun {
-                caller,
-                scope,
-                run,
-                lease,
-                policy,
-            };
-            match dec.advance_deletion(del, &mut prep).await? {
-                DeletionProgress::Finished => return Ok(()),
-                DeletionProgress::Waiting("media_import_recovery")
-                    if store
-                        .park_media_import(self.project, lease, &prep.import_blockers())
-                        .await? =>
-                {
-                    return Ok(());
-                }
-                DeletionProgress::Waiting(_) => break,
-                DeletionProgress::Committed => (),
-            }
-        }
-        store.defer_job(lease).await
+        drive_bound_deletion(self, svc, lease).await
     }
     async fn intake(
         &self,
@@ -187,7 +150,7 @@ impl BoundOperation<'_> {
     ) -> Result<(), Error> {
         let (caller, scope, run, policy) =
             (self.subject.caller(), self.scope, self.run, self.policy);
-        use crate::media_intake::{Fault, OperationInput};
+        use crate::media_intake::OperationInput;
         let mut loaded = Value::Null;
         let adm = &self.service.store.admission;
         let intent = load_snapshot_intent(adm, Lane::Snapshot, &run.intent, &mut loaded).await?;
@@ -206,45 +169,17 @@ impl BoundOperation<'_> {
         self.service.store.renew_job(lease).await?;
         self.service
             .store
-            .finish_operation(
-                (caller, scope),
-                run,
-                lease,
-                policy,
-                async |db| match &prepared {
-                    Ok(selection) => {
-                        let mut input = input();
-                        input.selection = selection.as_ref();
-                        services.intake.apply_operation(db, input).await
-                    }
-                    Err(Fault::Rule(code, details)) => {
-                        Ok(crate::admission::TransactionWork::new(Terminal::Failure {
-                            code: (*code).into(),
-                            body: Some(ReceiptBody::Inline(details.clone())),
-                        }))
-                    }
-                    Err(Fault::Auth(_)) => Err(Error::Fenced),
-                },
-            )
+            .finish_operation((caller, scope), run, lease, policy, async |db| {
+                apply_prepared_intake(db, services, &prepared, input()).await
+            })
             .await
     }
     async fn finish(&self, lease: &mut Lease) -> Result<(), Error> {
-        let (subject, scope, run, policy, method) =
-            (self.subject, self.scope, self.run, self.policy, self.method);
-        let work = &run.intent;
+        let (subject, scope, run, policy) = (self.subject, self.scope, self.run, self.policy);
         self.service
             .store
             .finish_operation((subject.caller(), scope), run, lease, policy, async |db| {
-                let mut payload = Value::Null;
-                let intent = load_receipt_body(db, work, &mut payload).await?;
-                let actor = self.actor(db, &intent["owner_proof_id"]).await?;
-                if let Some(media) = crate::media_authoring::Method::operation(method) {
-                    return self
-                        .service
-                        .apply_media_operation(db, (media, &intent["args"]), scope, subject, actor)
-                        .await;
-                }
-                projects::execute(db, method, Some(self.project), &intent["args"], &actor).await
+                finish_bound_tx(self, db).await
             })
             .await
     }
@@ -292,4 +227,50 @@ impl BoundOperation<'_> {
         }
         Ok(Some(proof))
     }
+}
+
+fn validate_icon_png(bytes: &[u8]) -> Option<(u32, u32)> {
+    validated_png_size(bytes, checklist_store_media_intake::validate_project_icon)
+}
+
+async fn drive_bound_deletion(op: &BoundOperation<'_>, svc: &OperationServices, lease: &mut Lease) -> Result<(), Error> {
+    let (caller, scope, run, policy) = (op.subject.caller(), op.scope, op.run, op.policy);
+    use crate::media_decisions::{DeletionProgress, DeletionRun};
+    let dec = &svc.decisions;
+    let mut prep = dec.prepare_deletion(caller, scope, run).await?;
+    let store = &op.service.store;
+    for _ in 0..4 {
+        store.renew_job(lease).await?;
+        let del = DeletionRun { caller, scope, run, lease, policy };
+        match dec.advance_deletion(del, &mut prep).await? {
+            DeletionProgress::Finished => return Ok(()),
+            DeletionProgress::Waiting("media_import_recovery") if store.park_media_import(op.project, lease, &prep.import_blockers()).await? => return Ok(()),
+            DeletionProgress::Waiting(_) => break,
+            DeletionProgress::Committed => (),
+        }
+    }
+    store.defer_job(lease).await
+}
+
+async fn apply_prepared_intake(
+    db: &mut sqlx::PgConnection, services: &OperationServices,
+    prepared: &Result<Option<crate::media_intake::PreparedSelection>, crate::media_intake::Fault>,
+    mut input: crate::media_intake::OperationInput<'_>,
+) -> Result<crate::admission::TransactionWork<Terminal>, Error> {
+    use crate::media_intake::Fault;
+    match prepared {
+        Ok(selection) => { input.selection = selection.as_ref(); services.intake.apply_operation(db, input).await }
+        Err(Fault::Rule(code, details)) => Ok(crate::admission::TransactionWork::new(Terminal::Failure { code: (*code).into(), body: Some(ReceiptBody::Inline(details.clone())) })),
+        Err(Fault::Auth(_)) => Err(Error::Fenced),
+    }
+}
+
+async fn finish_bound_tx(op: &BoundOperation<'_>, db: &mut sqlx::PgConnection) -> Result<crate::admission::TransactionWork<Terminal>, Error> {
+    let mut payload = Value::Null;
+    let intent = load_receipt_body(db, &op.run.intent, &mut payload).await?;
+    let actor = op.actor(db, &intent["owner_proof_id"]).await?;
+    if let Some(media) = crate::media_authoring::Method::operation(op.method) {
+        return op.service.apply_media_operation(db, (media, &intent["args"]), op.scope, op.subject, actor).await;
+    }
+    projects::execute(db, op.method, Some(op.project), &intent["args"], &actor).await
 }

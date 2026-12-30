@@ -1,0 +1,23 @@
+[package]
+name = "checklist-object-census"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+checklist-object-operations = { path = "../checklist-object-operations" }
+futures-util.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "uuid"] }
+time = { workspace = true, features = ["formatting", "parsing"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+
+[lints]
+workspace = true

@@ -173,16 +173,20 @@ impl fmt::Display for RegistryValidationError {
                 provider_id,
                 found,
                 expected,
-            } => write!(
-                f,
-                "provider {provider_id} registry_version {found} != expected {expected}"
-            ),
+            } => {
+                write!(
+                    f,
+                    "provider {provider_id} registry_version {found} != expected {expected}"
+                )
+            }
             Self::DuplicateProviderId(id) => write!(f, "duplicate provider id: {id}"),
             Self::InvalidField {
                 provider_id,
                 field,
                 reason,
-            } => write!(f, "provider {provider_id} invalid {field}: {reason}"),
+            } => {
+                write!(f, "provider {provider_id} invalid {field}: {reason}")
+            }
         }
     }
 }

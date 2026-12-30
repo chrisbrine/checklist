@@ -131,13 +131,13 @@ fn cap_header_bytes(rendered: String) -> String {
 }
 
 fn format_utc_minute(ts: time::OffsetDateTime) -> String {
-    let utc = ts.to_offset(time::UtcOffset::UTC);
+    let u = ts.to_offset(time::UtcOffset::UTC);
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-        utc.year(),
-        u8::from(utc.month()),
-        utc.day(),
-        utc.hour(),
-        utc.minute()
+        u.year(),
+        u8::from(u.month()),
+        u.day(),
+        u.hour(),
+        u.minute()
     )
 }

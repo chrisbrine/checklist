@@ -40,8 +40,8 @@ pub(super) fn verify(output: &[u8], workspace: &Path, members: &BTreeSet<String>
             .get(&unit.package_id)
             .map_or(&[][..], Vec::as_slice);
         let audited = members.contains(&unit.package_id);
+        let build = if unit.fresh { "fresh" } else { "rebuilt" };
         check_unit(&unit, &repository, audited, out_dirs, &mut canonical).map_err(|error| {
-            let build = if unit.fresh { "fresh" } else { "rebuilt" };
             format!(
                 "dep-info for {}, {build} unit {} ({:?}, {}): {error}",
                 unit.package_id,
@@ -229,60 +229,75 @@ impl SourceScope<'_> {
         bases: &[&Path],
         canonical: &mut HashMap<PathBuf, PathBuf>,
     ) -> Result<()> {
-        let mut resolved = false;
-        for base in bases {
-            let Some(path) = canonical_path(canonical, base.join(source)) else {
-                continue;
-            };
-            resolved = true;
-            self.check_path(path)?;
-            if source.is_absolute() {
-                return Ok(());
-            }
-        }
-        if !resolved {
-            return Err(format!("cannot resolve rustc dependency {}", source.display()).into());
-        }
-        Ok(())
+        verify_scoped_source(self, source, bases, canonical)
     }
 
     fn source_bases(&self, first: &Path, entry: &Path) -> Vec<&Path> {
-        let candidates = [self.workspace, self.package];
-        // Local units commonly use workspace-relative paths. Anchor them to Cargo's entry point
-        // when it agrees. Otherwise check both known bases and refuse unresolvable paths.
-        if first.is_relative()
-            && let Ok(entry) = entry.canonicalize()
-        {
-            let matching: Vec<_> = candidates
-                .into_iter()
-                .filter(|base| {
-                    base.join(first)
-                        .canonicalize()
-                        .as_ref()
-                        .is_ok_and(|path| path == &entry)
-                })
-                .collect();
-            if !matching.is_empty() {
-                return matching;
-            }
-        }
-        candidates.to_vec()
+        resolve_source_bases(self, first, entry)
     }
 
     fn check_path(&self, path: &Path) -> Result<()> {
-        for ancestor in path.ancestors().skip(1) {
-            let directory = FileIdentity::of(&fs::metadata(ancestor)?);
-            if directory == self.repository {
-                return Err(
-                    format!("unaudited unit reads repository file {}", path.display()).into(),
-                );
-            }
-            if self.external_dirs.contains(&directory) {
-                return Ok(());
-            }
-        }
-        Ok(())
+        check_scoped_path(self, path)
     }
+}
+
+fn verify_scoped_source(
+    scope: &SourceScope<'_>,
+    source: &Path,
+    bases: &[&Path],
+    canonical: &mut HashMap<PathBuf, PathBuf>,
+) -> Result<()> {
+    let mut resolved = false;
+    for base in bases {
+        let Some(path) = canonical_path(canonical, base.join(source)) else {
+            continue;
+        };
+        resolved = true;
+        scope.check_path(path)?;
+        if source.is_absolute() {
+            return Ok(());
+        }
+    }
+    if !resolved {
+        return Err(format!("cannot resolve rustc dependency {}", source.display()).into());
+    }
+    Ok(())
+}
+
+fn resolve_source_bases<'a>(scope: &SourceScope<'a>, first: &Path, entry: &Path) -> Vec<&'a Path> {
+    let candidates = [scope.workspace, scope.package];
+    // Local units commonly use workspace-relative paths. Anchor them to Cargo's entry point
+    // when it agrees. Otherwise check both known bases and refuse unresolvable paths.
+    if first.is_relative()
+        && let Ok(entry) = entry.canonicalize()
+    {
+        let matching: Vec<_> = candidates
+            .into_iter()
+            .filter(|base| {
+                base.join(first)
+                    .canonicalize()
+                    .as_ref()
+                    .is_ok_and(|path| path == &entry)
+            })
+            .collect();
+        if !matching.is_empty() {
+            return matching;
+        }
+    }
+    candidates.to_vec()
+}
+
+fn check_scoped_path(scope: &SourceScope<'_>, path: &Path) -> Result<()> {
+    for ancestor in path.ancestors().skip(1) {
+        let directory = FileIdentity::of(&fs::metadata(ancestor)?);
+        if directory == scope.repository {
+            return Err(format!("unaudited unit reads repository file {}", path.display()).into());
+        }
+        if scope.external_dirs.contains(&directory) {
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 fn canonical_path(cache: &mut HashMap<PathBuf, PathBuf>, path: PathBuf) -> Option<&Path> {

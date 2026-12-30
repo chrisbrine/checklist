@@ -229,22 +229,7 @@ async fn replace_claim_during_registration(
         .fetch_one(&mut *db)
         .await
         .unwrap();
-    let waiting = async {
-        loop {
-            let blocked: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))
-                 AND query LIKE '%project_work_fences%')",
-            )
-            .bind(blocker)
-            .fetch_one(&fixture.pool)
-            .await
-            .unwrap();
-            if blocked {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    };
+    let waiting = poll_work_fence_waiter(&fixture.pool, blocker);
     tokio::pin!(registering);
     tokio::select! {
         _ = &mut registering => panic!("registration bypassed the project fence"),
@@ -562,5 +547,16 @@ impl RegistrationContext<'_> {
             mutation(admission, &admission.command_id.to_string()),
         )
         .await
+    }
+}
+
+async fn poll_work_fence_waiter(pool: &sqlx::PgPool, blocker: i32) {
+    loop {
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))
+             AND query LIKE '%project_work_fences%')",
+        ).bind(blocker).fetch_one(pool).await.unwrap();
+        if blocked { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }

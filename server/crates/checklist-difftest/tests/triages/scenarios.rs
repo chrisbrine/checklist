@@ -46,20 +46,9 @@ impl Server {
     async fn start() -> Arc<Self> {
         let fixture = Fixture::new().await;
         fixture.store.prepare_event_window().await.unwrap();
-        fn response(_: &Extensions, value: &Value) -> Response {
-            Json(value).into_response()
-        }
-        async fn listen(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
-            let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .unwrap();
-            let url = format!("http://{}", socket.local_addr().unwrap());
-            let app = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
-            (url, app)
-        }
         let (projects, project_app) = listen(checklist_api::projects::router(
             fixture.service.clone(),
-            response,
+            echo_response,
         ))
         .await;
         let mut server = Self {
@@ -195,46 +184,7 @@ impl Server {
     }
 
     async fn signed_triage(&self, method: &str, args: &Value, signed: &Signed) -> Value {
-        let project = &self.project;
-        let binding = self.binding(&self.fixture.owner);
-        let command_id = signed.mutation().command_id;
-        let receipt = self
-            .fixture
-            .service
-            .submit_owner(
-                &self.fixture.owner.access_token,
-                signed.command(method, Some(project), args),
-                |db, proof| {
-                    let (method, project, args, binding, command_id) = (
-                        method.to_owned(),
-                        project.clone(),
-                        args.clone(),
-                        binding.clone(),
-                        command_id.to_owned(),
-                    );
-                    Box::pin(async move {
-                        let attribution = WorkAttribution {
-                            principal: proof.principal(),
-                            session: None,
-                            owner_proof: Some(proof.proof_id()),
-                        };
-                        component_receipt(
-                            triages::fixture::command(
-                                db,
-                                &method,
-                                &project,
-                                &args,
-                                &binding,
-                                (attribution, &command_id),
-                            )
-                            .await,
-                        )
-                    })
-                },
-            )
-            .await
-            .unwrap();
-        terminal_wire(receipt)
+        submit_signed_triage(self, method, args, signed).await
     }
 
     async fn response(
@@ -433,16 +383,46 @@ fn code(wire: &Value) -> Value {
 }
 
 async fn wait_for_project_waiters(server: &Server, count: i64) {
-    tokio::time::timeout(Duration::from_secs(8),async {
-        loop {
-            let waiting:i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
-                 AND wait_event_type='Lock' AND query LIKE '%project_work_fences%FOR UPDATE%'",
-            ).fetch_one(&server.fixture.pool).await.unwrap();
-            if waiting >= count { break; }
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    }).await.expect("transaction reached the project fence after optimistic discovery");
+    tokio::time::timeout(Duration::from_secs(8), poll_project_waiters(&server.fixture.pool, count))
+        .await.expect("transaction reached the project fence after optimistic discovery");
+}
+
+async fn poll_project_waiters(pool: &sqlx::PgPool, count: i64) {
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
+             AND wait_event_type='Lock' AND query LIKE '%project_work_fences%FOR UPDATE%'",
+        ).fetch_one(pool).await.unwrap();
+        if waiting >= count { break; }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+fn echo_response(_: &Extensions, value: &Value) -> Response { Json(value).into_response() }
+
+async fn listen(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let app = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+    (url, app)
+}
+
+async fn submit_signed_triage(server: &Server, method: &str, args: &Value, signed: &Signed) -> Value {
+    let project = &server.project;
+    let binding = server.binding(&server.fixture.owner);
+    let command_id = signed.mutation().command_id;
+    let receipt = server.fixture.service.submit_owner(
+        &server.fixture.owner.access_token,
+        signed.command(method, Some(project), args),
+        |db, proof| {
+            let (m, p, a, b, c) = (method.to_owned(), project.clone(), args.clone(), binding.clone(), command_id.to_owned());
+            Box::pin(async move {
+                let attr = WorkAttribution { principal: proof.principal(), session: None, owner_proof: Some(proof.proof_id()) };
+                component_receipt(triages::fixture::command(db, &m, &p, &a, &b, (attr, &c)).await)
+            })
+        },
+    ).await.unwrap();
+    terminal_wire(receipt)
 }
 
 #[path = "membership_and_transition.rs"]

@@ -1,5 +1,12 @@
 use super::*;
 
+fn check_refresh_limit(len: usize) -> Result<(), Fault> {
+    if len >= 4096 {
+        return Err(rule("CLEANUP_INVENTORY_LIMIT"));
+    }
+    Ok(())
+}
+
 pub(super) async fn refresh_manifest(
     db: &mut PgConnection,
     round: &Record,
@@ -20,9 +27,7 @@ pub(super) async fn refresh_manifest(
     let mut page = 0;
     while let Some(members) = media::manifest::manifest_member_page(db, &old, page).await? {
         for member in members {
-            if pairs.len() >= 4096 {
-                return Err(rule("CLEANUP_INVENTORY_LIMIT"));
-            }
+            check_refresh_limit(pairs.len())?;
             let pair = refresh_member(
                 db,
                 Refresh {

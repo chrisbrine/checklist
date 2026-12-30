@@ -91,22 +91,26 @@ impl PreviewSummary {
             })
             && self.projects.windows(2).all(|pair| pair[0].id < pair[1].id)
             && self.unavailable.len() as u64 == self.unavailable_count.min(PREVIEW_LIST_LIMIT)
-            && self.unavailable.iter().all(|item| {
-                identifier_valid(&item.authority)
-                    && item.authority.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':')
-                    })
-                    && item.reason.len() <= 64
-                    && item
-                        .reason
-                        .as_bytes()
-                        .first()
-                        .is_some_and(u8::is_ascii_lowercase)
-                    && item.reason.bytes().all(|byte| {
-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
-                    })
-            })
+            && self.unavailable.iter().all(valid_unavailable_authority)
     }
+}
+
+fn valid_unavailable_authority(item: &UnavailableContent) -> bool {
+    identifier_valid(&item.authority)
+        && item
+            .authority
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':'))
+        && item.reason.len() <= 64
+        && item
+            .reason
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_lowercase)
+        && item
+            .reason
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 pub enum RestoreResult {
@@ -174,7 +178,7 @@ pub async fn verify_isolated_restore(
     Ok(outcome)
 }
 
-async fn apply_restore_fencing(tx: &mut PgConnection) -> Result<(), Error> {
+pub async fn apply_restore_fencing(tx: &mut PgConnection) -> Result<(), Error> {
     checklist_store_admission::restore_operations(tx).await?;
     sqlx::raw_sql(crate::RESTORE_SQL).execute(&mut *tx).await?;
     sqlx::raw_sql(crate::INTEGRATIONS_RESTORE_SQL)

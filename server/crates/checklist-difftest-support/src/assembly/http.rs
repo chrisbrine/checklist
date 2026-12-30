@@ -153,20 +153,22 @@ pub(super) fn required_path(variable: &str) -> PathBuf {
 
 pub(super) fn report_binary(binary: &Path) {
     static PRINT: Once = Once::new();
-    PRINT.call_once(|| {
-        let mut file = fs::File::open(binary).expect("open assembled executable for evidence");
-        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
-        let mut buffer = [0; 64 * 1024];
-        loop {
-            let read = file.read(&mut buffer).expect("hash assembled executable");
-            if read == 0 {
-                break;
-            }
-            digest.update(&buffer[..read]);
+    PRINT.call_once(|| print_binary_digest(binary));
+}
+
+fn print_binary_digest(binary: &Path) {
+    let mut file = fs::File::open(binary).expect("open assembled executable for evidence");
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).expect("hash assembled executable");
+        if read == 0 {
+            break;
         }
-        let digest = Digest::from_slice(digest.finish().as_ref()).unwrap();
-        println!("3I assembled executable SHA-256 {digest}");
-    });
+        digest.update(&buffer[..read]);
+    }
+    let digest = Digest::from_slice(digest.finish().as_ref()).unwrap();
+    println!("3I assembled executable SHA-256 {digest}");
 }
 
 pub(super) fn put(directory: &Path, name: &str, content: impl AsRef<[u8]>) -> PathBuf {

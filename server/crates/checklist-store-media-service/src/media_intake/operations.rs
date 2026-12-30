@@ -5,6 +5,37 @@ use checklist_store_projects::Actor;
 use engine::{Fault, INTAKE, IntakeWrite};
 use serde_json::json;
 
+async fn enqueue_intake_operation(
+    context: ExecutionContext<'_>,
+    db: &mut PgConnection,
+    caller: Caller<'_>,
+    work: Work<'_>,
+    proof: Option<Uuid>,
+) -> Result<TransactionWork<CommandOutcome>, Error> {
+    let mut intent = json!({"args":work.args,"owner_proof_id":proof});
+    if work.method == Method::Publish && work.args.get("selection").is_some() {
+        let scope = scope(db, caller, work.project).await?;
+        let auth = context.binding(caller, scope, proof)?;
+        match engine::prepare_admission(db, work.project, work.args, &auth, context.cursor_key)
+            .await
+        {
+            Ok(Some(pages)) => intent["_publication_pages"] = pages,
+            Ok(None) => {}
+            Err(Fault::Rule(code, details)) => {
+                return Ok(TransactionWork::new(CommandOutcome::Complete(
+                    Terminal::Failure {
+                        code: code.into(),
+                        body: Some(ReceiptBody::Inline(details)),
+                    },
+                )));
+            }
+            Err(Fault::Auth(error)) => return Err(error.into()),
+        }
+    }
+    let intent = checklist_store_admission::body_for_storage(db, &intent).await?;
+    Ok(TransactionWork::new(CommandOutcome::Queue { intent }))
+}
+
 pub async fn submit(
     context: ExecutionContext<'_>,
     db: &mut PgConnection,
@@ -13,28 +44,7 @@ pub async fn submit(
     proof: Option<Uuid>,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
     if work.method.queued() {
-        let mut intent = json!({"args":work.args,"owner_proof_id":proof});
-        if work.method == Method::Publish && work.args.get("selection").is_some() {
-            let scope = scope(db, caller, work.project).await?;
-            let auth = context.binding(caller, scope, proof)?;
-            match engine::prepare_admission(db, work.project, work.args, &auth, context.cursor_key)
-                .await
-            {
-                Ok(Some(pages)) => intent["_publication_pages"] = pages,
-                Ok(None) => {}
-                Err(Fault::Rule(code, details)) => {
-                    return Ok(TransactionWork::new(CommandOutcome::Complete(
-                        Terminal::Failure {
-                            code: code.into(),
-                            body: Some(ReceiptBody::Inline(details)),
-                        },
-                    )));
-                }
-                Err(Fault::Auth(error)) => return Err(error.into()),
-            }
-        }
-        let intent = checklist_store_admission::body_for_storage(db, &intent).await?;
-        return Ok(TransactionWork::new(CommandOutcome::Queue { intent }));
+        return enqueue_intake_operation(context, db, caller, work, proof).await;
     }
     let scope = scope(db, caller, work.project).await?;
     let result = apply_operation(

@@ -15,7 +15,6 @@ checklist-integration-intake.workspace = true
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }
 checklist-store-communication-service = { path = "../checklist-store-communication-service" }
 checklist-store-core = { path = "../checklist-store-core" }
-checklist-store-integrations.workspace = true
 checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
 checklist-store-media-intake = { path = "../checklist-store-media-intake" }

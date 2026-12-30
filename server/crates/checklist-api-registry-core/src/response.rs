@@ -160,12 +160,10 @@ impl RegistryCore {
         let no_store = checklist_api_base::cursor_bearing(&view.data);
         if no_store {
             let mut response = (self.respond())(extensions, &json!({"data":view.data}));
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            checklist_api_base::headers::no_store(&mut response);
             return response;
         }
-        let matches = etag_matches(headers, &view.etag);
+        let matches = checklist_api_base::if_none_match_matches(headers, &view.etag);
         let mut response = if matches {
             StatusCode::NOT_MODIFIED.into_response()
         } else {
@@ -246,6 +244,8 @@ pub fn build_mutation<'a>(
     }
 }
 
+pub use checklist_api_base::headers::{auth_status_code, bearer, no_store, single};
+
 fn read_rule_status(code: &str) -> StatusCode {
     match code {
         "PROJECTION_BUSY" => StatusCode::TOO_MANY_REQUESTS,
@@ -254,52 +254,6 @@ fn read_rule_status(code: &str) -> StatusCode {
         "NOT_FOUND" => StatusCode::NOT_FOUND,
         "CURSOR_RESET" => StatusCode::CONFLICT,
         "PAYLOAD_TOO_LARGE" | "RESULT_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
-        _ => StatusCode::CONFLICT,
-    }
-}
-
-fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
-    headers
-        .get_all(header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|field| field.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|tag| tag.trim().strip_prefix("W/").unwrap_or(tag.trim()) == etag)
-}
-
-pub fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Error> {
-    let mut values = headers.get_all(name).iter();
-    let first = values.next();
-    if values.next().is_some() {
-        return Err(Error::InvalidInput);
-    }
-    first
-        .map(|field| field.to_str().map_err(|_| Error::InvalidInput))
-        .transpose()
-}
-
-pub fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
-    single(headers, "authorization")?
-        .and_then(|value| checklist_api_base::headers::parse_bearer_token(value, 256))
-        .ok_or(AuthError::Unauthenticated)
-}
-
-pub fn no_store(response: &mut Response) {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-}
-
-pub fn auth_status_code(error: &AuthError) -> StatusCode {
-    match error {
-        AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
-        AuthError::Store(Error::Unauthorized | Error::OwnerProofRefused) => StatusCode::FORBIDDEN,
-        AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
-        AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
-        AuthError::Store(Error::ResultExpired) => StatusCode::GONE,
-        AuthError::Store(
-            Error::Database(_) | Error::Migration(_) | Error::Fenced | Error::ContinuityUnproved,
-        ) => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::CONFLICT,
     }
 }

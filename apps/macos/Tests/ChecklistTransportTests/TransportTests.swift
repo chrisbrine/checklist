@@ -217,184 +217,9 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(service.refreshCount, 2)
         await relaunched.close()
     }
+}
 
-    func testLostReplyRecoversCommitAndRetriesOnlySameAdmission() async throws {
-        let server = try LoopbackHTTPS()
-        defer { server.close() }
-        let vault = MemoryVault()
-        let device = SoftwareDevice()
-        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
-        let attempts = Record<Bool>()
-        let records = Record<(id: String, admission: String)>()
-        let admitted = Record<(id: String, admission: String)>()
-        let committed = Record<String>()
-        service.install(on: server) { request, reply in
-            switch (request.method, request.path) {
-            case ("POST", "/v1/command-admissions"):
-                let issued = (id: UUID().uuidString.lowercased(), admission: ScriptedService.randomSecret())
-                _ = admitted.add(issued)
-                reply.json(["command_id": issued.id, "command_admission": issued.admission],
-                           headers: ["Cache-Control": "no-store"])
-            case ("POST", "/v1/commands/human_request_answer"):
-                let id = request.headers["checklist-command-id"] ?? ""
-                let proof = request.headers["checklist-command-admission"] ?? ""
-                _ = records.add((id, proof))
-                let savedByClient = vault.readAllJournals().contains { $0.range(of: Data(proof.utf8)) != nil }
-                let valid = admitted.values.contains { $0 == (id, proof) } && service.verifiesCommand(request) && savedByClient
-                guard valid else { reply.json(403, ["error": ["code": "FORBIDDEN"]]); return true }
-                let attempt = attempts.add(valid)
-                if attempt == 1 { _ = committed.add(id); reply.drop() }
-                else if attempt == 2 { reply.drop() }
-                else { _ = committed.add(id); reply.json(Self.receipt(id)) }
-            case ("GET", "/v1/commands/\(committed.values.first ?? "")"):
-                reply.json(Self.receipt(committed.values[0]))
-            case ("GET", _) where request.path.hasPrefix("/v1/commands/"):
-                reply.json(404, ["error": ["code": "NOT_FOUND"]])
-            default: return false
-            }
-            return true
-        }
-        let client = server.client(storage: vault, device: device)
-        try await pair(client, device: device, service: service)
-        let watch = try await live(client)
-        defer { watch.cancel() }
-        let first = intent("request-1")
-        let second = intent("request-2")
-        device.permit(4)
-        let firstID = try await unknown { try await client.sendOwnerCommand(first, verifyTarget: {}) }
-        let receipt = try await client.recoverCommand(firstID)
-        XCTAssertEqual(receipt?.outcome, "committed")
-
-        let secondID = try await overlappingSend(client: client, intent: second)
-        let retry = try await client.retryOwnerCommand(secondID, verifyTarget: {})
-        XCTAssertEqual(retry.id, secondID)
-        XCTAssertEqual(retry.outcome, "committed")
-        XCTAssertEqual(admitted.values.count, 3)
-        XCTAssertEqual(attempts.values.count, 3)
-        XCTAssertTrue(records.values[1] == records.values[2])
-        let pending = try await client.pendingCommandIDs()
-        XCTAssertTrue(pending.isEmpty)
-        await client.close()
-    }
-
-    private func overlappingSend(client: ChecklistClient, intent: OwnerIntent) async throws -> String {
-        let checks = Record<Bool>()
-        let resume = Record<Bool>()
-        let competing = Task {
-            try await client.sendOwnerCommand(intent) {
-                if checks.add(true) == 2 { try await self.waitFor { !resume.values.isEmpty } }
-            }
-        }
-        defer { competing.cancel() }
-        try await waitFor { checks.values.count == 2 }
-        let secondID = try await unknown { try await client.sendOwnerCommand(intent, verifyTarget: {}) }
-        _ = resume.add(true)
-        await assertError(.outcomeUnknown(secondID)) { try await competing.value }
-        return secondID
-    }
-
-    func testUnsentOwnerCommandReleasesFormAfterPresenceOrRevisionRefusal() async throws {
-        let server = try LoopbackHTTPS()
-        defer { server.close() }
-        let vault = MemoryVault()
-        let device = SoftwareDevice()
-        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
-        let revisions = Record<Int>()
-        service.install(on: server) { request, reply in
-            switch (request.method, request.path) {
-            case ("POST", "/v1/command-admissions"):
-                reply.json(["command_id": UUID().uuidString.lowercased(),
-                            "command_admission": ScriptedService.randomSecret()], headers: ["Cache-Control": "no-store"])
-            case ("POST", "/v1/commands/human_request_answer"):
-                guard service.verifiesCommand(request), let revision = request.fields["expected_revision"] as? Int,
-                      let id = request.headers["checklist-command-id"]
-                else { reply.json(403, ["error": ["code": "FORBIDDEN"]]); return true }
-                _ = revisions.add(revision)
-                reply.json(Self.receipt(id))
-            default: return false
-            }
-            return true
-        }
-        let client = server.client(storage: vault, device: device)
-        try await pair(client, device: device, service: service)
-        let watch = try await live(client)
-        defer { watch.cancel() }
-
-        await assertError(.signingUnavailable) {
-            try await client.sendOwnerCommand(intent("presence"), verifyTarget: {})
-        }
-        let checks = Record<Bool>()
-        device.permit()
-        await assertError(.stale) {
-            try await client.sendOwnerCommand(intent("revision")) {
-                if checks.add(true) == 2 { throw ClientError.stale }
-            }
-        }
-        let pending = try await client.pendingCommandIDs()
-        XCTAssertTrue(pending.isEmpty, "Local refusals must leave no pending command")
-        XCTAssertTrue(revisions.values.isEmpty)
-
-        device.permit(2)
-        for form in ["presence", "revision"] {
-            do {
-                let receipt = try await client.sendOwnerCommand(intent(form, revision: 2), verifyTarget: {})
-                XCTAssertEqual(receipt.outcome, "committed")
-            } catch {
-                XCTFail("A freshly reviewed intent was refused for \(form)")
-            }
-        }
-        XCTAssertEqual(revisions.values, [2, 2])
-        await client.close()
-    }
-
-    func testETagsAreIsolatedByQueryGenerationIncarnationAndNoStore() async throws {
-        let server = try LoopbackHTTPS()
-        defer { server.close() }
-        let vault = MemoryVault()
-        let device = SoftwareDevice()
-        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
-        let observed = Record<Bool>()
-        let tag = "\"1-\(String(repeating: "a", count: 64))\""
-        let get: ScriptedService.Extra = { request, reply in
-            guard request.path == "/v1/projects/p/tickets" else { return false }
-            let conditional = request.headers["if-none-match"]
-            _ = observed.add(conditional == tag)
-            if conditional != nil && request.query != "mode=protected" {
-                reply.send(304, headers: ["ETag": tag, "Cache-Control": "private, no-cache"])
-            } else {
-                let policy = request.query == "mode=protected" ? "no-store" : "private, no-cache"
-                reply.json(["data": ["revision": 1]], headers: ["ETag": tag, "Cache-Control": policy])
-            }
-            return true
-        }
-        service.install(on: server, extra: get)
-        let client = server.client(storage: vault, device: device)
-        try await pair(client, device: device, service: service)
-        let path = ["v1", "projects", "p", "tickets"]
-        let a = ProjectionQuery(path, arguments: [.init(name: "mode", value: "a")], projectID: "p", scopeGeneration: "1")
-        let b = ProjectionQuery(path, arguments: [.init(name: "mode", value: "b")], projectID: "p", scopeGeneration: "1")
-        let newGrant = ProjectionQuery(path, arguments: a.arguments, projectID: "p", scopeGeneration: "2")
-        let protected = ProjectionQuery(path, arguments: [.init(name: "mode", value: "protected")],
-                                        projectID: "p", scopeGeneration: "2")
-        for query in [a, a, b, newGrant, newGrant, protected, protected] { _ = try await client.read(query) }
-        XCTAssertEqual(observed.values, [false, true, false, false, true, false, false])
-
-        let replacement = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint,
-                                          serverID: service.serverID)
-        replacement.install(on: server, extra: get)
-        await assertError(.identityChanged) { try await client.probe() }
-        await assertError(.stale) { try await client.read(a) }
-        let relaunched = server.client(storage: vault, device: device)
-        await assertError(.identityChanged) { try await relaunched.probe() }
-        await relaunched.close()
-        let displayedReplacement = try await client.unpairedServiceIdentity()
-        _ = try await client.acceptReplacement(confirmed: displayedReplacement)
-        try await pair(client, device: device, service: replacement)
-        _ = try await client.read(a)
-        XCTAssertEqual(observed.values.last, false)
-        await client.close()
-    }
-
+extension TransportTests {
     func testPlainTextRequiresCompleteUncachedUTF8WithinServerLimit() async throws {
         let server = try LoopbackHTTPS()
         defer { server.close() }
@@ -404,21 +229,7 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         let text = "\u{feff}**literal** café\n"
         service.install(on: server) { request, reply in
             guard request.path == path else { return false }
-            var headers = ["Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
-                           "ETag": "\"1-\(String(repeating: "a", count: 64))\""]
-            var status = 200
-            var bytes = Data(text.utf8)
-            switch request.query {
-            case "mode=cache": headers["Cache-Control"] = "private, no-cache"
-            case "mode=no-charset": headers["Content-Type"] = "text/plain"
-            case "mode=wrong-charset": headers["Content-Type"] = "text/plain; charset=iso-8859-1"
-            case "mode=wrong-mime": headers["Content-Type"] = "text/html; charset=utf-8"
-            case "mode=invalid-utf8": bytes = Data([0xc3, 0x28])
-            case "mode=partial": status = 206
-            case "mode=oversize": bytes = Data(repeating: 0x61, count: 8 * 1024 * 1024 + 1)
-            default: break
-            }
-            reply.send(status, bytes: bytes, headers: headers)
+            Self.sendPlainTextReply(reply, query: request.query, defaultText: text)
             return true
         }
         let client = server.client(storage: MemoryVault(), device: device)
@@ -442,6 +253,25 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
                 $0.headers["authorization"]?.hasPrefix("Bearer ") == true
         }.count, 9)
         await client.close()
+    }
+
+    private static func sendPlainTextReply(_ reply: LoopbackHTTPS.Reply, query: String?, defaultText: String) {
+        var headers = ["Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
+                       "ETag": "\"1-\(String(repeating: "a", count: 64))\""]
+        if query == "mode=oversize" {
+            reply.send(200, bytes: Data(repeating: 0x61, count: 8 * 1024 * 1024 + 1), headers: headers)
+            return
+        }
+        let headerOverrides: [String: (String, String)] = [
+            "mode=cache": ("Cache-Control", "private, no-cache"),
+            "mode=no-charset": ("Content-Type", "text/plain"),
+            "mode=wrong-charset": ("Content-Type", "text/plain; charset=iso-8859-1"),
+            "mode=wrong-mime": ("Content-Type", "text/html; charset=utf-8"),
+        ]
+        if let query, let (key, value) = headerOverrides[query] { headers[key] = value }
+        let status = query == "mode=partial" ? 206 : 200
+        let bytes = query == "mode=invalid-utf8" ? Data([0xc3, 0x28]) : Data(defaultText.utf8)
+        reply.send(status, bytes: bytes, headers: headers)
     }
 
     func testPlainTextCancellationAndScopedRevocationFenceReads() async throws {
@@ -490,6 +320,15 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         await client.close()
     }
 
+    func makeTransportHarness() throws -> (
+        server: LoopbackHTTPS, vault: MemoryVault, device: SoftwareDevice, service: ScriptedService
+    ) {
+        let server = try LoopbackHTTPS()
+        let device = SoftwareDevice()
+        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
+        return (server, MemoryVault(), device, service)
+    }
+
     func live(_ client: ChecklistClient) async throws -> Task<Void, Error> {
         let statuses = Record<StreamStatus>()
         let task = Task { try await client.watch(apply: { _, _, _ in }, status: { _ = statuses.add($0) }) }
@@ -531,14 +370,14 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         catch { XCTAssertEqual(error as? ClientError, expected) }
     }
 
-    private func unknown(_ work: () async throws -> CommandReceipt) async throws -> String {
+    func unknown(_ work: () async throws -> CommandReceipt) async throws -> String {
         do { _ = try await work() }
         catch ClientError.outcomeUnknown(let id) { return id }
         XCTFail("Expected an unknown command outcome")
         throw ClientError.invalidResponse
     }
 
-    nonisolated private static func receipt(_ id: String) -> [String: Any] {
+    nonisolated static func receipt(_ id: String) -> [String: Any] {
         ["command_id": id, "command_outcome": "committed", "data": ["answered": true]]
     }
 

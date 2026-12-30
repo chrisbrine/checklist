@@ -215,33 +215,38 @@ fn checked_scan(expected: Uuid, scan: &ProcessScan) -> Result<&HostIdentity, Ref
     }
     let thread = expected.to_string();
     for process in &scan.processes {
-        if process.role == ProcessRole::Exec && process.holds_rollout {
-            return Err(Refusal::ExecHolder);
-        }
-        if [ProcessRole::Exec, ProcessRole::OtherCodex].contains(&process.role) {
-            if process.arguments.iter().any(|arg| arg == "--last") {
-                return Err(Refusal::LastArgument);
-            }
-            if process
-                .arguments
-                .iter()
-                .any(|arg| arg.to_ascii_lowercase().contains(&thread))
-            {
-                return Err(Refusal::ThreadArgument);
-            }
-        }
-        if process.holds_rollout
-            && [
-                ProcessRole::Exec,
-                ProcessRole::OtherCodex,
-                ProcessRole::Other,
-            ]
-            .contains(&process.role)
-        {
-            return Err(Refusal::CompetingHolder);
-        }
+        check_scan_process(process, &thread)?;
     }
     scan.host.as_ref().ok_or(Refusal::HostMissing)
+}
+
+fn check_scan_process(process: &Process, thread: &str) -> Result<(), Refusal> {
+    if process.role == ProcessRole::Exec && process.holds_rollout {
+        return Err(Refusal::ExecHolder);
+    }
+    if [ProcessRole::Exec, ProcessRole::OtherCodex].contains(&process.role) {
+        if process.arguments.iter().any(|arg| arg == "--last") {
+            return Err(Refusal::LastArgument);
+        }
+        if process
+            .arguments
+            .iter()
+            .any(|arg| arg.to_ascii_lowercase().contains(thread))
+        {
+            return Err(Refusal::ThreadArgument);
+        }
+    }
+    if process.holds_rollout
+        && [
+            ProcessRole::Exec,
+            ProcessRole::OtherCodex,
+            ProcessRole::Other,
+        ]
+        .contains(&process.role)
+    {
+        return Err(Refusal::CompetingHolder);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

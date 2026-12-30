@@ -67,18 +67,7 @@ async fn reviewer_rich_message_immediate_and_replay_keep_number_tokens() {
     ] {
         let issued = server.mint(&reviewer).await;
         let wire = rich_message_wire(&issued, &task, token);
-        for _ in 0..2 {
-            let reply = send(
-                modern(&server, &reviewer.access_token, "tools/call", json!({}))
-                    .header("Mcp-Name", "message_send")
-                    .body(wire.clone()),
-            )
-            .await;
-            assert_eq!(reply.status(), StatusCode::OK);
-            let body = reply.text().await.unwrap();
-            assert!(body.contains(&format!("\"y\":{token}")), "{body}");
-            assert!(!body.contains("\"isError\":true"), "{body}");
-        }
+        assert_rich_message_twice(&server, &reviewer, &wire, token).await;
         let receipt = send(
             modern(
                 &server,
@@ -144,4 +133,24 @@ async fn disabled_assistant_send_keeps_worker_scope_and_creates_no_message() {
         .await
         .unwrap();
     assert_eq!(before, after);
+}
+
+async fn assert_rich_message_twice(
+    server: &Assembly,
+    reviewer: &Credentials,
+    wire: &str,
+    token: &str,
+) {
+    for _ in 0..2 {
+        let reply = send(
+            modern(server, &reviewer.access_token, "tools/call", json!({}))
+                .header("Mcp-Name", "message_send")
+                .body(wire.to_owned()),
+        )
+        .await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body = reply.text().await.unwrap();
+        assert!(body.contains(&format!("\"y\":{token}")), "{body}");
+        assert!(!body.contains("\"isError\":true"), "{body}");
+    }
 }

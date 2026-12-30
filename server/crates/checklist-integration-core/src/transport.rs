@@ -59,13 +59,14 @@ impl OutboundHttpRequest {
         filename: &str,
         host: String,
     ) -> Result<(), SourceError> {
-        if !manifest.url_allowed(&self.url, self.configured_host.as_deref()) {
-            return Err(SourceError::AttachmentHostDisallowed {
-                filename: filename.to_owned(),
-                host,
-            });
-        }
-        Ok(())
+        check_attachment_url_allowed(
+            manifest,
+            &self.url,
+            Some(&host),
+            self.configured_host.as_deref(),
+            filename,
+        )
+        .map(|_| ())
     }
 }
 pub fn check_attachment_url_allowed(
@@ -83,20 +84,6 @@ pub fn check_attachment_url_allowed(
         });
     }
     Ok(host)
-}
-pub fn deserialize_json_list_with_raw<T: serde::de::DeserializeOwned>(
-    raw_list: Vec<serde_json::Value>,
-    err_prefix: &str,
-) -> Result<(Vec<T>, Vec<serde_json::Value>), SourceError> {
-    let mut parsed = Vec::with_capacity(raw_list.len());
-    for entry in &raw_list {
-        let item = T::deserialize(entry).map_err(|err| SourceError::ProviderUnreachable {
-            status: None,
-            message: format!("{err_prefix}: {err}"),
-        })?;
-        parsed.push(item);
-    }
-    Ok((parsed, raw_list))
 }
 pub fn rewrite_override_url(
     override_base: &str,

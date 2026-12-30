@@ -64,26 +64,25 @@ async fn empty_replay_sends_ready_then_live_changes_for_both_cursor_forms() {
     );
 
     for form in CursorForm::BOTH {
-        let cursor = bootstrap(&server).await;
-        let mut stream = OwnerEvents::connect(&server, form.start(&cursor))
-            .await
-            .expect("start SSE from the workspace cursor");
-        let ready = match next(&mut stream).await {
-            Some(Event::Ready { cursor }) => cursor,
-            _ => panic!("{form:?} did not emit ready for an empty replay"),
-        };
-        let resumed = OwnerEvents::connect(&server, Start::Resume(&ready)).await;
-        assert!(resumed.is_ok(), "ready cursor can resume immediately");
-        drop(resumed);
-        let emitted = append(&server, 1, PROJECT).await;
-        match next(&mut stream).await {
-            Some(Event::Change { data, .. }) => {
-                assert_eq!(uuid(&data), emitted[0]);
-                assert_eq!(data["project_id"], PROJECT);
-            }
-            _ => panic!("{form:?} did not continue with the live change"),
-        }
+        assert_empty_replay_continues(&server, form).await;
     }
+}
+
+async fn assert_empty_replay_continues(server: &Assembly, form: CursorForm) {
+    let cursor = bootstrap(server).await;
+    let mut stream = OwnerEvents::connect(server, form.start(&cursor)).await.expect("start SSE from the workspace cursor");
+    let Some(Event::Ready { cursor: ready }) = next(&mut stream).await else {
+        panic!("{form:?} did not emit ready for an empty replay");
+    };
+    let resumed = OwnerEvents::connect(server, Start::Resume(&ready)).await;
+    assert!(resumed.is_ok(), "ready cursor can resume immediately");
+    drop(resumed);
+    let emitted = append(server, 1, PROJECT).await;
+    let Some(Event::Change { data, .. }) = next(&mut stream).await else {
+        panic!("{form:?} did not continue with the live change");
+    };
+    assert_eq!(uuid(&data), emitted[0]);
+    assert_eq!(data["project_id"], PROJECT);
 }
 
 #[checklist_test_pg::pg_test]

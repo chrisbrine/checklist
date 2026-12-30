@@ -9,27 +9,7 @@ import XCTest
 final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
     func testSettledDraftsRetirePastCapacityAndEvidenceDraftSurvivesRelaunch() async throws {
         let answersPath = "/v1/commands/human_request_answer"
-        let fixture = try OwnerFixture { request, reply, service in
-            if request.path.hasPrefix("/v1/projects/p/requests/") {
-                let id = String(request.path.split(separator: "/").last ?? "")
-                var row = requestRow(withReview: id == "request-1")
-                row["id"] = id
-                OwnerFixture.respond(reply, data: row)
-                return true
-            }
-            if request.path == "/v1/projects/p/review-requests/review-1/context" {
-                OwnerFixture.respond(reply, data: reviewContext())
-                return true
-            }
-            guard request.path == answersPath, let id = request.fields["request_id"] as? String else { return false }
-            if id == "unresolved" {
-                guard service.verifiesCommand(request, projectIDInBody: true) else { return false }
-                reply.drop()
-            } else {
-                OwnerFixture.accept(request, using: service, reply, data: ["id": id, "state": "answered"])
-            }
-            return true
-        }
+        let fixture = try settledDraftsFixture(answersPath: answersPath)
         try await fixture.withSession { scope in
             let client = fixture.client
             let evidence = try await OwnerRequest.read(client, entry: reviewEntry())
@@ -63,6 +43,30 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
             try await assertRelaunchedDrafts(fixture: fixture, evidenceScope: evidence.draftScope, bytes: bytes,
                                             unresolvedScope: unresolved.draftScope, commandID: pending.id)
             XCTAssertEqual(fixture.requests(answersPath).count, 35)
+        }
+    }
+
+    private func settledDraftsFixture(answersPath: String) throws -> OwnerFixture {
+        try OwnerFixture { request, reply, service in
+            if request.path.hasPrefix("/v1/projects/p/requests/") {
+                let id = String(request.path.split(separator: "/").last ?? "")
+                var row = requestRow(withReview: id == "request-1")
+                row["id"] = id
+                OwnerFixture.respond(reply, data: row)
+                return true
+            }
+            if request.path == "/v1/projects/p/review-requests/review-1/context" {
+                OwnerFixture.respond(reply, data: reviewContext())
+                return true
+            }
+            guard request.path == answersPath, let id = request.fields["request_id"] as? String else { return false }
+            if id == "unresolved" {
+                guard service.verifiesCommand(request, projectIDInBody: true) else { return false }
+                reply.drop()
+            } else {
+                OwnerFixture.accept(request, using: service, reply, data: ["id": id, "state": "answered"])
+            }
+            return true
         }
     }
 
@@ -122,30 +126,11 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
             "version": 1, "status": "open", "actionable_count": 2, "has_more": false, "rows": [mediaEntry("ready")],
         ]), status: .open, isFirstPage: true))
     }
+}
 
+extension OwnerActionsTests {
     func testExactReviewAndRequesterDeliveryWithSignedPartialAndNotChecked() async throws {
-        let fixture = try OwnerFixture { request, reply, service in
-            switch request.path {
-            case "/v1/projects/p/requests/request-1":
-                OwnerFixture.respond(reply, data: requestRow())
-            case "/v1/projects/p/review-requests/review-1/context":
-                OwnerFixture.respond(reply, data: reviewContext())
-            case "/v1/commands/human_request_answer":
-                let fields = request.fields
-                let answers = fields["answers"] as? [[String: String]] ?? []
-                let incomplete = fields["partial"] as? Bool == true || answers.contains { $0["result"] == "not_checked" }
-                OwnerFixture.accept(request, using: service, reply, data: [
-                    "state": incomplete ? "pending" : "answered", "complete": !incomplete,
-                    "response": ["origin": "human_ui", "source_session_id": "human"],
-                    "continuation_deliveries": [
-                        ["id": "requester-delivery", "recipient_session_id": "requester", "state": "queued"],
-                        ["id": "handler-delivery", "recipient_session_id": "implementer", "state": "acknowledged"],
-                    ],
-                ], allowed: fields["origin"] == nil && fields["actor"] == nil)
-            default: return false
-            }
-            return true
-        }
+        let fixture = try exactReviewFixture()
         try await fixture.withSession { scope in
             let request = try await OwnerRequest.read(fixture.client, entry: reviewEntry())
             var draft = RequestDraft(text: ["notes".opaqueID: "Observed synthetic evidence"])
@@ -177,6 +162,31 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
             guard case .committed(_, let complete) = pass else { return XCTFail("Expected recorded verdict") }
             XCTAssertEqual(complete["complete"].bool, true)
             try assertExactReviewWrites(fixture.requests("/v1/commands/human_request_answer"))
+        }
+    }
+
+    private func exactReviewFixture() throws -> OwnerFixture {
+        try OwnerFixture { request, reply, service in
+            switch request.path {
+            case "/v1/projects/p/requests/request-1":
+                OwnerFixture.respond(reply, data: requestRow())
+            case "/v1/projects/p/review-requests/review-1/context":
+                OwnerFixture.respond(reply, data: reviewContext())
+            case "/v1/commands/human_request_answer":
+                let fields = request.fields
+                let answers = fields["answers"] as? [[String: String]] ?? []
+                let incomplete = fields["partial"] as? Bool == true || answers.contains { $0["result"] == "not_checked" }
+                OwnerFixture.accept(request, using: service, reply, data: [
+                    "state": incomplete ? "pending" : "answered", "complete": !incomplete,
+                    "response": ["origin": "human_ui", "source_session_id": "human"],
+                    "continuation_deliveries": [
+                        ["id": "requester-delivery", "recipient_session_id": "requester", "state": "queued"],
+                        ["id": "handler-delivery", "recipient_session_id": "implementer", "state": "acknowledged"],
+                    ],
+                ], allowed: fields["origin"] == nil && fields["actor"] == nil)
+            default: return false
+            }
+            return true
         }
     }
 

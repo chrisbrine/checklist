@@ -121,21 +121,19 @@ pub(super) async fn admitted_stall(
     // The two-connection control lane can refuse admission while existing
     // streams recheck. Retry only a proved pre-admission 429, never an upload
     // already admitted: its one-shot grant cannot be reused.
-    let admission = async {
-        loop {
-            let mut wire = stall(fx, gateway, grant).await;
-            let Some(refusal) = capacity_refusal(fx, grant, &mut wire).await else {
-                return wire;
-            };
-            assert_eq!(refusal, 429);
-            assert_eq!(fx.admissions(Some(id(grant)), false).await, 0);
-            drop(wire);
-            sleep(Duration::from_millis(20)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), admission)
-        .await
-        .expect("capacity fixture did not obtain a durable admission")
+    tokio::time::timeout(Duration::from_secs(5), retry_admitted_stall(fx, gateway, grant))
+        .await.expect("capacity fixture did not obtain a durable admission")
+}
+
+async fn retry_admitted_stall(fx: &Fixture, gateway: &Gateway, grant: &SignedTransfer) -> TlsStream<TcpStream> {
+    loop {
+        let mut wire = stall(fx, gateway, grant).await;
+        let Some(refusal) = capacity_refusal(fx, grant, &mut wire).await else { return wire };
+        assert_eq!(refusal, 429);
+        assert_eq!(fx.admissions(Some(id(grant)), false).await, 0);
+        drop(wire);
+        sleep(Duration::from_millis(20)).await;
+    }
 }
 
 async fn capacity_refusal(

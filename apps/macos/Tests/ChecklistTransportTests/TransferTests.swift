@@ -5,6 +5,16 @@ import Security
 import XCTest
 @testable import ChecklistTransport
 
+private struct RangeCheck {
+    let server: LoopbackHTTPS
+    let scope: InstallationScope
+    let bytes: Data
+    let expiry: Date
+    let grantID: String
+}
+
+private let uploadSignedQuery = "X-Amz-SignedHeaders=content-length%3Bhost%3Bx-amz-checksum-sha256%3Bx-checklist-grant"
+
 extension TransportTests {
     func testProductionTransferUsesDedicatedPortAndRefusesOtherOrigins() async throws {
         let server = try LoopbackHTTPS()
@@ -144,7 +154,9 @@ extension TransportTests {
         XCTAssertEqual(requests.values, [true])
         await client.close()
     }
+}
 
+extension TransportTests {
     func testUploadUsesExactLengthAndRangeSubstitutionIsRefused() async throws {
         let server = try LoopbackHTTPS()
         defer { server.close() }
@@ -153,31 +165,9 @@ extension TransportTests {
         let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
         let bytes = Data("synthetic upload".utf8)
         let checksum = Data(SHA256.hash(data: bytes)).base64EncodedString()
-        let query = "X-Amz-SignedHeaders=content-length%3Bhost%3Bx-amz-checksum-sha256%3Bx-checklist-grant"
         let grantID = UUID().uuidString.lowercased()
         let transmissions = Record<Bool>()
-        service.install(on: server) { request, reply in
-            switch request.path {
-            case "/checklist-managed/staging/upload/document":
-                let exact = request.method == "PUT" && request.query == query && request.body == bytes &&
-                    request.headers["content-length"] == String(bytes.count) &&
-                    request.headers["x-amz-checksum-sha256"] == checksum &&
-                    request.headers["x-checklist-grant"] == grantID &&
-                    request.headers["transfer-encoding"] == nil && request.headers["authorization"] == nil
-                _ = transmissions.add(exact)
-                reply.send(exact ? 200 : 403, headers: ["Cache-Control": "no-store"])
-            case "/checklist-managed/projects/p/document":
-                guard request.headers["range"] == "bytes=0-2", request.headers["authorization"] == nil else {
-                    reply.send(403)
-                    return true
-                }
-                let ranged = request.query == "grant=ranged"
-                reply.send(ranged ? 206 : 200, bytes: Data(bytes.prefix(3)),
-                           headers: ["Cache-Control": "no-store", "Content-Range": "bytes 0-2/\(bytes.count)"])
-            default: return false
-            }
-            return true
-        }
+        installUploadFixture(service: service, on: server, bytes: bytes, grantID: grantID, transmissions: transmissions)
         let client = server.client(storage: vault, device: device)
         try await pair(client, device: device, service: service)
         let watching = try await live(client)
@@ -188,7 +178,7 @@ extension TransportTests {
         let file = folder.appendingPathComponent("upload")
         try bytes.write(to: file)
         let expiry = Date().addingTimeInterval(30)
-        let url = try XCTUnwrap(URL(string: "\(server.directOrigin)/checklist-managed/staging/upload/document?\(query)"))
+        let url = try XCTUnwrap(URL(string: "\(server.directOrigin)/checklist-managed/staging/upload/document?\(uploadSignedQuery)"))
         func upload(_ headers: [String: String]) -> TransferGrant {
             TransferGrant(url: url, scope: scope, projectID: "p",
                           payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256, expiresAt: expiry), headers: headers)
@@ -201,23 +191,64 @@ extension TransportTests {
         try await client.upload(file, with: upload(uploadHeaders))
         XCTAssertEqual(transmissions.values, [true])
 
-        try await checkRangeSubstitution(client: client, server: server, scope: scope, bytes: bytes, expiry: expiry, grantID: grantID)
+        let rangeCheck = RangeCheck(server: server, scope: scope, bytes: bytes, expiry: expiry, grantID: grantID)
+        try await checkRangeSubstitution(client: client, check: rangeCheck)
         await client.close()
     }
 
-    private func checkRangeSubstitution(
-        client: ChecklistClient, server: LoopbackHTTPS, scope: InstallationScope, bytes: Data, expiry: Date, grantID: String
-    ) async throws {
+    private func installUploadFixture(
+        service: ScriptedService, on server: LoopbackHTTPS, bytes: Data, grantID: String, transmissions: Record<Bool>
+    ) {
+        let checksum = Data(SHA256.hash(data: bytes)).base64EncodedString()
+        service.install(on: server) { request, reply in
+            switch request.path {
+            case "/checklist-managed/staging/upload/document":
+                Self.handleStagedUpload(request, reply, bytes: bytes, checksum: checksum, expected: (grantID, transmissions))
+            case "/checklist-managed/projects/p/document":
+                Self.handleRangedDocument(request, reply, bytes: bytes)
+            default: return false
+            }
+            return true
+        }
+    }
+
+    private static func handleStagedUpload(
+        _ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply,
+        bytes: Data, checksum: String, expected: (grantID: String, transmissions: Record<Bool>)
+    ) {
+        let exact = request.method == "PUT" && request.query == uploadSignedQuery && request.body == bytes &&
+            request.headers["content-length"] == String(bytes.count) &&
+            request.headers["x-amz-checksum-sha256"] == checksum &&
+            request.headers["x-checklist-grant"] == expected.grantID &&
+            request.headers["transfer-encoding"] == nil && request.headers["authorization"] == nil
+        _ = expected.transmissions.add(exact)
+        reply.send(exact ? 200 : 403, headers: ["Cache-Control": "no-store"])
+    }
+
+    private static func handleRangedDocument(
+        _ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, bytes: Data
+    ) {
+        guard request.headers["range"] == "bytes=0-2", request.headers["authorization"] == nil else {
+            reply.send(403)
+            return
+        }
+        let ranged = request.query == "grant=ranged"
+        reply.send(ranged ? 206 : 200, bytes: Data(bytes.prefix(3)),
+                   headers: ["Cache-Control": "no-store", "Content-Range": "bytes 0-2/\(bytes.count)"])
+    }
+
+    private func checkRangeSubstitution(client: ChecklistClient, check: RangeCheck) async throws {
         func range(_ grant: String) -> TransferGrant {
             TransferGrant(
-                url: URL(string: "\(server.directOrigin)/checklist-managed/projects/p/document?grant=\(grant)")!,
-                scope: scope, projectID: "p",
-                payload: .init(bytes: 3, sha256: Data(bytes.prefix(3)).sha256, expiresAt: expiry, range: 0..<3, objectBytes: Int64(bytes.count)),
-                headers: ["Range": "bytes=0-2", "x-checklist-grant": grantID]
+                url: URL(string: "\(check.server.directOrigin)/checklist-managed/projects/p/document?grant=\(grant)")!,
+                scope: check.scope, projectID: "p",
+                payload: .init(bytes: 3, sha256: Data(check.bytes.prefix(3)).sha256, expiresAt: check.expiry,
+                               range: 0..<3, objectBytes: Int64(check.bytes.count)),
+                headers: ["Range": "bytes=0-2", "x-checklist-grant": check.grantID]
             )
         }
         let ranged = try await client.downloadPreview(range("ranged"))
-        XCTAssertEqual(ranged, Data(bytes.prefix(3)))
+        XCTAssertEqual(ranged, Data(check.bytes.prefix(3)))
         await assertError(.integrity) { try await client.downloadPreview(range("substitution")) }
     }
 }

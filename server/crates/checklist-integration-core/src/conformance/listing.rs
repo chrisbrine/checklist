@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::conformance::{ConformanceFailure, ConformanceScenario, ensure};
+use crate::conformance::{ConformanceFailure, ConformanceScenario, ensure, list_changed_page};
 use crate::manifest::ProviderCategory;
-use crate::model::{LinkCursorState, LinkFilterConfig};
-use crate::source::{ChangedItemsRequest, IssueSource};
+use crate::model::LinkCursorState;
+use crate::source::IssueSource;
 
 const SCOPE_CHECK: &str = "scope_paging";
 const ITEMS_CHECK: &str = "changed_items_paging_overlap_etag_and_pr_exclusion";
@@ -51,8 +51,7 @@ async fn page_all_scopes(
     source: &dyn IssueSource,
     scenario: &ConformanceScenario,
 ) -> Result<BTreeSet<String>, ConformanceFailure> {
-    let mut cursor: Option<String> = None;
-    let mut seen = BTreeSet::new();
+    let (mut cursor, mut seen) = (None::<String>, BTreeSet::new());
     for _ in 0..100 {
         let page = source
             .list_scopes(
@@ -64,7 +63,7 @@ async fn page_all_scopes(
             )
             .await
             .map_err(ConformanceFailure::wrap(SCOPE_CHECK, "list_scopes"))?;
-        seen.extend(page.scopes.into_iter().map(|scope| scope.canonical_id));
+        seen.extend(page.scopes.into_iter().map(|s| s.canonical_id));
         if !page.has_more {
             ensure(
                 page.next_cursor.is_none(),
@@ -104,7 +103,24 @@ pub(super) async fn check_changed_items(
             )?;
         }
     }
-    check_overlap_rewind(source, scenario, &seen).await?;
+    if let Some(base_ts) = scenario.cursor_before_overlap.since_timestamp {
+        let overlap = LinkCursorState {
+            since_timestamp: Some(base_ts),
+            opaque_cursor: None,
+            etag: None,
+        };
+        ensure(
+            overlap.effective_since() < Some(base_ts),
+            ITEMS_CHECK,
+            "LinkCursorState::effective_since did not rewind by overlap window",
+        )?;
+        let second_pass = page_all_changed_items(source, scenario, &overlap).await?;
+        ensure(
+            seen.is_subset(&second_pass),
+            ITEMS_CHECK,
+            "cursor overlap pass missed items",
+        )?;
+    }
     check_conditional_etag(source, scenario).await
 }
 
@@ -113,21 +129,12 @@ async fn page_all_changed_items(
     scenario: &ConformanceScenario,
     initial_cursor: &LinkCursorState,
 ) -> Result<BTreeSet<String>, ConformanceFailure> {
-    let mut cursor = initial_cursor.clone();
-    let filters = LinkFilterConfig::default();
-    let mut seen = BTreeSet::new();
+    let (mut cursor, mut seen) = (initial_cursor.clone(), BTreeSet::new());
     for _ in 0..100 {
-        let request = ChangedItemsRequest {
-            scope: &scenario.primary_scope,
-            cursor: &cursor,
-            filters: &filters,
-            limit: 1,
-        };
-        let page = source
-            .list_changed_items(&scenario.ctx, &scenario.valid_credential, request)
+        let page = list_changed_page(source, scenario, &scenario.primary_scope, &cursor, 1)
             .await
             .map_err(ConformanceFailure::wrap(ITEMS_CHECK, "list_changed_items"))?;
-        seen.extend(page.items.into_iter().map(|item| item.external_id));
+        seen.extend(page.items.into_iter().map(|i| i.external_id));
         if !page.has_more {
             return Ok(seen);
         }
@@ -141,32 +148,6 @@ async fn page_all_changed_items(
     ))
 }
 
-async fn check_overlap_rewind(
-    source: &dyn IssueSource,
-    scenario: &ConformanceScenario,
-    first_pass: &BTreeSet<String>,
-) -> Result<(), ConformanceFailure> {
-    let Some(base_ts) = scenario.cursor_before_overlap.since_timestamp else {
-        return Ok(());
-    };
-    let overlap_cursor = LinkCursorState {
-        since_timestamp: Some(base_ts),
-        opaque_cursor: None,
-        etag: None,
-    };
-    ensure(
-        overlap_cursor.effective_since() < Some(base_ts),
-        ITEMS_CHECK,
-        "LinkCursorState::effective_since did not rewind by overlap window",
-    )?;
-    let second_pass = page_all_changed_items(source, scenario, &overlap_cursor).await?;
-    ensure(
-        first_pass.is_subset(&second_pass),
-        ITEMS_CHECK,
-        "cursor overlap pass missed items",
-    )
-}
-
 async fn check_conditional_etag(
     source: &dyn IssueSource,
     scenario: &ConformanceScenario,
@@ -174,21 +155,13 @@ async fn check_conditional_etag(
     if !source.manifest().capabilities.conditional_etag {
         return Ok(());
     }
-    let Some(etag_cursor) = &scenario.etag_cursor else {
-        return Err(ConformanceFailure::new(
+    let etag_cursor = scenario.etag_cursor.as_ref().ok_or_else(|| {
+        ConformanceFailure::new(
             ITEMS_CHECK,
             "capabilities.conditional_etag is true but scenario.etag_cursor is None",
-        ));
-    };
-    let filters = LinkFilterConfig::default();
-    let request = ChangedItemsRequest {
-        scope: &scenario.primary_scope,
-        cursor: etag_cursor,
-        filters: &filters,
-        limit: 10,
-    };
-    let page = source
-        .list_changed_items(&scenario.ctx, &scenario.valid_credential, request)
+        )
+    })?;
+    let page = list_changed_page(source, scenario, &scenario.primary_scope, etag_cursor, 10)
         .await
         .map_err(ConformanceFailure::wrap(ITEMS_CHECK, "ETag 304 check"))?;
     ensure(

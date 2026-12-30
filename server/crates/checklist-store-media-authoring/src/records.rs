@@ -179,15 +179,20 @@ async fn divide(db: &mut PgConnection, record: &Record) -> Result<(Value, Option
                     "proposed_type_revision_id",
                 ],
             );
-            if let Some(metadata) = record.body.get("metadata") {
-                let bytes = serde_json::to_vec(metadata).map_err(|_| Error::InvalidInput)?;
-                if !bytes.windows(6).any(|w| w == b"\\u0000") {
-                    index["metadata"] = metadata.clone();
-                }
+            if let Some(metadata) = indexable_metadata(&record.body)? {
+                index["metadata"] = metadata;
             }
             (index, Some(payload))
         }
     })
+}
+
+fn indexable_metadata(body: &Value) -> Result<Option<Value>, Error> {
+    let Some(metadata) = body.get("metadata") else {
+        return Ok(None);
+    };
+    let bytes = serde_json::to_vec(metadata).map_err(|_| Error::InvalidInput)?;
+    Ok((!bytes.windows(6).any(|w| w == b"\\u0000")).then(|| metadata.clone()))
 }
 
 /// Mutable parents and immutable evidence share the contracted table.

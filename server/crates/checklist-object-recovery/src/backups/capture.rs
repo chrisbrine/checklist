@@ -233,9 +233,7 @@ impl Captures {
         .await?;
         if self.recovery.absent(&metadata.database.locator).await? {
             let staged = attempt_path(path, database_id)?;
-            if path_exists(&staged).await? {
-                complete_file(&staged, path).await?;
-            }
+            complete_staged_if_present(&staged, path).await?;
         }
         let file = RecoveryFile::Database(database_id);
         Box::pin(self.publish_file(db, &id, file, path, &metadata.database)).await?;
@@ -283,6 +281,13 @@ impl Captures {
         release_effect(db).await;
         result
     }
+}
+
+async fn complete_staged_if_present(staged: &Path, path: &Path) -> Res<()> {
+    if path_exists(staged).await? {
+        complete_file(staged, path).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

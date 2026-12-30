@@ -189,9 +189,7 @@ impl Client {
         let mut client = Self::new(Socket::new(socket)?, tls);
         while client.tls.is_handshaking() {
             client.flush().await?;
-            if !client.poll_record().await? {
-                return Err(Error::Closed);
-            }
+            client.poll_record().await?.then_some(()).ok_or(Error::Closed)?;
         }
         client.flush().await?;
         Ok(client)
@@ -201,11 +199,7 @@ impl Client {
         self.tls.server_name()
     }
     pub(super) fn has_buffered_plaintext(&mut self) -> Result<bool, Error> {
-        while self.plaintext == 0 && !self.unread.is_empty() && !self.peer_closed {
-            if !self.process_ciphertext()? {
-                break;
-            }
-        }
+        while self.plaintext == 0 && !self.unread.is_empty() && !self.peer_closed && self.process_ciphertext()? {}
         Ok(self.plaintext != 0)
     }
     pub(super) fn wants_write(&self) -> bool {

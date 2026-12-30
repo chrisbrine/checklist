@@ -14,6 +14,7 @@ checklist-store-backup-records = { path = "../checklist-store-backup-records" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-runtime = { path = "../checklist-store-runtime" }
 futures-util.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["uuid"] }
 tokio.workspace = true

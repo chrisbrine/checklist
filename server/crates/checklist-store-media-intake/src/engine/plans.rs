@@ -183,18 +183,11 @@ async fn freeze(
         body["capture_state"] = json!("uncommitted");
         body.as_object_mut().expect("row").remove("capture_error");
         body["record_references"] = json!([intake.reference(), plan.reference()]);
-        let mut row = Record {
+        let row = Record {
             family: ROW,
             body: std::mem::take(body),
         };
-        if first {
-            media::insert_record(db, &row, auth.proof).await?;
-            if row.body["object_project_id"] == project && row.body["media_kind"].is_string() {
-                media::targets::link_original(db, &row, &row.body).await?;
-            }
-        } else {
-            media::replace_head(db, &mut row).await?;
-        }
+        save_plan_row(db, &project, first, row, auth).await?;
     }
     intake.body["plan_id"] = json!(plan.id());
     intake.body["plan_revision"] = json!(next);
@@ -266,22 +259,31 @@ fn validate_groups(rows: &[Record], schema: &Value) -> Result<(), Fault> {
             return Err(rule("MEDIA_MAPPING_REQUIRED"));
         }
         if row.body["capture_state"] == "committed" {
-            let candidate = stored(&row.body["candidate_id"])?;
-            // Resolutions may change uncommitted rows. They must leave each
-            // already captured slot in the same immutable candidate.
-            let same_rank = group
-                .committed_candidates
-                .insert(candidate, rank)
-                .is_none_or(|prior| prior == rank);
-            let same_candidate = group
-                .committed_ranks
-                .insert(rank, candidate)
-                .is_none_or(|prior| prior == candidate);
-            if !same_rank || !same_candidate {
-                return Err(rule("MEDIA_MAPPING_REQUIRED"));
-            }
+            check_committed_candidate_rank(group, row, rank)?;
         }
     }
+    Ok(())
+}
+
+async fn save_plan_row(db: &mut PgConnection, project: &str, first: bool, mut row: Record, auth: &Admission) -> Result<(), Fault> {
+    if first {
+        media::insert_record(db, &row, auth.proof).await?;
+        if row.body["object_project_id"] == project && row.body["media_kind"].is_string() {
+            media::targets::link_original(db, &row, &row.body).await?;
+        }
+    } else {
+        media::replace_head(db, &mut row).await?;
+    }
+    Ok(())
+}
+
+fn check_committed_candidate_rank<'a>(group: &mut GroupRanks<'a>, row: &'a Record, rank: u64) -> Result<(), Fault> {
+    let candidate = stored(&row.body["candidate_id"])?;
+    // Resolutions may change uncommitted rows. They must leave each
+    // already captured slot in the same immutable candidate.
+    let same_rank = group.committed_candidates.insert(candidate, rank).is_none_or(|p| p == rank);
+    let same_candidate = group.committed_ranks.insert(rank, candidate).is_none_or(|p| p == candidate);
+    if !same_rank || !same_candidate { return Err(rule("MEDIA_MAPPING_REQUIRED")); }
     Ok(())
 }
 
@@ -293,17 +295,9 @@ struct GroupRanks<'a> {
 }
 
 fn validate_selection(rows: &[Record], selected: &[&str]) -> Result<Vec<usize>, Fault> {
-    let by_id: BTreeMap<_, _> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.body["disposition"] == "include")
-        .map(|(i, row)| (row.id(), i))
-        .collect();
-    let indices = selected
-        .iter()
-        .map(|id| by_id.get(id).copied().ok_or_else(|| rule("INVALID_INPUT")))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(indices)
+    let by_id: BTreeMap<_, _> = rows.iter().enumerate()
+        .filter(|(_, r)| r.body["disposition"] == "include").map(|(i, r)| (r.id(), i)).collect();
+    selected.iter().map(|id| by_id.get(id).copied().ok_or_else(|| rule("INVALID_INPUT"))).collect()
 }
 
 async fn capture_chunk(
@@ -409,21 +403,11 @@ fn preview_row(
     row
 }
 fn frozen_entries(rows: &[Value]) -> Vec<Value> {
-    rows.iter()
-        .map(|row| {
-            let mut entry = row.clone();
-            for key in [
-                "record_references",
-                "revision",
-                "author",
-                "origin",
-                "created_at",
-                "author_session_id",
-                "updated_at",
-            ] {
-                entry.as_object_mut().expect("row").remove(key);
-            }
-            entry
-        })
-        .collect::<Vec<_>>()
+    rows.iter().map(|row| {
+        let mut entry = row.clone();
+        for key in ["record_references", "revision", "author", "origin", "created_at", "author_session_id", "updated_at"] {
+            entry.as_object_mut().expect("row").remove(key);
+        }
+        entry
+    }).collect()
 }

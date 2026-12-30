@@ -160,25 +160,34 @@ async fn overlapping_snapshot_cleanup_allows_both_first_pages() {
     assert_eq!(snapshots, 2);
 }
 
+async fn poll_snapshot_requests(pool: &sqlx::PgPool) {
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT pid) FROM pg_locks
+             WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
+             AND relation='checklist.query_snapshots'::regclass AND NOT granted",
+        ).fetch_one(pool).await.unwrap();
+        if waiting == 2 { break; }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 async fn wait_for_snapshot_requests(pool: &sqlx::PgPool) {
-    tokio::time::timeout(Duration::from_millis(400), async {
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(DISTINCT pid) FROM pg_locks
-                 WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
-                 AND relation='checklist.query_snapshots'::regclass AND NOT granted",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if waiting == 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("both requests must reach the snapshot table");
+    tokio::time::timeout(Duration::from_millis(400), poll_snapshot_requests(pool))
+        .await.expect("both requests must reach the snapshot table");
+}
+
+async fn ensure_round_items(h: &Harness, round_id: &Value, items: &mut Vec<Value>, size: usize) {
+    while items.len() < size {
+        items.push(h.ok("media_item_create", "owner", json!({"round_id":round_id,"title":format!("Item {}",items.len())})).await);
+    }
+}
+
+async fn assert_expired_payload_deleted(pool: &sqlx::PgPool, expired_payload: Option<Uuid>) {
+    let Some(payload) = expired_payload else { return };
+    let still_exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM checklist.payloads WHERE id=$1)")
+        .bind(payload).fetch_one(pool).await.unwrap();
+    assert!(!still_exists);
 }
 
 #[checklist_test_pg::pg_test]
@@ -188,16 +197,7 @@ async fn item_cursors_fit_https_and_freeze_100_and_101_items() {
     let mut items = Vec::new();
     let mut expired_payload = None;
     for size in [100, 101] {
-        while items.len() < size {
-            items.push(
-                h.ok(
-                    "media_item_create",
-                    "owner",
-                    json!({"round_id":round["id"],"title":format!("Item {}",items.len())}),
-                )
-                .await,
-            );
-        }
+        ensure_round_items(&h, &round["id"], &mut items, size).await;
         items.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
         let args = json!({"round_id":round["id"],"limit":1});
         let page = h.ok("media_round_get", "worker", args.clone()).await;
@@ -215,15 +215,7 @@ async fn item_cursors_fit_https_and_freeze_100_and_101_items() {
         assert_ne!(unseen["draft_target_id"], edited["draft_target_id"]);
 
         assert_frozen_cursor(&h, &round, &page, &items, size).await;
-        if let Some(payload) = expired_payload {
-            let still_exists: bool =
-                sqlx::query_scalar("SELECT EXISTS (SELECT FROM checklist.payloads WHERE id=$1)")
-                    .bind(payload)
-                    .fetch_one(&h.fixture.pool)
-                    .await
-                    .unwrap();
-            assert!(!still_exists);
-        }
+        assert_expired_payload_deleted(&h.fixture.pool, expired_payload).await;
         expired_payload = Some(
             sqlx::query_scalar::<_, Uuid>(
                 "UPDATE checklist.query_snapshots SET expires_at=statement_timestamp()
@@ -436,40 +428,21 @@ async fn signed_item_commands_accept_exact_limit_and_reject_one_byte_over() {
 async fn missing_or_invalid_admission_keeps_original_id_and_unknown_outcome() {
     let h = Harness::new().await;
     for proof in [None, Some("invalid")] {
-        let mut request = h
-            .writer(
-                "media_type_create",
-                "owner",
-                PROJECT,
-                &json!({"title":"No admission"}),
-            )
-            .await
-            .build()
-            .unwrap();
-        let id = request.headers()["checklist-command-id"]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        request.headers_mut().remove("checklist-command-admission");
-        if let Some(proof) = proof {
-            request.headers_mut().insert(
-                "checklist-command-admission",
-                header::HeaderValue::from_static(proof),
-            );
-        }
-        let (status, response) = Harness::decode(h.client.execute(request).await.unwrap()).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{response}");
-        assert_eq!(response["error"]["code"], "COMMAND_ADMISSION_REQUIRED");
-        assert_eq!(response["command_id"], id);
-        assert_eq!(response["command_outcome"], "unknown");
-        assert!(matches!(
-            h.fixture
-                .service
-                .owner_receipt(&h.fixture.owner.access_token, Some(PROJECT), &id)
-                .await,
-            Err(checklist_store_core::Error::NotFound)
-        ));
+        assert_invalid_admission_outcome(&h, proof).await;
     }
+}
+
+async fn assert_invalid_admission_outcome(h: &Harness, proof: Option<&'static str>) {
+    let mut request = h.writer("media_type_create", "owner", PROJECT, &json!({"title":"No admission"})).await.build().unwrap();
+    let id = request.headers()["checklist-command-id"].to_str().unwrap().to_owned();
+    request.headers_mut().remove("checklist-command-admission");
+    request.headers_mut().extend(proof.map(|p| (header::HeaderName::from_static("checklist-command-admission"), header::HeaderValue::from_static(p))));
+    let (status, response) = Harness::decode(h.client.execute(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert_eq!(response["error"]["code"], "COMMAND_ADMISSION_REQUIRED");
+    assert_eq!(response["command_id"], id);
+    assert_eq!(response["command_outcome"], "unknown");
+    assert!(matches!(h.fixture.service.owner_receipt(&h.fixture.owner.access_token, Some(PROJECT), &id).await, Err(checklist_store_core::Error::NotFound)));
 }
 
 #[checklist_test_pg::pg_test]

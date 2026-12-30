@@ -11,7 +11,7 @@ use checklist_domain::{
     metrics::{PROMETHEUS_CONTENT_TYPE, valid_operator_metrics_request},
 };
 use std::{
-    future::{Future, IntoFuture},
+    future::Future,
     io,
     net::IpAddr,
     pin::Pin,
@@ -23,9 +23,8 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     signal::unix::{SignalKind, signal},
-    time::{Instant, Sleep, sleep_until},
+    time::{Instant, Sleep, sleep_until, timeout},
 };
-
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -36,56 +35,54 @@ use crate::{
 pub(crate) const WRITE_TIME: Duration = Duration::from_secs(5);
 
 pub(crate) async fn serve(gateway: Gateway) -> Result<()> {
-    let listener = TcpListener::bind(gateway.config.listen_addr)
-        .await
-        .map_err(|_| Failure("cannot bind private ingress listener"))?;
     let listener = Ingress {
-        listener,
+        listener: TcpListener::bind(gateway.config.listen_addr)
+            .await
+            .map_err(|_| Failure("cannot bind private ingress listener"))?,
         peer: gateway.config.caddy_peer_ip,
     };
     let stopping = gateway.stopping.clone();
-    let op_listener = match gateway.config.operator_listen_addr {
-        Some(addr) => Some(
-            TcpListener::bind(addr)
+    let gateway = Arc::new(gateway);
+    let op_task = match gateway.config.operator_listen_addr {
+        Some(addr) => {
+            let l = TcpListener::bind(addr)
                 .await
-                .map_err(|_| Failure("cannot bind operator listener"))?,
-        ),
+                .map_err(|_| Failure("cannot bind operator listener"))?;
+            let (m, stop) = (Arc::clone(&gateway.metrics), stopping.clone());
+            Some(tokio::spawn(async move {
+                let _ = axum::serve(l, operator_router(m))
+                    .with_graceful_shutdown(stop.cancelled_owned())
+                    .await;
+            }))
+        }
         None => None,
     };
-    let gateway = Arc::new(gateway);
-    let op_task = op_listener.map(|l| spawn_operator(l, Arc::clone(&gateway.metrics), &stopping));
     let app = Router::new().fallback(dispatch).with_state(gateway);
     let mut terminate =
         signal(SignalKind::terminate()).map_err(|_| Failure("cannot watch SIGTERM"))?;
     let server = axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
         .with_graceful_shutdown(stopping.clone().cancelled_owned());
     let mut server = std::pin::pin!(server.into_future());
-    let outcome = tokio::select! {
-        res = &mut server => res.map_err(|_| Failure("private ingress failed")),
-        _ = terminate.recv() => Ok(()),
-        _ = tokio::signal::ctrl_c() => Ok(()),
-    };
+    let mut sigterm = std::pin::pin!(terminate.recv());
+    let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
+    let outcome = std::future::poll_fn(|cx| {
+        if let Poll::Ready(res) = server.as_mut().poll(cx) {
+            return Poll::Ready(res.map_err(|_| Failure("private ingress failed")));
+        }
+        if sigterm.as_mut().poll(cx).is_ready() || ctrl_c.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        Poll::Pending
+    })
+    .await;
     stopping.cancel();
     if outcome.is_ok() {
-        let _ = tokio::time::timeout(WRITE_TIME, &mut server).await;
+        let _ = timeout(WRITE_TIME, &mut server).await;
     }
     if let Some(task) = op_task {
-        let _ = tokio::time::timeout(WRITE_TIME, task).await;
+        let _ = timeout(WRITE_TIME, task).await;
     }
     outcome
-}
-
-fn spawn_operator(
-    listener: TcpListener,
-    metrics: Arc<GatewayMetrics>,
-    stopping: &CancellationToken,
-) -> tokio::task::JoinHandle<()> {
-    let stop = stopping.clone();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, operator_router(metrics))
-            .with_graceful_shutdown(stop.cancelled_owned())
-            .await;
-    })
 }
 
 pub(crate) fn operator_router(metrics: Arc<GatewayMetrics>) -> Router {
@@ -95,12 +92,12 @@ pub(crate) fn operator_router(metrics: Arc<GatewayMetrics>) -> Router {
 }
 
 async fn operator_metrics(State(m): State<Arc<GatewayMetrics>>, req: Request) -> Response {
-    let (uri, hdrs) = (req.uri(), req.headers());
+    let hdrs = req.headers();
     let len = hdrs
         .get(header::CONTENT_LENGTH)
         .map(axum::http::HeaderValue::as_bytes);
     if !valid_operator_metrics_request(
-        uri.query().is_some(),
+        req.uri().query().is_some(),
         hdrs.contains_key(header::TRANSFER_ENCODING),
         len,
     ) {
@@ -168,6 +165,18 @@ struct DeadlineSocket {
 }
 
 impl DeadlineSocket {
+    fn write_poll<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        poll_io: impl FnOnce(Pin<&mut TcpStream>, &mut Context<'_>) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        if self.closed.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
+        let output = poll_io(Pin::new(&mut self.socket), cx);
+        self.write_deadline(cx, output)
+    }
+
     fn write_deadline<T>(
         &mut self,
         cx: &mut Context<'_>,
@@ -212,19 +221,11 @@ impl AsyncWrite for DeadlineSocket {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if self.closed.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
-        }
-        let output = Pin::new(&mut self.socket).poll_write(cx, bytes);
-        self.write_deadline(cx, output)
+        self.write_poll(cx, |s, cx| s.poll_write(cx, bytes))
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.closed.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
-        }
-        let output = Pin::new(&mut self.socket).poll_flush(cx);
-        self.write_deadline(cx, output)
+        self.write_poll(cx, |s, cx| s.poll_flush(cx))
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

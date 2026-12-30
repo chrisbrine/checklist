@@ -161,34 +161,13 @@ pub(super) async fn inspect(
             "status":"missing","error_code":"MEDIA_SOURCE_UNAVAILABLE"});
         let destination = match &source {
             Some(source) => {
-                total = total
-                    .checked_add(source.size as u64)
-                    .filter(|n| *n <= MAX_SELECTED_BYTES)
-                    .ok_or_else(|| rule("CAPACITY_EXCEEDED"))?;
-                row["name"] = json!(source.name);
-                let (stem, _) = source.name.rsplit_once('.').unwrap_or((&source.name, ""));
-                row["stem"] = json!(stem);
-                let destination = if let Some(id) = selection.capture_object_id {
-                    object(db, id, round.project(), auth, false).await?
-                } else {
-                    (source.project_id == round.project()).then(|| source.clone())
-                };
-                if let Some(d) = destination.as_ref().filter(|d| {
-                    d.size == source.size
-                        && d.digest == source.digest
-                        && round.body["task_id"] == json!(d.ticket_id)
-                }) {
-                    row["object_id"] = json!(d.id);
-                    row["object_version"] = json!(d.version);
-                    row["object_project_id"] = json!(d.project_id);
-                    row["object_ticket_id"] = json!(d.ticket_id);
-                }
-                row["object_required"] = json!(true);
-                row["sha256"] = json!(source.digest);
-                row["size"] = json!(source.size);
-                row["status"] = json!("unsupported");
-                row["error_code"] = json!("MEDIA_UNSUPPORTED");
-                destination
+                populate_source_row(
+                    db,
+                    (round, auth, &selection),
+                    source,
+                    (&mut row, &mut total),
+                )
+                .await?
             }
             None => None,
         };
@@ -216,29 +195,7 @@ impl SelectionRows {
     }
 
     async fn classify(&mut self, verifier: &dyn FileVerifier) {
-        for (row, (_, source, _)) in self.rows.iter_mut().zip(&self.sources) {
-            let Some(source) = source else { continue };
-            let file = MediaFile {
-                object_id: source.id,
-                object_version: source.version,
-                bucket: &source.bucket,
-                key: &source.key,
-                name: &source.name,
-                sha256: &source.digest,
-                size: source.size as u64,
-            };
-            let text_candidate = file.text_candidate();
-            match verifier.classify(file).await {
-                Some(MediaInspection::Text(proof))
-                    if !text_candidate
-                        || proof.object_id != source.id
-                        || proof.object_version != source.version
-                        || proof.sha256 != source.digest
-                        || proof.size != source.size as u64 => {}
-                Some(inspection) => inspection.mark(row),
-                None => {}
-            }
-        }
+        classify_selection_rows(&mut self.rows, &self.sources, verifier).await;
     }
 
     pub(super) async fn checked_rows(
@@ -250,59 +207,82 @@ impl SelectionRows {
         if self.round_revision != round.revision() {
             return Err(rule("MEDIA_CONTEXT_CHANGED"));
         }
-        for (source_id, source, dest) in &self.sources {
-            let current = object(db, *source_id, round.project(), auth, auth.owner).await?;
-            if current != *source {
-                return Err(rule("MEDIA_CONTEXT_CHANGED"));
-            }
-            if let Some(destination) = dest.as_ref().filter(|d| d.id != *source_id)
-                && object(db, destination.id, round.project(), auth, false)
-                    .await?
-                    .as_ref()
-                    != Some(destination)
-            {
-                return Err(rule("MEDIA_CONTEXT_CHANGED"));
-            }
-        }
+        verify_selection_sources(db, &self.sources, round.project(), auth).await?;
         Ok(self.rows.clone())
     }
 }
 
-pub(super) fn validate_sources(sources: &Value) -> Result<(), Fault> {
-    for source in array(sources) {
-        parse_source(source)?;
+async fn populate_source_row(
+    db: &mut PgConnection, (round, auth, selection): (&Record, &Admission, &Selection),
+    source: &Object, (row, total): (&mut Value, &mut u64),
+) -> Result<Option<Object>, Fault> {
+    *total = total.checked_add(source.size as u64).filter(|n| *n <= MAX_SELECTED_BYTES).ok_or_else(|| rule("CAPACITY_EXCEEDED"))?;
+    row["name"] = json!(source.name);
+    let (stem, _) = source.name.rsplit_once('.').unwrap_or((&source.name, ""));
+    row["stem"] = json!(stem);
+    let destination = if let Some(id) = selection.capture_object_id {
+        object(db, id, round.project(), auth, false).await?
+    } else {
+        (source.project_id == round.project()).then(|| source.clone())
+    };
+    if let Some(d) = destination.as_ref().filter(|d| d.size == source.size && d.digest == source.digest && round.body["task_id"] == json!(d.ticket_id)) {
+        row["object_id"] = json!(d.id);
+        row["object_version"] = json!(d.version);
+        row["object_project_id"] = json!(d.project_id);
+        row["object_ticket_id"] = json!(d.ticket_id);
+    }
+    row["object_required"] = json!(true);
+    row["sha256"] = json!(source.digest);
+    row["size"] = json!(source.size);
+    row["status"] = json!("unsupported");
+    row["error_code"] = json!("MEDIA_UNSUPPORTED");
+    Ok(destination)
+}
+
+async fn classify_selection_rows(rows: &mut [Value], sources: &[(Uuid, Option<Object>, Option<Object>)], verifier: &dyn FileVerifier) {
+    for (row, (_, source, _)) in rows.iter_mut().zip(sources) {
+        let Some(source) = source else { continue };
+        let file = MediaFile { object_id: source.id, object_version: source.version, bucket: &source.bucket, key: &source.key, name: &source.name, sha256: &source.digest, size: source.size as u64 };
+        let text_candidate = file.text_candidate();
+        match verifier.classify(file).await {
+            Some(MediaInspection::Text(p)) if !text_candidate || p.object_id != source.id || p.object_version != source.version || p.sha256 != source.digest || p.size != source.size as u64 => {}
+            Some(inspection) => inspection.mark(row),
+            None => {}
+        }
+    }
+}
+
+async fn verify_selection_sources(db: &mut PgConnection, sources: &[(Uuid, Option<Object>, Option<Object>)], project: &str, auth: &Admission) -> Result<(), Fault> {
+    for (source_id, source, dest) in sources {
+        if object(db, *source_id, project, auth, auth.owner).await? != *source { return Err(rule("MEDIA_CONTEXT_CHANGED")); }
+        if let Some(d) = dest.as_ref().filter(|d| d.id != *source_id) && object(db, d.id, project, auth, false).await?.as_ref() != Some(d) {
+            return Err(rule("MEDIA_CONTEXT_CHANGED"));
+        }
     }
     Ok(())
 }
 
+pub(super) fn validate_sources(sources: &Value) -> Result<(), Fault> {
+    for source in array(sources) { parse_source(source)?; }
+    Ok(())
+}
+
 fn parse_source(value: &Value) -> Result<Selection, Fault> {
-    let source: Selection =
-        serde_json::from_value(value.clone()).map_err(|_| rule("INVALID_INPUT"))?;
-    if let Some(columns) = &source.columns {
-        validate_columns(columns)?;
-    }
+    let source: Selection = serde_json::from_value(value.clone()).map_err(|_| rule("INVALID_INPUT"))?;
+    if let Some(columns) = &source.columns { validate_columns(columns)?; }
     Ok(source)
 }
 
 fn validate_columns(columns: &Value) -> Result<(), Fault> {
-    let columns = columns
-        .as_object()
-        .filter(|columns| columns.len() <= 64)
-        .ok_or_else(|| rule("INVALID_INPUT"))?;
+    let columns = columns.as_object().filter(|c| c.len() <= 64).ok_or_else(|| rule("INVALID_INPUT"))?;
     for (key, value) in columns {
-        if key.is_empty()
-            || key.len() > 256
-            || key.chars().any(char::is_control)
-            || !(value.is_null()
-                || value.is_boolean()
-                || value.is_number()
-                || value.as_str().is_some_and(|s| s.len() <= 65_536))
+        if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control)
+            || !(value.is_null() || value.is_boolean() || value.is_number() || value.as_str().is_some_and(|s| s.len() <= 65_536))
         {
             return Err(rule("INVALID_INPUT"));
         }
-        if matches!(key.as_str(), "title" | "group" | "slot") {
-            text(value, if key == "title" { 2000 } else { 256 }).map_err(rule)?;
-        }
+        let limit = if key == "title" { 2000 } else { 256 };
+        if matches!(key.as_str(), "title" | "group" | "slot") { text(value, limit).map_err(rule)?; }
     }
     Ok(())
 }

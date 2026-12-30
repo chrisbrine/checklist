@@ -41,7 +41,7 @@ fn projection_error(command_id: &str, error: Error) -> Error {
 }
 
 fn transaction_retryable(sqlstate: Option<&str>) -> bool {
-    matches!(sqlstate, Some("55P03" | "40P01" | "40001"))
+    checklist_store_core::is_lock_contention_sqlstate(sqlstate)
 }
 
 #[cfg(test)]

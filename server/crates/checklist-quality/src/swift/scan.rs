@@ -32,17 +32,21 @@ pub(crate) fn tokens(code: &str) -> Vec<Token<'_>> {
     tokens
 }
 
+fn skip_backtick_ident(chars: &mut Peekable<CharIndices<'_>>) {
+    while let Some(&(_, next)) = chars.peek() {
+        if next == '\n' {
+            break;
+        }
+        chars.next();
+        if next == '`' {
+            break;
+        }
+    }
+}
+
 fn token_end(code: &str, chars: &mut Peekable<CharIndices<'_>>, first: char) -> usize {
     if first == '`' {
-        while let Some(&(_, next)) = chars.peek() {
-            if next == '\n' {
-                break;
-            }
-            chars.next();
-            if next == '`' {
-                break;
-            }
-        }
+        skip_backtick_ident(chars);
     } else if word(first) {
         while chars.next_if(|&(_, next)| word(next)).is_some() {}
     } else if let Some(&(_, next)) = chars.peek()
@@ -116,12 +120,8 @@ pub(super) fn angle_end(tokens: &[Token<'_>], mut index: usize, end: usize) -> O
     while index < end {
         match tokens[index].text {
             "<" => count += 1,
-            ">" => {
-                count -= 1;
-                if count == 0 {
-                    return Some(index);
-                }
-            }
+            ">" if count == 1 => return Some(index),
+            ">" => count -= 1,
             "=" | ")" | "]" | "{" | "}" | ";" => return None,
             _ => {}
         }
@@ -161,9 +161,8 @@ pub(super) fn parameters(tokens: &[Token<'_>], open: usize, close: usize) -> Vec
             ":" if colon.is_none() => colon = Some(index),
             "=" if default.is_none() => default = Some(index),
             "<" => {
-                if let Some(end) = generic_parameter_end(tokens, index, close, default.is_some()) {
-                    index = end;
-                }
+                index =
+                    generic_parameter_end(tokens, index, close, default.is_some()).unwrap_or(index);
             }
             _ => {}
         }

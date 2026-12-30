@@ -264,21 +264,25 @@ mod tests {
         assert_eq!(content, json!([{"type":"text","text":src}]));
     }
 
+    async fn check_composed_egress(outer: bool, inner: bool) {
+        let mut res = Response::new(Body::from("bounded response"));
+        protect_response(
+            &mut res,
+            StreamAuthority::new(move || std::future::ready(inner)),
+        );
+        protect_response(
+            &mut res,
+            StreamAuthority::new(move || std::future::ready(outer)),
+        );
+        let proof = res.extensions().get::<StreamAuthority>().unwrap();
+        assert_eq!(proof.check().await, outer && inner);
+    }
+
     #[tokio::test]
     async fn composed_egress_checks_every_captured_authority() {
-        for (outer, inner) in [(true, true), (true, false), (false, true)] {
-            let mut res = Response::new(Body::from("bounded response"));
-            protect_response(
-                &mut res,
-                StreamAuthority::new(move || std::future::ready(inner)),
-            );
-            protect_response(
-                &mut res,
-                StreamAuthority::new(move || std::future::ready(outer)),
-            );
-            let proof = res.extensions().get::<StreamAuthority>().unwrap();
-            assert_eq!(proof.check().await, outer && inner);
-        }
+        check_composed_egress(true, true).await;
+        check_composed_egress(true, false).await;
+        check_composed_egress(false, true).await;
     }
 
     #[test]

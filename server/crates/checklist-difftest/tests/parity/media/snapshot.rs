@@ -117,24 +117,26 @@ async fn advance_removal_fence(pool: &PgPool, mut purge: Transaction<'_, Postgre
     purge.commit().await.unwrap();
 }
 
-async fn wait_for_fence_lock(pool: &PgPool, blocker: i32) {
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
-               AND wait_event_type='Lock'
-               AND $1=ANY(pg_blocking_pids(pid)))",
-            )
-            .bind(blocker)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+async fn poll_fence_lock(pool: &PgPool, blocker: i32) {
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+           AND wait_event_type='Lock'
+           AND $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocker)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
         }
-    })
-    .await
-    .expect("deferred save waited for the project fence");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_for_fence_lock(pool: &PgPool, blocker: i32) {
+    tokio::time::timeout(Duration::from_secs(4), poll_fence_lock(pool, blocker))
+        .await
+        .expect("deferred save waited for the project fence");
 }

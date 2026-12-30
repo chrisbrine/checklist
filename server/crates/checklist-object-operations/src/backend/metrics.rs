@@ -81,6 +81,16 @@ pub fn record_s3_op(op: S3Op, ok: bool, elapsed: Duration) {
     slot.sum_micros.fetch_add(micros, Ordering::Relaxed);
 }
 
+pub(crate) async fn timed_s3<T, E>(
+    op: S3Op,
+    fut: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let started = std::time::Instant::now();
+    let res = fut.await;
+    record_s3_op(op, res.is_ok(), started.elapsed());
+    res
+}
+
 /// Snapshot all bounded S3 / Garage operation counters and latency buckets.
 pub fn snapshot_s3_ops() -> [S3OpSnapshot; S3Op::COUNT] {
     S3Op::ALL.map(|op| {

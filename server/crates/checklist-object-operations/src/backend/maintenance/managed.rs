@@ -3,19 +3,14 @@ use ring::digest;
 
 impl Maintenance {
     pub async fn bucket_ready(&self) -> Result<(), Error> {
-        let started = std::time::Instant::now();
         let req = self.client.head_bucket().bucket(self.buckets.managed());
-        let res = req.send().await;
-        super::super::metrics::record_s3_op(
-            super::super::metrics::S3Op::Head,
-            res.is_ok(),
-            started.elapsed(),
-        );
-        res.map_err(|_| Error::Store)?;
-        Ok(())
+        super::super::metrics::timed_s3(super::super::metrics::S3Op::Head, req.send())
+            .await
+            .map(|_| ())
+            .map_err(|_| Error::Store)
     }
 
-    pub(crate) async fn present_in_verified_bucket(
+    pub async fn present_in_verified_bucket(
         &self,
         locator: &Locator,
         catalog: bool,

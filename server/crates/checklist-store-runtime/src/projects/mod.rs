@@ -62,18 +62,25 @@ impl service::ProjectHooks for Hooks {
         ticket: &'a mut Value,
         projection: service::Projection<'a>,
     ) -> service::HookFuture<'a, Result<(), Fault>> {
-        Box::pin(async move {
-            crate::native_handoff::project_ticket(db, project, ticket).await?;
-            if projection.owner {
-                let task = ticket["id"].as_str().ok_or(Error::Conflict)?.to_owned();
-                ticket["owner_note_destination"] =
-                    crate::communication::owner_note_destination(db, project, &task, true).await?;
-                ticket["t3"] =
-                    crate::agents::t3::ticket_hint(db, projection.origin, project, &task).await?;
-            }
-            Ok(())
-        })
+        Box::pin(project_ticket_hooks(db, project, ticket, projection))
     }
+}
+
+async fn project_ticket_hooks(
+    db: &mut PgConnection,
+    project: &str,
+    ticket: &mut Value,
+    projection: service::Projection<'_>,
+) -> Result<(), Fault> {
+    crate::native_handoff::project_ticket(db, project, ticket).await?;
+    if projection.owner {
+        let task = ticket["id"].as_str().ok_or(Error::Conflict)?.to_owned();
+        ticket["owner_note_destination"] =
+            crate::communication::owner_note_destination(db, project, &task, true).await?;
+        ticket["t3"] =
+            crate::agents::t3::ticket_hint(db, projection.origin, project, &task).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn execute(

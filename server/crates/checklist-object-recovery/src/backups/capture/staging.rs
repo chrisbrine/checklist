@@ -223,22 +223,9 @@ impl Captures {
     ) -> Res<()> {
         let (mut previous, mut total, mut line) = (None, 0u64, Vec::with_capacity(512));
         for _ in 0..header.objects {
-            expect_line(input, &mut line).await?;
-            let item = ManifestObject::parse(
-                &line,
-                header.version,
-                header.generation,
-                self.recovery.bucket(),
-                &mut previous,
-            )?;
-            if !item.source.is_final_managed() && !item.source.key().starts_with("trash/held/") {
-                return Err(Error::Unproved);
-            }
-            self.stage_file(&item.backup, &output.join(item.id.to_string()))
+            total = self
+                .stage_manifest_entry(input, header, output, &mut line, (&mut previous, total))
                 .await?;
-            total = total
-                .checked_add(item.backup.proof.bytes)
-                .ok_or(Error::Unproved)?;
         }
         if read_line(input, &mut line).await?
             || i64::try_from(total).ok() != Some(header.logical_bytes)
@@ -247,6 +234,32 @@ impl Captures {
         }
         Ok(())
     }
+    async fn stage_manifest_entry(
+        &self,
+        input: &mut (impl AsyncBufReadExt + Unpin),
+        header: &ManifestHeader,
+        output: &Path,
+        line: &mut Vec<u8>,
+        (previous, total): (&mut Option<Uuid>, u64),
+    ) -> Res<u64> {
+        expect_line(input, line).await?;
+        let item = ManifestObject::parse(
+            line,
+            header.version,
+            header.generation,
+            self.recovery.bucket(),
+            previous,
+        )?;
+        if !item.source.is_final_managed() && !item.source.key().starts_with("trash/held/") {
+            return Err(Error::Unproved);
+        }
+        self.stage_file(&item.backup, &output.join(item.id.to_string()))
+            .await?;
+        total
+            .checked_add(item.backup.proof.bytes)
+            .ok_or(Error::Unproved)
+    }
+
     async fn stage_file(&self, object: &StoredObject, path: &Path) -> Res<()> {
         let mut file = create_private(path).await?;
         self.recovery.download(object, &mut file).await?;

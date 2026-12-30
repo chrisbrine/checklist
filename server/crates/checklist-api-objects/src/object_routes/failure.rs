@@ -2,6 +2,7 @@
 
 use super::{Error, Failure, MAX_PENDING_BYTES};
 use crate::base::{
+    headers::auth_status_code,
     read_errors::{self, ReadSelector as BaseReadSelector},
     receipt::{ReceiptFault, ReceiptKind, receipt_details},
 };
@@ -58,42 +59,38 @@ impl Failure {
     /// Enrich an `attachment_read` refusal with the affected selector and a
     /// valid next step, without altering stored-receipt projection refusals or
     /// substituting preview bytes.
-    pub(super) fn with_read_context(mut self, project: &str, selector: &ReadSelector<'_>) -> Self {
-        read_errors::enrich_read_failure(&self.code, &mut self.details, project, &selector.base());
+    pub(super) fn with_read_context(
+        mut self,
+        project: &str,
+        selector: &BaseReadSelector<'_>,
+    ) -> Self {
+        read_errors::enrich_read_failure(&self.code, &mut self.details, project, selector);
         self
     }
 }
 
-pub(super) struct ReadSelector<'a> {
-    pub(super) attachment_id: &'a str,
-    pub(super) representation: Representation,
-    pub(super) object_version: Option<i64>,
-    pub(super) expected_revision: Option<i64>,
-    pub(super) offset: Option<u64>,
-    pub(super) length: Option<u64>,
+pub(super) fn read_selector(read: &Read) -> BaseReadSelector<'_> {
+    BaseReadSelector {
+        attachment_id: &read.attachment_id,
+        representation: representation_name(read.representation),
+        object_version: read.object_version,
+        expected_revision: read.expected_revision,
+        offset: read.offset,
+        length: read.length,
+    }
 }
 
-impl<'a> ReadSelector<'a> {
-    pub(super) fn from_read(read: &'a Read) -> Self {
-        Self {
-            attachment_id: &read.attachment_id,
-            representation: read.representation,
-            object_version: read.object_version,
-            expected_revision: read.expected_revision,
-            offset: read.offset,
-            length: read.length,
-        }
-    }
-
-    fn base(&self) -> BaseReadSelector<'a> {
-        BaseReadSelector {
-            attachment_id: self.attachment_id,
-            representation: representation_name(self.representation),
-            object_version: self.object_version,
-            expected_revision: self.expected_revision,
-            offset: self.offset,
-            length: self.length,
-        }
+pub(super) fn metadata_selector(
+    attachment_id: &str,
+    expected_revision: Option<i64>,
+) -> BaseReadSelector<'_> {
+    BaseReadSelector {
+        attachment_id,
+        representation: "metadata",
+        object_version: None,
+        expected_revision,
+        offset: None,
+        length: None,
     }
 }
 
@@ -136,19 +133,21 @@ impl From<Error> for Failure {
 fn object_status(error: &Error) -> StatusCode {
     match error {
         Error::InvalidInput => StatusCode::BAD_REQUEST,
-        Error::Forbidden | Error::ReferenceRequired => StatusCode::FORBIDDEN,
+        Error::Forbidden | Error::ReferenceRequired | Error::Rule("HUMAN_CHANNEL_REQUIRED") => {
+            StatusCode::FORBIDDEN
+        }
         Error::Missing => StatusCode::NOT_FOUND,
         Error::Unavailable | Error::OriginalUnavailable(_) => StatusCode::GONE,
         Error::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
         Error::Conflict => StatusCode::PRECONDITION_FAILED,
-        Error::Rule("OBJECT_WORK_BUSY") => StatusCode::SERVICE_UNAVAILABLE,
-        Error::Rule("HUMAN_CHANNEL_REQUIRED") => StatusCode::FORBIDDEN,
+        Error::Rule("OBJECT_WORK_BUSY") | Error::Store(_) | Error::Backend(_) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         Error::Rule(_)
         | Error::InFlight
         | Error::SourceChanged
         | Error::AdmissionRequired
         | Error::UploadQuota(..) => StatusCode::CONFLICT,
-        Error::Store(_) | Error::Backend(_) => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -160,25 +159,19 @@ impl From<checklist_store_core::Error> for Failure {
         }
         if let Error::ReceiptUnavailable { command_id, cause } = error {
             let mut fault = Self::new(StatusCode::CONFLICT, "RECEIPT_UNAVAILABLE");
-            let cause = ReceiptFault::from_cause(cause.code(), cause.sqlstate());
-            fault.details = receipt_details(cause, ReceiptKind::Attachment);
+            fault.details = receipt_details(
+                ReceiptFault::from_cause(cause.code(), cause.sqlstate()),
+                ReceiptKind::Attachment,
+            );
             return fault.with_command(command_id, "unknown");
         }
-        let status = match error {
-            Error::InvalidInput => StatusCode::BAD_REQUEST,
-            Error::Unauthorized | Error::CapabilityForbidden | Error::OwnerProofRefused => {
-                StatusCode::FORBIDDEN
-            }
-            Error::NotFound => StatusCode::NOT_FOUND,
-            Error::ResultExpired => StatusCode::GONE,
+        let code = error.code();
+        let status = match &error {
+            Error::CapabilityForbidden => StatusCode::FORBIDDEN,
             Error::ResultTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            Error::Database(_)
-            | Error::Migration(_)
-            | Error::Fenced
-            | Error::ContinuityUnproved => StatusCode::SERVICE_UNAVAILABLE,
-            _ => StatusCode::CONFLICT,
+            _ => auth_status_code(&AuthError::Store(error)),
         };
-        Self::new(status, error.code())
+        Self::new(status, code)
     }
 }
 

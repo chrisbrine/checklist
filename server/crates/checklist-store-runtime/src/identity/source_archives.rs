@@ -84,31 +84,14 @@ impl IdentityService {
         } else {
             SourceArchives::default()
         };
-        let (method, project, args) = (method.to_owned(), project.to_owned(), args.clone());
-        let verified = archives.verified.clone();
-        let result = self
-            .submit_owner(access, command, move |db, owner| {
-                let (method, project, args) = (method.clone(), project.clone(), args.clone());
-                let (store, inspected, verified) =
-                    (store.clone(), inspected.clone(), verified.clone());
-                Box::pin(async move {
-                    let approval = ApprovalContext {
-                        store: &store,
-                        inspected: inspected.as_ref().map(ApprovalAttachment::inspected),
-                        archives: verified,
-                    };
-                    communication::apply_with_approval(
-                        db,
-                        &method,
-                        &project,
-                        &args,
-                        Author::Owner(&owner),
-                        Some(&approval),
-                    )
-                    .await
-                })
-            })
-            .await;
+        let result = submit_owner_approval_communication(
+            self,
+            access,
+            command,
+            (method.to_owned(), project.to_owned(), args.clone()),
+            (store, inspected, archives.verified.clone()),
+        )
+        .await;
         self.release_source_archives(archives).await;
         result
     }
@@ -158,43 +141,80 @@ impl WorkerCommunication {
         subject: &'db Subject,
         designated: bool,
     ) -> super::CommandFuture<'db> {
-        let archives = self.archives.clone();
-        Box::pin(async move {
-            let author = if designated {
-                Author::DesignatedWorker(subject)
-            } else {
-                Author::Worker(subject.issuer_id())
-            };
-            let Some(store) = &self.store else {
-                return communication::apply(db, self.method, &self.project, &self.args, author)
-                    .await;
-            };
-            let approval = ApprovalContext {
-                store,
-                inspected: None,
-                archives,
-            };
-            let mut result = communication::apply_with_approval(
-                db,
-                self.method,
-                &self.project,
-                &self.args,
-                author,
-                Some(&approval),
-            )
-            .await?;
-            reconcile_worker_reply(
-                db,
-                self.method,
-                &self.project,
-                &self.args,
-                subject,
-                &mut result,
-            )
-            .await?;
-            Ok(result)
-        })
+        Box::pin(apply_worker_communication(self, db, subject, designated))
     }
+}
+
+async fn submit_owner_approval_communication(
+    service: &IdentityService,
+    access: &str,
+    command: OwnerCommand<'_>,
+    (method, project, args): (String, String, Value),
+    (store, inspected, verified): (Arc<crate::Store>, Option<ApprovalAttachment>, Archives),
+) -> Result<Receipt, AuthError> {
+    service
+        .submit_owner(access, command, move |db, owner| {
+            let (method, project, args) = (method.clone(), project.clone(), args.clone());
+            let (store, inspected, verified) = (store.clone(), inspected.clone(), verified.clone());
+            Box::pin(async move {
+                let approval = ApprovalContext {
+                    store: &store,
+                    inspected: inspected.as_ref().map(ApprovalAttachment::inspected),
+                    archives: verified,
+                };
+                communication::apply_with_approval(
+                    db,
+                    &method,
+                    &project,
+                    &args,
+                    Author::Owner(&owner),
+                    Some(&approval),
+                )
+                .await
+            })
+        })
+        .await
+}
+
+async fn apply_worker_communication(
+    work: &WorkerCommunication,
+    db: &mut sqlx::PgConnection,
+    subject: &Subject,
+    designated: bool,
+) -> Result<TransactionWork<CommandOutcome>, Error> {
+    let archives = work.archives.clone();
+    let author = if designated {
+        Author::DesignatedWorker(subject)
+    } else {
+        Author::Worker(subject.issuer_id())
+    };
+    let Some(store) = &work.store else {
+        return communication::apply(db, work.method, &work.project, &work.args, author).await;
+    };
+    let approval = ApprovalContext {
+        store,
+        inspected: None,
+        archives,
+    };
+    let mut result = communication::apply_with_approval(
+        db,
+        work.method,
+        &work.project,
+        &work.args,
+        author,
+        Some(&approval),
+    )
+    .await?;
+    reconcile_worker_reply(
+        db,
+        work.method,
+        &work.project,
+        &work.args,
+        subject,
+        &mut result,
+    )
+    .await?;
+    Ok(result)
 }
 
 async fn reconcile_worker_reply(

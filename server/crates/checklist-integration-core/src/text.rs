@@ -144,19 +144,14 @@ fn neutralize_fence_lines(content: &str) -> String {
         .join("\n")
 }
 
-/// Slice `text` to at most `max_bytes` UTF-8 bytes without splitting a scalar value.
 pub fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
-        return text;
+        text
+    } else {
+        &text[..text.floor_char_boundary(max_bytes)]
     }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
-/// Assemble an imported ticket brief bounded to 64 KiB UTF-8 bytes (§4.2).
 pub fn truncate_brief_64k(header: &str, untrusted_body: &str) -> String {
     assemble_bounded_block(
         header,
@@ -166,7 +161,6 @@ pub fn truncate_brief_64k(header: &str, untrusted_body: &str) -> String {
     )
 }
 
-/// Assemble an external activity note bounded to 16 KiB UTF-8 bytes (§6.3).
 pub fn truncate_activity_note_16k(header: &str, untrusted_body: &str) -> String {
     assemble_bounded_block(
         header,
@@ -216,11 +210,11 @@ fn join_header_and_body(header: &str, body: &str) -> String {
 pub(crate) fn collapse_single_line(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .map(|ch| {
-            if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
                 ' '
             } else {
-                ch
+                c
             }
         })
         .collect();

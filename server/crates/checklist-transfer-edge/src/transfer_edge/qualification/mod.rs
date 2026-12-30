@@ -374,11 +374,7 @@ impl Fixture {
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            while let Ok((socket, _)) = listener.accept().await {
-                edge.accept(socket);
-            }
-        });
+        let task = tokio::spawn(serve_edge_listener(listener, edge));
         Gateway {
             address,
             task,
@@ -533,4 +529,8 @@ async fn garage_2c() {
     tokio::time::timeout(Duration::from_secs(120), suite)
         .await
         .expect("2C gate exceeded 120 seconds");
+}
+
+async fn serve_edge_listener(listener: TcpListener, edge: Arc<Edge>) {
+    while let Ok((socket, _)) = listener.accept().await { edge.accept(socket); }
 }

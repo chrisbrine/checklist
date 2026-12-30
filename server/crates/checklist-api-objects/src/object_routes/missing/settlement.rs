@@ -1,8 +1,6 @@
 mod record;
 
-use checklist_object_operations::versions::missing::{
-    Family, Requirement, Status, checked_now, original_loss_valid,
-};
+use checklist_object_census::{Family, Requirement, Status, checked_now, original_loss_valid};
 use checklist_object_operations::versions::{
     Authority, Error, Issuer, Objects, attachment_changes, removing,
 };
@@ -13,14 +11,12 @@ use sqlx::PgConnection;
 use std::time::Duration;
 
 const SELECTION_SQL: &str = concat!(
-    include_str!(
-        "../../../../checklist-object-operations/src/versions/missing/capture-authority.sql"
-    ),
+    include_str!("../../../../checklist-object-census/src/capture-authority.sql"),
     include_str!("selection.sql"),
 );
 
 #[derive(Clone)]
-pub(super) struct Selection {
+pub(in crate::object_routes) struct Selection {
     family: Family,
     record_id: String,
     relative_path: Option<String>,
@@ -47,20 +43,17 @@ struct StorageInput {
 }
 
 fn parse_original(value: Value) -> Result<Selection, Error> {
-    let fields: OriginalInput = serde_json::from_value(value).map_err(|_| Error::InvalidInput)?;
-    if !attachment_changes::valid_id(&fields.attachment_id)
-        || fields
-            .expected_revision
-            .is_some_and(|revision| revision < 0)
+    let f: OriginalInput = serde_json::from_value(value).map_err(|_| Error::InvalidInput)?;
+    if !attachment_changes::valid_id(&f.attachment_id) || f.expected_revision.is_some_and(|r| r < 0)
     {
         return Err(Error::InvalidInput);
     }
     Ok(Selection {
         family: Family::AttachmentOriginal,
-        record_id: fields.attachment_id,
+        record_id: f.attachment_id,
         relative_path: None,
         authority_record_id: None,
-        expected_revision: fields.expected_revision,
+        expected_revision: f.expected_revision,
         original_only: true,
     })
 }
@@ -70,52 +63,45 @@ impl Selection {
         if original_only {
             return parse_original(value);
         }
-        let fields: StorageInput =
-            serde_json::from_value(value).map_err(|_| Error::InvalidInput)?;
-        if fields.family == Family::HistoricalBackupCatalog
-            || !attachment_changes::valid_id(&fields.record_id)
-            || !valid_path(&fields.relative_path)
-            || fields.authority_record_id.as_deref().is_some_and(|id| {
-                fields.family != Family::SourceCapture || !attachment_changes::valid_id(id)
-            })
-            || fields
-                .expected_revision
-                .is_some_and(|revision| revision < 1)
+        let f: StorageInput = serde_json::from_value(value).map_err(|_| Error::InvalidInput)?;
+        let bad_auth = f.authority_record_id.as_deref().is_some_and(|id| {
+            f.family != Family::SourceCapture || !attachment_changes::valid_id(id)
+        });
+        if f.family == Family::HistoricalBackupCatalog
+            || !attachment_changes::valid_id(&f.record_id)
+            || !valid_path(&f.relative_path)
+            || bad_auth
+            || f.expected_revision.is_some_and(|r| r < 1)
         {
             return Err(Error::InvalidInput);
         }
         Ok(Self {
-            family: fields.family,
-            record_id: fields.record_id,
-            relative_path: Some(fields.relative_path),
-            authority_record_id: fields.authority_record_id,
-            expected_revision: fields.expected_revision,
+            family: f.family,
+            record_id: f.record_id,
+            relative_path: Some(f.relative_path),
+            authority_record_id: f.authority_record_id,
+            expected_revision: f.expected_revision,
             original_only: false,
         })
     }
 
+    fn rule(&self, orig: &'static str, file: &'static str) -> Error {
+        Error::Rule(if self.original_only { orig } else { file })
+    }
     fn refused(&self) -> Error {
-        Error::Rule(if self.original_only {
-            "MANAGED_ORIGINAL_NOT_SETTLEABLE"
-        } else {
-            "MANAGED_FILE_NOT_SETTLEABLE"
-        })
+        self.rule(
+            "MANAGED_ORIGINAL_NOT_SETTLEABLE",
+            "MANAGED_FILE_NOT_SETTLEABLE",
+        )
     }
-
     fn failed_inspection(&self) -> Error {
-        Error::Rule(if self.original_only {
-            "MANAGED_ORIGINAL_INSPECTION_FAILED"
-        } else {
-            "MANAGED_FILE_INSPECTION_FAILED"
-        })
+        self.rule(
+            "MANAGED_ORIGINAL_INSPECTION_FAILED",
+            "MANAGED_FILE_INSPECTION_FAILED",
+        )
     }
-
     fn present(&self) -> Error {
-        Error::Rule(if self.original_only {
-            "MANAGED_ORIGINAL_PRESENT"
-        } else {
-            "MANAGED_FILE_PRESENT"
-        })
+        self.rule("MANAGED_ORIGINAL_PRESENT", "MANAGED_FILE_PRESENT")
     }
 }
 
@@ -127,7 +113,7 @@ fn valid_path(path: &str) -> bool {
 }
 
 #[derive(Clone)]
-pub(super) struct Observation {
+pub(in crate::object_routes) struct Observation {
     authority: Authority,
     inspected: Option<(Requirement, Status)>,
 }
@@ -208,7 +194,7 @@ fn settle_target<'a>(
 ) -> Result<(&'a Requirement, uuid::Uuid), Error> {
     if selector
         .expected_revision
-        .is_some_and(|expected| expected != current.revision)
+        .is_some_and(|e| e != current.revision)
     {
         return Err(Error::Conflict);
     }

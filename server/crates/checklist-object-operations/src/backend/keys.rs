@@ -134,10 +134,7 @@ fn segment(part: &str) -> bool {
 }
 
 fn lowercase_sha256(part: &str) -> bool {
-    part.len() == 64
-        && part
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    crate::versions::hash_bytes(part).is_ok()
 }
 
 // Garage bucket aliases admit lowercase ASCII, digits and interior hyphens.

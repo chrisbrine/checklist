@@ -98,6 +98,24 @@ pub async fn write(
     write_with_origin(db, method, pid, args, context).await
 }
 
+async fn enqueue_project_operation(
+    db: &mut PgConnection, method: &str, pid: Option<&str>, args: &Value, context: Context<'_>,
+) -> Result<TransactionWork<CommandOutcome>, Error> {
+    if guards_project_settings(method) {
+        let result = match guarded_project(db, pid, method, context.actor).await {
+            Ok(current) => validate_guarded_arguments(method, &current, args),
+            Err(fault) => Err(fault),
+        };
+        if let Err(fault) = result { return Ok(TransactionWork::new(CommandOutcome::Complete(failure(fault)?))); }
+    }
+    let data = json!({"args":args,"owner_proof_id":context.actor.proof});
+    let fits: bool = sqlx::query_scalar("SELECT octet_length($1::jsonb::text) <= 262144").bind(&data).fetch_one(db).await?;
+    if !fits {
+        return Ok(TransactionWork::new(CommandOutcome::Complete(Terminal::Failure { code: "RESULT_TOO_LARGE".into(), body: None })));
+    }
+    Ok(TransactionWork::new(CommandOutcome::Queue { intent: ReceiptBody::Inline(data) }))
+}
+
 pub async fn write_with_origin(
     db: &mut PgConnection,
     method: &str,
@@ -106,33 +124,7 @@ pub async fn write_with_origin(
     context: Context<'_>,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
     if requires_operation(method, args) {
-        if guards_project_settings(method) {
-            let result = match guarded_project(db, pid, method, context.actor).await {
-                Ok(current) => validate_guarded_arguments(method, &current, args),
-                Err(fault) => Err(fault),
-            };
-            if let Err(fault) = result {
-                return Ok(TransactionWork::new(CommandOutcome::Complete(failure(
-                    fault,
-                )?)));
-            }
-        }
-        let data = json!({"args":args,"owner_proof_id":context.actor.proof});
-        let fits: bool = sqlx::query_scalar("SELECT octet_length($1::jsonb::text) <= 262144")
-            .bind(&data)
-            .fetch_one(db)
-            .await?;
-        if !fits {
-            return Ok(TransactionWork::new(CommandOutcome::Complete(
-                Terminal::Failure {
-                    code: "RESULT_TOO_LARGE".into(),
-                    body: None,
-                },
-            )));
-        }
-        return Ok(TransactionWork::new(CommandOutcome::Queue {
-            intent: ReceiptBody::Inline(data),
-        }));
+        return enqueue_project_operation(db, method, pid, args, context).await;
     }
     let work = execute(db, method, pid, args, context).await?;
     Ok(TransactionWork {

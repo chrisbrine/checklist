@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use checklist_domain::identity::identifier_valid;
-use checklist_object_operations::versions::missing::{self, Census, Family};
+use checklist_object_census::{self as missing, Census, Family};
 use checklist_object_operations::versions::{Authority, Error as ObjectsError, Issuer, Objects};
 use checklist_store_core::{AuthError, Error, Identity, Lane, check_identity};
 use checklist_store_runtime::identity::IdentityService;
@@ -232,10 +232,7 @@ fn census_lane(error: AuthError) -> Failure {
 }
 
 #[derive(Clone)]
-pub(super) struct Settlement(Selection);
-
-#[derive(Clone)]
-enum Selection {
+pub(super) enum Settlement {
     Project(settlement::Selection),
     Catalog(catalog_settlement::Selection),
 }
@@ -243,21 +240,14 @@ enum Selection {
 impl Settlement {
     pub(super) fn parse(args: Value, original: bool) -> Result<Self, ObjectsError> {
         if !original && args["family"] == Family::HistoricalBackupCatalog.name() {
-            return catalog_settlement::Selection::parse(args)
-                .map(Selection::Catalog)
-                .map(Self);
+            return catalog_settlement::Selection::parse(args).map(Self::Catalog);
         }
-        settlement::Selection::parse(args, original)
-            .map(Selection::Project)
-            .map(Self)
+        settlement::Selection::parse(args, original).map(Self::Project)
     }
 }
 
 #[derive(Clone)]
-pub(super) struct Inspected(Observation);
-
-#[derive(Clone)]
-enum Observation {
+pub(super) enum Inspected {
     Project(Box<settlement::Observation>),
     Catalog(catalog_settlement::Observation),
 }
@@ -270,24 +260,23 @@ pub(super) async fn observe(
     project: &str,
     selection: &Settlement,
 ) -> Result<Inspected, Failure> {
-    if matches!(selection.0, Selection::Catalog(_)) && !issuer.owner {
+    if matches!(selection, Settlement::Catalog(_)) && !issuer.owner {
         return Err(Error::Unauthorized.into());
     }
     let (mut db, _) = identity
         .authenticate_transaction(caller.access, caller.subject.audience())
         .await?;
     let authority = issuer.lock(&mut db, project).await?;
-    let observation = match &selection.0 {
-        Selection::Catalog(selection) => Observation::Catalog(
-            catalog_settlement::observe(db, selection, objects, authority).await?,
-        ),
-        Selection::Project(selection) => {
-            let target = settlement::prepare_observation(&mut db, project, selection).await?;
-            db.commit().await.map_err(Error::from)?;
-            Observation::Project(Box::new(target.inspect(objects, project, authority).await))
+    Ok(match selection {
+        Settlement::Catalog(s) => {
+            Inspected::Catalog(catalog_settlement::observe(db, s, objects, authority).await?)
         }
-    };
-    Ok(Inspected(observation))
+        Settlement::Project(s) => {
+            let target = settlement::prepare_observation(&mut db, project, s).await?;
+            db.commit().await.map_err(Error::from)?;
+            Inspected::Project(Box::new(target.inspect(objects, project, authority).await))
+        }
+    })
 }
 
 pub(super) async fn settle(
@@ -297,12 +286,12 @@ pub(super) async fn settle(
     selection: &Settlement,
     observation: &Inspected,
 ) -> Result<(Value, bool), ObjectsError> {
-    match (&selection.0, &observation.0) {
-        (Selection::Catalog(selection), Observation::Catalog(observation)) => {
-            catalog_settlement::settle(db, project, issuer, selection, observation).await
+    match (selection, observation) {
+        (Settlement::Catalog(s), Inspected::Catalog(o)) => {
+            catalog_settlement::settle(db, project, issuer, s, o).await
         }
-        (Selection::Project(selection), Observation::Project(observation)) => {
-            settlement::settle(db, project, issuer, selection, observation).await
+        (Settlement::Project(s), Inspected::Project(o)) => {
+            settlement::settle(db, project, issuer, s, o).await
         }
         _ => Err(ObjectsError::Conflict),
     }

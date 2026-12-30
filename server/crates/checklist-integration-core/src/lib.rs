@@ -12,6 +12,7 @@ pub mod fake;
 pub mod manifest;
 pub mod mapping;
 pub mod model;
+mod provider_http;
 pub mod registry;
 pub mod source;
 pub mod text;
@@ -43,6 +44,7 @@ pub use model::{
     NormalizedExternalState, ProjectedExternalState, ResolvePreference, StartMode, TicketKind,
     TicketPriority,
 };
+pub use provider_http::{OutboundAttachment, ProviderHttp};
 pub use registry::{IntegrationProviderRegistry, IntegrationProviderRegistryBuilder};
 pub use source::{
     ATTACHMENT_MAX_BYTES, AttachmentDownloadRequest, AttachmentSink, BoundedMemorySink,

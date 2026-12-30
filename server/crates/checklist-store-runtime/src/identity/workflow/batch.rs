@@ -1,5 +1,5 @@
 use super::*;
-use crate::admission::{OperationState, Scope};
+use crate::admission::{Access, Authorize, Caller, OperationState, Scope};
 
 struct BatchSubmission<'a> {
     identity: &'a IdentityService,
@@ -16,28 +16,37 @@ impl IdentityService {
         prep: Preparation,
         (subject, grant_generation): (&Subject, i64),
     ) -> Result<Receipt, ReadError> {
-        let submission::WorkflowRequest { access, project, args, mutation, .. } = request;
-        if mutation.signature.is_some() {
-            return Err(Error::Unauthorized.into());
-        }
-        if subject.audience() != Audience::Agent {
+        let submission::WorkflowRequest {
+            access,
+            project,
+            args,
+            mutation,
+            ..
+        } = request;
+        if mutation.signature.is_some() || subject.audience() != Audience::Agent {
             return Err(Error::Unauthorized.into());
         }
         let command_scope = Scope::Project { id: project, grant_generation };
         let command = AgentCommand { project, action: BATCH_VERDICT, mutation, args };
         let receipt = self
-            .submit_prepared_agent_scoped_boxed((access, command), None, Some((subject, command_scope)), (), |_, _| {
-                Box::pin(async {
-                    Ok(TransactionWork::new(CommandOutcome::Queue {
-                        intent: ReceiptBody::Inline(json!({"method":BATCH_VERDICT.method})),
-                    }))
-                })
-            })
+            .submit_prepared_agent_scoped_boxed(
+                (access, command),
+                None,
+                Some((subject, command_scope)),
+                (),
+                |_, _| Box::pin(queue_batch_verdict()),
+            )
             .await?;
         BatchSubmission { identity: self, access, project, subject, preparation: &prep, grant_generation }
             .drive(receipt)
             .await
     }
+}
+
+async fn queue_batch_verdict() -> Result<TransactionWork<CommandOutcome>, Error> {
+    Ok(TransactionWork::new(CommandOutcome::Queue {
+        intent: ReceiptBody::Inline(json!({"method":BATCH_VERDICT.method})),
+    }))
 }
 impl BatchSubmission<'_> {
     async fn drive(&self, receipt: Receipt) -> Result<Receipt, ReadError> {
@@ -58,8 +67,6 @@ impl BatchSubmission<'_> {
         else {
             return Ok(receipt);
         };
-        // The validated request is the only copy carrying its claim tokens.
-        // An exact admitted replay can provide them again for the same operation.
         let policy = BatchVerdict {
             identity: self.identity,
             access: self.access,
@@ -76,8 +83,7 @@ impl BatchSubmission<'_> {
             .store
             .start_resumable_operation(caller, scope, operation.id, &lease, &policy)
             .await?;
-        if !matches!(&run.intent, ReceiptBody::Inline(value) if value["method"] == BATCH_VERDICT.method)
-        {
+        if !matches!(&run.intent, ReceiptBody::Inline(v) if v["method"] == BATCH_VERDICT.method) {
             return Err(Error::Conflict.into());
         }
         if let Err(error) = self
@@ -102,8 +108,7 @@ impl BatchSubmission<'_> {
             .await?)
     }
     async fn apply(&self, db: &mut PgConnection) -> Result<TransactionWork<Terminal>, Error> {
-        let prepared = self.preparation.take()?;
-        let verdict = match prepared {
+        let verdict = match self.preparation.take()? {
             Ok(Prepared::Batch(batch)) => {
                 batches::apply_with_context(
                     db,
@@ -122,11 +127,11 @@ impl BatchSubmission<'_> {
             Err(error) => Err(error),
         };
         match verdict {
-            Ok(work) => Ok(TransactionWork {
-                outcome: Terminal::Success(ReceiptBody::Inline(work.outcome)),
-                events: work.events,
-                wake_jobs: work.wake_jobs,
-                protected_refcount: work.protected_refcount,
+            Ok(w) => Ok(TransactionWork {
+                outcome: Terminal::Success(ReceiptBody::Inline(w.outcome)),
+                events: w.events,
+                wake_jobs: w.wake_jobs,
+                protected_refcount: w.protected_refcount,
             }),
             Err(ReadError::Rule(code, details)) => Ok(TransactionWork::new(Terminal::Failure {
                 code: code.into(),
@@ -151,24 +156,22 @@ struct BatchVerdict<'a> {
     preparation: &'a Preparation,
 }
 
-impl crate::admission::Authorize for BatchVerdict<'_> {
+impl Authorize for BatchVerdict<'_> {
     fn prepares_new(&self) -> bool {
         true
     }
-
     async fn prepare_new(&self, db: &mut PgConnection) -> Result<(), Error> {
         self.preparation.prepare(db).await
     }
-
     async fn authorize(
         &self,
         db: &mut PgConnection,
-        _: crate::admission::Caller<'_>,
-        scope: crate::admission::Scope<'_>,
-        access: crate::admission::Access<'_>,
+        _: Caller<'_>,
+        scope: Scope<'_>,
+        access: Access<'_>,
     ) -> Result<(), Error> {
         if access
-            != (crate::admission::Access::RunOperation {
+            != (Access::RunOperation {
                 method: BATCH_VERDICT.method,
             })
         {

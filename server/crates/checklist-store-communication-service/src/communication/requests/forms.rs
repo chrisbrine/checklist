@@ -10,26 +10,24 @@ pub(in crate::communication) fn entry_array<'a>(
     id_key: &str,
     limit: usize,
 ) -> Result<Vec<&'a Value>, Fault> {
-    match value.get(key) {
-        None => Ok(Vec::new()),
-        Some(items) => {
-            let items = items
-                .as_array()
-                .filter(|items| items.len() <= limit)
-                .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-            let mut seen = BTreeSet::new();
-            for item in items {
-                if !seen.insert(required_id(item, id_key)?) {
-                    return Err(Fault::code("INVALID_INPUT"));
-                }
-            }
-            Ok(items.iter().collect())
+    let Some(items) = value.get(key) else {
+        return Ok(Vec::new());
+    };
+    let items = items
+        .as_array()
+        .filter(|items| items.len() <= limit)
+        .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+    let mut seen = BTreeSet::new();
+    for item in items {
+        if !seen.insert(required_id(item, id_key)?) {
+            return Err(Fault::code("INVALID_INPUT"));
         }
     }
+    Ok(items.iter().collect())
 }
 
 pub(in crate::communication) fn build_form(mut form: Value, patch: &Value) -> Result<Value, Fault> {
-    for key in FORM_FIELDS {
+    for key in FORM_FIELDS.split(' ') {
         if let Some(value) = patch.get(key) {
             patch_field(&mut form, key, value);
         }
@@ -55,13 +53,7 @@ pub(in crate::communication) fn build_form(mut form: Value, patch: &Value) -> Re
         flag(question, "multiple", false)?;
         let custom = flag(question, "allow_custom", false)?;
         if kind == "choice" {
-            let options = entry_array(question, "options", "id", 100)?;
-            if options.is_empty() && !custom {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-            for option in options {
-                required_text(option, "label", 4000)?;
-            }
+            validate_choice_options(question, custom)?;
         }
         if let Some(command) = question.get("command") {
             validate_instruction(command)?;
@@ -124,12 +116,10 @@ pub(in crate::communication) async fn covered_answers(
             .fetch_all(&mut *db)
             .await?;
         let more = page.len() == CHUNK;
-        for row in page {
+        matches.extend(page.into_iter().filter_map(|row| {
             after = Some((row.created_at, row.id.clone()));
-            if let Some(found) = matching_answer(task, &texts, approval, row) {
-                matches.push(found);
-            }
-        }
+            matching_answer(task, &texts, approval, row)
+        }));
         if !more {
             break;
         }
@@ -188,16 +178,24 @@ pub(in crate::communication) fn validated_answers(
     let mut result = Vec::new();
     for q in questions {
         let qid = q["id"].as_str().unwrap();
-        let Some(answer) = by_id.get(qid) else {
-            if complete && flag(q, "required", true)? {
-                return Err(incomplete(qid));
-            }
-            continue;
-        };
-        let normalized = normalized_answer(qid, q, args, answer, complete)?;
-        result.push(normalized);
+        if let Some(answer) = by_id.get(qid) {
+            result.push(normalized_answer(qid, q, args, answer, complete)?);
+        } else if complete && flag(q, "required", true)? {
+            return Err(incomplete(qid));
+        }
     }
     Ok(result)
+}
+
+fn validate_choice_options(question: &Value, custom: bool) -> Result<(), Fault> {
+    let options = entry_array(question, "options", "id", 100)?;
+    if options.is_empty() && !custom {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+    for option in options {
+        required_text(option, "label", 4000)?;
+    }
+    Ok(())
 }
 
 fn patch_field(form: &mut Value, key: &str, value: &Value) {

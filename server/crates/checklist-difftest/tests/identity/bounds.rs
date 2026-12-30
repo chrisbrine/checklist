@@ -4,6 +4,20 @@ use checklist_store_identity::ReauthenticateFinish;
 use serde_json::json;
 use uuid::Uuid;
 
+async fn ok_terminal_work() -> Result<
+    checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>,
+    checklist_store_core::Error,
+> {
+    Ok(terminal())
+}
+
+async fn panic_on_replay() -> Result<
+    checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>,
+    checklist_store_core::Error,
+> {
+    panic!("receipt recovery cannot execute again")
+}
+
 #[checklist_test_pg::pg_test]
 async fn absent_fresh_owner_proof_creates_no_receipt_or_proof() {
     let f = Fixture::new().await;
@@ -14,7 +28,7 @@ async fn absent_fresh_owner_proof_creates_no_receipt_or_proof() {
     error_code(
         f.service
             .submit_owner(&f.owner.access_token, command, |_, _| {
-                Box::pin(async { Ok(terminal()) })
+                Box::pin(ok_terminal_work())
             })
             .await,
         "OWNER_PROOF_REFUSED",
@@ -29,7 +43,7 @@ async fn absent_fresh_owner_proof_creates_no_receipt_or_proof() {
         .submit_owner(
             &f.owner.access_token,
             signed.command("fixture_owner", None, &args),
-            |_, _| Box::pin(async { Ok(terminal()) }),
+            |_, _| Box::pin(ok_terminal_work()),
         )
         .await
         .expect("valid fresh proof");
@@ -37,7 +51,7 @@ async fn absent_fresh_owner_proof_creates_no_receipt_or_proof() {
     replay.signature = None;
     f.service
         .submit_owner(&f.owner.access_token, replay, |_, _| {
-            Box::pin(async { panic!("receipt recovery cannot execute again") })
+            Box::pin(panic_on_replay())
         })
         .await
         .expect("receipt recovery needs no new proof");
@@ -129,7 +143,7 @@ async fn authenticated_transaction_holds_family_until_completion_and_refuses_ret
     );
 }
 
-fn retention_routes(f: &Fixture) -> checklist_api_objects::object_retention::Routes {
+fn retention_routes(f: &Fixture) -> checklist_api_backup::object_retention::Routes {
     use checklist_object_operations::{
         backend::{BucketNames, Maintenance, MaintenanceEndpoint},
         versions::Objects,
@@ -148,7 +162,7 @@ fn retention_routes(f: &Fixture) -> checklist_api_objects::object_retention::Rou
         f.pool.clone(),
     )
     .expect("unused fixture maintenance client");
-    checklist_api_objects::object_retention::Routes::new(
+    checklist_api_backup::object_retention::Routes::new(
         f.service.clone(),
         f.pool.clone(),
         f.store.identity().incarnation,
@@ -172,7 +186,7 @@ async fn retired_bearer_refuses_every_retention_projection_and_owner_import_rece
     assert!(matches!(
         created,
         Err(
-            checklist_api_objects::object_retention::CreateError::Authentication(
+            checklist_api_backup::object_retention::CreateError::Authentication(
                 AuthError::Unauthenticated
             )
         )

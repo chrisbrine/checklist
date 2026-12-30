@@ -2,34 +2,39 @@
 
 mod catalog;
 #[cfg(test)]
+use axum::http::Extensions;
+#[cfg(test)]
 mod query_filter_tests;
-use crate::base::{QueryJson, apply_media_revision};
 
 pub use catalog::worker_tools;
 
 use crate::{
-    base::limits::{DOCUMENT_FRAME_BYTES, KIB, MIB, TRANSIENT_BYTES, decoded_json_charge},
-    identity::{ProjectResponse, StrictJson, owner_headers},
+    base::{
+        QueryJson,
+        command_http::{ParsedWrite, Reply, parse_write_command, take_project_id},
+        limits::{DOCUMENT_FRAME_BYTES, KIB, MIB, TRANSIENT_BYTES},
+        receipt::ReceiptKind,
+    },
+    identity::{ProjectResponse, bearer, owner_headers, single},
 };
 use axum::{
     Router,
-    body::to_bytes,
     extract::{Request, State},
-    http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    http::{HeaderMap, request::Parts},
+    response::Response,
     routing::{get, post},
 };
-use checklist_domain::identity::identifier_valid;
-use checklist_store_admission::{
-    CommandId, Interruption, OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal,
+use checklist_api_base::{
+    headers::{apply_if_match_revision, rule_status_code},
+    http_reply::conditional_view_response,
 };
-use checklist_store_core::{AuthError, Error};
+use checklist_store_admission::{CommandId, Receipt};
+use checklist_store_core::Error;
 use checklist_store_media_authoring::{Fault, METHODS, Method};
 use checklist_store_projects::ReadError;
 use checklist_store_runtime::identity::{IdentityService, Mutation};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
-use uuid::Uuid;
 
 #[derive(Clone)]
 struct Routes {
@@ -77,46 +82,34 @@ fn routes(service: Arc<IdentityService>, project: ProjectResponse, documents: bo
 
 async fn read(routes: Routes, method: Method, request: Request) -> Response {
     let (parts, _) = request.into_parts();
-    let result = async {
-        let access = bearer(&parts.headers)?;
-        let mut decoder = QueryJson::new(&parts.extensions);
-        let mut query = query(&parts.uri, method, &mut decoder).map_err(|error| match error {
-            ReadError::Auth(error) => Fault::Auth(error),
-            ReadError::Rule(code, details) => Fault::Rule(code, details),
-        })?;
-        let project = project_id(query.remove("project_id"))?;
-        let conditional = field(&parts.headers, "if-none-match")?;
-        let request_has_cursor = query.contains_key("cursor");
-        let view = routes
-            .service
-            .read_media(access, method, &project, &Value::Object(query))
-            .await?;
-        let no_reuse = request_has_cursor || view.data["next_cursor"].is_string();
-        let unchanged = !no_reuse
-            && conditional.is_some_and(|header| checklist_api_base::tags_match(header, &view.etag));
-        let mut response = if unchanged {
-            StatusCode::NOT_MODIFIED.into_response()
-        } else {
-            (routes.project)(&parts.extensions, &json!({"data":view.data}))
-        };
-        if !no_reuse && (unchanged || response.status().is_success()) {
-            response.headers_mut().insert(
-                header::ETAG,
-                HeaderValue::from_str(&view.etag).map_err(|_| Error::Conflict)?,
-            );
-        }
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(if no_reuse {
-                "no-store"
-            } else {
-                "private, no-cache"
-            }),
-        );
-        Ok(response)
-    }
-    .await;
-    result.unwrap_or_else(|err| fault(&routes, &parts.extensions, err, None))
+    let reply = Reply::new(routes.project, &parts.extensions, ReceiptKind::Media);
+    read_inner(&routes, method, &parts)
+        .await
+        .unwrap_or_else(|err| render_fault(&reply, err, None))
+}
+
+async fn read_inner(routes: &Routes, method: Method, parts: &Parts) -> Result<Response, Fault> {
+    let access = bearer(&parts.headers)?;
+    let mut decoder = QueryJson::new(&parts.extensions);
+    let mut query = query(&parts.uri, method, &mut decoder).map_err(|error| match error {
+        ReadError::Auth(error) => Fault::Auth(error),
+        ReadError::Rule(code, details) => Fault::Rule(code, details),
+    })?;
+    let project = take_project_id(&mut query)?;
+    let request_has_cursor = query.contains_key("cursor");
+    let view = routes
+        .service
+        .read_media(access, method, &project, &Value::Object(query))
+        .await?;
+    let etag = (!request_has_cursor && !view.data["next_cursor"].is_string())
+        .then_some(view.etag.as_str());
+    Ok(conditional_view_response(
+        routes.project,
+        &parts.extensions,
+        &parts.headers,
+        &view.data,
+        etag,
+    )?)
 }
 
 fn query(
@@ -131,28 +124,10 @@ fn query(
             return Err(Error::InvalidInput.into());
         }
         if key == "state" && method == Method::RoundList {
-            let states = args.entry(key).or_insert_with(|| json!([]));
-            let states = states
-                .as_array_mut()
-                .expect("state values are repeated scalars");
-            if states.len() == 5 {
-                return Err(Error::InvalidInput.into());
-            }
-            states.push(json!(value));
+            push_round_state(&mut args, value)?;
             continue;
         }
-        let decoded = match key.as_str() {
-            "limit" | "offset" => json!(value.parse::<i64>().map_err(|_| Error::InvalidInput)?),
-            "filter" if matches!(method, Method::ItemPage | Method::ItemCounts) => {
-                Value::Object(
-                    decoder
-                        .compound(&value)
-                        .map_err(crate::base::query_read_error)?,
-                )
-            }
-            "filter" | "list" => return Err(Error::InvalidInput.into()),
-            _ => json!(value),
-        };
+        let decoded = decode_query_value(&key, value, method, decoder)?;
         if args.insert(key, decoded).is_some() {
             return Err(Error::InvalidInput.into());
         }
@@ -161,59 +136,68 @@ fn query(
     Ok(args)
 }
 
+fn push_round_state(args: &mut Map<String, Value>, value: String) -> Result<(), Error> {
+    let states = args
+        .entry("state")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .expect("state values are repeated scalars");
+    if states.len() == 5 {
+        return Err(Error::InvalidInput);
+    }
+    states.push(json!(value));
+    Ok(())
+}
+
+fn decode_query_value(
+    key: &str,
+    value: String,
+    method: Method,
+    decoder: &mut QueryJson<'_>,
+) -> Result<Value, ReadError> {
+    match key {
+        "limit" | "offset" => Ok(json!(
+            value.parse::<i64>().map_err(|_| Error::InvalidInput)?
+        )),
+        "filter" if matches!(method, Method::ItemPage | Method::ItemCounts) => Ok(Value::Object(
+            decoder
+                .compound(&value)
+                .map_err(crate::base::query_read_error)?,
+        )),
+        "filter" | "list" => Err(Error::InvalidInput.into()),
+        _ => Ok(json!(value)),
+    }
+}
+
 async fn command(routes: Routes, method: Method, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    let reply = Reply::new(routes.project, &parts.extensions, ReceiptKind::Media);
     let mut command_id = None;
-    let result = async {
-        let access = bearer(&parts.headers)?;
-        let from_header = field(&parts.headers, "checklist-command-id")?;
-        command_id = from_header.map(str::parse::<CommandId>).transpose()?;
-        if parts.uri.query().is_some() {
-            return Err(Error::InvalidInput.into());
-        }
-        let bytes = match command_body(method, &parts.headers, body).await? {
-            Ok(bytes) => bytes,
-            Err((status, code)) => {
-                return Ok(refuse(
-                    &routes,
-                    &parts.extensions,
-                    status,
-                    (code, json!({})),
-                    command_id,
-                    "unknown",
-                ));
-            }
+    command_inner(&routes, &reply, method, (&parts, body), &mut command_id)
+        .await
+        .unwrap_or_else(|err| render_fault(&reply, err, command_id))
+}
+
+async fn command_inner(
+    routes: &Routes,
+    reply: &Reply<'_>,
+    method: Method,
+    (parts, body): (&Parts, axum::body::Body),
+    command_id: &mut Option<CommandId>,
+) -> Result<Response, Fault> {
+    let limits = if document(method) {
+        (DOCUMENT_FRAME_BYTES, TRANSIENT_BYTES - DOCUMENT_FRAME_BYTES)
+    } else {
+        (256 * KIB, 2 * MIB)
+    };
+    let (access, project, wire, mut args) =
+        match parse_write_command(reply, parts, body, limits, command_id).await? {
+            ParsedWrite::Ready(a, p, w, args) => (a, p, w, args),
+            ParsedWrite::Refused(response) => return Ok(response),
         };
-        let StrictJson(mut args) =
-            serde_json::from_slice(&bytes).map_err(|_| Error::InvalidInput)?;
-        let args = args.as_object_mut().ok_or(Error::InvalidInput)?;
-        let project = project_id(args.remove("project_id"))?;
-        let from_body = args.remove("command_id");
-        let from_body = from_body
-            .as_ref()
-            .map(|v| v.as_str().ok_or(Error::InvalidInput))
-            .transpose()?;
-        let body_id = from_body.map(str::parse::<CommandId>).transpose()?;
-        if command_id.zip(body_id).is_some_and(|(a, b)| a != b) {
-            command_id = None;
-            return Err(Error::InvalidInput.into());
-        }
-        command_id = command_id.or(body_id);
-        let wire = from_header.or(from_body).ok_or(Error::AdmissionRequired)?;
-        apply_media_revision(&parts.headers, args)?;
-        let receipt = submit_media(
-            &routes,
-            method,
-            access,
-            &parts.headers,
-            &project,
-            (wire, std::mem::take(args)),
-        )
-        .await?;
-        command_reply(&routes, &parts.extensions, receipt)
-    }
-    .await;
-    result.unwrap_or_else(|err| fault(&routes, &parts.extensions, err, command_id))
+    apply_if_match_revision(&parts.headers, &mut args)?;
+    let receipt = submit_media(routes, method, access, &parts.headers, &project, (&wire, args)).await?;
+    Ok(reply.project_receipt(receipt, true, None)?)
 }
 
 async fn submit_media(
@@ -222,7 +206,7 @@ async fn submit_media(
     access: &str,
     headers: &HeaderMap,
     project: &str,
-    (wire, args): (&str, serde_json::Map<String, Value>),
+    (wire, args): (&str, Map<String, Value>),
 ) -> Result<Receipt, Fault> {
     let signature = owner_headers(headers)?;
     routes
@@ -234,230 +218,30 @@ async fn submit_media(
             &Value::Object(args),
             Mutation {
                 command_id: wire,
-                admission: field(headers, "checklist-command-admission")?,
+                admission: single(headers, "checklist-command-admission")?,
                 signature: signature.as_ref(),
             },
         )
         .await
 }
 
-async fn command_body(
-    method: Method,
-    headers: &HeaderMap,
-    body: axum::body::Body,
-) -> Result<Result<axum::body::Bytes, (StatusCode, &'static str)>, Error> {
-    if field(headers, "content-encoding")?
-        .is_some_and(|value| !value.trim().eq_ignore_ascii_case("identity"))
-    {
-        return Ok(Err((
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "UNSUPPORTED_ENCODING",
-        )));
-    }
-    // A 256 KiB text slot can use six wire bytes per decoded byte,
-    // and the document envelope also carries other slots and metadata.
-    let (wire_limit, decoded_limit) = if document(method) {
-        (DOCUMENT_FRAME_BYTES, TRANSIENT_BYTES - DOCUMENT_FRAME_BYTES)
-    } else {
-        (256 * KIB, 2 * MIB)
-    };
-    Ok(match to_bytes(body, wire_limit).await {
-        Ok(bytes) if decoded_json_charge(&bytes, decoded_limit).is_ok() => Ok(bytes),
-        _ => Err((StatusCode::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE")),
-    })
-}
-
-fn command_reply(routes: &Routes, ext: &Extensions, receipt: Receipt) -> Result<Response, Fault> {
-    let id = receipt.command_id.parse::<CommandId>()?;
-    let (terminal, operation_id) = match receipt.outcome {
-        ReceiptOutcome::Terminal(terminal) => (terminal, None),
-        ReceiptOutcome::Operation(op) => {
-            let state = match op.state {
-                OperationState::Queued => "queued",
-                OperationState::Running => "running",
-                OperationState::Succeeded(body) => {
-                    return terminal_reply(routes, ext, id, Some(op.id), Terminal::Success(body));
-                }
-                OperationState::Failed(terminal) => {
-                    return terminal_reply(routes, ext, id, Some(op.id), terminal);
-                }
-                OperationState::Interrupted(reason) => {
-                    let code = match reason {
-                        Interruption::Interrupted => "OPERATION_INTERRUPTED",
-                        Interruption::Restored => "OPERATION_RESTORED",
-                    };
-                    let outcome = if op.outcome_unknown {
-                        "unknown"
-                    } else {
-                        "rejected"
-                    };
-                    let data = json!({"operation_id":op.id,"recoverable":op.recoverable});
-                    return Ok(refuse(
-                        routes,
-                        ext,
-                        StatusCode::CONFLICT,
-                        (code, data),
-                        Some(id),
-                        outcome,
-                    ));
-                }
-            };
-            let wire = json!({"command_id":receipt.command_id,"command_outcome":"accepted","operation_id":op.id,
-                "data":{"id":op.id,"state":state,"revision":op.revision}});
-            let mut response = reply(routes, ext, StatusCode::ACCEPTED, &wire);
-            if response.status().is_success() {
-                response.headers_mut().insert(
-                    header::LOCATION,
-                    HeaderValue::from_str(&format!("/v1/operations/{}", op.id))
-                        .map_err(|_| Error::Conflict)?,
-                );
-            }
-            return Ok(response);
-        }
-        _ => return Err(Error::Conflict.into()),
-    };
-    terminal_reply(routes, ext, id, operation_id, terminal)
-}
-
-fn terminal_reply(
-    routes: &Routes,
-    ext: &Extensions,
-    id: CommandId,
-    operation_id: Option<Uuid>,
-    terminal: Terminal,
-) -> Result<Response, Fault> {
-    let (status, mut wire) = match terminal {
-        Terminal::Success(ReceiptBody::Inline(value)) => (
-            StatusCode::OK,
-            json!({"command_id":id.as_uuid(),"command_outcome":"succeeded","data":value}),
-        ),
-        Terminal::Failure { code, body } => {
-            let details = if let Some(ReceiptBody::Inline(details)) = body {
-                details
-            } else {
-                json!({})
-            };
-            (
-                status(&code),
-                error_wire(&code, details, Some(id), "rejected"),
-            )
-        }
-        Terminal::Success(ReceiptBody::Payload(_)) => return Err(Error::Conflict.into()),
-    };
-    if let Some(operation_id) = operation_id {
-        wire["operation_id"] = json!(operation_id);
-    }
-    Ok(reply(routes, ext, status, &wire))
-}
-
-fn project_id(value: Option<Value>) -> Result<String, Error> {
-    if let Some(Value::String(id)) = value
-        && identifier_valid(&id)
-    {
-        return Ok(id);
-    }
-    Err(Error::InvalidInput)
-}
-
-fn field<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>, Error> {
-    let all = headers.get_all(name);
-    let mut values = all.iter();
-    let first = values
-        .next()
-        .map(|v| v.to_str().map_err(|_| Error::InvalidInput))
-        .transpose()?;
-    if values.next().is_some() {
-        return Err(Error::InvalidInput);
-    }
-    Ok(first)
-}
-
-fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
-    crate::base::media_bearer(headers)
-}
-
-fn status(code: &str) -> StatusCode {
-    crate::base::media_status(code)
-}
-
-fn fault(
-    routes: &Routes,
-    ext: &Extensions,
-    error: Fault,
-    command_id: Option<CommandId>,
-) -> Response {
+fn render_fault(reply: &Reply<'_>, error: Fault, command_id: Option<CommandId>) -> Response {
     match error {
-        Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) => {
-            crate::base::media_receipt_response(&command_id, &cause)
-        }
-        Fault::Auth(AuthError::Unauthenticated) => refuse(
-            routes,
-            ext,
-            StatusCode::UNAUTHORIZED,
-            ("UNAUTHENTICATED", json!({})),
+        Fault::Auth(error) => reply.reject_auth(error, command_id, false, false),
+        Fault::Rule("CURSOR_RESET", _) => reply.refuse(
+            axum::http::StatusCode::CONFLICT,
+            (
+                "CURSOR_RESET",
+                json!({ "reason": "projection_invalidated" }),
+            ),
             command_id,
             "unknown",
         ),
-        Fault::Auth(AuthError::Store(error)) => refuse(
-            routes,
-            ext,
-            status(error.code()),
-            (error.code(), json!({})),
-            command_id,
-            "unknown",
-        ),
-        Fault::Rule("CURSOR_RESET", _) => refuse(
-            routes,
-            ext,
-            StatusCode::CONFLICT,
-            ("CURSOR_RESET", json!({"reason":"projection_invalidated"})),
-            command_id,
-            "unknown",
-        ),
-        Fault::Rule(code, details) => refuse(
-            routes,
-            ext,
-            status(code),
+        Fault::Rule(code, details) => reply.refuse(
+            rule_status_code(code),
             (code, details),
             command_id,
             "unknown",
         ),
     }
-}
-
-fn refuse(
-    routes: &Routes,
-    ext: &Extensions,
-    status: StatusCode,
-    (code, details): (&str, Value),
-    command_id: Option<CommandId>,
-    outcome: &str,
-) -> Response {
-    reply(
-        routes,
-        ext,
-        status,
-        &error_wire(code, details, command_id, outcome),
-    )
-}
-
-fn error_wire(code: &str, details: Value, command_id: Option<CommandId>, outcome: &str) -> Value {
-    let mut wire =
-        json!({"error":{"code":code,"message":code,"details":details},"request_id":Uuid::new_v4()});
-    if let Some(id) = command_id.filter(|_| code != "OWNER_PROOF_REFUSED") {
-        wire["command_id"] = json!(id.as_uuid());
-        wire["command_outcome"] = json!(outcome);
-    }
-    wire
-}
-
-fn reply(routes: &Routes, ext: &Extensions, status: StatusCode, wire: &Value) -> Response {
-    let mut response = (routes.project)(ext, wire);
-    if response.status().is_success() {
-        *response.status_mut() = status;
-    }
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }

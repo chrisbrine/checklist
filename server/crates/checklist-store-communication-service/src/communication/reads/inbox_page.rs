@@ -82,18 +82,8 @@ pub(super) struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn new(
-        caller: &'a Subject,
-        projects: &'a [String],
-        eligible: &'a [String],
-        designation: Option<(Uuid, i64)>,
-    ) -> Self {
-        Self {
-            caller,
-            projects,
-            eligible,
-            designation,
-        }
+    pub(super) fn new(caller: &'a Subject, projects: &'a [String], eligible: &'a [String], designation: Option<(Uuid, i64)>) -> Self {
+        Self { caller, projects, eligible, designation }
     }
 }
 
@@ -106,6 +96,21 @@ struct Row {
     content_source: Option<String>,
     malformed: bool,
     oversized: bool,
+}
+
+fn append_inbox_page_rows(inbox: &mut Inbox, rows: Vec<Row>, page: &mut Page<'_>, full: bool) -> Result<Option<bool>, ReadError> {
+    for row in rows {
+        let order = row.storage_order;
+        if !row.malformed && inbox.visible == page.limit { return Ok(Some(true)); }
+        if let Err(error) = inbox.append(row) {
+            return match error {
+                ReadError::Rule("RESULT_TOO_LARGE", _) if inbox.visible > 0 => Ok(Some(true)),
+                error => Err(error),
+            };
+        }
+        page.after = order;
+    }
+    Ok((!full).then_some(false))
 }
 
 impl Inbox {
@@ -134,76 +139,38 @@ impl Inbox {
         })
     }
 
-    pub(super) async fn scan(
-        &mut self,
-        db: &mut PgConnection,
-        scope: &Scope<'_>,
-    ) -> Result<(), ReadError> {
-        if scope.projects.is_empty() {
-            return Ok(());
-        }
-        self.count_unassigned(db, scope.projects, scope.eligible)
-            .await?;
+    pub(super) async fn scan(&mut self, db: &mut PgConnection, scope: &Scope<'_>) -> Result<(), ReadError> {
+        if scope.projects.is_empty() { return Ok(()); }
+        self.count_unassigned(db, scope.projects, scope.eligible).await?;
         let (mut after_ord, mut after) = (1i64, 0i64);
-        loop {
-            let (rows, full) = self.load(db, scope, (true, after_ord, after), None).await?;
-            for row in rows {
-                (after_ord, after) = (row.project_ord, row.storage_order);
-                self.append(row)?;
-            }
-            if !full {
-                break;
-            }
-        }
+        while self.scan_batch(db, scope, &mut after_ord, &mut after).await? {}
         Ok(())
     }
 
-    pub(super) async fn paginate(
-        &mut self,
-        db: &mut PgConnection,
-        scope: &Scope<'_>,
-        mut page: Page<'_>,
-    ) -> Result<(), ReadError> {
-        // Reserve the maximum encoded cursor and flag before filling either array.
-        self.budget.charge(MAX_CONTINUATION)?;
-        self.budget.charge("00000")?; // Remaining digits of skipped_malformed.
-        if page.after == 0 && page.attempt.is_none() {
-            self.count_unassigned(db, scope.projects, scope.eligible)
-                .await?;
+    async fn scan_batch(&mut self, db: &mut PgConnection, scope: &Scope<'_>, after_ord: &mut i64, after: &mut i64) -> Result<bool, ReadError> {
+        let (rows, full) = self.load(db, scope, (true, *after_ord, *after), None).await?;
+        for row in rows {
+            (*after_ord, *after) = (row.project_ord, row.storage_order);
+            self.append(row)?;
         }
-        let more = self.fill_page(db, scope, &mut page).await?;
+        Ok(full)
+    }
+
+    pub(super) async fn paginate(&mut self, db: &mut PgConnection, scope: &Scope<'_>, mut page: Page<'_>) -> Result<(), ReadError> {
+        self.budget.charge(MAX_CONTINUATION)?;
+        self.budget.charge("00000")?;
+        if page.after == 0 && page.attempt.is_none() {
+            self.count_unassigned(db, scope.projects, scope.eligible).await?;
+        }
+        let mut more = None;
+        while more.is_none() {
+            let (rows, full) = self.load(db, scope, (false, 0, page.after), page.attempt).await?;
+            more = append_inbox_page_rows(self, rows, &mut page, full)?;
+        }
+        let more = more.unwrap_or(false);
         let next = more.then(|| page.next()).transpose()?;
         self.continuation = format!(r#","next_cursor":{},"has_more":{more}"#, json!(next));
         Ok(())
-    }
-
-    async fn fill_page(
-        &mut self,
-        db: &mut PgConnection,
-        scope: &Scope<'_>,
-        page: &mut Page<'_>,
-    ) -> Result<bool, ReadError> {
-        loop {
-            let (rows, full) = self
-                .load(db, scope, (false, 0, page.after), page.attempt)
-                .await?;
-            for row in rows {
-                let order = row.storage_order;
-                if !row.malformed && self.visible == page.limit {
-                    return Ok(true);
-                }
-                if let Err(error) = self.append(row) {
-                    return match error {
-                        ReadError::Rule("RESULT_TOO_LARGE", _) if self.visible > 0 => Ok(true),
-                        error => Err(error),
-                    };
-                }
-                page.after = order;
-            }
-            if !full {
-                return Ok(false);
-            }
-        }
     }
 
     async fn count_unassigned(
@@ -246,15 +213,20 @@ impl Inbox {
         let (d0, d1) = scope
             .designation
             .map_or((None, None), |(a, b)| (Some(a), Some(b)));
-        let (p, id, g, el) = (
+        let q = binds!(
+            sqlx::query_as::<_, Row>(inbox_sql()),
             scope.projects,
             scope.caller.id.as_str(),
             scope.caller.generation,
             scope.eligible,
-        );
-        let q = binds!(sqlx::query_as::<_, Row>(inbox_sql()), p, id, g, el);
-        let q = binds!(
-            q, d0, d1, after, limit, blim, attempt, by_project, after_ord
+            d0,
+            d1,
+            after,
+            limit,
+            blim,
+            attempt,
+            by_project,
+            after_ord
         );
         let rows: Vec<Row> = q.fetch(db).try_collect().await?;
         let full = rows.len() == limit as usize;
@@ -294,11 +266,11 @@ impl Inbox {
         );
         deliv["subject"] = msg["subject"].clone();
         let msg = raw_message(msg, row.content_source.as_deref())?;
-        let raw = Delivery {
+        let d = serde_json::to_string(&Delivery {
             fields: deliv,
             message: &msg,
-        };
-        let d = serde_json::to_string(&raw).map_err(|_| Error::Conflict)?;
+        })
+        .map_err(|_| Error::Conflict)?;
         self.push_entry(msg.get(), &d)
     }
 

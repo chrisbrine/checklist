@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use checklist_integration_core::{
     AttachmentSink, DownloadedAttachment, EdgeRequestContext, ExternalAttachmentRef,
-    IntegrationProviderManifest, OutboundHttp, OutboundHttpRequest, SourceError,
+    IntegrationProviderManifest, OutboundAttachment, OutboundHttp, OutboundHttpRequest,
+    ProviderHttp, SourceError,
 };
 use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
-use crate::http::{ApiRequest, extract_https_host};
+use crate::http::ApiRequest;
 use crate::manifest::GITHUB_API_VERSION;
 
 const UA: &str = concat!("checklist-integration-github/", env!("CARGO_PKG_VERSION"));
@@ -20,20 +21,16 @@ pub(super) async fn send_outbound_api(
     url: String,
     req: &ApiRequest<'_>,
 ) -> Result<(StatusCode, HeaderMap, Vec<u8>), SourceError> {
-    let mut headers = vec![
-        ("accept".into(), "application/vnd.github+json".into()),
-        ("x-github-api-version".into(), GITHUB_API_VERSION.into()),
-        ("user-agent".into(), UA.into()),
-    ];
-    if let Some(token) = req.bearer_token {
-        headers.push(("authorization".into(), format!("Bearer {token}")));
-    }
-    if let Some(etag) = req.if_none_match {
-        headers.push(("if-none-match".into(), etag.to_owned()));
-    }
-    if req.json_body.is_some() {
-        headers.push(("content-type".into(), "application/json".into()));
-    }
+    let headers = ProviderHttp::build_api_headers(
+        vec![
+            ("accept".into(), "application/vnd.github+json".into()),
+            ("x-github-api-version".into(), GITHUB_API_VERSION.into()),
+            ("user-agent".into(), UA.into()),
+        ],
+        req.bearer_token.map(|t| format!("Bearer {t}")),
+        req.if_none_match,
+        req.json_body.is_some(),
+    );
     let out_req = OutboundHttpRequest::api(
         req.method.as_str(),
         url,
@@ -65,20 +62,18 @@ pub(crate) async fn stream_attachment_outbound(
     (attachment, max_bytes): (&ExternalAttachmentRef, u64),
     sink: &mut dyn AttachmentSink,
 ) -> Result<DownloadedAttachment, SourceError> {
-    let mut headers = vec![("user-agent".into(), UA.into())];
-    if attachment.requires_provider_auth {
-        headers.push(("authorization".into(), format!("Bearer {bearer_token}")));
-    }
-    let out_req = OutboundHttpRequest::attachment(
-        attachment.download_url.clone(),
-        headers,
-        max_bytes,
-        None,
-        ctx.correlation_id.clone(),
-    );
-    let host = extract_https_host(&attachment.download_url).unwrap_or_default();
-    out_req.ensure_attachment_allowed(manifest, &attachment.filename, host)?;
-    outbound
-        .stream_attachment(out_req, &attachment.filename, sink)
-        .await
+    ProviderHttp::stream_attachment_outbound(
+        OutboundAttachment {
+            manifest,
+            outbound: outbound.as_ref(),
+            ctx,
+            user_agent: UA,
+            auth_header: Some(format!("Bearer {bearer_token}")),
+            configured_host: None,
+            attachment,
+            max_bytes,
+        },
+        sink,
+    )
+    .await
 }

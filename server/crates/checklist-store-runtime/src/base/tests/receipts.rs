@@ -7,6 +7,14 @@ use checklist_store_admission::promotion::{
     RecoveryFence, allow_recovery_enrollment, reject_unproved_switch, reopen_recovered,
 };
 
+fn alternate_case(index: usize, character: char) -> char {
+    if index.is_multiple_of(2) {
+        character.to_ascii_uppercase()
+    } else {
+        character
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 19"]
 async fn same_uuid_concurrent_replays_have_one_commit_and_normalized_lookup() {
@@ -18,13 +26,7 @@ async fn same_uuid_concurrent_replays_have_one_commit_and_normalized_lookup() {
     let mixed: String = canonical
         .chars()
         .enumerate()
-        .map(|(index, character)| {
-            if index % 2 == 0 {
-                character.to_ascii_uppercase()
-            } else {
-                character
-            }
-        })
+        .map(|(index, character)| alternate_case(index, character))
         .collect();
     let braced = format!("{{{mixed}}}");
     let parsed: crate::admission::CommandId =

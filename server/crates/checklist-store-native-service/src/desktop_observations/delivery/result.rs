@@ -176,26 +176,26 @@ fn replay_result(
             }
             let receipt = json!(receipt);
             if let Some(previous) = failures.and_then(|values| values.get(observation)) {
-                return if previous == &receipt {
-                    Ok(Replay::Recorded)
-                } else {
-                    Err(Error::Conflict)
-                };
+                return check_replay_match(previous, &receipt);
             }
             Some((observation, receipt))
         }
         _ => {
             if let Some(saved) = saved {
-                return if saved == &encoded {
-                    Ok(Replay::Recorded)
-                } else {
-                    Err(Error::Conflict)
-                };
+                return check_replay_match(saved, &encoded);
             }
             None
         }
     };
     Ok(Replay::New(failure))
+}
+
+fn check_replay_match(previous: &Value, current: &Value) -> Result<Replay, Error> {
+    if previous == current {
+        Ok(Replay::Recorded)
+    } else {
+        Err(Error::Conflict)
+    }
 }
 async fn save_observation_failure(
     db: &mut PgConnection,

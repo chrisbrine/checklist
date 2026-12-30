@@ -34,39 +34,8 @@ pub(super) struct Registry {
 
 impl Registry {
     pub(super) fn thread(&self, id: Uuid, now: i64) -> Option<ThreadRow> {
-        let id_text = id.to_string();
-        self.read("state", 5, |db| {
-            db.require_table("threads")?;
-            let statement = db.query(STATE_QUERY)?;
-            statement.text(1, &id_text)?;
-            statement.number(2, now.saturating_sub(14 * 86_400))?;
-            if !statement.next()? {
-                return Err(Failure::Missing);
-            }
-            let source = statement.read_text(0)?;
-            let archived = statement.read_number(1)? != 0;
-            let path = PathBuf::from(statement.read_text(2)?);
-            let selected = statement.read_number(3)? == 1;
-            let suffix = format!("-{id}.jsonl");
-            let rollout = (path.starts_with(self.root.join("sessions"))
-                && path
-                    .components()
-                    .all(|part| !matches!(part, std::path::Component::ParentDir))
-                && path
-                    .file_name()
-                    .is_some_and(|name| name.as_bytes().ends_with(suffix.as_bytes())))
-            .then_some(path);
-            if statement.next()? {
-                return Err(Failure::Unsafe);
-            }
-            Ok(ThreadRow {
-                source,
-                archived,
-                selected,
-                rollout,
-            })
-        })
-        .ok()
+        self.read("state", 5, |db| read_thread(db, &self.root, id, now))
+            .ok()
     }
 
     pub(super) fn workspace(&self, thread: Uuid) -> Option<PathBuf> {
@@ -74,12 +43,7 @@ impl Registry {
     }
 
     pub(super) fn queue(&self, thread: Uuid) -> Queue {
-        match self.read("queue", 1, |db| {
-            db.require_queue_schema()?;
-            let statement = db.query(QUEUE_QUERY)?;
-            statement.text(1, &thread.to_string())?;
-            statement.next()
-        }) {
+        match self.read("queue", 1, |db| read_queue(db, thread)) {
             Ok(false) | Err(Failure::Missing) => Queue::Empty,
             Ok(true) => Queue::Occupied,
             Err(_) => Queue::Unreadable,
@@ -87,17 +51,7 @@ impl Registry {
     }
 
     pub(super) fn item(&self, thread: Uuid, item: &str) -> QueueItem {
-        match self.read("queue", 1, |db| {
-            db.require_queue_schema()?;
-            let statement = db.query(ITEM_QUERY)?;
-            statement.text(1, &thread.to_string())?;
-            statement.text(2, item)?;
-            let present = statement.next()?;
-            if present && statement.next()? {
-                return Err(Failure::Unsafe);
-            }
-            Ok(present)
-        }) {
+        match self.read("queue", 1, |db| read_item(db, thread, item)) {
             Ok(true) => QueueItem::Pending,
             Ok(false) => QueueItem::Removed,
             Err(Failure::Locked) => QueueItem::Locked,
@@ -120,30 +74,11 @@ impl Registry {
         let before = match std::fs::symlink_metadata(&path) {
             Ok(metadata) if safe_file(&metadata, self.uid) => Some(metadata),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Ok(_) => return Err(Failure::Unsafe),
-            Err(_) => return Err(Failure::Unsafe),
+            Ok(_) | Err(_) => return Err(Failure::Unsafe),
         };
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let sidecar = self.root.join(format!("{stem}_{version}.sqlite{suffix}"));
-            match std::fs::symlink_metadata(sidecar) {
-                Ok(metadata) if before.is_none() || !safe_file(&metadata, self.uid) => {
-                    return Err(Failure::Unsafe);
-                }
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    return Err(Failure::Unsafe);
-                }
-                _ => {}
-            }
-        }
+        self.check_sidecars(stem, version, before.is_some())?;
         let Some(before) = before else {
-            let current = self.require_same_root(&folder)?;
-            if current.mtime() != folder.mtime() || current.mtime_nsec() != folder.mtime_nsec() {
-                return Err(Failure::Unsafe);
-            }
-            return match std::fs::symlink_metadata(&path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Failure::Missing),
-                _ => Err(Failure::Unsafe),
-            };
+            return self.confirm_missing(&folder, &path);
         };
         let db = Database::open(&path)?;
         // The schema checks and row lookup must read the same SQLite snapshot.
@@ -158,6 +93,29 @@ impl Registry {
         }
         self.require_same_root(&folder)?;
         Ok(value)
+    }
+
+    fn check_sidecars(&self, stem: &str, version: u32, has_main: bool) -> Result<(), Failure> {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = self.root.join(format!("{stem}_{version}.sqlite{suffix}"));
+            match std::fs::symlink_metadata(sidecar) {
+                Ok(m) if !has_main || !safe_file(&m, self.uid) => return Err(Failure::Unsafe),
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(Failure::Unsafe),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn confirm_missing<T>(&self, folder: &std::fs::Metadata, path: &Path) -> Result<T, Failure> {
+        let current = self.require_same_root(folder)?;
+        if current.mtime() != folder.mtime() || current.mtime_nsec() != folder.mtime_nsec() {
+            return Err(Failure::Unsafe);
+        }
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Failure::Missing),
+            _ => Err(Failure::Unsafe),
+        }
     }
 
     fn reject_newer_versions(&self, stem: &str, version: u32) -> Result<(), Failure> {
@@ -195,6 +153,56 @@ impl Registry {
         }
         Ok(current)
     }
+}
+
+fn rollout_if_valid(root: &Path, id: Uuid, path: PathBuf) -> Option<PathBuf> {
+    let suffix = format!("-{id}.jsonl");
+    let ok = path.starts_with(root.join("sessions"))
+        && path.components().all(|p| !matches!(p, std::path::Component::ParentDir))
+        && path.file_name().is_some_and(|n| n.as_bytes().ends_with(suffix.as_bytes()));
+    ok.then_some(path)
+}
+
+fn open_thread_statement<'a>(db: &'a Database, id_text: &str, now: i64) -> Result<Statement<'a>, Failure> {
+    db.require_table("threads")?;
+    let st = db.query(STATE_QUERY)?;
+    st.text(1, id_text)?;
+    st.number(2, now.saturating_sub(14 * 86_400))?;
+    if !st.next()? { return Err(Failure::Missing); }
+    Ok(st)
+}
+
+fn read_thread(db: &Database, root: &Path, id: Uuid, now: i64) -> Result<ThreadRow, Failure> {
+    let id_text = id.to_string();
+    let statement = open_thread_statement(db, &id_text, now)?;
+    let source = statement.read_text(0)?;
+    let archived = statement.read_number(1)? != 0;
+    let path = PathBuf::from(statement.read_text(2)?);
+    let selected = statement.read_number(3)? == 1;
+    let rollout = rollout_if_valid(root, id, path);
+    if statement.next()? {
+        return Err(Failure::Unsafe);
+    }
+    Ok(ThreadRow { source, archived, selected, rollout })
+}
+
+fn read_queue(db: &Database, thread: Uuid) -> Result<bool, Failure> {
+    db.require_queue_schema()?;
+    let statement = db.query(QUEUE_QUERY)?;
+    statement.text(1, &thread.to_string())?;
+    statement.next()
+}
+
+fn read_item(db: &Database, thread: Uuid, item: &str) -> Result<bool, Failure> {
+    db.require_queue_schema()?;
+    let statement = db.query(ITEM_QUERY)?;
+    statement.text(1, &thread.to_string())?;
+    statement.text(2, item)?;
+    let present = statement.next()?;
+    if present && statement.next()? {
+        return Err(Failure::Unsafe);
+    }
+    Ok(present)
 }
 
 fn read_workspace(db: &Database, thread: Uuid) -> Result<PathBuf, Failure> {
@@ -280,24 +288,19 @@ impl Database {
         self.require_table("queued_items")?;
         let columns =
             self.query(c"SELECT name,type,pk FROM pragma_table_info('queued_items','main')")?;
-        let mut id = false;
-        let mut thread = false;
+        let (mut id, mut thread) = (false, false);
         while columns.next()? {
             let primary = columns.read_number(2)?;
             match columns.read_text(0)?.as_str() {
                 "id" if primary == 1 => id = columns.read_text(1)?.eq_ignore_ascii_case("TEXT"),
                 "thread_id" if primary == 0 => {
-                    thread = columns.read_text(1)?.eq_ignore_ascii_case("TEXT");
+                    thread = columns.read_text(1)?.eq_ignore_ascii_case("TEXT")
                 }
                 _ if primary != 0 => return Err(Failure::Unsafe),
                 _ => {}
             }
         }
-        if id && thread {
-            Ok(())
-        } else {
-            Err(Failure::Unsafe)
-        }
+        (id && thread).then_some(()).ok_or(Failure::Unsafe)
     }
 
     fn query(&self, command: &CStr) -> Result<Statement<'_>, Failure> {

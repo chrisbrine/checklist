@@ -2,7 +2,7 @@ mod filter;
 
 use super::{MAX_ROWS, MediaView, ReadKind, TARGET_BYTES, View, id_valid, workspace_query};
 use crate::browser_selector;
-use filter::{CachedFilter, filter, match_fields, media_filter, parse_cached, sextet};
+use filter::{CachedFilter, filter, match_fields, media_filter, parse_cached};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -239,7 +239,10 @@ fn media_selector(kind: ReadKind, key: &str, value: &str) -> bool {
 }
 
 pub fn cursor_valid(value: &str) -> bool {
-    (1..=4096).contains(&value.len()) && value.bytes().all(|byte| sextet(byte).is_some())
+    (1..=4096).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn ids_valid(value: &str) -> bool {

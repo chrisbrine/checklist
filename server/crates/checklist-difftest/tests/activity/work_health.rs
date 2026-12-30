@@ -250,12 +250,12 @@ pub(crate) async fn health_closes_once() -> Value {
     for (handoff, observe_first) in [(true, false), (false, false), (true, true), (false, true)] {
         let case = HealthClose::start(handoff && !observe_first).await;
         let (first, closed) = case.check_close(handoff, observe_first).await;
+        let order = if observe_first {
+            "observation_first"
+        } else {
+            "reply_first"
+        };
         if !handoff {
-            let order = if observe_first {
-                "observation_first"
-            } else {
-                "reply_first"
-            };
             queued_orders[order] = json!({
                 "returned_outcome": first["outcome"], "stored_outcome": closed.0,
                 "first_replayed": first["replayed"].as_bool().unwrap_or(false),

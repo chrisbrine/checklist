@@ -201,14 +201,9 @@ fn extract_gitea_headers(
 }
 
 fn single_header(headers: &HeaderMap, name: &str) -> Result<Option<String>, ()> {
-    let mut iter = headers.get_all(name).iter();
-    let Some(first) = iter.next() else {
-        return Ok(None);
-    };
-    if iter.next().is_some() {
-        return Err(());
-    }
-    first.to_str().map(|s| Some(s.to_owned())).map_err(|_| ())
+    checklist_api_base::headers::single(headers, name)
+        .map(|opt| opt.map(str::to_owned))
+        .map_err(|_| ())
 }
 
 fn is_safe_secret_filename(link_id: &str) -> bool {

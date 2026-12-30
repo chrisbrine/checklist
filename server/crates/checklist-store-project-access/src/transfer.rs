@@ -15,12 +15,11 @@ use checklist_domain::{
     project_transfer::Method,
 };
 use checklist_store_admission::{
-    AdmissionStore, Authorize, Receipt, RemovalScope, Scope,
-    authority::check_caller,
+    AdmissionStore, Authorize, Receipt, Scope, authority::check_caller,
 };
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_identity_access::{
-    AgentAction, AgentCommand, AuthError, IdentityService, Mutation, OwnerCommand,
+    AgentAction, AgentCommand, AuthError, IdentityService, Mutation,
 };
 use checklist_store_projects::ReadError;
 use serde_json::Value;

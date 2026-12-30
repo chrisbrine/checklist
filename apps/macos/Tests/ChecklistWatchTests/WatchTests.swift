@@ -72,7 +72,8 @@ final class WatchTests: XCTestCase {
             if args["cursor"] == "expired" {
                 ActivityFrame.refuseCursor(reply)
             } else {
-                reply.json(WatchFixture.page(tasks: [WatchFixture.record("active", "p", "active")], matched: 1))
+                reply.json(WatchFixture.page(tasks: [WatchFixture.record("active", "p", "active")],
+                                             counts: .init(matched: 1)))
             }
         default: return false
         }

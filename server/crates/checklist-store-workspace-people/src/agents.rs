@@ -265,9 +265,4 @@ pub async fn message(
     })
 }
 
-fn typed_row<T: serde::de::DeserializeOwned + serde::Serialize>(
-    row: Value,
-) -> Result<Value, Error> {
-    let parsed: T = serde_json::from_value(row).map_err(|_| Error::Conflict)?;
-    serde_json::to_value(parsed).map_err(|_| Error::Conflict)
-}
+use checklist_store_workspace_queries::typed_row;

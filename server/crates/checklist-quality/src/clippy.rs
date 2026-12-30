@@ -157,74 +157,44 @@ struct Measurement {
 }
 
 impl Diagnostics {
-    pub(crate) fn record(
-        &mut self,
-        stream: impl BufRead,
-        input: Input<'_>,
-        config: &str,
-    ) -> Result<()> {
-        for (key, multiplicity) in count_diagnostics(stream, input)? {
-            let measured = self.0.entry(key).or_default();
-            measured.multiplicity = measured.multiplicity.max(multiplicity);
-            if config != UNLABELLED {
-                measured.configurations.insert(config.to_owned());
-            }
-        }
-        Ok(())
+    pub(crate) fn record(&mut self, stream: impl BufRead, input: Input<'_>, config: &str) -> Result<()> {
+        record_diagnostics(&mut self.0, stream, input, config)
     }
 
     pub(crate) fn findings(self, tree: &Tree, root: &Path) -> Result<Vec<Finding>> {
-        let mut findings = Vec::new();
-        for (key, measured) in self.0 {
-            for mut finding in key.measure_files(tree, root)? {
-                finding.value *= measured.multiplicity;
-                finding.compiler_configurations = measured.configurations.clone();
-                findings.push(finding);
-            }
-        }
-        Ok(findings)
+        diagnostics_findings(self.0, tree, root)
     }
 }
 
-fn count_diagnostics(
-    stream: impl BufRead,
-    input: Input<'_>,
-) -> Result<BTreeMap<DiagnosticKey, usize>> {
+fn record_diagnostics(entries: &mut BTreeMap<DiagnosticKey, Measurement>, stream: impl BufRead, input: Input<'_>, config: &str) -> Result<()> {
+    for (key, multiplicity) in count_diagnostics(stream, input)? {
+        let measured = entries.entry(key).or_default();
+        measured.multiplicity = measured.multiplicity.max(multiplicity);
+        if config != UNLABELLED { measured.configurations.insert(config.to_owned()); }
+    }
+    Ok(())
+}
+
+fn diagnostics_findings(entries: BTreeMap<DiagnosticKey, Measurement>, tree: &Tree, root: &Path) -> Result<Vec<Finding>> {
+    let mut findings = Vec::new();
+    for (key, measured) in entries {
+        for mut finding in key.measure_files(tree, root)? {
+            finding.value *= measured.multiplicity;
+            finding.compiler_configurations = measured.configurations.clone();
+            findings.push(finding);
+        }
+    }
+    Ok(findings)
+}
+
+fn count_diagnostics(stream: impl BufRead, input: Input<'_>) -> Result<BTreeMap<DiagnosticKey, usize>> {
     let mut successful = false;
     let mut counts = BTreeMap::<DiagnosticKey, BTreeMap<Invocation, usize>>::new();
     for line in stream.lines() {
-        match serde_json::from_str(&line?)? {
-            CargoEvent::CompilerMessage {
-                message,
-                package_id,
-                target,
-            } => {
-                if !input.audits_package(package_id.as_deref())? {
-                    continue;
-                }
-                let invocation = match message.invocation(input)? {
-                    Some(identity) => Invocation::Tagged(identity),
-                    None => Invocation::Untagged(package_id, target),
-                };
-                if let Some(key) = message.key()? {
-                    *counts
-                        .entry(key)
-                        .or_default()
-                        .entry(invocation)
-                        .or_default() += 1;
-                }
-            }
-            CargoEvent::BuildFinished { success } => successful = success,
-            CargoEvent::Other => (),
-        }
+        record_cargo_event(serde_json::from_str(&line?)?, input, &mut counts, &mut successful)?;
     }
-    if !successful {
-        return Err("Clippy input has no successful Cargo build-finished event".into());
-    }
-    Ok(counts
-        .into_iter()
-        .map(|(key, invocations)| (key, invocations.into_values().max().unwrap_or_default()))
-        .collect())
+    if !successful { return Err("Clippy input has no successful Cargo build-finished event".into()); }
+    Ok(counts.into_iter().map(|(k, inv)| (k, inv.into_values().max().unwrap_or_default())).collect())
 }
 
 #[cfg(test)]
@@ -317,44 +287,51 @@ impl Diagnostic {
 }
 
 fn is_error_code(code: &str) -> bool {
-    code.len() == 5
-        && code
-            .strip_prefix('E')
-            .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+    code.len() == 5 && code.strip_prefix('E').is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_unsafe_op_note(child: &ChildDiagnostic) -> bool {
     // rustc repeats the guide reference even when it omits the force-warn note.
-    child.level == "note"
-        && child
-            .message
-            .ends_with("/rust-2024/unsafe-op-in-unsafe-fn.html>")
+    child.level == "note" && child.message.ends_with("/rust-2024/unsafe-op-in-unsafe-fn.html>")
 }
 
 fn forced_lint_note(child: &ChildDiagnostic) -> Option<&str> {
-    if child.level != "note" {
-        return None;
+    if child.level != "note" { return None; }
+    child.message.strip_prefix("requested on the command line with `--force-warn ")?.strip_suffix('`')
+}
+
+fn record_cargo_event(
+    event: CargoEvent, input: Input<'_>,
+    counts: &mut BTreeMap<DiagnosticKey, BTreeMap<Invocation, usize>>, successful: &mut bool,
+) -> Result<()> {
+    match event {
+        CargoEvent::CompilerMessage { message, package_id, target } => {
+            if !input.audits_package(package_id.as_deref())? { return Ok(()); }
+            let inv = match message.invocation(input)? {
+                Some(id) => Invocation::Tagged(id),
+                None => Invocation::Untagged(package_id, target),
+            };
+            if let Some(key) = message.key()? { *counts.entry(key).or_default().entry(inv).or_default() += 1; }
+        }
+        CargoEvent::BuildFinished { success } => *successful = success,
+        CargoEvent::Other => (),
     }
-    child
-        .message
-        .strip_prefix("requested on the command line with `--force-warn ")?
-        .strip_suffix('`')
+    Ok(())
+}
+
+fn measure_key_files(key: &DiagnosticKey, tree: &Tree, root: &Path) -> Result<Vec<Finding>> {
+    let mut measured = BTreeMap::<_, Finding>::new();
+    for span in &key.spans {
+        let (path, rust, site) = span.source(tree, root, &key.lint)?;
+        let finding = key.measure_at(rust, path, site)?;
+        if measured.get(path).is_none_or(|prior| prior.value < finding.value) { measured.insert(path, finding); }
+    }
+    Ok(measured.into_values().collect())
 }
 
 impl DiagnosticKey {
     fn measure_files(&self, tree: &Tree, root: &Path) -> Result<Vec<Finding>> {
-        let mut measured = BTreeMap::<_, Finding>::new();
-        for span in &self.spans {
-            let (path, rust, site) = span.source(tree, root, &self.lint)?;
-            let finding = self.measure_at(rust, path, site)?;
-            if measured
-                .get(path)
-                .is_none_or(|prior| prior.value < finding.value)
-            {
-                measured.insert(path, finding);
-            }
-        }
-        Ok(measured.into_values().collect())
+        measure_key_files(self, tree, root)
     }
 
     fn measure_at(&self, rust: &RustFile, path: &str, site: &Site) -> Result<Finding> {

@@ -11,7 +11,7 @@ use super::recovery::{
 };
 use axum::{
     Json,
-    http::{HeaderValue, StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use classification::classify;
@@ -29,7 +29,7 @@ pub struct ReconciliationContext<'a> {
 
 /// True for transient PostgreSQL lock/serialization/deadlock contention (CL-512).
 pub fn is_lock_contention(sqlstate: Option<&str>) -> bool {
-    matches!(sqlstate, Some("55P03" | "40001" | "40P01"))
+    checklist_store_core::is_lock_contention_sqlstate(sqlstate)
 }
 
 /// Structured details for transient lock-contention `STORE_UNAVAILABLE` replies.
@@ -137,7 +137,6 @@ pub(super) fn attach_for_mcp(data: &mut Value, hint: &CallHint<'_>, is_error: bo
     );
 }
 
-/// Build an explained `RECEIPT_UNAVAILABLE` JSON body with canonical `reconciliation`.
 pub fn explained_receipt_with_reconciliation(
     id: &str,
     fault: crate::receipt::ReceiptFault,
@@ -152,7 +151,6 @@ pub fn explained_receipt_with_reconciliation(
     body
 }
 
-/// Build an error JSON body with lock-contention details (when applicable) and `reconciliation`.
 pub fn addressed_error_json(
     code: &str,
     sqlstate: Option<&str>,
@@ -168,7 +166,6 @@ pub fn addressed_error_json(
     body
 }
 
-/// Build a bounded HTTP `RECEIPT_UNAVAILABLE` response with canonical `reconciliation`.
 pub fn explained_receipt_response_with_reconciliation(
     id: &str,
     fault: crate::receipt::ReceiptFault,
@@ -179,8 +176,7 @@ pub fn explained_receipt_response_with_reconciliation(
     attach_http_error(&mut body, "RECEIPT_UNAVAILABLE", ctx);
     let mut res = (StatusCode::CONFLICT, Json(body)).into_response();
     res.extensions_mut().insert(crate::BoundedRawOutput);
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    crate::headers::no_store(&mut res);
     res
 }
 

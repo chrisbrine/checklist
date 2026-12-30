@@ -5,19 +5,20 @@ mod attachments;
 
 use checklist_store_core::{Lane, Primary};
 use checklist_store_events::{EventDraft, finish_transaction};
+use checklist_store_integrations::intake::taxonomy::{
+    find_or_insert_active_tag, record_taxonomy_snapshot,
+};
 use checklist_store_integrations::{
     ExternalItemDisposition, ExternalItemRecord, IntakeOutcome, get_link, import_item_in_tx,
     lock_intake_order, lookup_latest_external_item,
 };
 use checklist_store_projects::{Actor, new_id};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgConnection;
 
 use crate::error::IntakeError;
 use crate::types::{IntakeTxCommit, PreparedIntakeItem};
 use attachments::persist_staged_attachments;
-
-const TAXONOMY_SNAPSHOT_LIMIT: usize = 220_000;
 
 /// Execute atomic Draft ticket creation, lazy Epic/Triage/tag resolution, `external_items`
 /// persistence, and managed `checklist.attachments` writes inside ONE PostgreSQL transaction.
@@ -139,7 +140,7 @@ async fn resolve_extra_tags(
     let mut ids = Vec::new();
     let mut created_ids = Vec::new();
     for &name in requested {
-        let (tag_id, created) = find_or_insert_extra_tag(db, project_id, name).await?;
+        let (tag_id, created) = find_or_insert_active_tag(db, project_id, name).await?;
         if created {
             created_ids.push(tag_id.clone());
         }
@@ -148,119 +149,19 @@ async fn resolve_extra_tags(
         }
     }
     if !created_ids.is_empty() {
-        record_extra_tag_taxonomy(db, project_id, provider_id, &created_ids, events).await?;
+        record_taxonomy_snapshot(db, project_id).await?;
+        let actor = service_tag_actor(provider_id);
+        for tag_id in &created_ids {
+            events.push(actor.event(
+                project_id,
+                (tag_id, "tag"),
+                "tag_updated",
+                1,
+                json!({"origin": actor.origin()}),
+            ));
+        }
     }
     Ok(ids)
-}
-
-async fn find_or_insert_extra_tag(
-    db: &mut PgConnection,
-    project_id: &str,
-    name: &str,
-) -> Result<(String, bool), IntakeError> {
-    if let Some(existing) = sqlx::query_scalar::<_, String>(
-        "SELECT id::text FROM checklist.tags
-         WHERE project_id = $1 AND NOT retired AND name = $2
-         ORDER BY sort_order, id LIMIT 1",
-    )
-    .bind(project_id)
-    .bind(name)
-    .fetch_optional(&mut *db)
-    .await?
-    {
-        return Ok((existing, false));
-    }
-    let tag_id = new_id();
-    sqlx::query(
-        "INSERT INTO checklist.tags (project_id, id, revision, name, color, sort_order, retired)
-         VALUES ($1, $2, 1, $3, NULL, 0, false)",
-    )
-    .bind(project_id)
-    .bind(&tag_id)
-    .bind(name)
-    .execute(db)
-    .await?;
-    Ok((tag_id, true))
-}
-
-async fn record_extra_tag_taxonomy(
-    db: &mut PgConnection,
-    project_id: &str,
-    provider_id: &str,
-    created_ids: &[String],
-    events: &mut Vec<EventDraft>,
-) -> Result<(), IntakeError> {
-    let next_taxonomy: i64 = sqlx::query_scalar(
-        "UPDATE checklist.projects
-         SET revision = revision + 1,
-             settings_revision = settings_revision + 1,
-             taxonomy_revision = taxonomy_revision + 1,
-             updated_at = statement_timestamp()
-         WHERE id = $1
-         RETURNING taxonomy_revision::bigint",
-    )
-    .bind(project_id)
-    .fetch_one(&mut *db)
-    .await?;
-    write_taxonomy_revision_row(db, project_id, next_taxonomy).await?;
-    let actor = service_tag_actor(provider_id);
-    for tag_id in created_ids {
-        events.push(actor.event(
-            project_id,
-            (tag_id, "tag"),
-            "tag_updated",
-            1,
-            json!({"origin": actor.origin()}),
-        ));
-    }
-    Ok(())
-}
-
-async fn write_taxonomy_revision_row(
-    db: &mut PgConnection,
-    project_id: &str,
-    taxonomy_revision: i64,
-) -> Result<(), IntakeError> {
-    let snapshot_id = new_id();
-    let payload: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object(
-             'id', $2::text,
-             'project_id', $1::text,
-             'taxonomy_revision', $3::bigint,
-             'revision', 1,
-             'statuses', COALESCE((
-                 SELECT jsonb_agg(to_jsonb(s) - 'storage_order' - 'updated_at' ORDER BY s.storage_order)
-                 FROM (SELECT * FROM checklist.statuses WHERE project_id = $1 ORDER BY storage_order LIMIT 10001) s
-             ), '[]'::jsonb),
-             'tags', COALESCE((
-                 SELECT jsonb_agg(to_jsonb(t) - 'storage_order' ORDER BY t.storage_order)
-                 FROM (SELECT * FROM checklist.tags WHERE project_id = $1 ORDER BY storage_order LIMIT 10001) t
-             ), '[]'::jsonb)
-         )",
-    )
-    .bind(project_id)
-    .bind(&snapshot_id)
-    .bind(taxonomy_revision)
-    .fetch_one(&mut *db)
-    .await?;
-    let encoded_bytes = serde_json::to_vec(&payload)
-        .map_err(|_| IntakeError::invalid("taxonomy snapshot serialization failed"))?
-        .len();
-    if encoded_bytes > TAXONOMY_SNAPSHOT_LIMIT {
-        return Err(IntakeError::invalid("taxonomy snapshot exceeds size cap"));
-    }
-    sqlx::query(
-        "INSERT INTO checklist.project_revisions
-             (project_id, id, family, revision, version, created_at, details)
-         VALUES ($1, $2, 'taxonomy_revision', 1, $3, statement_timestamp(), $4)",
-    )
-    .bind(project_id)
-    .bind(&snapshot_id)
-    .bind(taxonomy_revision)
-    .bind(payload)
-    .execute(db)
-    .await?;
-    Ok(())
 }
 
 fn service_tag_actor(provider_id: &str) -> Actor {

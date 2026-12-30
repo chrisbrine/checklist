@@ -9,10 +9,10 @@ pub mod project_context;
 pub mod reads;
 mod records;
 pub mod rounds;
-mod schema;
-mod starters;
 pub mod targets;
 mod types;
+
+use checklist_store_media_schema::{schema, starters};
 
 pub use records::{Record, get_record, insert_record, replace_head};
 pub use targets::{ShapeInput, target_preview, target_shape};
@@ -168,16 +168,10 @@ impl Method {
     }
 
     pub fn validate(self, args: &Value) -> Result<(), Fault> {
-        if args.as_object().is_some_and(|a| {
-            a.keys().all(|k| {
-                self.fields().contains(&k.as_str())
-                    || k == "if_match" && self.fields().contains(&"expected_revision")
-            })
-        }) {
-            Ok(())
-        } else {
-            Err(Fault::rule("INVALID_INPUT"))
-        }
+        let Some(object) = args.as_object() else { return Err(Fault::rule("INVALID_INPUT")) };
+        let fields = self.fields();
+        let valid = object.keys().all(|k| fields.contains(&k.as_str()) || (k == "if_match" && fields.contains(&"expected_revision")));
+        valid.then_some(()).ok_or_else(|| Fault::rule("INVALID_INPUT"))
     }
 }
 

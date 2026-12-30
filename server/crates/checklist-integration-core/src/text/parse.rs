@@ -13,10 +13,21 @@ pub enum PublicSafetyViolation {
     RawCredentialDetected,
 }
 
+const FORBIDDEN_PATTERNS: [&str; 7] = [
+    ".home.arpa",
+    "http://localhost",
+    "https://localhost",
+    "127.0.0.1",
+    "/workspaces/",
+    "/users/",
+    "/srv/ai/",
+];
+
+const SECRET_PREFIXES: [&str; 6] = ["ghp_", "github_pat_", "gho_", "ghs_", "sntrys_", "sntryu_"];
+
 /// Validate that an outbound comment or `external_note` is public-safe (§6.2).
 pub fn validate_public_safe_comment(text: &str) -> Result<(), PublicSafetyViolation> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if text.trim().is_empty() {
         return Err(PublicSafetyViolation::Empty);
     }
     if text.len() > EXTERNAL_NOTE_MAX_BYTES {
@@ -29,18 +40,8 @@ pub fn validate_public_safe_comment(text: &str) -> Result<(), PublicSafetyViolat
         return Err(PublicSafetyViolation::RawCredentialDetected);
     }
     let lower = text.to_ascii_lowercase();
-    for forbidden in [
-        ".home.arpa",
-        "http://localhost",
-        "https://localhost",
-        "127.0.0.1",
-        "/workspaces/",
-        "/users/",
-        "/srv/ai/",
-    ] {
-        if lower.contains(forbidden) {
-            return Err(PublicSafetyViolation::InternalHostOrPath(forbidden));
-        }
+    if let Some(&pat) = FORBIDDEN_PATTERNS.iter().find(|p| lower.contains(**p)) {
+        return Err(PublicSafetyViolation::InternalHostOrPath(pat));
     }
     if has_boundary_prefix(&lower, "localhost:", u8::is_ascii_digit) {
         return Err(PublicSafetyViolation::InternalHostOrPath("localhost:"));
@@ -51,20 +52,17 @@ pub fn validate_public_safe_comment(text: &str) -> Result<(), PublicSafetyViolat
 /// Detect raw external token or private-key shapes in MCP arguments or notes (§7.1 #3).
 pub fn contains_raw_credential(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    if has_known_secret_prefix(text)
+    let private_key = text
+        .split_once("-----BEGIN ")
+        .is_some_and(|(_, after)| after.contains("PRIVATE KEY-----"));
+    if SECRET_PREFIXES.iter().any(|p| text.contains(p))
         || has_boundary_prefix(&lower, "bearer", u8::is_ascii_whitespace)
-        || has_private_key_header(text)
+        || private_key
     {
         return true;
     }
     text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-        .any(is_long_hex_token)
-}
-
-fn has_known_secret_prefix(text: &str) -> bool {
-    ["ghp_", "github_pat_", "gho_", "ghs_", "sntrys_", "sntryu_"]
-        .iter()
-        .any(|prefix| text.contains(prefix))
+        .any(|tok| tok.len() >= 40 && tok.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn has_boundary_prefix(lower: &str, needle: &str, next_ok: fn(&u8) -> bool) -> bool {
@@ -80,17 +78,6 @@ fn has_boundary_prefix(lower: &str, needle: &str, next_ok: fn(&u8) -> bool) -> b
         offset = after;
     }
     false
-}
-
-fn has_private_key_header(text: &str) -> bool {
-    let Some((_, after_begin)) = text.split_once("-----BEGIN ") else {
-        return false;
-    };
-    after_begin.contains("PRIVATE KEY-----")
-}
-
-fn is_long_hex_token(token: &str) -> bool {
-    token.len() >= 40 && token.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Parse GitHub/Gitea Markdown issue-form sections (`### Heading` / `## Heading`) into lowercase keys (§4.2).

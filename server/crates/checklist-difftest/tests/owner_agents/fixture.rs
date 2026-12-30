@@ -52,18 +52,7 @@ impl Fixture {
             identity.agent(&machine_key, &machine, &peer).await,
         ];
         for project in [PROJECT, OTHER_PROJECT] {
-            for sql in [
-                "INSERT INTO checklist.project_work_fences(project_id) VALUES($1)",
-                "INSERT INTO checklist.epics(project_id,id,key,revision,name)
-                 VALUES($1,'epic','ID-E1',1,'Synthetic')",
-                "INSERT INTO checklist.statuses(project_id,id,revision,name,category,sort_order)
-                 SELECT $1,s,1,s,s,ord FROM unnest(ARRAY['active','done','canceled']) WITH ORDINALITY t(s,ord)",
-            ] {
-                sqlx::query(sqlx::AssertSqlSafe(sql)).bind(project).execute(&identity.pool).await.unwrap();
-            }
-            sqlx::query("INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness)
-                         VALUES($1,$2,'ID-1',1,'epic','active','Synthetic','ready')")
-                .bind(project).bind(TASK).execute(&identity.pool).await.unwrap();
+            seed_owner_agent_project(&identity.pool, project).await;
         }
         let routes =
             checklist_api::agents::router(identity.service.clone(), [18; 32], reply, reserve);
@@ -243,6 +232,31 @@ pub(super) async fn error(response: reqwest::Response, status: StatusCode, code:
     let bytes = response.bytes().await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["error"]["code"], code);
+}
+
+async fn seed_owner_agent_project(pool: &sqlx::PgPool, project: &str) {
+    for sql in [
+        "INSERT INTO checklist.project_work_fences(project_id) VALUES($1)",
+        "INSERT INTO checklist.epics(project_id,id,key,revision,name)
+         VALUES($1,'epic','ID-E1',1,'Synthetic')",
+        "INSERT INTO checklist.statuses(project_id,id,revision,name,category,sort_order)
+         SELECT $1,s,1,s,s,ord FROM unnest(ARRAY['active','done','canceled']) WITH ORDINALITY t(s,ord)",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(project)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness)
+         VALUES($1,$2,'ID-1',1,'epic','active','Synthetic','ready')",
+    )
+    .bind(project)
+    .bind(TASK)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 fn reply(_: &Extensions, value: &Value) -> Response {

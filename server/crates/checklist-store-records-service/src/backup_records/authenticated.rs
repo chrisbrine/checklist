@@ -44,34 +44,7 @@ impl BackupRecords {
             return Err(Error::InvalidInput.into());
         }
         let failure = id.to_owned();
-        self.identity
-            .submit_owner(
-                access,
-                OwnerCommand {
-                    method: "backup_attention_dismiss",
-                    project: None,
-                    command_id: mutation.command_id,
-                    admission: mutation.admission,
-                    signature: mutation.signature,
-                    args,
-                    legacy_digest: None,
-                    removal_scope: RemovalScope::Store,
-                    removes_content: false,
-                },
-                move |db, owner| {
-                    let failure = failure.clone();
-                    Box::pin(async move {
-                        records::dismiss_attention(
-                            db,
-                            &failure,
-                            owner.principal(),
-                            owner.proof_id(),
-                        )
-                        .await
-                    })
-                },
-            )
-            .await
+        dismiss_attention_inner(self, access, args, mutation, &failure).await
     }
 
     pub async fn storage_status(&self, access: &str) -> Result<Value, AuthError> {
@@ -151,12 +124,7 @@ impl BackupRecords {
             removes_content: false,
         };
         let owned = args.clone();
-        self.identity
-            .submit_owner(access, command, move |db, owner| {
-                let args = owned.clone();
-                Box::pin(async move { owner_command(db, method, &args, owner.proof_id()).await })
-            })
-            .await
+        submit_backup_owner_command(self, access, command, method, owned).await
     }
 
     pub async fn read(
@@ -217,6 +185,56 @@ fn project_method(method: Method) -> bool {
         method,
         Method::Create | Method::IncompletePreview | Method::IncompleteRetire | Method::ApplyAnswer
     )
+}
+
+async fn dismiss_attention_inner(
+    records: &BackupRecords,
+    access: &str,
+    args: &Value,
+    mutation: Mutation<'_>,
+    failure: &str,
+) -> Result<Receipt, AuthError> {
+    let failure = failure.to_owned();
+    records
+        .identity
+        .submit_owner(
+            access,
+            OwnerCommand {
+                method: "backup_attention_dismiss",
+                project: None,
+                command_id: mutation.command_id,
+                admission: mutation.admission,
+                signature: mutation.signature,
+                args,
+                legacy_digest: None,
+                removal_scope: RemovalScope::Store,
+                removes_content: false,
+            },
+            move |db, owner| {
+                let failure = failure.clone();
+                Box::pin(async move {
+                    records::dismiss_attention(db, &failure, owner.principal(), owner.proof_id())
+                        .await
+                })
+            },
+        )
+        .await
+}
+
+async fn submit_backup_owner_command(
+    records: &BackupRecords,
+    access: &str,
+    command: OwnerCommand<'_>,
+    method: Method,
+    owned: Value,
+) -> Result<Receipt, AuthError> {
+    records
+        .identity
+        .submit_owner(access, command, move |db, owner| {
+            let args = owned.clone();
+            Box::pin(async move { owner_command(db, method, &args, owner.proof_id()).await })
+        })
+        .await
 }
 
 fn agent_action(method: Method) -> AgentAction {

@@ -120,15 +120,7 @@ impl Analyzer {
             findings,
         );
         if let Some(range) = leaf {
-            self.result
-                .expectations
-                .extend(findings[before..].iter().filter_map(|finding| {
-                    Some(Expectation {
-                        range,
-                        lint: finding.rule.strip_prefix("rust-expect:")?.to_owned(),
-                        subject: finding.subject.clone(),
-                    })
-                }));
+            extend_expectations(&mut self.result.expectations, range, &findings[before..]);
         }
     }
 
@@ -155,14 +147,18 @@ impl Analyzer {
 
     fn tokens(&mut self, tokens: TokenStream) {
         for token in tokens {
-            match token {
-                TokenTree::Ident(ident) => self.reference(&ident),
-                TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
-                    self.block(group.span(), |this| this.tokens(group.stream()));
-                }
-                TokenTree::Group(group) => self.tokens(group.stream()),
-                _ => {}
+            self.visit_token_tree(token);
+        }
+    }
+
+    fn visit_token_tree(&mut self, token: TokenTree) {
+        match token {
+            TokenTree::Ident(ident) => self.reference(&ident),
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
+                self.block(group.span(), |this| this.tokens(group.stream()));
             }
+            TokenTree::Group(group) => self.tokens(group.stream()),
+            _ => {}
         }
     }
 
@@ -171,6 +167,41 @@ impl Analyzer {
         self.result.blocks.push((Location::of(span), self.depth));
         visit(self);
         self.depth -= 1;
+    }
+
+    fn record_public_struct_fields(&mut self, item: &syn::ItemStruct) {
+        for f in item.fields.iter().filter(|f| matches!(f.vis, Visibility::Public(_))) {
+            self.record_api_types(&f.vis, f.ty.span(), &item.ident);
+        }
+    }
+
+    fn visit_inline_module(&mut self, name: String, span: Span, module: &syn::ItemMod) {
+        self.directory.push(name);
+        self.block(span, |this| visit::visit_item_mod(this, module));
+        self.directory.pop();
+    }
+
+    fn record_public_use(&mut self, item: &syn::ItemUse) {
+        let range = Location::of(item.span());
+        for name in exported_names(&item.tree, None) {
+            let subject = format!("{}::{name}", self.scope);
+            self.result.declarations.push(Declaration { name, subject, range, public: true, test_only: self.test_only, derived_use: false });
+        }
+    }
+
+    fn record_serde_default(&mut self, attribute: &Attribute, path: syn::Path) {
+        for segment in path.segments {
+            let mut name = segment.ident;
+            name.set_span(attribute.span());
+            self.reference(&name);
+        }
+    }
+
+    fn record_include_macro(&mut self, node: &syn::Macro) {
+        let path = modules::include_path(node);
+        let name = path.as_deref().map_or_else(String::new, modules::file_stem);
+        if path.is_none() { modules::unresolved(&mut self.result, &self.scope, node); }
+        self.module_link(name, path, true);
     }
 
     fn external_module(&mut self, name: String, attrs: &[Attribute]) {
@@ -237,13 +268,7 @@ impl<'ast> Visit<'ast> for Analyzer {
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
         if matches!(item.vis, Visibility::Public(_)) {
-            for field in item
-                .fields
-                .iter()
-                .filter(|field| matches!(field.vis, Visibility::Public(_)))
-            {
-                self.record_api_types(&field.vis, field.ty.span(), &item.ident);
-            }
+            self.record_public_struct_fields(item);
         }
         visit::visit_item_struct(self, item);
     }
@@ -251,11 +276,7 @@ impl<'ast> Visit<'ast> for Analyzer {
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         let name = ident_name(&module.ident);
         if let Some((braces, _)) = &module.content {
-            self.directory.push(name);
-            self.block(braces.span.join(), |this| {
-                visit::visit_item_mod(this, module)
-            });
-            self.directory.pop();
+            self.visit_inline_module(name, braces.span.join(), module);
         } else {
             self.external_module(name, &module.attrs);
             visit::visit_item_mod(self, module);
@@ -278,18 +299,7 @@ impl<'ast> Visit<'ast> for Analyzer {
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         if matches!(item.vis, Visibility::Public(_)) {
-            let span = item.span();
-            for name in exported_names(&item.tree, None) {
-                let subject = format!("{}::{name}", self.scope);
-                self.result.declarations.push(Declaration {
-                    name,
-                    subject,
-                    range: Location::of(span),
-                    public: true,
-                    test_only: self.test_only,
-                    derived_use: false,
-                });
-            }
+            self.record_public_use(item);
         }
         visit::visit_item_use(self, item);
     }
@@ -373,11 +383,7 @@ impl<'ast> Visit<'ast> for Analyzer {
             self.tokens(list.tokens.clone());
         }
         if let Some(path) = symbols::serde_default(attribute) {
-            for segment in path.segments {
-                let mut name = segment.ident;
-                name.set_span(attribute.span());
-                self.reference(&name);
-            }
+            self.record_serde_default(attribute, path);
         }
     }
 
@@ -409,12 +415,7 @@ impl<'ast> Visit<'ast> for Analyzer {
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
         if node.path.is_ident("include") {
-            let path = modules::include_path(node);
-            let name = path.as_deref().map_or_else(String::new, modules::file_stem);
-            if path.is_none() {
-                modules::unresolved(&mut self.result, &self.scope, node);
-            }
-            self.module_link(name, path, true);
+            self.record_include_macro(node);
         }
         for span in macro_attributes::suppressions(node.tokens.clone()) {
             let point = span.start();
@@ -457,4 +458,10 @@ impl<'ast> Visit<'ast> for Analyzer {
             visit::visit_expr_match(this, expression);
         });
     }
+}
+
+fn extend_expectations(expectations: &mut Vec<Expectation>, range: Location, findings: &[Finding]) {
+    expectations.extend(findings.iter().filter_map(|f| {
+        Some(Expectation { range, lint: f.rule.strip_prefix("rust-expect:")?.to_owned(), subject: f.subject.clone() })
+    }));
 }

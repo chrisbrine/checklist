@@ -1,7 +1,4 @@
 //! Setup method, input, permission and settings URL template validation (§1.2).
-
-use std::collections::BTreeSet;
-
 use crate::error::RegistryValidationError;
 use crate::manifest::host_rules::{host_matches_allowlist, strip_optional_port};
 use crate::manifest::validate::{check_field, require_non_empty};
@@ -9,92 +6,83 @@ use crate::manifest::{
     CredentialKind, HostMode, IntegrationProviderManifest, SetupInputKind, SetupMethodDescriptor,
     SetupMethodKind,
 };
+use std::collections::BTreeSet;
 
 const MAX_SETUP_STEPS: usize = 5;
 const SETTINGS_URL_FIELD: &str = "setup_methods.settings_page.url_template";
 
 pub(super) fn validate_setup_methods(
-    manifest: &IntegrationProviderManifest,
+    m: &IntegrationProviderManifest,
 ) -> Result<(), RegistryValidationError> {
     check_field(
-        &manifest.id,
-        manifest.setup_methods.is_empty(),
+        &m.id,
+        m.setup_methods.is_empty(),
         "setup_methods",
         "must not be empty",
     )?;
     let mut seen_kinds = BTreeSet::new();
-    for method in &manifest.setup_methods {
+    for method in &m.setup_methods {
         check_field(
-            &manifest.id,
+            &m.id,
             !seen_kinds.insert(method.kind),
             "setup_methods",
             "duplicate setup method kind",
         )?;
-        validate_one_setup_method(manifest, method)?;
+        validate_one_setup_method(m, method)?;
     }
     Ok(())
 }
 
 fn validate_one_setup_method(
-    manifest: &IntegrationProviderManifest,
+    m: &IntegrationProviderManifest,
     method: &SetupMethodDescriptor,
 ) -> Result<(), RegistryValidationError> {
-    let id = &manifest.id;
-    require_non_empty(id, "setup_methods.label", &method.label)?;
-    require_non_empty(id, "setup_methods.attribution", &method.attribution)?;
-    validate_setup_steps(id, &method.steps)?;
-    validate_method_credential_compatibility(manifest, method.kind)?;
-    let input_ids = validate_setup_inputs(id, method)?;
-    validate_setup_permissions(id, method)?;
-    validate_method_extras(manifest, method, &input_ids)
-}
-
-fn validate_setup_steps(id: &str, steps: &[String]) -> Result<(), RegistryValidationError> {
+    require_non_empty(&m.id, "setup_methods.label", &method.label)?;
+    require_non_empty(&m.id, "setup_methods.attribution", &method.attribution)?;
     check_field(
-        id,
-        steps.is_empty() || steps.len() > MAX_SETUP_STEPS,
+        &m.id,
+        method.steps.is_empty() || method.steps.len() > MAX_SETUP_STEPS,
         "setup_methods.steps",
         "must contain 1 to 5 plain-English steps",
     )?;
-    for step in steps {
-        require_non_empty(id, "setup_methods.steps", step)?;
+    for step in &method.steps {
+        require_non_empty(&m.id, "setup_methods.steps", step)?;
     }
-    Ok(())
+    validate_method_credential_compatibility(m, method.kind)?;
+    let input_ids = validate_setup_inputs(&m.id, method)?;
+    validate_setup_permissions(&m.id, method)?;
+    validate_optional_setup_docs(m, method, &input_ids)
 }
 
-fn validate_method_extras(
-    manifest: &IntegrationProviderManifest,
+fn validate_optional_setup_docs(
+    m: &IntegrationProviderManifest,
     method: &SetupMethodDescriptor,
     input_ids: &BTreeSet<String>,
 ) -> Result<(), RegistryValidationError> {
     if let Some(note) = &method.expiry_note {
-        require_non_empty(&manifest.id, "setup_methods.expiry_note", note)?;
+        require_non_empty(&m.id, "setup_methods.expiry_note", note)?;
     }
     if let Some(page) = &method.settings_page {
-        require_non_empty(
-            &manifest.id,
-            "setup_methods.settings_page.label",
-            &page.label,
-        )?;
-        validate_settings_url(manifest, method, &page.url_template, input_ids)?;
+        require_non_empty(&m.id, "setup_methods.settings_page.label", &page.label)?;
+        validate_settings_url(m, method, &page.url_template, input_ids)?;
     }
     Ok(())
 }
 
 fn validate_method_credential_compatibility(
-    manifest: &IntegrationProviderManifest,
+    m: &IntegrationProviderManifest,
     kind: SetupMethodKind,
 ) -> Result<(), RegistryValidationError> {
     let compatible = match kind {
-        SetupMethodKind::VaultReference => manifest
-            .credential_kinds
-            .contains(&CredentialKind::VaultReference),
-        SetupMethodKind::AppFlow => manifest
+        SetupMethodKind::VaultReference => {
+            m.credential_kinds.contains(&CredentialKind::VaultReference)
+        }
+        SetupMethodKind::AppFlow => m
             .credential_kinds
             .contains(&CredentialKind::GithubAppInstallation),
-        SetupMethodKind::Token => manifest.credential_kinds.iter().any(|cred| {
+        SetupMethodKind::Token => m.credential_kinds.iter().any(|c| {
             matches!(
-                cred,
+                c,
                 CredentialKind::FineGrainedPat
                     | CredentialKind::InternalIntegrationToken
                     | CredentialKind::BotToken
@@ -102,7 +90,7 @@ fn validate_method_credential_compatibility(
         }),
     };
     check_field(
-        &manifest.id,
+        &m.id,
         !compatible,
         "setup_methods.kind",
         "setup method does not match any declared credential_kinds",
@@ -115,9 +103,15 @@ fn validate_setup_inputs(
 ) -> Result<BTreeSet<String>, RegistryValidationError> {
     let mut ids = BTreeSet::new();
     for input in &method.inputs {
+        let b = input.id.as_bytes();
+        let valid = !b.is_empty()
+            && b.len() <= 64
+            && b[0].is_ascii_alphanumeric()
+            && b.iter()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'-'));
         check_field(
             provider_id,
-            !is_valid_input_id(&input.id),
+            !valid,
             "setup_methods.inputs.id",
             format!("invalid input identifier: {}", input.id),
         )?;
@@ -132,92 +126,78 @@ fn validate_setup_inputs(
     Ok(ids)
 }
 
-fn is_valid_input_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
-}
-
 fn validate_setup_permissions(
     provider_id: &str,
     method: &SetupMethodDescriptor,
 ) -> Result<(), RegistryValidationError> {
-    for perm in &method.permissions {
-        for (field, val) in [
-            ("setup_methods.permissions.name", &perm.name),
-            ("setup_methods.permissions.level", &perm.level),
-            ("setup_methods.permissions.reason", &perm.reason),
+    for p in &method.permissions {
+        for (f, v) in [
+            ("setup_methods.permissions.name", &p.name),
+            ("setup_methods.permissions.level", &p.level),
+            ("setup_methods.permissions.reason", &p.reason),
         ] {
-            require_non_empty(provider_id, field, val)?;
+            require_non_empty(provider_id, f, v)?;
         }
     }
     Ok(())
 }
 
+fn url_err(id: &str, msg: impl Into<String>) -> RegistryValidationError {
+    RegistryValidationError::invalid(id, SETTINGS_URL_FIELD, msg)
+}
+
 fn validate_settings_url(
-    manifest: &IntegrationProviderManifest,
+    m: &IntegrationProviderManifest,
     method: &SetupMethodDescriptor,
     template: &str,
     input_ids: &BTreeSet<String>,
 ) -> Result<(), RegistryValidationError> {
-    let rest = template.strip_prefix("https://").ok_or_else(|| {
-        RegistryValidationError::invalid(
-            &manifest.id,
-            SETTINGS_URL_FIELD,
-            "must start with https://",
-        )
-    })?;
+    let rest = template
+        .strip_prefix("https://")
+        .ok_or_else(|| url_err(&m.id, "must start with https://"))?;
+    let bad_chars = rest.is_empty()
+        || template
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace());
     check_field(
-        &manifest.id,
-        rest.is_empty()
-            || template
-                .chars()
-                .any(|ch| ch.is_control() || ch.is_whitespace()),
+        &m.id,
+        bad_chars,
         SETTINGS_URL_FIELD,
         "must be a valid https URL without whitespace or control characters",
     )?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     check_field(
-        &manifest.id,
+        &m.id,
         authority.contains('@') || authority.is_empty(),
         SETTINGS_URL_FIELD,
         "authority must be a plain host without userinfo",
     )?;
-    validate_template_placeholders(&manifest.id, template, input_ids)?;
-    validate_settings_host(manifest, method, authority)
+    validate_template_placeholders(&m.id, template, input_ids)?;
+    validate_settings_host(m, method, authority)
 }
 
 fn validate_template_placeholders(
     provider_id: &str,
-    template: &str,
+    mut remainder: &str,
     input_ids: &BTreeSet<String>,
 ) -> Result<(), RegistryValidationError> {
-    let mut remainder = template;
-    while let Some((before_open, after_open)) = remainder.split_once('{') {
+    while let Some((before, after)) = remainder.split_once('{') {
         check_field(
             provider_id,
-            before_open.contains('}'),
+            before.contains('}'),
             SETTINGS_URL_FIELD,
             "unmatched closing placeholder brace",
         )?;
-        let (name, after_close) = after_open.split_once('}').ok_or_else(|| {
-            RegistryValidationError::invalid(
-                provider_id,
-                SETTINGS_URL_FIELD,
-                "unclosed placeholder brace",
-            )
-        })?;
+        let (name, rest) = after
+            .split_once('}')
+            .ok_or_else(|| url_err(provider_id, "unclosed placeholder brace"))?;
         check_field(
             provider_id,
             name.contains('{') || !input_ids.contains(name),
             SETTINGS_URL_FIELD,
             format!("unknown or malformed input placeholder {{{name}}}"),
         )?;
-        remainder = after_close;
+        remainder = rest;
     }
     check_field(
         provider_id,
@@ -228,41 +208,33 @@ fn validate_template_placeholders(
 }
 
 fn validate_settings_host(
-    manifest: &IntegrationProviderManifest,
+    m: &IntegrationProviderManifest,
     method: &SetupMethodDescriptor,
     authority: &str,
 ) -> Result<(), RegistryValidationError> {
-    let host = strip_optional_port(authority).ok_or_else(|| {
-        RegistryValidationError::invalid(
-            &manifest.id,
-            SETTINGS_URL_FIELD,
-            "authority has invalid TCP port",
-        )
-    })?;
+    let host = strip_optional_port(authority)
+        .ok_or_else(|| url_err(&m.id, "authority has invalid TCP port"))?;
     if let Some(var) = host.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-        let has_host_input = method
+        let has_host = method
             .inputs
             .iter()
-            .any(|input| input.id == var && input.kind == SetupInputKind::Host);
-        let allowlists_host = manifest
-            .host_allowlist_templates
-            .iter()
-            .any(|tpl| tpl == "{host}");
+            .any(|i| i.id == var && i.kind == SetupInputKind::Host);
+        let allows = m.host_allowlist_templates.iter().any(|t| t == "{host}");
         return check_field(
-            &manifest.id,
-            !(manifest.host.mode == HostMode::Configurable && has_host_input && allowlists_host),
+            &m.id,
+            !(m.host.mode == HostMode::Configurable && has_host && allows),
             SETTINGS_URL_FIELD,
             "templated host requires configurable mode, host input, and \"{host}\" allowlist entry",
         );
     }
     let allowed = host_matches_allowlist(
         host,
-        &manifest.host_allowlist_templates,
-        manifest.host.mode,
-        manifest.host.default_host.as_deref(),
+        &m.host_allowlist_templates,
+        m.host.mode,
+        m.host.default_host.as_deref(),
     );
     check_field(
-        &manifest.id,
+        &m.id,
         !allowed,
         SETTINGS_URL_FIELD,
         format!("settings page host {host} is not in host_allowlist_templates"),

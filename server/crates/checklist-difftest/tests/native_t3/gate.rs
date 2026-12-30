@@ -218,10 +218,7 @@ impl Harness {
                     removal_scope: RemovalScope::Project,
                     removes_content: false,
                 },
-                move |_, _| {
-                    let intent = ReceiptBody::Inline(intent.clone());
-                    Box::pin(async { Ok(TransactionWork::new(CommandOutcome::Queue { intent })) })
-                },
+                move |_, _| Box::pin(queue_seeded_intent(intent.clone())),
             )
             .await
             .expect("seed a pre-release operation using the shared journal");
@@ -401,4 +398,12 @@ async fn seed_ticket(fixture: &Fixture) {
     .execute(&fixture.pool)
     .await
     .expect("fixture ticket");
+}
+
+async fn queue_seeded_intent(
+    intent: Value,
+) -> Result<TransactionWork<CommandOutcome>, checklist_store_core::Error> {
+    Ok(TransactionWork::new(CommandOutcome::Queue {
+        intent: ReceiptBody::Inline(intent),
+    }))
 }

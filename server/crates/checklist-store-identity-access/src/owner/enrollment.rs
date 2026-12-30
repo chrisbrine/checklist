@@ -12,38 +12,22 @@ impl IdentityService {
         let method = enrollment_method(purpose)?;
         let args = json!({"purpose":purpose,"target":target,"machine":machine});
         let issued = Arc::new(Mutex::new(None));
-        let service = self.credentials.clone();
-        let primary = self.primary.identity();
-        let pending = issued.clone();
+        let (service, primary, pending) = (
+            self.credentials.clone(),
+            self.primary.identity(),
+            issued.clone(),
+        );
         let receipt = self
             .submit_owner(
                 access,
                 signed.owner_command(method, &args),
                 move |db, owner| {
-                    let service = service.clone();
-                    let pending = pending.clone();
-                    let target = target.clone();
-                    let machine = machine.clone();
-                    Box::pin(async move {
-                        let epoch = check_identity(db, primary, Some(Lane::Write))
-                            .await?
-                            .authority_epoch;
-                        let approved = service
-                            .create_approval(
-                                db,
-                                checklist_store_identity::pairing::CreateApproval {
-                                    epoch,
-                                    purpose,
-                                    target,
-                                    machine,
-                                    approving_owner: Some(owner.into_approval_owner()?),
-                                },
-                            )
-                            .await?;
-                        let id = approved.approval_id;
-                        *pending.lock().map_err(|_| Error::Conflict)? = Some(approved);
-                        Ok(success(json!({"approval_id": id})))
-                    })
+                    Box::pin(apply_enrollment_approval(
+                        db,
+                        (service.clone(), primary, purpose),
+                        (target.clone(), machine.clone(), pending.clone()),
+                        owner,
+                    ))
                 },
             )
             .await?;
@@ -69,18 +53,22 @@ impl IdentityService {
         issuer: &str,
     ) -> Result<Receipt, AuthError> {
         let args = json!({"issuer_id": issuer});
-        let issuer = issuer.to_owned();
-        let target = issuer.clone();
+        let command = signed.owner_command("POST /v1/auth/issuers/{id}/revoke", &args);
+        let target = issuer.to_owned();
         let fences = Arc::new(Mutex::new(None));
         let apply_fences = fences.clone();
+        let issuer = target.clone();
         self.submit_owner_with_preparation(
             access,
-            signed.owner_command("POST /v1/auth/issuers/{id}/revoke", &args),
+            command,
             Some(Preparation::RevokeIssuer(&target, &fences)),
             move |db, owner| {
-                let issuer = issuer.clone();
-                let fences = apply_fences.clone();
-                Box::pin(async move { apply_issuer_revocation(db, &issuer, owner, &fences).await })
+                Box::pin(apply_issuer_revocation(
+                    db,
+                    issuer.clone(),
+                    owner,
+                    apply_fences.clone(),
+                ))
             },
         )
         .await
@@ -99,33 +87,79 @@ impl IdentityService {
             &args,
         );
         command.project = Some(project);
-        let project = project.to_owned();
-        let issuer = issuer.to_owned();
+        let (project, issuer) = (project.to_owned(), issuer.to_owned());
         self.submit_owner(access, command, move |db, _| {
-            let issuer = issuer.clone();
-            let project = project.clone();
-            Box::pin(async move { apply_grant_revocation(db, &project, &issuer).await })
+            Box::pin(revoke_grant_row(db, project.clone(), issuer.clone()))
         })
         .await
     }
 }
 
+async fn revoke_grant_row(
+    db: &mut PgConnection,
+    p: String,
+    i: String,
+) -> Result<TransactionWork<CommandOutcome>, Error> {
+    let changed = sqlx::query!(
+        "UPDATE checklist.project_grants SET generation=generation+1,revoked_at=clock_timestamp()
+                 WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL",
+        &p,
+        &i,
+    )
+    .execute(db)
+    .await?
+    .rows_affected();
+    (changed == 1)
+        .then(|| success(json!({"project_id":p,"issuer_id":i})))
+        .ok_or(Error::Unauthorized)
+}
+
+async fn apply_enrollment_approval(
+    db: &mut PgConnection,
+    (service, primary, purpose): (
+        Arc<checklist_store_identity::CredentialsStore>,
+        checklist_store_core::Identity,
+        EnrollmentPurpose,
+    ),
+    (target, machine, pending): (
+        EnrollmentTarget,
+        Option<MachineApproval>,
+        Arc<Mutex<Option<ApprovedEnrollment>>>,
+    ),
+    owner: VerifiedOwner,
+) -> Result<TransactionWork<CommandOutcome>, Error> {
+    let epoch = check_identity(db, primary, Some(Lane::Write))
+        .await?
+        .authority_epoch;
+    let create = checklist_store_identity::pairing::CreateApproval {
+        epoch,
+        purpose,
+        target,
+        machine,
+        approving_owner: Some(owner.into_approval_owner()?),
+    };
+    let approved = service.create_approval(db, create).await?;
+    let id = approved.approval_id;
+    *pending.lock().map_err(|_| Error::Conflict)? = Some(approved);
+    Ok(success(json!({"approval_id": id})))
+}
+
 async fn apply_issuer_revocation(
     db: &mut PgConnection,
-    issuer: &str,
+    issuer: String,
     owner: VerifiedOwner,
-    fences: &Mutex<Option<triages::SessionWorkFences>>,
+    fences: Arc<Mutex<Option<triages::SessionWorkFences>>>,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
     let fences = fences
         .lock()
         .map_err(|_| Error::Conflict)?
         .take()
         .ok_or(Error::Conflict)?;
-    let target = live_issuer(db, issuer, true).await?;
+    let target = live_issuer(db, &issuer, true).await?;
     let changed = sqlx::query!(
         "UPDATE checklist.issuer_bindings SET generation=generation+1,revoked_at=clock_timestamp()
                  WHERE id=$1 AND generation=$2 AND revoked_at IS NULL",
-        issuer,
+        &issuer,
         target.generation,
     )
     .execute(&mut *db)
@@ -134,14 +168,14 @@ async fn apply_issuer_revocation(
     if changed != 1 {
         return Err(Error::Unauthorized);
     }
-    revoke_keys_and_families(db, issuer).await?;
-    let mut work = success(json!({"issuer_id": issuer}));
+    revoke_keys_and_families(db, &issuer).await?;
+    let mut work = success(json!({"issuer_id": &issuer}));
     if target.kind == Audience::Agent.issuer_kind() {
         sqlx::query!(
                     "UPDATE checklist.sessions
                      SET authorization_generation=authorization_generation+1,revision=revision+1,state='fenced'
                      WHERE id=$1",
-                    issuer,
+                    &issuer,
                 ).execute(&mut *db).await?;
         work.events = triages::reconcile_session_authority(
             db,
@@ -156,26 +190,6 @@ async fn apply_issuer_revocation(
         .await?;
     }
     Ok(work)
-}
-
-async fn apply_grant_revocation(
-    db: &mut PgConnection,
-    project: &str,
-    issuer: &str,
-) -> Result<TransactionWork<CommandOutcome>, Error> {
-    let changed = sqlx::query!(
-        "UPDATE checklist.project_grants SET generation=generation+1,revoked_at=clock_timestamp()
-                 WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL",
-        project,
-        issuer,
-    )
-    .execute(db)
-    .await?
-    .rows_affected();
-    if changed != 1 {
-        return Err(Error::Unauthorized);
-    }
-    Ok(success(json!({"project_id":project,"issuer_id":issuer})))
 }
 
 fn enrollment_method(purpose: EnrollmentPurpose) -> Result<&'static str, Error> {

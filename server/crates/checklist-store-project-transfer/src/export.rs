@@ -146,22 +146,27 @@ async fn capture_standard(
             .fetch(&mut *db);
         while let Some(row) = rows.try_next().await? {
             let mut row = record(&row, columns);
-            if family == "attachment" {
-                hex_digest(&mut row, "sha256");
-                row["bytes_included"] = json!(false);
-            }
-            if family == "relation"
-                && row["target_legacy_ref"].is_string()
-                && row["target_task_id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("unresolved:"))
-            {
-                row.as_object_mut()
-                    .ok_or(Error::Conflict)?
-                    .remove("target_task_id");
-            }
+            normalize_standard_row(family, &mut row)?;
             document.row(family, row)?;
         }
+    }
+    Ok(())
+}
+
+fn normalize_standard_row(family: &str, row: &mut Value) -> Result<(), Fault> {
+    if family == "attachment" {
+        hex_digest(row, "sha256");
+        row["bytes_included"] = json!(false);
+    }
+    if family == "relation"
+        && row["target_legacy_ref"].is_string()
+        && row["target_task_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("unresolved:"))
+    {
+        row.as_object_mut()
+            .ok_or(Error::Conflict)?
+            .remove("target_task_id");
     }
     Ok(())
 }
@@ -177,15 +182,19 @@ async fn capture_associations(
             .fetch(&mut *db);
         while let Some(row) = rows.try_next().await? {
             let mut row = record(&row, columns);
-            match family {
-                "batch" => hex_digest(&mut row, "digest"),
-                "request" => hex_digest(&mut row, "target_digest"),
-                _ => {}
-            }
+            normalize_association_row(family, &mut row);
             document.row(family, row)?;
         }
     }
     Ok(())
+}
+
+fn normalize_association_row(family: &str, row: &mut Value) {
+    match family {
+        "batch" => hex_digest(row, "digest"),
+        "request" => hex_digest(row, "target_digest"),
+        _ => {}
+    }
 }
 
 async fn capture_events_and_history(

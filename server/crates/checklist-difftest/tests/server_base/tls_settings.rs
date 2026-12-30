@@ -289,21 +289,7 @@ async fn settings_take_toml_then_environment_and_reject_unsafe_dependencies_with
         toml_path(&files.put("id-toml", "fixture")),
         toml_path(&files.put("key-toml", "fixture"))
     ));
-    let build_command = || {
-        let mut cmd = production_command(&files, client, operator, unused_port(), s3_addr);
-        for name in [
-            "PROFILE",
-            "OPERATOR_LISTEN_ADDR",
-            "DATABASE_URL_FILE",
-            "S3_BUCKET",
-            "S3_ACCESS_KEY_FILE",
-            "S3_SECRET_KEY_FILE",
-        ] {
-            cmd.env_remove(format!("CHECKLIST_SERVER_{name}"));
-        }
-        cmd.env("CHECKLIST_SERVER_CONFIG", &config);
-        cmd
-    };
+    let build_command = || settings_command(&files, client, operator, s3_addr, &config);
     let mut child = ServerTestChild(build_command().spawn().unwrap());
     child.wait_live(&format!("http://{client}")).await;
     assert_eq!(
@@ -357,16 +343,9 @@ async fn check_refused_settings(files: &ProcessFiles, build_command: impl Fn() -
 
 async fn startup_refuses(mut command: Command, expected: &str) {
     let mut child = ServerTestChild(command.stderr(Stdio::piped()).spawn().unwrap());
-    let status = timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some(status) = child.0.try_wait().unwrap() {
-                break status;
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("invalid configuration refused at startup");
+    let status = timeout(Duration::from_secs(5), wait_exit(&mut child.0))
+        .await
+        .expect("invalid configuration refused at startup");
     assert!(!status.success());
     let mut stderr = String::new();
     child
@@ -400,10 +379,10 @@ async fn s3_readiness_verifies_the_endpoint_ca_and_name() {
             .unwrap()
             .serve(fixture.into_make_service()),
     );
-    for (ca, name, object_available) in [
-        (&expected.ca, "localhost", true),
-        (&other.ca, "localhost", false),
-        (&expected.ca, "127.0.0.1", false),
+    for (ca, name, reason) in [
+        (&expected.ca, "localhost", "postgres_unavailable"),
+        (&other.ca, "localhost", "postgres_and_object_store_unavailable"),
+        (&expected.ca, "127.0.0.1", "postgres_and_object_store_unavailable"),
     ] {
         let files = ProcessFiles::new();
         let client = unused_port();
@@ -428,11 +407,6 @@ async fn s3_readiness_verifies_the_endpoint_ca_and_name() {
             .await
             .unwrap();
         assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let reason = if object_available {
-            "postgres_unavailable"
-        } else {
-            "postgres_and_object_store_unavailable"
-        };
         assert!(ready.text().await.unwrap().contains(reason));
         server.stop().await;
     }
@@ -456,11 +430,7 @@ async fn s3_readiness_closes_overlong_chunked_reply_before_its_deadline() {
     server.wait_live(&format!("http://{client}")).await;
     let peer = async {
         let (mut socket, _) = s3.accept().await.unwrap();
-        let mut request = Vec::new();
-        while !request.ends_with(b"\r\n\r\n") {
-            assert!(request.len() < 4096);
-            request.push(socket.read_u8().await.unwrap());
-        }
+        let request = super::read_http_head(&mut socket).await;
         assert!(request.starts_with(b"GET /fixture-bucket?"));
         assert!(
             request
@@ -498,4 +468,20 @@ async fn s3_readiness_closes_overlong_chunked_reply_before_its_deadline() {
             .contains("postgres_and_object_store_unavailable")
     );
     server.stop().await;
+}
+
+fn settings_command(files: &ProcessFiles, client: SocketAddr, operator: SocketAddr, s3_addr: SocketAddr, config: &std::path::Path) -> Command {
+    let mut cmd = production_command(files, client, operator, unused_port(), s3_addr);
+    for name in ["PROFILE", "OPERATOR_LISTEN_ADDR", "DATABASE_URL_FILE", "S3_BUCKET", "S3_ACCESS_KEY_FILE", "S3_SECRET_KEY_FILE"] {
+        cmd.env_remove(format!("CHECKLIST_SERVER_{name}"));
+    }
+    cmd.env("CHECKLIST_SERVER_CONFIG", config);
+    cmd
+}
+
+async fn wait_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
+    loop {
+        if let Some(status) = child.try_wait().unwrap() { break status; }
+        sleep(Duration::from_millis(20)).await;
+    }
 }

@@ -141,18 +141,32 @@ impl TriageWrite<'_> {
                 join_reason,
                 return_triage,
             } => {
-                if let Some(interval) = interval {
-                    let rev = self.leave(db, task, interval, exit_reason, target).await?;
-                    self.archive_empty(db, &interval.triage, rev, exit_reason)
-                        .await?;
-                }
-                if let Some(target) = target {
-                    self.join(db, task_id, target, join_reason, return_triage)
-                        .await?;
-                }
-                Ok(None)
+                self.apply_move(
+                    db,
+                    (task, task_id, interval),
+                    (target, exit_reason, join_reason, return_triage),
+                )
+                .await
             }
         }
+    }
+
+    async fn apply_move(
+        &mut self,
+        db: &mut PgConnection,
+        (task, task_id, interval): (&Value, &str, Option<&Interval>),
+        (target, exit_reason, join_reason, return_triage): (Option<&str>, &str, &str, Option<&str>),
+    ) -> Result<Option<String>, Error> {
+        if let Some(interval) = interval {
+            let rev = self.leave(db, task, interval, exit_reason, target).await?;
+            self.archive_empty(db, &interval.triage, rev, exit_reason)
+                .await?;
+        }
+        if let Some(target) = target {
+            self.join(db, task_id, target, join_reason, return_triage)
+                .await?;
+        }
+        Ok(None)
     }
 }
 

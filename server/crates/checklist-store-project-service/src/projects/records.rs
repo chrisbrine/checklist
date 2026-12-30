@@ -241,10 +241,15 @@ fn validate_capture_defaults(defaults: &Value) -> Result<(), Fault> {
         {
             return Err(Fault::code("INVALID_INPUT"));
         }
-        for key in ["brief_hint", "outcome_hint"] {
-            if let Some(hint) = hint.get(key) {
-                string(hint, 400, false)?;
-            }
+        validate_hint_texts(hint)?;
+    }
+    Ok(())
+}
+
+fn validate_hint_texts(hint: &Value) -> Result<(), Fault> {
+    for key in ["brief_hint", "outcome_hint"] {
+        if let Some(value) = hint.get(key) {
+            string(value, 400, false)?;
         }
     }
     Ok(())

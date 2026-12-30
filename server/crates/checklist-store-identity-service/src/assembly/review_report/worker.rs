@@ -19,6 +19,12 @@ struct ReportCopy<'a> {
 type StageFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, Error>> + Send + 'a>>;
 
+fn boxed<'a, T>(
+    fut: impl std::future::Future<Output = Result<T, Error>> + Send + 'a,
+) -> StageFuture<'a, T> {
+    Box::pin(fut)
+}
+
 enum ReportProgress {
     Finished,
     Deferred,
@@ -39,8 +45,10 @@ impl ReportService<'_> {
         if !matches!(operation.state, OperationState::Queued | OperationState::Running) {
             return Ok(receipt);
         }
-        let Some(mut lease) = self.claim_report_job(operation.id).await? else { return Ok(receipt); };
-        let (scope, caller, policy) = (input.scope(), caller(input.subject), input.policy(self.read.credentials));
+        let Some(mut lease) = self.claim_report_job(operation.id).await? else {
+            return Ok(receipt);
+        };
+        let (scope, caller, _, policy) = self.run_authority(&input);
         let run = self
             .admission
             .start_resumable_operation(caller, scope, operation.id, &lease, &policy)
@@ -113,62 +121,19 @@ impl ReportService<'_> {
         operation: Uuid,
         intent: &ReportIntent<'_>,
     ) -> Result<(Uuid, Option<ReportStage>), ReadError> {
-        let ReportRun {
-            access: _,
-            project,
-            args,
-            objects,
-            archives,
-            subject,
-            grant_generation: _,
-        } = *input;
-        let scope = input.scope();
-        let caller = caller(subject);
-        let issuer = issuer(subject);
-        let cleanup = UploadQuotaCleanup::inspect(objects, project, &issuer)
+        let (scope, caller, issuer, policy) = self.run_authority(input);
+        let cleanup = UploadQuotaCleanup::inspect(input.objects, input.project, &issuer)
             .await
             .map_err(object_error)?;
-        let policy = input.policy(self.read.credentials);
-        let report = &intent.report;
-        let target = intent.target;
-        let command = intent.command;
-        let binding = &intent.binding;
-        let result = self
-            .admission
+        self.admission
             .stage_running_operation((caller, scope), run, lease, &policy, async move |db| {
-                let stage: StageFuture<'_, (Uuid, Option<ReportStage>)> = Box::pin(async move {
-                    let prepared = review::prepare(db, project, METHOD, args)
-                        .await
-                        .map_err(store_error)?
-                        .with_archives(archives.clone());
-                    let current = review::report_target(db, &prepared, args, &actor(subject))
-                        .await
-                        .map_err(store_error)?;
-                    check_report_target(&current, target)?;
-                    let upload = reserve_report_upload(
-                        db,
-                        UploadReservation {
-                            objects,
-                            project,
-                            issuer: &issuer,
-                            binding,
-                            operation,
-                            target: current,
-                            report,
-                        },
-                        cleanup,
-                    )
-                    .await?;
-                    let staged = objects
-                        .prepare_report_stage(db, project, &issuer, upload, command)
-                        .await
-                        .map_err(object_error)?;
-                    Ok((upload, staged))
-                });
-                stage.await
+                boxed(stage_report_upload_tx(
+                    db, input, &issuer, operation, intent, cleanup,
+                ))
+                .await
             })
-            .await?;
-        Ok(result)
+            .await
+            .map_err(ReadError::from)
     }
     async fn claim_report_copy(
         &self,
@@ -177,47 +142,20 @@ impl ReportService<'_> {
         lease: &Lease,
         copy: ReportCopy<'_>,
     ) -> Result<Commit, ReadError> {
-        let ReportRun {
-            access: _,
-            project,
-            args: _,
-            objects,
-            archives: _,
-            subject,
-            grant_generation: _,
-        } = *input;
-        let scope = input.scope();
-        let caller = caller(subject);
-        let issuer = issuer(subject);
-        let policy = input.policy(self.read.credentials);
-        let ReportCopy {
-            upload,
-            command,
-            verified,
-        } = copy;
-        let commit = self
-            .admission
+        let (scope, caller, issuer, policy) = self.run_authority(input);
+        self.admission
             .stage_running_operation((caller, scope), run, lease, &policy, async move |db| {
-                let stage: StageFuture<'_, Commit> = Box::pin(async move {
-                    objects
-                        .claim_report_commit(
-                            db,
-                            project,
-                            &issuer,
-                            ReportCommit { upload, command },
-                            verified,
-                        )
-                        .await
-                        .map_err(object_error)?;
-                    objects
-                        .prepare_commit(db, project, &issuer, upload, command)
-                        .await
-                        .map_err(object_error)
-                });
-                stage.await
+                boxed(claim_report_copy_tx(
+                    db,
+                    input.objects,
+                    input.project,
+                    &issuer,
+                    copy,
+                ))
+                .await
             })
-            .await?;
-        Ok(commit)
+            .await
+            .map_err(ReadError::from)
     }
     async fn finish_report(
         &self,
@@ -227,60 +165,111 @@ impl ReportService<'_> {
         upload: Uuid,
         copy: CopyResult<'_>,
     ) -> Result<(), ReadError> {
-        let ReportRun {
-            access: _,
-            project,
-            args,
-            objects,
-            archives,
-            subject,
-            grant_generation: _,
-        } = *input;
-        let scope = input.scope();
-        let caller = caller(subject);
-        let issuer = issuer(subject);
-        let policy = input.policy(self.read.credentials);
+        let (scope, caller, issuer, policy) = self.run_authority(input);
+        let att = ReportAttachment {
+            objects: input.objects,
+            project: input.project,
+            issuer: &issuer,
+            args: input.args,
+            subject: input.subject,
+            archives: input.archives,
+            upload,
+        };
         self.admission
             .finish_operation((caller, scope), run, lease, &policy, async move |db| {
-                let finish: StageFuture<'_, TransactionWork<Terminal>> = Box::pin(async move {
-                    finish_report_attachment(
-                        db,
-                        ReportAttachment {
-                            objects,
-                            project,
-                            issuer: &issuer,
-                            args,
-                            subject,
-                            archives,
-                            upload,
-                        },
-                        copy,
-                    )
-                    .await
-                });
-                finish.await
+                boxed(finish_report_attachment(db, att, copy)).await
             })
             .await?;
         Ok(())
     }
+    fn run_authority<'a>(
+        &'a self,
+        input: &'a ReportRun<'a>,
+    ) -> (Scope<'a>, Caller<'a>, Issuer<'a>, RunningReport<'a>) {
+        (
+            Scope::Project {
+                id: input.project,
+                grant_generation: input.grant_generation,
+            },
+            caller(input.subject),
+            issuer(input.subject),
+            RunningReport {
+                credentials: self.read.credentials,
+                access: input.access,
+                subject: input.subject,
+                project: input.project,
+                args: input.args,
+            },
+        )
+    }
 }
 
-impl ReportRun<'_> {
-    fn scope(&self) -> Scope<'_> {
-        Scope::Project {
-            id: self.project,
-            grant_generation: self.grant_generation,
-        }
+async fn stage_report_upload_tx(
+    db: &mut PgConnection,
+    input: &ReportRun<'_>,
+    issuer: &Issuer<'_>,
+    operation: Uuid,
+    intent: &ReportIntent<'_>,
+    cleanup: Option<UploadQuotaCleanup>,
+) -> Result<(Uuid, Option<ReportStage>), Error> {
+    let prepared = review::prepare(db, input.project, METHOD, input.args)
+        .await
+        .map_err(store_error)?
+        .with_archives(input.archives.clone());
+    let current = review::report_target(db, &prepared, input.args, &actor(input.subject))
+        .await
+        .map_err(store_error)?;
+    if current != intent.target {
+        return Err(Error::Conflict);
     }
-    fn policy<'a>(&'a self, credentials: &'a CredentialsStore) -> RunningReport<'a> {
-        RunningReport {
-            credentials,
-            access: self.access,
-            subject: self.subject,
-            project: self.project,
-            args: self.args,
-        }
-    }
+    let upload = reserve_report_upload(
+        db,
+        UploadReservation {
+            objects: input.objects,
+            project: input.project,
+            issuer,
+            binding: &intent.binding,
+            operation,
+            target: current,
+            report: &intent.report,
+        },
+        cleanup,
+    )
+    .await?;
+    let staged = input
+        .objects
+        .prepare_report_stage(db, input.project, issuer, upload, intent.command)
+        .await
+        .map_err(object_error)?;
+    Ok((upload, staged))
+}
+
+async fn claim_report_copy_tx(
+    db: &mut PgConnection,
+    objects: &Objects,
+    project: &str,
+    issuer: &Issuer<'_>,
+    copy: ReportCopy<'_>,
+) -> Result<Commit, Error> {
+    let ReportCopy {
+        upload,
+        command,
+        verified,
+    } = copy;
+    objects
+        .claim_report_commit(
+            db,
+            project,
+            issuer,
+            ReportCommit { upload, command },
+            verified,
+        )
+        .await
+        .map_err(object_error)?;
+    objects
+        .prepare_commit(db, project, issuer, upload, command)
+        .await
+        .map_err(object_error)
 }
 
 async fn stage_report_bytes(
@@ -290,27 +279,19 @@ async fn stage_report_bytes(
     staged: Option<ReportStage>,
     bytes: &[u8],
 ) -> Result<StagedBytes, ReadError> {
-    if let Some(staged) = staged {
-        match tokio::time::timeout(
-            Duration::from_secs(12),
-            objects.stage_report_bytes(staged, bytes),
-        )
-        .await
-        {
-            Ok(Ok(verified)) => Ok(StagedBytes::Verified(Some(verified))),
-            _ => {
-                admission.defer_job(lease).await?;
-                Ok(StagedBytes::Deferred)
-            }
+    let Some(staged) = staged else {
+        return Ok(StagedBytes::Verified(None));
+    };
+    let timeout = tokio::time::timeout(
+        Duration::from_secs(12),
+        objects.stage_report_bytes(staged, bytes),
+    )
+    .await;
+    match timeout {
+        Ok(Ok(verified)) => Ok(StagedBytes::Verified(Some(verified))),
+        _ => {
+            admission.defer_job(lease).await?;
+            Ok(StagedBytes::Deferred)
         }
-    } else {
-        Ok(StagedBytes::Verified(None))
     }
-}
-
-fn check_report_target(current: &str, target: &str) -> Result<(), Error> {
-    if current != target {
-        return Err(Error::Conflict);
-    }
-    Ok(())
 }

@@ -201,17 +201,15 @@ impl Work<'_> {
         db: &mut PgConnection,
         bundle: &Bundle,
     ) -> Result<Option<Value>, Fault> {
-        if let Some((id,state,hash)) = sqlx::query_as::<_, (String,Option<String>,Option<String>)>(
+        let Some((id, state, hash)) = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
             "SELECT id::text,state,details->>'source_sha256'
              FROM checklist.workflow_records WHERE project_id=$1 AND family='import_receipt'
                AND details ? 'source_namespace' AND (details->>'source_namespace') COLLATE \"C\"=$2",
-        ).bind(self.project).bind(self.namespace()).fetch_optional(&mut *db).await? {
-            if state.as_deref() != Some("committed") || hash.as_deref() != Some(&bundle.source_hash) {
-                return Err(Fault::code("IMPORT_SOURCE_CONFLICT"));
-            }
-            return Ok(Some(json!({"receipt_id":id,"source_replayed":true})));
+        ).bind(self.project).bind(self.namespace()).fetch_optional(&mut *db).await? else { return Ok(None) };
+        if state.as_deref() != Some("committed") || hash.as_deref() != Some(&bundle.source_hash) {
+            return Err(Fault::code("IMPORT_SOURCE_CONFLICT"));
         }
-        Ok(None)
+        Ok(Some(json!({"receipt_id":id,"source_replayed":true})))
     }
 
     pub(super) async fn validate_destination(
@@ -227,26 +225,26 @@ impl Work<'_> {
             return Err(Fault::code("IMPORT_PREVIEW_CHANGED"));
         }
         let blockers = materialize::blockers(db, self.project, bundle, epic).await?;
-        if !blockers.is_empty() {
-            let code = if blockers.iter().all(|reason| {
-                reason.starts_with("epic_required:") || reason == "destination_epic_unavailable"
-            }) {
-                "EPIC_REQUIRED"
-            } else {
-                "IMPORT_MAPPING_REQUIRED"
-            };
-            // The commit refusal is written after the semantic savepoint rolls
-            // back. Its inline summary points to the full list in Preview.
-            return Err(Fault::Rule(
-                code,
-                json!({
-                    "blocker_count":blockers.len(),
-                    "blockers":blockers.iter().filter(|reason| reason.len() <= 1_000).take(10).collect::<Vec<_>>(),
-                    "preview_digest":self.command["preview_digest"]
-                }),
-            ));
+        if blockers.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let code = if blockers.iter().all(|reason| {
+            reason.starts_with("epic_required:") || reason == "destination_epic_unavailable"
+        }) {
+            "EPIC_REQUIRED"
+        } else {
+            "IMPORT_MAPPING_REQUIRED"
+        };
+        // The commit refusal is written after the semantic savepoint rolls
+        // back. Its inline summary points to the full list in Preview.
+        Err(Fault::Rule(
+            code,
+            json!({
+                "blocker_count":blockers.len(),
+                "blockers":blockers.iter().filter(|reason| reason.len() <= 1_000).take(10).collect::<Vec<_>>(),
+                "preview_digest":self.command["preview_digest"]
+            }),
+        ))
     }
 
     async fn rollback(

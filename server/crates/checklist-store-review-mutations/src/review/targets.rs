@@ -17,7 +17,7 @@ use sqlx::PgConnection;
 use std::collections::BTreeSet;
 
 #[derive(sqlx::FromRow)]
-pub(super) struct Manifest {
+pub struct Manifest {
     pub id: String,
     pub attempt: Option<String>,
     pub digest: Vec<u8>,

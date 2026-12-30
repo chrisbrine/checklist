@@ -4,7 +4,6 @@ use crate::{
     identity_fixture::{Fixture, OWNER_ID, OWNER_PRINCIPAL, PROJECT, sign_command},
 };
 use checklist_api::backup_records as backup_api;
-use checklist_api_objects::object_retention as api;
 use checklist_api_backup::{BackupWorker, WorkerStorage};
 use checklist_domain::backup_records::Method;
 use checklist_object_delta::incremental::WalSnapshotConfig;
@@ -323,9 +322,13 @@ pub(crate) async fn run_wal_generation(g: &Gear, wal_dir: PathBuf) -> Uuid {
 async fn finish_capture_op(g: &Gear, op: Uuid, lease: &Lease, run: &OperationRun, verified: VerifiedCapture) {
     let mut cell = Some(verified);
     g.f.store
-        .finish_operation((owner(), Scope::Installation), run, lease, &Runner, async |tx| {
-            api::finish_capture(tx, op, cell.take().unwrap()).await
-        })
+        .finish_operation(
+            (owner(), Scope::Installation),
+            run,
+            lease,
+            &Runner,
+            async |tx| checklist_api_backup::finish_capture(tx, op, cell.take().unwrap()).await,
+        )
         .await
         .unwrap();
 }
@@ -397,6 +400,8 @@ pub(crate) async fn set_keep_count(g: &Gear, service: &BackupRecords, count: u32
 pub(crate) async fn finish_retire(g: &Gear, generation: Uuid, intent: &Value) {
     let retired = g.capture.retire(generation, intent).await.unwrap();
     let mut tx = g.f.pool.begin().await.unwrap();
-    api::finish_prune(&mut tx, retired).await.unwrap();
+    checklist_api_backup::finish_prune(&mut tx, retired)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 }

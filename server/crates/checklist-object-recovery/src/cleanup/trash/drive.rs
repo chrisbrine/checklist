@@ -171,10 +171,8 @@ impl Cleanup {
         existing: Option<Intent>,
     ) -> Result<(Uuid, Locator), Error> {
         if let Some(prior) = existing {
-            if prior.live_revision != object.revision || prior.live_locator.0 != live.locator {
-                return Err(Error::Unproved);
-            }
-            return Ok((prior.id, prior.trash_locator.0));
+            let matches = prior.live_revision == object.revision && prior.live_locator.0 == live.locator;
+            return matches.then_some((prior.id, prior.trash_locator.0)).ok_or(Error::Unproved);
         }
         let id = Uuid::new_v4();
         let day: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")

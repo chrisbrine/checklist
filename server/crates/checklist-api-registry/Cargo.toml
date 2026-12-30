@@ -11,6 +11,7 @@ jemalloc-profiling = []
 [dependencies]
 axum.workspace = true
 checklist-api = { path = "../checklist-api-http" }
+checklist-api-backup.workspace = true
 checklist-api-base.workspace = true
 checklist-api-catalog.workspace = true
 checklist-api-commands.workspace = true

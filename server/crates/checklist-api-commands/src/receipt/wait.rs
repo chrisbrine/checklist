@@ -109,7 +109,7 @@ async fn read_before_deadline<F: Future<Output = Result<BoundReceipt, AuthError>
 }
 
 fn retryable_receipt_read(error: &AuthError) -> bool {
-    matches!(error, AuthError::Store(e) if matches!(e.sqlstate(), Some("55P03" | "40001" | "40P01")))
+    matches!(error, AuthError::Store(e) if e.is_lock_contention())
 }
 
 fn observed_reply((receipt, raw, reason): BoundReceipt, waited: bool) -> WaitedReceipt {

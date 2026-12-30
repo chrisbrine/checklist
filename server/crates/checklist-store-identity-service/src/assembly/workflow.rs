@@ -1,6 +1,6 @@
-mod inputs; mod prepare;
+mod inputs;
+mod prepare;
 mod routing;
-use routing::{group_kind_matches, triage_save_method};
 use super::file_scopes::Verification;
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_authority as authority;
@@ -9,7 +9,9 @@ use checklist_store_core::{AuthError, Error};
 use checklist_store_identity::owner::VerifiedOwner;
 use checklist_store_project_service::triages;
 use checklist_store_projects::ReadError;
-use checklist_store_review_mutations::review::{self, batches};
+use checklist_store_review_batches as batches;
+use checklist_store_review_mutations::review;
+use routing::{prepare_group_command, triage_save_method};
 use serde_json::Value;
 use sqlx::{Acquire, PgConnection};
 use std::sync::Mutex;
@@ -284,33 +286,10 @@ impl Preparation {
     }
     fn group_preparation(
         &self,
-        mut command: &'static str,
+        command: &'static str,
         members: Vec<triages::transition::MemberId>,
-        (epic, triage): (bool, bool),
+        flags: (bool, bool),
     ) -> Result<Prepared, ReadError> {
-        let method = self.method;
-        let args = &self.args;
-        match (epic, triage) {
-            (true, false) => {
-                if method == "group_edit" && !group_kind_matches(args, "epic") {
-                    return Err(Error::InvalidInput.into());
-                }
-                return Ok(Prepared::Epic(if method == "group_edit" {
-                    "epic_edit"
-                } else {
-                    method
-                }));
-            }
-            (false, true) if method == "group_edit" => {
-                if !group_kind_matches(args, "triage") {
-                    return Err(Error::InvalidInput.into());
-                }
-                command = "triage_edit";
-            }
-            (false, true) => (),
-            (false, false) => return Err(Error::NotFound.into()),
-            (true, true) => return Err(Error::Conflict.into()),
-        }
-        Ok(Prepared::Triage(command, members))
+        prepare_group_command(self.method, &self.args, command, members, flags)
     }
 }

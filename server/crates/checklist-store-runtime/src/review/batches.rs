@@ -3,7 +3,7 @@ use super::direction_proof;
 use crate::{admission::TransactionWork, authority::Subject};
 use checklist_domain::authority::VerifiedFiles;
 use checklist_store_projects::ReadError;
-use checklist_store_review_mutations::review::batches as service;
+use checklist_store_review_batches as service;
 use serde_json::Value;
 use sqlx::PgConnection;
 

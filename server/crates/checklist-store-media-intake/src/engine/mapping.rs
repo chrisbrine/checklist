@@ -88,73 +88,63 @@ impl Mapping {
         {
             return Err(INVALID);
         }
-        let fields = fields(schema, "fields");
-        let mut unique = BTreeSet::new();
-        for assignment in &plan.assignments {
-            if !unique.insert(&assignment.field_id)
-                || !fields.iter().any(|f| f["id"] == assignment.field_id)
-            {
-                return Err(INVALID);
-            }
-            match &assignment.source {
-                Source::Column { column_id } if !valid_key(column_id) => return Err(INVALID),
-                Source::Stem | Source::StemToken { .. } if input != Input::SelectedFiles => {
-                    return Err(INVALID);
-                }
-                Source::StemToken { delimiter, index }
-                    if !valid_key(delimiter) || delimiter.len() > 32 || *index > 63 =>
-                {
-                    return Err(INVALID);
-                }
-                _ => {}
-            }
-        }
+        validate_assignments(&plan.assignments, fields(schema, "fields"), input)?;
         Ok(plan)
     }
 
     fn map(&self, row: &Value, schema: &Value) -> (Map<String, Value>, Vec<Value>) {
-        let fields = fields(schema, "fields");
-        let mut metadata = Map::new();
-        let mut errors = Vec::new();
-        for a in &self.assignments {
-            let Some(field) = fields.iter().find(|field| field["id"] == a.field_id) else {
-                continue;
-            };
-            let kind = field["kind"].as_str().unwrap_or_default();
-            let raw = match &a.source {
-                Source::Column { column_id } => row["columns"][column_id].clone(),
-                Source::Stem => row["stem"].clone(),
-                Source::Index if matches!(kind, "short_text" | "long_text") => {
-                    json!(row["source_index"].to_string())
-                }
-                Source::Index => row["source_index"].clone(),
-                Source::StemToken { delimiter, index } => {
-                    json!(
-                        row["stem"]
-                            .as_str()
-                            .and_then(|stem| stem.split(delimiter).nth(*index))
-                    )
-                }
-            };
-            if raw.is_null() || raw.as_str() == Some("") {
-                errors.push(json!({"field_id":a.field_id,"reason":"missingValue"}));
-            } else if let Some(value) = metadata_value(raw, field, schema) {
-                metadata.insert(a.field_id.clone(), value);
-            } else {
-                errors.push(json!({"field_id":a.field_id,"reason":"invalidValue"}));
-            }
-        }
-        for field in fields {
-            if let Some(id) = field["id"].as_str()
-                && field["required"] == true
-                && !metadata.contains_key(id)
-                && !errors.iter().any(|error| error["field_id"] == id)
-            {
-                errors.push(json!({"field_id":id,"reason":"missingValue"}));
-            }
-        }
-        (metadata, errors)
+        map_row_fields(&self.assignments, row, schema)
     }
+}
+
+fn validate_assignments(assignments: &[Assignment], fields: &[Value], input: Input) -> Result<(), Rule> {
+    let mut unique = BTreeSet::new();
+    for a in assignments {
+        if !unique.insert(&a.field_id) || !fields.iter().any(|f| f["id"] == a.field_id) { return Err(INVALID); }
+        match &a.source {
+            Source::Column { column_id } if !valid_key(column_id) => return Err(INVALID),
+            Source::Stem | Source::StemToken { .. } if input != Input::SelectedFiles => return Err(INVALID),
+            Source::StemToken { delimiter, index } if !valid_key(delimiter) || delimiter.len() > 32 || *index > 63 => return Err(INVALID),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn extract_source_value(source: &Source, kind: &str, row: &Value) -> Value {
+    match source {
+        Source::Column { column_id } => row["columns"][column_id].clone(),
+        Source::Stem => row["stem"].clone(),
+        Source::Index if matches!(kind, "short_text" | "long_text") => json!(row["source_index"].to_string()),
+        Source::Index => row["source_index"].clone(),
+        Source::StemToken { delimiter, index } => {
+            json!(row["stem"].as_str().and_then(|s| s.split(delimiter).nth(*index)))
+        }
+    }
+}
+
+fn map_row_fields(assignments: &[Assignment], row: &Value, schema: &Value) -> (Map<String, Value>, Vec<Value>) {
+    let fields = fields(schema, "fields");
+    let (mut metadata, mut errors) = (Map::new(), Vec::new());
+    for a in assignments {
+        let Some(field) = fields.iter().find(|f| f["id"] == a.field_id) else { continue; };
+        let raw = extract_source_value(&a.source, field["kind"].as_str().unwrap_or_default(), row);
+        if raw.is_null() || raw.as_str() == Some("") {
+            errors.push(json!({"field_id":a.field_id,"reason":"missingValue"}));
+        } else if let Some(value) = metadata_value(raw, field, schema) {
+            metadata.insert(a.field_id.clone(), value);
+        } else {
+            errors.push(json!({"field_id":a.field_id,"reason":"invalidValue"}));
+        }
+    }
+    for field in fields {
+        if let Some(id) = field["id"].as_str()
+            && field["required"] == true && !metadata.contains_key(id) && !errors.iter().any(|e| e["field_id"] == id)
+        {
+            errors.push(json!({"field_id":id,"reason":"missingValue"}));
+        }
+    }
+    (metadata, errors)
 }
 
 fn metadata_value(mut raw: Value, field: &Value, schema: &Value) -> Option<Value> {
@@ -249,44 +239,46 @@ pub(super) fn order_sources(rows: &mut [Value], input: Input) {
     }
     let mut seen = BTreeMap::new();
     for row in rows {
-        if let Some(digest) = row["sha256"].as_str() {
-            match seen.entry(digest.to_owned()) {
-                std::collections::btree_map::Entry::Occupied(first) => {
-                    row["status"] = json!("duplicate");
-                    row["duplicate_source_index"] = json!(first.get());
-                }
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(row["source_index"].clone());
-                }
-            }
+        mark_duplicate_row(&mut seen, row);
+    }
+}
+
+fn mark_duplicate_row(seen: &mut BTreeMap<String, Value>, row: &mut Value) {
+    let Some(digest) = row["sha256"].as_str() else { return };
+    match seen.entry(digest.to_owned()) {
+        std::collections::btree_map::Entry::Occupied(first) => {
+            row["status"] = json!("duplicate");
+            row["duplicate_source_index"] = json!(first.get());
         }
+        std::collections::btree_map::Entry::Vacant(entry) => { entry.insert(row["source_index"].clone()); }
     }
 }
 
 fn natural(mut a: &str, mut b: &str) -> Ordering {
     while let (Some(x), Some(y)) = (a.as_bytes().first(), b.as_bytes().first()) {
-        if x.is_ascii_digit() && y.is_ascii_digit() {
-            let i = a.bytes().take_while(u8::is_ascii_digit).count();
-            let j = b.bytes().take_while(u8::is_ascii_digit).count();
-            let left = a[..i].trim_start_matches('0');
-            let right = b[..j].trim_start_matches('0');
-            let order = left.len().cmp(&right.len()).then_with(|| left.cmp(right));
-            if order != Ordering::Equal {
-                return order;
-            }
-            a = &a[i..];
-            b = &b[j..];
-        } else {
-            let left = a.chars().next().expect("nonempty UTF-8");
-            let right = b.chars().next().expect("nonempty UTF-8");
-            if left != right {
-                return left.cmp(&right);
-            }
-            a = &a[left.len_utf8()..];
-            b = &b[right.len_utf8()..];
-        }
+        let order = if x.is_ascii_digit() && y.is_ascii_digit() { compare_numeric_prefix(&mut a, &mut b) } else { compare_char_prefix(&mut a, &mut b) };
+        if order != Ordering::Equal { return order; }
     }
     a.len().cmp(&b.len())
+}
+
+fn compare_numeric_prefix(a: &mut &str, b: &mut &str) -> Ordering {
+    let i = a.bytes().take_while(u8::is_ascii_digit).count();
+    let j = b.bytes().take_while(u8::is_ascii_digit).count();
+    let left = a[..i].trim_start_matches('0');
+    let right = b[..j].trim_start_matches('0');
+    let order = left.len().cmp(&right.len()).then_with(|| left.cmp(right));
+    *a = &a[i..];
+    *b = &b[j..];
+    order
+}
+
+fn compare_char_prefix(a: &mut &str, b: &mut &str) -> Ordering {
+    let left = a.chars().next().expect("nonempty UTF-8");
+    let right = b.chars().next().expect("nonempty UTF-8");
+    *a = &a[left.len_utf8()..];
+    *b = &b[right.len_utf8()..];
+    left.cmp(&right)
 }
 
 pub(super) fn resolve_rows(
@@ -332,13 +324,12 @@ fn explicit_rows(args: &Value) -> Result<Vec<Value>, Rule> {
         .ok_or(INVALID)?
         .split('\n')
         .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
     {
-        if !line.trim().is_empty() {
-            if rows.len() == MAX_ROWS {
-                return Err(INVALID);
-            }
-            rows.push(literal_row(index, "Pasted line", line, Map::new())?);
+        if rows.len() == MAX_ROWS {
+            return Err(INVALID);
         }
+        rows.push(literal_row(index, "Pasted line", line, Map::new())?);
     }
     Ok(rows)
 }
@@ -382,11 +373,7 @@ fn resolve_row(
         row["slot_id"] = slots[0]["id"].clone();
     }
     if let Some(resolution) = by_id.get(row["id"].as_str().ok_or(INVALID)?) {
-        for key in ["disposition", "slot_id", "group_id", "title"] {
-            if let Some(value) = resolution.get(key) {
-                row[key] = value.clone();
-            }
-        }
+        copy_resolution_fields(row, resolution);
     }
     let row_map = row.as_object_mut().ok_or(INVALID)?;
     row_map.remove("resolution_error");
@@ -407,38 +394,27 @@ fn resolve_row(
 
 fn tsv_columns(header: &[&str], line: &str) -> Result<Map<String, Value>, Rule> {
     let values: Vec<_> = cells(line).collect();
-    if values.len() > header.len() {
-        return Err(INVALID);
-    }
-    let columns: Map<_, _> = header
-        .iter()
-        .enumerate()
-        .map(|(i, key)| {
-            (
-                (*key).into(),
-                json!(values.get(i).copied().unwrap_or_default()),
-            )
-        })
-        .collect();
-    if columns
-        .values()
-        .any(|v| v.as_str().is_some_and(|s| s.len() > 65_536))
-    {
-        return Err(INVALID);
-    }
+    if values.len() > header.len() { return Err(INVALID); }
+    let columns: Map<_, _> = header.iter().enumerate()
+        .map(|(i, key)| ((*key).into(), json!(values.get(i).copied().unwrap_or_default()))).collect();
+    if columns.values().any(|v| v.as_str().is_some_and(|s| s.len() > 65_536)) { return Err(INVALID); }
     for key in ["title", "slot", "group"] {
-        if let Some(value) = columns.get(key).filter(|v| v.as_str() != Some("")) {
-            text(value, if key == "title" { 2000 } else { 256 })?;
-        }
+        if let Some(value) = columns.get(key).filter(|v| v.as_str() != Some("")) { text(value, text_field_limit(key))?; }
     }
     Ok(columns)
 }
 
 fn validate_resolution_text(resolution: &Value) -> Result<(), Rule> {
     for key in ["slot_id", "group_id", "title"] {
-        if let Some(value) = resolution.get(key) {
-            text(value, if key == "title" { 2000 } else { 256 })?;
-        }
+        if let Some(value) = resolution.get(key) { text(value, text_field_limit(key))?; }
     }
     Ok(())
+}
+
+fn text_field_limit(key: &str) -> usize { if key == "title" { 2000 } else { 256 } }
+
+fn copy_resolution_fields(row: &mut Value, resolution: &Value) {
+    for key in ["disposition", "slot_id", "group_id", "title"] {
+        if let Some(value) = resolution.get(key) { row[key] = value.clone(); }
+    }
 }

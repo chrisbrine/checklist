@@ -1,12 +1,13 @@
 //! Full item fetch, deleted/transferred, rate-limit and oversized-field conformance checks (§1.6 #4–#7).
 
-use crate::conformance::{ConformanceFailure, ConformanceScenario, ensure, fetch_primary_item};
+use crate::conformance::{
+    ConformanceFailure, ConformanceScenario, ensure, fetch_primary_item, list_changed_page,
+};
 use crate::error::IntegrationReasonCode;
-use crate::model::{ExternalAttachmentRef, LinkCursorState, LinkFilterConfig};
+use crate::model::{ExternalAttachmentRef, LinkCursorState};
 use crate::source::{
-    ATTACHMENT_MAX_BYTES, AttachmentDownloadRequest, BoundedMemorySink, ChangedItemsRequest,
-    DEFAULT_MAX_RESPONSE_BYTES, IssueSource, SNAPSHOT_MAX_BYTES, TICKET_ATTACHMENTS_MAX_BYTES,
-    TICKET_MAX_ATTACHMENTS,
+    ATTACHMENT_MAX_BYTES, AttachmentDownloadRequest, BoundedMemorySink, DEFAULT_MAX_RESPONSE_BYTES,
+    IssueSource, SNAPSHOT_MAX_BYTES, TICKET_ATTACHMENTS_MAX_BYTES, TICKET_MAX_ATTACHMENTS,
 };
 use crate::text::{
     ACTIVITY_NOTE_MAX_BYTES, BRIEF_MAX_BYTES, BRIEF_TRUNCATION_NOTICE, UNTRUSTED_BLOCK_END,
@@ -61,15 +62,7 @@ pub(super) async fn check_rate_limit(
     scenario: &ConformanceScenario,
 ) -> Result<(), ConformanceFailure> {
     let cursor = LinkCursorState::default();
-    let filters = LinkFilterConfig::default();
-    let request = ChangedItemsRequest {
-        scope: &scenario.rate_limited_scope,
-        cursor: &cursor,
-        filters: &filters,
-        limit: 10,
-    };
-    let err = source
-        .list_changed_items(&scenario.ctx, &scenario.valid_credential, request)
+    let err = list_changed_page(source, scenario, &scenario.rate_limited_scope, &cursor, 10)
         .await
         .err()
         .ok_or_else(|| ConformanceFailure::new(RATE_CHECK, "expected rate_limited, got Ok"))?;
@@ -85,16 +78,12 @@ pub(super) async fn check_oversized_fields_and_attachments(
     source: &dyn IssueSource,
     scenario: &ConformanceScenario,
 ) -> Result<(), ConformanceFailure> {
-    let budgets_ok = DEFAULT_MAX_RESPONSE_BYTES > 0
+    let ok = DEFAULT_MAX_RESPONSE_BYTES > 0
         && ATTACHMENT_MAX_BYTES > 0
         && TICKET_ATTACHMENTS_MAX_BYTES >= ATTACHMENT_MAX_BYTES
         && TICKET_MAX_ATTACHMENTS > 0
         && SNAPSHOT_MAX_BYTES > 0;
-    ensure(
-        budgets_ok,
-        OVERSIZED_CHECK,
-        "invalid core byte budget constants",
-    )?;
+    ensure(ok, OVERSIZED_CHECK, "invalid core byte budget constants")?;
     let item = fetch_primary_item(
         source,
         scenario,
@@ -111,21 +100,16 @@ async fn verify_attachments(
     scenario: &ConformanceScenario,
     attachments: &[ExternalAttachmentRef],
 ) -> Result<Vec<(String, IntegrationReasonCode)>, ConformanceFailure> {
-    let mut outcomes = AttachmentOutcomes::default();
+    let mut out = AttachmentOutcomes::default();
     for attachment in attachments {
         let mut sink = BoundedMemorySink::new(&attachment.filename, scenario.attachment_max_bytes);
-        let request = AttachmentDownloadRequest {
+        let req = AttachmentDownloadRequest {
             scope: &scenario.primary_scope,
             attachment,
             max_bytes: scenario.attachment_max_bytes,
         };
         match source
-            .download_attachment(
-                &scenario.ctx,
-                &scenario.valid_credential,
-                request,
-                &mut sink,
-            )
+            .download_attachment(&scenario.ctx, &scenario.valid_credential, req, &mut sink)
             .await
         {
             Ok(dl) => {
@@ -134,34 +118,34 @@ async fn verify_attachments(
                     OVERSIZED_CHECK,
                     "successful download did not finish sink or match bytes_written",
                 )?;
-                outcomes.saw_ok = true;
+                out.saw_ok = true;
             }
-            Err(err) => record_attachment_skip(attachment, &err, &mut outcomes)?,
+            Err(err) => record_attachment_skip(attachment, &err, &mut out)?,
         }
     }
     ensure(
-        outcomes.saw_ok && outcomes.saw_too_large && outcomes.saw_denied && outcomes.saw_disallowed,
+        out.saw_ok && out.saw_too_large && out.saw_denied && out.saw_disallowed,
         OVERSIZED_CHECK,
         format!(
             "attachment checks incomplete (ok={}, too_large={}, denied={}, disallowed={})",
-            outcomes.saw_ok, outcomes.saw_too_large, outcomes.saw_denied, outcomes.saw_disallowed
+            out.saw_ok, out.saw_too_large, out.saw_denied, out.saw_disallowed
         ),
     )?;
-    Ok(outcomes.skipped)
+    Ok(out.skipped)
 }
 
 fn record_attachment_skip(
     attachment: &ExternalAttachmentRef,
     err: &crate::error::SourceError,
-    outcomes: &mut AttachmentOutcomes,
+    out: &mut AttachmentOutcomes,
 ) -> Result<(), ConformanceFailure> {
     let code = err.reason_code().ok_or_else(|| {
         ConformanceFailure::new(OVERSIZED_CHECK, format!("missing reason: {err}"))
     })?;
     match code {
-        IntegrationReasonCode::AttachmentTooLarge => outcomes.saw_too_large = true,
-        IntegrationReasonCode::AttachmentAccessDenied => outcomes.saw_denied = true,
-        IntegrationReasonCode::AttachmentHostDisallowed => outcomes.saw_disallowed = true,
+        IntegrationReasonCode::AttachmentTooLarge => out.saw_too_large = true,
+        IntegrationReasonCode::AttachmentAccessDenied => out.saw_denied = true,
+        IntegrationReasonCode::AttachmentHostDisallowed => out.saw_disallowed = true,
         other => {
             return Err(ConformanceFailure::new(
                 OVERSIZED_CHECK,
@@ -169,7 +153,7 @@ fn record_attachment_skip(
             ));
         }
     }
-    outcomes.skipped.push((attachment.filename.clone(), code));
+    out.skipped.push((attachment.filename.clone(), code));
     Ok(())
 }
 

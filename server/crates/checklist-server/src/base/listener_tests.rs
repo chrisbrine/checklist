@@ -109,7 +109,7 @@ async fn https_receipt_wait_survives_socket_idle_deadline() {
                 let mut response = StatusCode::ACCEPTED.into_response();
                 response
                     .extensions_mut()
-                    .insert(StreamAuthority::new(|| async { true }));
+                    .insert(StreamAuthority::new(|| std::future::ready(true)));
                 response
             },
         ),
@@ -171,20 +171,19 @@ async fn pipelined_read_preserves_receipt_wait_deadline() {
     assert!(reply.ends_with("pipeline completed"), "{reply}");
 }
 
+async fn check_revocable_authority(allowed: Arc<AtomicBool>, refused: Arc<Notify>) -> bool {
+    let allowed = allowed.load(Ordering::Acquire);
+    if !allowed {
+        refused.notify_one();
+    }
+    allowed
+}
+
 pub(super) fn revocable_authority(
     allowed: Arc<AtomicBool>,
     refused: Arc<Notify>,
 ) -> StreamAuthority {
-    StreamAuthority::new(move || {
-        let (allowed, refused) = (allowed.clone(), refused.clone());
-        async move {
-            let allowed = allowed.load(Ordering::Acquire);
-            if !allowed {
-                refused.notify_one();
-            }
-            allowed
-        }
-    })
+    StreamAuthority::new(move || check_revocable_authority(allowed.clone(), refused.clone()))
 }
 
 pub(super) async fn stream_response(

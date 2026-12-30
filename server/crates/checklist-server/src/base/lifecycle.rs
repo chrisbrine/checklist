@@ -4,18 +4,18 @@ use std::{panic::Location, time::Duration};
 use tokio::time::timeout;
 
 pub(super) fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
-    if migrate {
-        tokio::spawn(run_startup_migration(probes.clone(), postgres));
+    if !migrate {
+        return;
     }
-}
-
-async fn run_startup_migration(probes: Probes, postgres: sqlx::PgPool) {
-    let run = Store::migrate(&postgres, checklist_store_migrations::migrator());
-    if matches!(timeout(Duration::from_secs(60), run).await, Ok(Ok(()))) {
-        probes.finish_starting();
-    } else {
-        tracing::error!("startup migration did not complete");
-    }
+    let probes = probes.clone();
+    tokio::spawn(async move {
+        let run = Store::migrate(&postgres, checklist_store_migrations::migrator());
+        if matches!(timeout(Duration::from_secs(60), run).await, Ok(Ok(()))) {
+            probes.finish_starting();
+        } else {
+            tracing::error!("startup migration did not complete");
+        }
+    });
 }
 
 pub(super) fn log_listening() {

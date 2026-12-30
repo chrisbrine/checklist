@@ -1,9 +1,9 @@
 //! GitHub HTTP status mapping, header parsing (`Link`, `Retry-After`, expiry) and query encoding.
 
-use checklist_integration_core::SourceError;
+use checklist_integration_core::{ProviderHttp, SourceError};
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
-use time::{Duration, OffsetDateTime, PrimitiveDateTime};
+use time::{OffsetDateTime, PrimitiveDateTime};
 
 use crate::http::NotFoundKind;
 use crate::wire::GhErrorPayload;
@@ -17,7 +17,7 @@ pub(super) fn map_http_error(
 ) -> SourceError {
     let message = extract_error_message(body, status);
     match status {
-        StatusCode::UNAUTHORIZED => map_unauthorized(message),
+        StatusCode::UNAUTHORIZED => ProviderHttp::classify_unauthorized(message, now, None),
         StatusCode::FORBIDDEN => map_forbidden(headers, message, now, not_found),
         StatusCode::TOO_MANY_REQUESTS => SourceError::RateLimited {
             retry_after_at: parse_retry_after(headers, now),
@@ -30,17 +30,6 @@ pub(super) fn map_http_error(
             status: Some(status.as_u16()),
             message,
         },
-    }
-}
-
-fn map_unauthorized(message: String) -> SourceError {
-    if message.to_ascii_lowercase().contains("expired") {
-        SourceError::CredentialExpired {
-            expired_at: None,
-            message,
-        }
-    } else {
-        SourceError::CredentialRejected { message }
     }
 }
 
@@ -147,23 +136,11 @@ fn parse_accepted_permissions_header(accepted: &str, out: &mut Vec<String>) {
 }
 
 fn parse_retry_after(headers: &HeaderMap, now: OffsetDateTime) -> Option<OffsetDateTime> {
-    if let Some(raw) = header_str(headers, "retry-after") {
-        if let Ok(seconds) = raw.trim().parse::<i64>() {
-            return Some(now + Duration::seconds(seconds.max(1)));
-        }
-        if let Ok(ts) =
-            OffsetDateTime::parse(raw.trim(), &time::format_description::well_known::Rfc2822)
-        {
-            return Some(ts);
-        }
-    }
-    if let Some(raw) = header_str(headers, "x-ratelimit-reset")
-        && let Ok(epoch) = raw.trim().parse::<i64>()
-        && let Ok(ts) = OffsetDateTime::from_unix_timestamp(epoch)
-    {
-        return Some(ts);
-    }
-    None
+    ProviderHttp::parse_retry_after(
+        header_str(headers, "retry-after"),
+        header_str(headers, "x-ratelimit-reset"),
+        now,
+    )
 }
 
 pub(crate) fn parse_github_expiration_header(headers: &HeaderMap) -> Option<OffsetDateTime> {
@@ -182,30 +159,7 @@ pub(crate) fn parse_github_expiration_header(headers: &HeaderMap) -> Option<Offs
 }
 
 pub(crate) fn parse_link_next_page(headers: &HeaderMap) -> Option<u32> {
-    let link = header_str(headers, "link")?;
-    for part in link.split(',') {
-        let mut segments = part.split(';').map(str::trim);
-        let Some(url_part) = segments.next() else {
-            continue;
-        };
-        if !segments.any(|seg| seg.eq_ignore_ascii_case("rel=\"next\"")) {
-            continue;
-        }
-        let url = url_part.trim_start_matches('<').trim_end_matches('>');
-        if let Some(page) = extract_query_page(url) {
-            return Some(page);
-        }
-    }
-    None
-}
-
-fn extract_query_page(url: &str) -> Option<u32> {
-    let (_, query) = url.split_once('?')?;
-    let query = query.split('#').next().unwrap_or(query);
-    query.split('&').find_map(|pair| {
-        let (k, v) = pair.split_once('=')?;
-        (k == "page").then(|| v.parse::<u32>().ok()).flatten()
-    })
+    header_str(headers, "link").and_then(ProviderHttp::parse_link_next_page)
 }
 
 pub(crate) fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -213,46 +167,9 @@ pub(crate) fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a s
 }
 
 pub(crate) fn extract_https_host(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = host_port.split(':').next().unwrap_or(host_port);
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    ProviderHttp::extract_http_host(url)
 }
 
 pub(crate) fn encode_query_string(params: &[(&str, String)]) -> String {
-    let mut out = String::new();
-    for (idx, (key, value)) in params.iter().enumerate() {
-        if idx > 0 {
-            out.push('&');
-        }
-        out.push_str(key);
-        out.push('=');
-        out.push_str(&percent_encode(value));
-    }
-    out
-}
-
-fn percent_encode(raw: &str) -> String {
-    let mut encoded = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if unreserved {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(hex_upper(byte >> 4));
-            encoded.push(hex_upper(byte & 0x0f));
-        }
-    }
-    encoded
-}
-
-const fn hex_upper(nibble: u8) -> char {
-    match nibble {
-        0..=9 => (b'0' + nibble) as char,
-        _ => (b'A' + (nibble - 10)) as char,
-    }
+    ProviderHttp::encode_query_string(params)
 }

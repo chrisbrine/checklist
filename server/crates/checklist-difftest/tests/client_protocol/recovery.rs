@@ -297,6 +297,13 @@ async fn unresolved_reply_requires_the_same_intent_even_after_the_second_connect
     assert_eq!(ledger.receipts.lock().unwrap().len(), 1);
 }
 
+fn assert_command_unknown(reply: Value, command: Uuid) {
+    let data = &reply["result"]["structuredContent"];
+    assert_eq!(data["error"]["code"], "COMMAND_OUTCOME_UNKNOWN");
+    assert_eq!(data["command_id"], json!(command));
+    assert_eq!(data["command_outcome"], "unknown");
+}
+
 #[tokio::test]
 async fn lost_reply_followed_by_auth_refusal_keeps_the_original_command_unknown() {
     for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
@@ -312,21 +319,15 @@ async fn lost_reply_followed_by_auth_refusal_keeps_the_original_command_unknown(
 
         let reply = client.exchange(send_message(1, &args)).await;
         let command = *ledger.receipts.lock().unwrap().keys().next().unwrap();
-        let assert_unknown = |reply: Value| {
-            let data = &reply["result"]["structuredContent"];
-            assert_eq!(data["error"]["code"], "COMMAND_OUTCOME_UNKNOWN");
-            assert_eq!(data["command_id"], json!(command));
-            assert_eq!(data["command_outcome"], "unknown");
-        };
-        assert_unknown(reply);
+        assert_command_unknown(reply, command);
 
         let mut retry = args;
         retry["command_id"] = json!(command);
-        assert_unknown(client.exchange(send_message(2, &retry)).await);
+        assert_command_unknown(client.exchange(send_message(2, &retry)).await, command);
 
         ledger.refuse_catalog.store(1, Ordering::Relaxed);
         let mut reconnected = Mcp::new(fixture.session());
-        assert_unknown(reconnected.exchange(send_message(3, &retry)).await);
+        assert_command_unknown(reconnected.exchange(send_message(3, &retry)).await, command);
         assert_eq!(ledger.mints.load(Ordering::Relaxed), 1);
         assert_eq!(ledger.requests.load(Ordering::Relaxed), 1);
     }

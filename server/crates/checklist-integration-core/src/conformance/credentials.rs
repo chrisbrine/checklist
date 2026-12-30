@@ -41,13 +41,6 @@ pub(super) async fn check_credentials(
             expect_reason(source, scenario, cred, expected).await?;
         }
     }
-    check_missing_permissions(source, scenario).await
-}
-
-async fn check_missing_permissions(
-    source: &dyn IssueSource,
-    scenario: &ConformanceScenario,
-) -> Result<(), ConformanceFailure> {
     let err = expect_reason(
         source,
         scenario,

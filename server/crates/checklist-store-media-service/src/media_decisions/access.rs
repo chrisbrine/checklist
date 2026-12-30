@@ -1,30 +1,28 @@
+mod work;
 use super::{live_scope, scans::ReceiptScans};
 use crate::media_authoring as media;
 use checklist_domain::identity::{Audience, Permission, identifier_valid};
-use checklist_store_admission::{
-    AdmissionStore, Caller, CommandId, CommandOutcome, Receipt, RemovalScope, Scope,
-    Terminal, TransactionWork,
-};
+use checklist_store_admission::{AdmissionStore, Caller, CommandId, Receipt, RemovalScope, Scope, Terminal};
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_identity_access::{
-    AgentAction, AgentCommand, AuthError, CommandFuture, IdentityService, Mutation, OwnerCommand,
-    Subject, VerifiedOwner,
+    AgentAction, AgentCommand, IdentityService, Mutation, Subject,
 };
 use checklist_store_media_authoring::Admission;
 use checklist_store_media_decisions as engine;
 use checklist_store_media_decisions::{Fault, Method};
 use checklist_store_project_service::projects::ProjectHooks;
 use ring::hmac;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::PgConnection;
 use std::sync::Arc;
 use uuid::Uuid;
+use work::{Work, receipt_body};
 
 #[derive(Clone)]
 pub struct MediaDecisions {
     pub(super) primary: Arc<Primary>,
     pub(super) admission: Arc<AdmissionStore>,
-    hooks: &'static dyn ProjectHooks,
+    pub(super) hooks: &'static dyn ProjectHooks,
     identity: Arc<IdentityService>,
     pub(super) key: hmac::Key,
     cursor_key: ring::aead::LessSafeKey,
@@ -82,18 +80,32 @@ impl MediaDecisions {
     async fn submit_write(&self, access: &str, audience: Audience, args: &Value, mutation: Mutation<'_>, work: Work) -> Result<Receipt, Fault> {
         let (method, project) = (work.method, work.project.clone());
         if audience == Audience::Owner {
-            let command = OwnerCommand {
-                method: method.name(), project: Some(&project), command_id: mutation.command_id,
-                admission: mutation.admission, signature: mutation.signature, args,
-                legacy_digest: None, removal_scope: RemovalScope::Project, removes_content: method == Method::RoundDelete,
-            };
-            return Ok(self.identity.submit_owner(access, command, move |db, proof| work.clone().run(db, Some(proof))).await?);
+            return self
+                .submit_owner_write(access, (method, &project, args), mutation, work)
+                .await;
         }
         if mutation.signature.is_some() {
             return Err(Fault::rule("INVALID_INPUT"));
         }
         let cmd = AgentCommand { project: &project, action: action(method), mutation, args };
         Ok(self.identity.submit_agent(access, cmd, async move |db| work.clone().run(db, None).await).await?)
+    }
+
+    async fn submit_owner_write(
+        &self,
+        access: &str,
+        (method, project, args): (Method, &str, &Value),
+        mutation: Mutation<'_>,
+        work: Work,
+    ) -> Result<Receipt, Fault> {
+        let mut command = mutation.owner_command(method.name(), args);
+        command.project = Some(project);
+        command.removal_scope = RemovalScope::Project;
+        command.removes_content = method == Method::RoundDelete;
+        Ok(self
+            .identity
+            .submit_owner(access, command, move |db, proof| work.clone().run(db, Some(proof)))
+            .await?)
     }
 
     async fn check_deletion_receipt(&self, principal: &str, command: &str) -> Result<(), Error> {
@@ -142,11 +154,8 @@ impl MediaDecisions {
         let subject = self.identity.authenticate(access, audience).await?;
         if audience == Audience::Agent {
             return self
-                .identity
-                .with_agent_authority(access, project, action(method), async |db| {
-                    Ok(self.read_bound(db, method, project, args, &subject).await)
-                })
-                .await?;
+                .read_as_agent(access, method, project, args, &subject)
+                .await;
         }
         let (mut db, _) = self.primary.begin(Lane::Snapshot).await?;
         let data = self
@@ -190,17 +199,45 @@ impl MediaDecisions {
         self.check_deletion_receipt(subject.principal(), command)
             .await?;
         if audience == Audience::Agent {
-            return Ok(self
-                .identity
-                .with_agent_authority(access, project, action(method), async |db| {
-                    receipt_body(db, project, command, payload, &subject).await
-                })
-                .await?);
+            return self
+                .read_receipt_as_agent(access, method, project, (command, payload), &subject)
+                .await;
         }
         let (mut db, _) = self.primary.begin(Lane::Read).await?;
         let data = receipt_body(&mut db, project, command, payload, &subject).await?;
         db.commit().await?;
         Ok(data)
+    }
+
+    async fn read_as_agent(
+        &self,
+        access: &str,
+        method: Method,
+        project: &str,
+        args: &Value,
+        subject: &Subject,
+    ) -> Result<Value, Fault> {
+        self.identity
+            .with_agent_authority(access, project, action(method), async |db| {
+                Ok(self.read_bound(db, method, project, args, subject).await)
+            })
+            .await?
+    }
+
+    async fn read_receipt_as_agent(
+        &self,
+        access: &str,
+        method: Method,
+        project: &str,
+        (command, payload): (&str, Uuid),
+        subject: &Subject,
+    ) -> Result<Value, Fault> {
+        Ok(self
+            .identity
+            .with_agent_authority(access, project, action(method), async |db| {
+                receipt_body(db, project, command, payload, subject).await
+            })
+            .await?)
     }
 
     async fn read_bound(
@@ -218,108 +255,18 @@ impl MediaDecisions {
         engine::read(db, method, project, &resolved, &auth, &self.cursor_key).await
     }
 
-    fn binding(
-        &self,
-        caller: Caller<'_>,
-        scope: Scope<'_>,
-        proof: Option<Uuid>,
-    ) -> Result<Admission, Error> {
-        media::binding(
-            caller,
-            scope,
-            proof,
-            self.primary.identity().incarnation,
-            self.key_version,
-            &self.key,
-        )
+    pub(super) fn binding(&self, caller: Caller<'_>, scope: Scope<'_>, proof: Option<Uuid>) -> Result<Admission, Error> {
+        media::binding(caller, scope, proof, self.primary.identity().incarnation, self.key_version, &self.key)
     }
 }
 
-#[derive(Clone)]
-struct Work {
-    service: MediaDecisions,
-    method: Method,
-    subject: Arc<Subject>,
-    project: String,
-    args: Value,
-    command_id: String,
-}
-
-impl Work {
-    fn run(self, db: &mut PgConnection, owner: Option<VerifiedOwner>) -> CommandFuture<'_> {
-        Box::pin(async move {
-            let caller = caller(&self.subject);
-            let scope = live_scope(db, caller, &self.project).await?;
-            let proof = owner.as_ref().map(VerifiedOwner::proof_id);
-            let auth = self.service.binding(caller, scope, proof)?;
-            if matches!(self.method, Method::RoundDelete | Method::RoundSuccessor) {
-                return Ok(TransactionWork::new(CommandOutcome::Queue {
-                    intent: checklist_store_admission::ReceiptBody::Inline(json!({
-                        "args":self.args,"owner_proof_id":proof,"command_id":self.command_id,"method":self.method.name()
-                    })),
-                }));
-            }
-            super::rework_keys::apply_rework(
-                db,
-                (&self.project, self.method, &self.args, &self.command_id),
-                (owner.as_ref(), &auth, self.service.hooks),
-            )
-            .await
-        })
-    }
-}
-
-fn caller(subject: &Subject) -> Caller<'_> {
-    subject.caller()
-}
+fn caller(subject: &Subject) -> Caller<'_> { subject.caller() }
 
 fn audience(access: &str, method: Method) -> Result<Audience, Fault> {
-    if checklist_store_core::is_owner_token(access) {
-        method
-            .owner()
-            .then_some(Audience::Owner)
-            .ok_or_else(|| Fault::rule("FORBIDDEN"))
-    } else if access.starts_with("agent.access.") {
-        method
-            .worker()
-            .then_some(Audience::Agent)
-            .ok_or_else(|| Fault::rule("FORBIDDEN"))
-    } else {
-        Err(AuthError::Unauthenticated.into())
-    }
+    crate::media_audience(access, method.owner(), method.worker())
 }
 
 fn action(method: Method) -> AgentAction {
-    AgentAction {
-        method: method.name(),
-        capability: method.name(),
-        role: "worker",
-        permission: if method.read() {
-            Permission::Read
-        } else {
-            Permission::Write
-        },
-    }
-}
-
-async fn receipt_body(
-    db: &mut PgConnection,
-    project: &str,
-    command: &str,
-    payload: Uuid,
-    subject: &Subject,
-) -> Result<Value, Error> {
-    sqlx::query("SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR SHARE")
-        .bind(project)
-        .fetch_one(&mut *db)
-        .await?;
-    live_scope(db, caller(subject), project).await?;
-    let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.commands WHERE project_id=$1 AND principal=$2
-            AND command_id=$3 AND state='succeeded' AND payload_id=$4 AND (replay_until>clock_timestamp() OR protected_refcount>0))",
-    ).bind(project).bind(subject.principal()).bind(command).bind(payload).fetch_one(&mut *db).await?;
-    if !live {
-        return Err(Error::ResultExpired);
-    }
-    checklist_store_admission::read_receipt_payload(db, payload).await
+    let permission = if method.read() { Permission::Read } else { Permission::Write };
+    AgentAction { method: method.name(), capability: method.name(), role: "worker", permission }
 }

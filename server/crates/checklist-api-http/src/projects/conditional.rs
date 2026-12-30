@@ -1,4 +1,6 @@
 use super::*;
+use checklist_api_base::http_reply::conditional_view_response;
+
 pub(super) fn respond(
     project: ProjectResponse,
     parts: &Parts,
@@ -13,23 +15,20 @@ pub(super) fn respond(
             .then_some(Value::String(etag))
     };
     let tag = tag.as_ref().and_then(Value::as_str);
-    let if_none_match = field(&parts.headers, "if-none-match")?;
-    let unchanged = tag.is_some_and(|expected| {
-        if_none_match.is_some_and(|tags| checklist_api_base::tags_match(tags, expected))
-    });
-    let mut response = if unchanged {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        project(&parts.extensions, &json!({"data":data}))
-    };
-    if let Some(tag) = tag.filter(|_| unchanged || response.status().is_success()) {
-        let tag = HeaderValue::from_str(tag).map_err(|_| Error::Conflict)?;
-        response.headers_mut().insert(header::ETAG, tag);
-        cache(&mut response, "private, no-cache");
-    } else {
-        cache(&mut response, "no-store");
-    }
-    Ok(response)
+    Ok(conditional_view_response(
+        project,
+        &parts.extensions,
+        &parts.headers,
+        &data,
+        tag,
+    )?)
 }
+
+#[cfg(test)]
+use axum::{
+    http::{StatusCode, header},
+    response::IntoResponse,
+};
+
 #[cfg(test)]
 mod tests;

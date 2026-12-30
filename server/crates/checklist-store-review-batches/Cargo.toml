@@ -1,0 +1,24 @@
+[package]
+name = "checklist-store-review-batches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-authority = { path = "../checklist-store-authority" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-native = { path = "../checklist-store-native" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-review = { path = "../checklist-store-review" }
+checklist-store-review-mutations = { path = "../checklist-store-review-mutations" }
+checklist-store-tickets = { path = "../checklist-store-tickets" }
+checklist-store-triage = { path = "../checklist-store-triage" }
+ring.workspace = true
+serde_jcs.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "macros", "time", "uuid"] }
+
+[lints]
+workspace = true

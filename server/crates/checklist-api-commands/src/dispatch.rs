@@ -5,35 +5,13 @@ mod records;
 mod workspace;
 
 use super::Commands;
+pub(super) use crate::work::Command;
 use checklist_api_registry_core::Input;
 use checklist_store_admission::Receipt;
 use checklist_store_core::Error;
 use checklist_store_projects::ReadError;
 use checklist_store_runtime::identity::Mutation;
 use futures_util::future::BoxFuture;
-
-#[derive(Clone, Copy)]
-pub(super) struct Command<'a> {
-    pub(super) access: &'a str,
-    pub(super) method: &'a str,
-    pub(super) input: &'a Input,
-    pub(super) mutation: &'a Mutation<'a>,
-}
-
-impl<'a> Command<'a> {
-    pub(super) fn mutation(self) -> Mutation<'a> {
-        let Mutation {
-            command_id,
-            admission,
-            signature,
-        } = *self.mutation;
-        Mutation {
-            command_id,
-            admission,
-            signature,
-        }
-    }
-}
 
 impl Commands {
     pub(crate) fn dispatch_command<'a>(

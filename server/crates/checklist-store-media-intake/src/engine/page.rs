@@ -172,10 +172,10 @@ impl IntakePage {
         let size = serde_json::to_vec(&row)
             .map_err(|_| rule("CANONICAL_RECORD_INVALID"))?
             .len();
+        if self.projected_bytes + size > PAGE_BYTES && self.rows.is_empty() {
+            return Err(rule("RESULT_TOO_LARGE"));
+        }
         if self.projected_bytes + size > PAGE_BYTES {
-            if self.rows.is_empty() {
-                return Err(rule("RESULT_TOO_LARGE"));
-            }
             return Ok(false);
         }
         self.projected_bytes += size;
@@ -187,21 +187,29 @@ impl IntakePage {
             self.skipped.push(id.clone());
         }
         if row["disposition"] == "include" {
-            let group = stored(&row["group_id"])?;
-            let index = *self.group_indices.entry(group.to_owned()).or_insert_with(|| {
-                self.groups.push(json!({"group_id":group,"title":row["title"],"order":row["order"],"row_ids":[],"slot_ids":[]}));
-                self.groups.len() - 1
-            });
-            self.groups[index]["row_ids"]
-                .as_array_mut()
-                .expect("IDs")
-                .push(id.clone());
-            self.groups[index]["slot_ids"]
-                .as_array_mut()
-                .expect("slots")
-                .push(row["slot_id"].clone());
+            self.record_included_group(&row, id)?;
         }
         self.rows.push(row);
         Ok(true)
+    }
+
+    fn record_included_group(&mut self, row: &Value, id: &Value) -> Result<(), Fault> {
+        let group = stored(&row["group_id"])?;
+        let index = *self
+            .group_indices
+            .entry(group.to_owned())
+            .or_insert_with(|| {
+                self.groups.push(json!({"group_id":group,"title":row["title"],"order":row["order"],"row_ids":[],"slot_ids":[]}));
+                self.groups.len() - 1
+            });
+        self.groups[index]["row_ids"]
+            .as_array_mut()
+            .expect("IDs")
+            .push(id.clone());
+        self.groups[index]["slot_ids"]
+            .as_array_mut()
+            .expect("slots")
+            .push(row["slot_id"].clone());
+        Ok(())
     }
 }

@@ -2,18 +2,19 @@ use super::*;
 use checklist_store_records_service::backup_records as record_service;
 use checklist_store_runtime::base::fixture::admission;
 
+async fn poll_advisory_lock(f: &Fixture, pid: i32) {
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted)",
+        ).bind(pid).fetch_one(&f.pool).await.unwrap();
+        if waiting { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 async fn wait_for_advisory_lock(f: &Fixture, pid: i32) {
-    timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted)",
-            ).bind(pid).fetch_one(&f.pool).await.unwrap();
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    }).await.expect("other transaction must wait at the backup fence");
+    timeout(std::time::Duration::from_secs(5), poll_advisory_lock(f, pid)).await
+        .expect("other transaction must wait at the backup fence");
 }
 
 pub(crate) async fn backup_publication_and_prune_share_the_fence() {

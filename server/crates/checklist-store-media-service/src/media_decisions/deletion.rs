@@ -1,5 +1,9 @@
+mod tx;
 use super::fence::fence_deletion_writer;
 use super::*;
+use tx::{
+    StepCompletion, apply_successor_tx, build_deletion_plan, finalize_deletion_tx, finish_step,
+};
 
 impl DecisionContext<'_> {
     pub async fn prepare_deletion(
@@ -14,14 +18,12 @@ impl DecisionContext<'_> {
         let mut receipts = self.scans.of(run.id());
         let started = std::time::Instant::now();
         let (mut db, _) = self.primary.begin(Lane::Snapshot).await?;
-        let plan = async {
-            if live_scope(&mut db, caller, project).await? != scope {
-                return Err(Fault::rule("FORBIDDEN"));
-            }
-            authorize(&mut db, &auth, Method::RoundDelete, project, command_id).await?;
-            let own = (auth.principal.as_str(), command_id);
-            engine::prepare_deletion(&mut db, project, args, own, &mut receipts).await
-        }
+        let plan = build_deletion_plan(
+            &mut db,
+            (caller, scope, project),
+            (&auth, args, command_id),
+            &mut receipts,
+        )
         .await;
         db.commit().await?;
         let receipts = Arc::new(receipts);
@@ -112,10 +114,7 @@ impl DecisionContext<'_> {
                 return Ok(DeletionProgress::Committed);
             }
             StepCompletion::Expired => {
-                self.admission
-                    .finish_operation((caller, scope), run, lease, policy, async |_| {
-                        Err(Error::ResultExpired)
-                    })
+                self.expire_deletion_operation((caller, scope), run, lease, policy)
                     .await?;
                 return Ok(DeletionProgress::Finished);
             }
@@ -125,6 +124,20 @@ impl DecisionContext<'_> {
             .await?;
         prepared.plan = None;
         Ok(DeletionProgress::Finished)
+    }
+
+    async fn expire_deletion_operation<P: Authorize>(
+        &self,
+        authority: (Caller<'_>, Scope<'_>),
+        run: &OperationRun,
+        lease: &Lease,
+        policy: &P,
+    ) -> Result<(), Error> {
+        self.admission
+            .finish_operation(authority, run, lease, policy, async |_| {
+                Err(Error::ResultExpired)
+            })
+            .await
     }
 
     async fn finish_deletion_context<P: Authorize>(
@@ -141,22 +154,10 @@ impl DecisionContext<'_> {
             lease,
             policy,
         } = request;
+        let terminal_result = &terminal_result;
         self.admission
             .finish_operation((caller, scope), run, lease, policy, async |db| {
-                let result = async {
-                    let journal = terminal_result?;
-                    engine::lock_deletion_graph(db, context.project).await?;
-                    authorize(
-                        db,
-                        context.auth,
-                        Method::RoundDelete,
-                        context.project,
-                        context.command,
-                    )
-                    .await?;
-                    engine::finalize_deletion(db, context, plan, journal).await
-                }
-                .await;
+                let result = finalize_deletion_tx(db, context, plan, terminal_result).await;
                 terminal(
                     db,
                     Method::RoundDelete,
@@ -253,55 +254,11 @@ impl DecisionContext<'_> {
         let project = scope.project().ok_or(Error::InvalidInput)?;
         let (args, command, proof) = operation_intent(run, method)?;
         let auth = self.binding(caller, scope, proof)?;
-        self.admission.finish_operation((caller, scope), run, lease, policy, async |db| {
-            let result = async {
-                sqlx::query(
-                    "SELECT singleton FROM checklist.epic_reference_fence WHERE singleton FOR SHARE",
-                ).fetch_one(&mut *db).await?;
-                checklist_store_core::lock_project_work(db, project).await?;
-                authorize(db, &auth, method, project, command).await?;
-                engine::apply_successor(db, project, args, &auth).await
-            }.await;
-            terminal(db, method, project, args, &auth, result).await
-        }).await
-    }
-}
-
-enum StepCompletion {
-    Progress(DeletionProgress),
-    Refresh,
-    Expired,
-    Terminal(Result<Option<String>, Fault>),
-}
-
-async fn finish_step(
-    mut db: sqlx::Transaction<'static, sqlx::Postgres>,
-    lease: &Lease,
-    step: Result<DeletionStep, Fault>,
-) -> Result<StepCompletion, Error> {
-    match step {
-        Ok(DeletionStep::Committed) => {
-            require_live_lease(&mut db, lease).await?;
-            checklist_store_core::mark_semantic(&mut db).await?;
-            db.commit().await?;
-            Ok(StepCompletion::Progress(DeletionProgress::Committed))
-        }
-        Ok(DeletionStep::Refresh) => {
-            db.rollback().await?;
-            Ok(StepCompletion::Refresh)
-        }
-        Ok(DeletionStep::Waiting(reason)) => {
-            db.rollback().await?;
-            Ok(StepCompletion::Progress(DeletionProgress::Waiting(reason)))
-        }
-        Ok(DeletionStep::Ready(receipt)) => {
-            require_live_lease(&mut db, lease).await?;
-            db.commit().await?;
-            Ok(StepCompletion::Terminal(Ok(receipt)))
-        }
-        Err(error) => {
-            db.rollback().await?;
-            Ok(StepCompletion::Terminal(Err(error)))
-        }
+        self.admission
+            .finish_operation((caller, scope), run, lease, policy, async |db| {
+                let result = apply_successor_tx(db, project, args, command, &auth).await;
+                terminal(db, method, project, args, &auth, result).await
+            })
+            .await
     }
 }

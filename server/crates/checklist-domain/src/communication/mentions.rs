@@ -54,17 +54,25 @@ pub fn parse(body: &str) -> Result<Vec<Token<'_>>, InvalidSyntax> {
         if let Some(end) = literal_at(body, byte, pos) {
             pos = end;
         } else if byte == b'@' && mention_boundary(body, pos) {
-            let (token, end) = mention_at(body, pos)?;
-            if tokens.len() == MAX_MENTIONS {
-                return Err(InvalidSyntax);
-            }
-            tokens.push(token);
-            pos = end;
+            pos = push_mention(&mut tokens, body, pos)?;
         } else {
             pos += body[pos..].chars().next().map_or(1, char::len_utf8);
         }
     }
     Ok(tokens)
+}
+
+fn push_mention<'a>(
+    tokens: &mut Vec<Token<'a>>,
+    body: &'a str,
+    pos: usize,
+) -> Result<usize, InvalidSyntax> {
+    let (token, end) = mention_at(body, pos)?;
+    if tokens.len() == MAX_MENTIONS {
+        return Err(InvalidSyntax);
+    }
+    tokens.push(token);
+    Ok(end)
 }
 
 fn mention_at(body: &str, start: usize) -> Result<(Token<'_>, usize), InvalidSyntax> {

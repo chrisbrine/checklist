@@ -32,19 +32,29 @@ fn duplicates(sources: &[(&str, Lines<'_>)]) -> Vec<Finding> {
         for (start, hash) in windows(lines).enumerate() {
             let location = Location { file, start };
             let earlier = seen.entry(hash).or_default();
-            for mut finding in earlier
-                .iter()
-                .filter_map(|&previous| copied(sources, previous, location))
-            {
-                let occurrence = occurrences.entry(finding.subject.clone()).or_insert(0);
-                *occurrence += 1;
-                finding.subject.push_str(&format!("#{occurrence}"));
-                results.push(finding);
-            }
+            push_window_duplicates(sources, earlier, location, &mut occurrences, &mut results);
             earlier.push(location);
         }
     }
     results
+}
+
+fn push_window_duplicates(
+    sources: &[(&str, Lines<'_>)],
+    earlier: &[Location],
+    location: Location,
+    occurrences: &mut HashMap<String, usize>,
+    results: &mut Vec<Finding>,
+) {
+    for mut finding in earlier
+        .iter()
+        .filter_map(|&previous| copied(sources, previous, location))
+    {
+        let occurrence = occurrences.entry(finding.subject.clone()).or_insert(0);
+        *occurrence += 1;
+        finding.subject.push_str(&format!("#{occurrence}"));
+        results.push(finding);
+    }
 }
 
 fn windows(lines: Lines<'_>) -> impl Iterator<Item = u64> {

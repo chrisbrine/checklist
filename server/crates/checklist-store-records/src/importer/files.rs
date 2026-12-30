@@ -41,17 +41,21 @@ fn open(parent: &File, name: &[u8], directory: bool) -> io::Result<File> {
 
 pub(super) struct Root(File);
 
+fn open_root_dir(path: &Path) -> io::Result<File> {
+    let mut directory = File::open(if path.is_absolute() { "/" } else { "." })?;
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(name) => directory = open(&directory, name.as_bytes(), true)?,
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+    Ok(directory)
+}
+
 impl Root {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
-        let mut directory = File::open(if path.is_absolute() { "/" } else { "." })?;
-        for component in path.components() {
-            match component {
-                Component::RootDir | Component::CurDir => {}
-                Component::Normal(name) => directory = open(&directory, name.as_bytes(), true)?,
-                _ => return Err(io::ErrorKind::InvalidInput.into()),
-            }
-        }
-        Ok(Self(directory))
+        open_root_dir(path).map(Self)
     }
 
     pub(super) fn file(&self, path: &str) -> io::Result<File> {

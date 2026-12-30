@@ -65,13 +65,18 @@ async fn passing_independent_review_is_bound_to_the_exact_inspected_bytes() {
     let verdict = record_independent_pass(&server, &reviewer, &ticket, &submitted).await;
     assert_eq!(verdict["completion"]["completed"], true);
     assert_eq!(status(&server, &ticket).await, "done");
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while linked_round::round_state(&server, &round).await != "archived" {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        poll_round_archived(&server, &round),
+    )
     .await
     .expect("the terminal media worker archives the draft after the review completes the ticket");
+}
+
+async fn poll_round_archived(server: &Assembly, round: &Value) {
+    while linked_round::round_state(server, round).await != "archived" {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn record_independent_pass(

@@ -10,10 +10,10 @@ NON_STORE_TARGETS = frozenset({
 })
 CRATE_TOKEN_RE = re.compile(r"\b(checklist_[a-z0-9_]+)\b")
 GROUPED_USE_RE = re.compile(
-    r"\buse\s+(checklist_(?:api|api_identity|api_objects|api_registry|store_runtime))::\{([^;]+)\}",
+    r"\buse\s+(checklist_(?:api|api_backup|api_identity|api_objects|api_registry|store_runtime))::\{([^;]+)\}",
 )
 DIRECT_USE_RE = re.compile(
-    r"\b(checklist_(?:api|api_identity|api_objects|api_registry|store_runtime))::([a-z][a-z0-9_]*)\b",
+    r"\b(checklist_(?:api|api_backup|api_identity|api_objects|api_registry|store_runtime))::([a-z][a-z0-9_]*)\b",
 )
 MODULE_STORES = {
     "activity": ("activity-service",), "agents": ("agent-service",), "authority": ("authority",),
@@ -112,11 +112,11 @@ RUNTIME_DELEGATIONS = tuple(
          r"/v1/(?:auth|host|browser|owner|sessions|pair|enroll|refresh|reauthenticate)\b|"
          r"\b(?:browser_reader|Gateway)\b", False),
         ("checklist-api-objects",
-         r"\b(?:ObjectCommands|object_routes|object_retention)\b|"
+         r"\b(?:ObjectCommands|object_routes)\b|"
          r'/v1/projects/[^"\']*/(?:attachments|uploads|objects)|'
          r"/v1/commands/(?:attachment_|storage_missing_|media_intake_)", False),
         ("checklist-api-backup",
-         r"\b(?:BackupWorker|RetentionWorker)\b|"
+         r"\b(?:BackupWorker|RetentionWorker|object_retention)\b|"
          r"(?:backup_create|backup_prune|restore_create|restore_preview|backup_retention)", False),
         ("checklist-api-integrations",
          r"/v1/integrations|integration_(?:connect|disconnect|list|status|settings|link|scope|check|provider|writeback)|"

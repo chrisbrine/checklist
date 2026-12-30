@@ -91,14 +91,19 @@ struct AgentNoteView: View {
         .disabled(project == nil)
     }
 
+    @ViewBuilder
+    private var leadingActionButton: some View {
+        if let pending {
+            Button("Check original result") { Task { await recover(pending) } }.disabled(busy)
+        } else if delivered == nil {
+            Button("Select destination") { Task { await selectDestination() } }
+                .disabled(target == nil || busy)
+        }
+    }
+
     private var buttons: some View {
         HStack {
-            if let pending {
-                Button("Check original result") { Task { await recover(pending) } }.disabled(busy)
-            } else if delivered == nil {
-                Button("Select destination") { Task { await selectDestination() } }
-                    .disabled(target == nil || busy)
-            }
+            leadingActionButton
             Spacer()
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
             Button("Review and send") { confirm = true }

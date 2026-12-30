@@ -85,7 +85,7 @@ async fn lock_storage_ids(db: &mut PgConnection, storage: &BTreeSet<String>) -> 
     Ok(())
 }
 
-pub(in crate::review) async fn lock_tasks(
+pub async fn lock_tasks(
     db: &mut PgConnection,
     project: &str,
     tasks: &[String],
@@ -103,13 +103,7 @@ pub(in crate::review) async fn lock_tasks(
         .await?;
     checklist_store_core::lock_project_work(db, project).await?;
     if lock_reservations && !namespaces(db, project, tasks).await?.is_subset(&storage) {
-        sqlx::query(
-            "DO $$ BEGIN RAISE EXCEPTION USING ERRCODE='40001',
-          MESSAGE='Review reservation lock set changed'; END $$",
-        )
-        .execute(db)
-        .await?;
-        return Err(Error::Conflict.into());
+        return Err(checklist_store_core::retry_discovery(db).await.into());
     }
     Ok(())
 }

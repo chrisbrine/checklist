@@ -109,18 +109,7 @@ impl Harness {
     }
 
     fn append_reader_args(url: &mut reqwest::Url, args: &Value) {
-        for (key, value) in args.as_object().unwrap() {
-            match value {
-                _ if matches!(key.as_str(), "filter" | "list") => (),
-                Value::Array(values) => Self::append_repeated(url, key, values),
-                Value::String(value) => {
-                    url.query_pairs_mut().append_pair(key, value);
-                }
-                value => {
-                    url.query_pairs_mut().append_pair(key, &value.to_string());
-                }
-            }
-        }
+        push_reader_args(url, args);
     }
 
     fn append_repeated(url: &mut reqwest::Url, key: &str, values: &[Value]) {
@@ -361,6 +350,17 @@ impl Harness {
             response["error"]
         );
         response["data"].clone()
+    }
+}
+
+fn push_reader_args(url: &mut reqwest::Url, args: &Value) {
+    for (key, value) in args.as_object().unwrap() {
+        match value {
+            _ if matches!(key.as_str(), "filter" | "list") => (),
+            Value::Array(values) => Harness::append_repeated(url, key, values),
+            Value::String(value) => { url.query_pairs_mut().append_pair(key, value); }
+            value => { url.query_pairs_mut().append_pair(key, &value.to_string()); }
+        }
     }
 }
 

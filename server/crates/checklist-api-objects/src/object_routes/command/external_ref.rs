@@ -6,7 +6,7 @@ use checklist_domain::identity::{Digest, Permission, identifier_valid};
 use checklist_object_operations::reads::{Read, Representation};
 use checklist_store_admission::{CommandOutcome, RemovalScope, TransactionWork};
 use checklist_store_core::{Error as StoreError, postgres::Pool};
-use checklist_store_runtime::identity::{AgentAction, AgentCommand, IdentityService, Mutation, OwnerCommand};
+use checklist_store_runtime::identity::{AgentAction, AgentCommand, IdentityService, Mutation};
 #[cfg(test)]
 use model::{MAX_READ_RANGE, select_range};
 use model::{ReadRow, build_add_work, build_read_work, check_read_row, check_ticket_row, fail_work, receipt_reply};
@@ -54,20 +54,27 @@ pub(super) async fn execute(
     let issuer = caller.issuer(method, write);
     let (owner, issuer_id, principal, proj) = (issuer.owner, issuer.id.to_owned(), caller.subject.principal().to_owned(), project.to_owned());
     if !owner {
-        if mutation.signature.is_some() { return Err(Failure::invalid()); }
-        let cmd = AgentCommand { project, action, args, mutation: Mutation { command_id: mutation.command_id, admission: mutation.admission, signature: None } };
-        let receipt = identity.submit_agent(caller.access, cmd, async move |db| {
-            apply_target(db, &proj, &target, (&principal, &issuer_id, false, None)).await
-        }).await.map_err(Failure::from)?;
-        return receipt_reply(receipt);
+        return submit_agent_ref(identity, caller.access, (project, action, args, mutation), target, (proj, principal, issuer_id)).await;
     }
-    let cmd = OwnerCommand {
-        method, project: Some(project), command_id: mutation.command_id, admission: mutation.admission,
-        signature: mutation.signature, args, legacy_digest: None, removal_scope: RemovalScope::Project, removes_content: false,
-    };
+    let mut cmd = mutation.owner_command(method, args);
+    cmd.project = Some(project);
+    cmd.removal_scope = RemovalScope::Project;
     let receipt = identity.submit_owner(caller.access, cmd, move |db, proof| {
         let (t, p, i, pr) = (target.clone(), proj.clone(), issuer_id.clone(), principal.clone());
         Box::pin(async move { apply_target(db, &p, &t, (&pr, &i, true, Some(proof.proof_id()))).await })
+    }).await.map_err(Failure::from)?;
+    receipt_reply(receipt)
+}
+
+async fn submit_agent_ref(
+    identity: &IdentityService, access: &str,
+    (project, action, args, mutation): (&str, AgentAction, &Value, Mutation<'_>),
+    target: Target, (proj, principal, issuer_id): (String, String, String),
+) -> Result<Value, Failure> {
+    if mutation.signature.is_some() { return Err(Failure::invalid()); }
+    let cmd = AgentCommand { project, action, args, mutation: Mutation { command_id: mutation.command_id, admission: mutation.admission, signature: None } };
+    let receipt = identity.submit_agent(access, cmd, async move |db| {
+        apply_target(db, &proj, &target, (&principal, &issuer_id, false, None)).await
     }).await.map_err(Failure::from)?;
     receipt_reply(receipt)
 }

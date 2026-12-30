@@ -14,41 +14,52 @@ pub(super) async fn retire_status(
     let category = value["category"].as_str().ok_or(Error::Conflict)?;
     if let Some(target) = args.get("remap_target_status_id") {
         let target = id(target)?;
-        compatible_target(db, p, status, target, category).await?;
-        let expected = args["expected_task_revisions"].as_object();
-        validate_selection(db, p, status, expected).await?;
-        let mut after = 0_i64;
-        loop {
-            let affected: Vec<(String, i64, bool, i64)> = sqlx::query_as(
-                "SELECT id::text,revision::bigint,
-                 active_attempt_id IS NOT NULL OR details ? 'active_verification_request_id',
-                 storage_order FROM checklist.tickets WHERE project_id=$1 AND status_id=$2
-                 AND storage_order>$3 ORDER BY storage_order LIMIT 200",
-            )
-            .bind(p)
-            .bind(status)
-            .bind(after)
-            .fetch_all(&mut *db)
-            .await?;
-            if let Some(order) = effects.emit(p, status, target, &affected, expected)? {
-                after = order;
-            }
-            if affected.is_empty() {
-                break;
-            }
-            let ids: Vec<_> = affected.iter().map(|row| row.0.as_str()).collect();
-            sqlx::query("UPDATE checklist.tickets SET status_id=$3,revision=revision+1,
-                updated_at=statement_timestamp() WHERE project_id=$1 AND status_id=$2 AND id=ANY($4::text[])")
-                .bind(p).bind(status).bind(target).bind(&ids).execute(&mut *db).await?;
-            if checklist_domain::tickets::closing(category) {
-                finish_remapped(db, p, &ids, &mut effects).await?;
-            }
-            if affected.len() < 200 {
-                break;
-            }
-        }
+        remap_status_tickets(db, p, (status, target, category), args, &mut effects).await?;
     }
     ensure_retirable(db, p, status, category).await
+}
+
+async fn remap_status_tickets(
+    db: &mut PgConnection,
+    p: &str,
+    (status, target, category): (&str, &str, &str),
+    args: &Value,
+    effects: &mut RemapEffects<'_>,
+) -> Result<(), Fault> {
+    compatible_target(db, p, status, target, category).await?;
+    let expected = args["expected_task_revisions"].as_object();
+    validate_selection(db, p, status, expected).await?;
+    let mut after = 0_i64;
+    loop {
+        let affected: Vec<(String, i64, bool, i64)> = sqlx::query_as(
+            "SELECT id::text,revision::bigint,
+             active_attempt_id IS NOT NULL OR details ? 'active_verification_request_id',
+             storage_order FROM checklist.tickets WHERE project_id=$1 AND status_id=$2
+             AND storage_order>$3 ORDER BY storage_order LIMIT 200",
+        )
+        .bind(p)
+        .bind(status)
+        .bind(after)
+        .fetch_all(&mut *db)
+        .await?;
+        if let Some(order) = effects.emit(p, status, target, &affected, expected)? {
+            after = order;
+        }
+        if affected.is_empty() {
+            break;
+        }
+        let ids: Vec<_> = affected.iter().map(|row| row.0.as_str()).collect();
+        sqlx::query("UPDATE checklist.tickets SET status_id=$3,revision=revision+1,
+            updated_at=statement_timestamp() WHERE project_id=$1 AND status_id=$2 AND id=ANY($4::text[])")
+            .bind(p).bind(status).bind(target).bind(&ids).execute(&mut *db).await?;
+        if checklist_domain::tickets::closing(category) {
+            finish_remapped(db, p, &ids, effects).await?;
+        }
+        if affected.len() < 200 {
+            break;
+        }
+    }
+    Ok(())
 }
 async fn validate_selection(
     db: &mut PgConnection,
@@ -124,27 +135,36 @@ impl<'a> RemapEffects<'a> {
         affected: &[(String, i64, bool, i64)],
         expected: Option<&serde_json::Map<String, Value>>,
     ) -> Result<Option<i64>, Fault> {
-        let mut after = None;
-        for (id, current, active, order) in affected {
-            revision(
-                &json!({"expected_revision":expected.and_then(|map| map.get(id))}),
-                *current,
-            )?;
-            if *active {
-                return Err(Fault::code("CLAIM_CONFLICT"));
-            }
-            self.events.push(self.actor.event(
-                p,
-                (id, "task"),
-                "status_remapped",
-                current + 1,
-                json!({"from_status_id":status,"to_status_id":target}),
-            ));
-            after = Some(*order);
-        }
-
-        Ok(after)
+        emit_remap_events(self, (p, status, target), affected, expected)
     }
+}
+
+fn emit_remap_events(
+    effects: &mut RemapEffects<'_>,
+    (p, status, target): (&str, &str, &str),
+    affected: &[(String, i64, bool, i64)],
+    expected: Option<&serde_json::Map<String, Value>>,
+) -> Result<Option<i64>, Fault> {
+    let mut after = None;
+    for (id, current, active, order) in affected {
+        revision(
+            &json!({"expected_revision":expected.and_then(|map| map.get(id))}),
+            *current,
+        )?;
+        if *active {
+            return Err(Fault::code("CLAIM_CONFLICT"));
+        }
+        effects.events.push(effects.actor.event(
+            p,
+            (id, "task"),
+            "status_remapped",
+            current + 1,
+            json!({"from_status_id":status,"to_status_id":target}),
+        ));
+        after = Some(*order);
+    }
+
+    Ok(after)
 }
 
 async fn compatible_target(

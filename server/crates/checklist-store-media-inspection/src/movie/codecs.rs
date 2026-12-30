@@ -106,17 +106,27 @@ fn hevc(bytes: &[u8]) -> Option<()> {
         let kind = *bytes.first()? & 0x3f;
         let count = u16::from_be_bytes(read(bytes, 1)?);
         bytes = bytes.get(3..)?;
-        for _ in 0..count {
-            let unit = nal(&mut bytes)?;
-            if unit.len() < 2 || unit[0] & 0xfe != kind << 1 || unit[1] & 7 == 0 {
-                return None;
-            }
-            if matches!(kind, 32..=34) {
-                parameter_sets |= 1 << (kind - 32);
-            }
-        }
+        validate_hevc_units(&mut bytes, kind, count, &mut parameter_sets)?;
     }
     (bytes.is_empty() && parameter_sets == 0b111).then_some(())
+}
+
+fn validate_hevc_units(
+    bytes: &mut &[u8],
+    kind: u8,
+    count: u16,
+    parameter_sets: &mut u8,
+) -> Option<()> {
+    for _ in 0..count {
+        let unit = nal(bytes)?;
+        if unit.len() < 2 || unit[0] & 0xfe != kind << 1 || unit[1] & 7 == 0 {
+            return None;
+        }
+        if matches!(kind, 32..=34) {
+            *parameter_sets |= 1 << (kind - 32);
+        }
+    }
+    Some(())
 }
 
 fn nal<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {

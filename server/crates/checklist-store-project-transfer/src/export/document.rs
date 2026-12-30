@@ -117,9 +117,18 @@ impl Document {
         };
         self.validate_attachments(&find)?;
         for family in MEDIA {
-            for row in self.families[*family].as_array().ok_or(Error::Conflict)? {
-                validate_media_references(row, &find)?;
-            }
+            self.validate_media_family(family, &find)?;
+        }
+        Ok(())
+    }
+
+    fn validate_media_family<'a>(
+        &'a self,
+        family: &str,
+        find: &impl Fn(&str, &Value) -> Result<&'a Value, Fault>,
+    ) -> Result<(), Fault> {
+        for row in self.families[family].as_array().ok_or(Error::Conflict)? {
+            validate_media_references(row, find)?;
         }
         Ok(())
     }
@@ -128,39 +137,43 @@ impl Document {
         &'a self,
         find: &impl Fn(&str, &Value) -> Result<&'a Value, Fault>,
     ) -> Result<(), Fault> {
-        for job in self.families["storage_job"]
-            .as_array()
-            .ok_or(Error::Conflict)?
-        {
-            if job["kind"] != "attachment_import" {
-                continue;
-            }
-            let owner = find("storage_job", &job["attachment_owner_id"])?;
-            if owner["kind"] != "media_attachment_owner"
-                || owner["owner_kind"] != job["attachment_owner_kind"]
-            {
-                return Err(Fault::code(INCOMPLETE));
-            }
-        }
-        for hold in self.families["storage_hold"]
-            .as_array()
-            .ok_or(Error::Conflict)?
-        {
-            let owner = find("storage_job", &hold["owner_id"])?;
-            let attachment = find("attachment", &hold["attachment_id"])?;
-            if owner["kind"] != "media_attachment_owner"
-                || owner["owner_kind"] != hold["owner_kind"]
-                || attachment["mode"] != "managed"
-                || !hold["sha256"].is_string()
-                || !hold["size"].is_u64()
-                || hold["sha256"] != attachment["sha256"]
-                || hold["size"] != attachment["size"]
-            {
-                return Err(Fault::code(INCOMPLETE));
-            }
-        }
-        Ok(())
+        validate_document_attachments(&self.families, find)
     }
+}
+
+fn hold_matches_attachment(owner: &Value, attachment: &Value, hold: &Value) -> bool {
+    owner["kind"] == "media_attachment_owner"
+        && owner["owner_kind"] == hold["owner_kind"]
+        && attachment["mode"] == "managed"
+        && hold["sha256"].is_string()
+        && hold["size"].is_u64()
+        && hold["sha256"] == attachment["sha256"]
+        && hold["size"] == attachment["size"]
+}
+
+fn validate_document_attachments<'a>(
+    families: &'a serde_json::Map<String, Value>,
+    find: &impl Fn(&str, &Value) -> Result<&'a Value, Fault>,
+) -> Result<(), Fault> {
+    for job in families["storage_job"].as_array().ok_or(Error::Conflict)? {
+        if job["kind"] != "attachment_import" {
+            continue;
+        }
+        let owner = find("storage_job", &job["attachment_owner_id"])?;
+        if owner["kind"] != "media_attachment_owner"
+            || owner["owner_kind"] != job["attachment_owner_kind"]
+        {
+            return Err(Fault::code(INCOMPLETE));
+        }
+    }
+    for hold in families["storage_hold"].as_array().ok_or(Error::Conflict)? {
+        let owner = find("storage_job", &hold["owner_id"])?;
+        let attachment = find("attachment", &hold["attachment_id"])?;
+        if !hold_matches_attachment(owner, attachment, hold) {
+            return Err(Fault::code(INCOMPLETE));
+        }
+    }
+    Ok(())
 }
 
 fn encoded_size(value: &Value) -> Result<usize, Error> {

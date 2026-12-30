@@ -249,7 +249,7 @@ impl Source {
 }
 
 fn resume(key: &CursorKey, scope: &HintScope, headers: &HeaderMap) -> Result<Option<i64>, Error> {
-    let token = checklist_api::base::headers::field(headers, "last-event-id")
+    let token = checklist_api::base::headers::single(headers, "last-event-id")
         .map_err(|_| Error::CursorReset)?;
     token.map(|t| cursor(key, scope)?.open(t)).transpose()
 }
@@ -269,7 +269,7 @@ fn cursor<'a>(key: &'a CursorKey, scope: &HintScope) -> Result<Cursor<'a>, Error
 }
 
 fn wake_context_requested(headers: &HeaderMap) -> Result<bool, StatusCode> {
-    match checklist_api::base::headers::field(headers, WAKE_CONTEXT_HEADER) {
+    match checklist_api::base::headers::single(headers, WAKE_CONTEXT_HEADER) {
         Ok(None) => Ok(false),
         Ok(Some(WAKE_CONTEXT_VERSION)) => Ok(true),
         _ => Err(StatusCode::BAD_REQUEST),

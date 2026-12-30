@@ -55,12 +55,7 @@ pub(super) fn audit<'a>(
 
 impl<'a> ReferenceIndex<'a> {
     fn add(&mut self, path: &'a str, file: &'a RustFile, test_only: bool) {
-        for (name, references) in &file.references {
-            self.any.entry(name).or_default().insert(path);
-            if !test_only && references.iter().any(|reference| !reference.test_only) {
-                self.production.entry(name).or_default().insert(path);
-            }
-        }
+        add_file_references(self, path, file, test_only);
     }
 
     fn item_findings(
@@ -85,39 +80,51 @@ impl<'a> ReferenceIndex<'a> {
     }
 
     fn exposed_type(&self, path: &str, file: &RustFile, item: &Declaration) -> bool {
-        file.references.get(&item.name).is_some_and(|references| {
-            file.api_types.iter().any(|(signature, owner)| {
-                item.name != *owner
-                    && other_file(self.any.get(owner.as_str()), path)
-                    && references
-                        .iter()
-                        .any(|reference| signature.contains(reference.point))
-            })
-        })
+        is_exposed_type(self, path, file, item)
     }
 
     fn used_only_in_tests(&self, path: &str, file: &RustFile, item: &Declaration) -> bool {
-        if item.derived_use {
-            return false;
-        }
-        let references = file
-            .references
-            .get(&item.name)
-            .into_iter()
-            .flatten()
-            .filter(|reference| !item.range.contains(reference.point));
-        let mut has_use = other_file(self.any.get(item.name.as_str()), path);
-        if other_file(self.production.get(item.name.as_str()), path) {
-            return false;
-        }
-        for reference in references {
-            if !reference.test_only {
-                return false;
-            }
-            has_use = true;
-        }
-        has_use
+        is_used_only_in_tests(self, path, file, item)
     }
+}
+
+fn add_file_references<'a>(index: &mut ReferenceIndex<'a>, path: &'a str, file: &'a RustFile, test_only: bool) {
+    for (name, references) in &file.references {
+        index.any.entry(name).or_default().insert(path);
+        if !test_only && references.iter().any(|r| !r.test_only) { index.production.entry(name).or_default().insert(path); }
+    }
+}
+
+fn is_exposed_type(index: &ReferenceIndex<'_>, path: &str, file: &RustFile, item: &Declaration) -> bool {
+    let Some(references) = file.references.get(&item.name) else { return false };
+    file.api_types.iter().any(|(sig, owner)| {
+        item.name != *owner && other_file(index.any.get(owner.as_str()), path) && references.iter().any(|r| sig.contains(r.point))
+    })
+}
+
+fn is_used_only_in_tests(
+    index: &ReferenceIndex<'_>,
+    path: &str,
+    file: &RustFile,
+    item: &Declaration,
+) -> bool {
+    if item.derived_use || other_file(index.production.get(item.name.as_str()), path) {
+        return false;
+    }
+    let references = file
+        .references
+        .get(&item.name)
+        .into_iter()
+        .flatten()
+        .filter(|reference| !item.range.contains(reference.point));
+    let mut has_use = other_file(index.any.get(item.name.as_str()), path);
+    for reference in references {
+        if !reference.test_only {
+            return false;
+        }
+        has_use = true;
+    }
+    has_use
 }
 
 pub(super) fn wasm_export(attrs: &[syn::Attribute]) -> bool {

@@ -81,12 +81,7 @@ pub async fn preview_policy(
     let mode = preview_mode(args, current)?;
     let policy = normalize_policy(&args["policy"], current)?;
     let (tasks, mut active) = policy_rows(db, project).await?;
-    let PolicyImpact {
-        affected,
-        queued,
-        denied,
-        submitted,
-    } = policy_impact(tasks, current, &policy, mode)?;
+    let [affected, queued, denied, submitted] = policy_impact(tasks, current, &policy, mode)?;
     project_active_rounds(&mut active, &policy, mode)?;
     let mut preview = json!({
         "project_id":project,"project_revision":current["revision"],"policy_revision":current["policy_revision"],
@@ -106,17 +101,9 @@ pub async fn preview_policy(
 }
 
 fn validate_raw_policy(raw: &Value, current: &Value) -> Result<(), Fault> {
-    let allowed_fields = [
-        "routing_preset", "allowed_providers", "roles", "required_gates", "task_kind_overrides",
-        "review_batch_policy", "lane_capacities", "max_parallel", "assistant_relay_grants",
-        "coordinator_session_id", "allow_human_decision_evidence", "review_requirements",
-        "agent_rule_changes", "release_set_holds",
-    ];
+    const ALLOWED: &str = "routing_preset allowed_providers roles required_gates task_kind_overrides review_batch_policy lane_capacities max_parallel assistant_relay_grants coordinator_session_id allow_human_decision_evidence review_requirements agent_rule_changes release_set_holds";
     let fields = raw.as_object().ok_or(Error::InvalidInput)?;
-    if !fields
-        .keys()
-        .all(|field| allowed_fields.contains(&field.as_str()))
-    {
+    if !fields.keys().all(|f| ALLOWED.split(' ').any(|a| a == f)) {
         return Err(Fault::code("INVALID_INPUT"));
     }
     require_current_rule_switch(raw, current)?;
@@ -190,25 +177,33 @@ fn validate_policy_values(raw: &Value) -> Result<(), Fault> {
     Ok(())
 }
 
+fn valid_lane_entry((name, units): (&String, &Value)) -> bool {
+    name.len() <= 80
+        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        && units
+            .as_i64()
+            .is_some_and(|units| (1..=32).contains(&units))
+}
+
 fn validate_lane_capacities(raw: &Value) -> Result<(), Fault> {
     if let Some(lanes) = raw.get("lane_capacities")
-        && lanes.as_object().is_none_or(|lanes| {
-            lanes.len() > 16
-                || lanes.iter().any(|(name, units)| {
-                    name.len() > 80
-                        || !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                        || !name.bytes().all(|b| {
-                            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
-                        })
-                        || !units
-                            .as_i64()
-                            .is_some_and(|units| (1..=32).contains(&units))
-                })
-        })
+        && lanes
+            .as_object()
+            .is_none_or(|lanes| lanes.len() > 16 || !lanes.iter().all(valid_lane_entry))
     {
         return Err(Fault::code("INVALID_INPUT"));
     }
     Ok(())
+}
+
+fn is_kind_override_key(key: &str) -> bool {
+    matches!(
+        key,
+        "kind" | "required_gates" | "roles" | "allow_human_decision_evidence"
+    )
 }
 
 fn validate_kind_overrides(policy: &Value, providers: &[Value]) -> Result<(), Fault> {
@@ -218,17 +213,12 @@ fn validate_kind_overrides(policy: &Value, providers: &[Value]) -> Result<(), Fa
     let mut seen = std::collections::BTreeSet::new();
     for rules in kinds {
         let kind = rules["kind"].as_str().ok_or(Error::InvalidInput)?;
+        let valid_fields = rules
+            .as_object()
+            .is_some_and(|f| f.len() >= 2 && f.keys().all(|k| is_kind_override_key(k)));
         if !["work", "bug", "asset", "playtest", "question"].contains(&kind)
             || !seen.insert(kind)
-            || rules.as_object().is_none_or(|fields| {
-                fields.len() < 2
-                    || !fields.keys().all(|field| {
-                        matches!(
-                            field.as_str(),
-                            "kind" | "required_gates" | "roles" | "allow_human_decision_evidence"
-                        )
-                    })
-            })
+            || !valid_fields
             || rules
                 .get("allow_human_decision_evidence")
                 .is_some_and(|v| !v.is_boolean())
@@ -299,17 +289,18 @@ fn validate_role_rule(role: &str, rule: &Value, providers: &[Value]) -> Result<(
 }
 
 fn validate_models(rule: &Value) -> Result<(), Fault> {
-    if let Some(models) = rule.get("preferred_models") {
-        let mut seen = std::collections::BTreeSet::new();
-        if models.as_array().is_none_or(|models| {
-            models.len() > 8
-                || !models.iter().all(|m| {
-                    m.as_str()
-                        .is_some_and(|m| !m.is_empty() && m.len() <= 160 && seen.insert(m))
-                })
-        }) {
-            return Err(Fault::code("INVALID_INPUT"));
-        }
+    let Some(models) = rule.get("preferred_models") else {
+        return Ok(());
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    if models.as_array().is_none_or(|models| {
+        models.len() > 8
+            || !models.iter().all(|m| {
+                m.as_str()
+                    .is_some_and(|m| !m.is_empty() && m.len() <= 160 && seen.insert(m))
+            })
+    }) {
+        return Err(Fault::code("INVALID_INPUT"));
     }
     Ok(())
 }
@@ -341,23 +332,14 @@ async fn policy_rows(
     Ok((tasks, active))
 }
 
-struct PolicyImpact {
-    affected: Vec<Value>,
-    queued: Vec<Value>,
-    denied: Vec<Value>,
-    submitted: Vec<Value>,
-}
-
 fn policy_impact(
     tasks: Vec<Value>,
     current: &Value,
     policy: &Value,
     mode: &str,
-) -> Result<PolicyImpact, Fault> {
-    let mut affected = Vec::new();
-    let mut queued = Vec::new();
-    let mut denied = Vec::new();
-    let mut submitted = Vec::new();
+) -> Result<[Vec<Value>; 4], Fault> {
+    let (mut affected, mut queued, mut denied, mut submitted) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for mut task in tasks {
         let kind = task["kind"].as_str().unwrap_or("work");
         let before = projects::effective_policy(&current["policy"], kind);
@@ -383,12 +365,7 @@ fn policy_impact(
         denied.extend(denied_providers(&task, &before, &after)?);
         affected.push(task);
     }
-    Ok(PolicyImpact {
-        affected,
-        queued,
-        denied,
-        submitted,
-    })
+    Ok([affected, queued, denied, submitted])
 }
 
 fn project_active_rounds(active: &mut [Value], policy: &Value, mode: &str) -> Result<(), Fault> {

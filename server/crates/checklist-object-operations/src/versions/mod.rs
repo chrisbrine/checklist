@@ -1,7 +1,6 @@
 //! Managed object identities and the shared ticket/object fence.
 
 pub mod attachment_changes;
-pub mod missing;
 mod sign;
 
 use crate::backend::{self, BucketNames, Locator, Maintenance, Signer, Transfer};
@@ -258,7 +257,7 @@ pub struct Grant<'a> {
     pub latest: OffsetDateTime,
 }
 
-pub(crate) fn timestamp(value: OffsetDateTime) -> String {
+pub fn timestamp(value: OffsetDateTime) -> String {
     value
         .format(&time::format_description::well_known::Rfc3339)
         .expect("current UTC time")

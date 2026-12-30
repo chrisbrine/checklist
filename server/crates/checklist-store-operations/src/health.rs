@@ -47,18 +47,14 @@ impl HealthLookup for Health {
             running_jobs,
         };
         if let Some(target) = target {
+            let clock = target_clock(&target.kind);
             facts.progress = target
                 .progress_at
                 .zip(target.progress_id)
                 .map(|(at, token)| Progress {
                     at,
                     token,
-                    clock: if target.kind == "attempt" {
-                        "attempt"
-                    } else {
-                        "orchestration"
-                    }
-                    .into(),
+                    clock: clock.into(),
                 });
             facts.target = Some(HealthTarget {
                 kind: target.kind,
@@ -71,6 +67,14 @@ impl HealthLookup for Health {
             facts.last_seen = target.last_seen;
         }
         Ok(facts)
+    }
+}
+
+fn target_clock(kind: &str) -> &'static str {
+    if kind == "attempt" {
+        "attempt"
+    } else {
+        "orchestration"
     }
 }
 

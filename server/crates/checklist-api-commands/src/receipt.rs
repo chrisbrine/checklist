@@ -25,6 +25,38 @@ use std::{
 };
 use wait::wait_for_receipt;
 
+async fn build_receipt_authority(
+    commands: &Commands,
+    access: &str,
+    address: Arc<ReceiptAddress>,
+    actions: Option<Arc<[AgentAction]>>,
+) -> Result<StreamAuthority, AuthError> {
+    let identity = commands.0.config().identity.clone();
+    let expected = Arc::new(
+        identity
+            .receipt_response_coverage(access, &address, actions.as_deref())
+            .await?,
+    );
+    let access = Arc::<str>::from(access);
+    let receipt = Arc::new((address, actions));
+    Ok(StreamAuthority::new(move || {
+        let (identity, expected, access, receipt) = (
+            identity.clone(),
+            expected.clone(),
+            access.clone(),
+            receipt.clone(),
+        );
+        async move {
+            identity
+                .receipt_response_coverage(&access, &receipt.0, receipt.1.as_deref())
+                .await
+                .ok()
+                .as_ref()
+                == Some(expected.as_ref())
+        }
+    }))
+}
+
 impl Commands {
     pub(crate) async fn message_wire(
         &self,
@@ -50,30 +82,7 @@ impl Commands {
         address: Arc<ReceiptAddress>,
         actions: Option<Arc<[AgentAction]>>,
     ) -> Result<StreamAuthority, AuthError> {
-        let identity = self.0.config().identity.clone();
-        let expected = Arc::new(
-            identity
-                .receipt_response_coverage(access, &address, actions.as_deref())
-                .await?,
-        );
-        let access = Arc::<str>::from(access);
-        let receipt = Arc::new((address, actions));
-        Ok(StreamAuthority::new(move || {
-            let (identity, expected, access, receipt) = (
-                identity.clone(),
-                expected.clone(),
-                access.clone(),
-                receipt.clone(),
-            );
-            async move {
-                identity
-                    .receipt_response_coverage(&access, &receipt.0, receipt.1.as_deref())
-                    .await
-                    .ok()
-                    .as_ref()
-                    == Some(expected.as_ref())
-            }
-        }))
+        build_receipt_authority(self, access, address, actions).await
     }
 
     async fn bound_receipt(
@@ -89,38 +98,54 @@ impl Commands {
             locator,
             project_hint,
         };
-        match self
+        let read = match self
             .0
             .config()
             .identity
             .read_bound_receipt(query, agent_actions, || protection.authorize())
             .await
         {
-            Ok(read) => {
-                let _ = protection.address.set(read.address.clone());
-                *protection
-                    .attachment_recovery
-                    .lock()
-                    .expect("attachment recovery") = read.attachment_recovery;
-                self.ensure_receipt_cover(access, &read.address, protection, owner)
-                    .await?;
-                let raw = read
-                    .raw_message
-                    .map(|body| format_message_wire(&read.receipt.command_id, &body))
-                    .transpose()?;
-                Ok((read.receipt, raw, read.waiting_reason))
-            }
+            Ok(read) => read,
             Err(failure) => {
-                if let Some(address) = failure.address
-                    && needs_error_coverage(&failure.error, owner)
-                {
-                    let _ = protection.address.set(address.clone());
-                    self.ensure_receipt_cover(access, &address, protection, owner)
-                        .await?;
-                }
-                Err(failure.error)
+                return self
+                    .cover_bound_receipt_error(
+                        access,
+                        protection,
+                        owner,
+                        (failure.address, failure.error),
+                    )
+                    .await;
             }
+        };
+        let _ = protection.address.set(read.address.clone());
+        *protection
+            .attachment_recovery
+            .lock()
+            .expect("attachment recovery") = read.attachment_recovery;
+        self.ensure_receipt_cover(access, &read.address, protection, owner)
+            .await?;
+        let raw = read
+            .raw_message
+            .map(|body| format_message_wire(&read.receipt.command_id, &body))
+            .transpose()?;
+        Ok((read.receipt, raw, read.waiting_reason))
+    }
+
+    async fn cover_bound_receipt_error(
+        &self,
+        access: &str,
+        protection: &ReceiptWaitProtection<'_>,
+        owner: bool,
+        (address, error): (Option<ReceiptAddress>, AuthError),
+    ) -> Result<BoundReceipt, AuthError> {
+        if let Some(address) = address
+            && needs_error_coverage(&error, owner)
+        {
+            let _ = protection.address.set(address.clone());
+            self.ensure_receipt_cover(access, &address, protection, owner)
+                .await?;
         }
+        Err(error)
     }
 
     async fn ensure_receipt_cover(

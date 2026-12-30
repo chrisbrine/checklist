@@ -10,9 +10,7 @@ impl BackupWorker {
         };
         let prepared = self.prepare_export(operation, source, projection).await?;
         operation
-            .finish(async move |db| {
-                checklist_api_objects::object_retention::finish_export(db, &prepared).await
-            })
+            .finish(async move |db| finish_export(db, &prepared).await)
             .await
     }
 
@@ -35,14 +33,7 @@ impl BackupWorker {
         match projection_spool(&self.scratch, backup_id, project) {
             Ok(projection) => Ok(Some(projection)),
             Err(checklist_object_operations::StorageError::Missing) => {
-                operation
-                    .finish(async |_| {
-                        Ok(TransactionWork::new(Terminal::Failure {
-                            code: "PORTABLE_PROJECTION_REQUIRED".into(),
-                            body: None,
-                        }))
-                    })
-                    .await?;
+                operation.finish(portable_projection_required).await?;
                 Ok(None)
             }
             Err(_) => Err(Error::Fenced),
@@ -76,9 +67,16 @@ impl BackupWorker {
     }
 }
 
-fn parse_export_intent(
-    operation: &PrivateOperation<'_>,
-) -> Result<(ExportRequest, String), Error> {
+async fn portable_projection_required(
+    _: &mut sqlx::PgConnection,
+) -> Result<TransactionWork<Terminal>, Error> {
+    Ok(TransactionWork::new(Terminal::Failure {
+        code: "PORTABLE_PROJECTION_REQUIRED".into(),
+        body: None,
+    }))
+}
+
+fn parse_export_intent(operation: &PrivateOperation<'_>) -> Result<(ExportRequest, String), Error> {
     let ReceiptBody::Inline(intent) = operation.intent() else {
         return Err(Error::Conflict);
     };

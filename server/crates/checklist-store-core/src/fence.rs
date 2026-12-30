@@ -249,6 +249,20 @@ pub async fn try_lock_project_work(db: &mut PgConnection, project: &str) -> Resu
         .ok_or(Error::NotFound)
 }
 
+/// Raise PostgreSQL SQLSTATE `40001` so the transaction rolls back and retries lock discovery.
+pub async fn retry_discovery(db: &mut PgConnection) -> Error {
+    match sqlx::query(
+        "DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '40001',
+             MESSAGE = 'Lock set changed before work fence'; END $$",
+    )
+    .execute(db)
+    .await
+    {
+        Err(error) => error.into(),
+        Ok(_) => Error::Conflict,
+    }
+}
+
 async fn try_select_project_fence(
     db: &mut PgConnection,
     project: &str,

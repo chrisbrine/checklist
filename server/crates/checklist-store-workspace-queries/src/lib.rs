@@ -22,3 +22,12 @@ pub enum SelectionAudience {
     Owner,
     Browser,
 }
+
+/// Validate and normalize a JSON row through its typed DTO schema.
+pub fn typed_row<T: serde::de::DeserializeOwned + serde::Serialize>(
+    value: serde_json::Value,
+) -> Result<serde_json::Value, checklist_store_core::Error> {
+    let parsed: T =
+        serde_json::from_value(value).map_err(|_| checklist_store_core::Error::Conflict)?;
+    serde_json::to_value(parsed).map_err(|_| checklist_store_core::Error::Conflict)
+}

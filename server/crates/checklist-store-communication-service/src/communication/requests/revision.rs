@@ -84,7 +84,11 @@ async fn revise(
     let patch = args["patch"]
         .as_object()
         .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-    if patch.is_empty() || !patch.keys().all(|key| FORM_FIELDS.contains(&key.as_str())) {
+    if patch.is_empty()
+        || !patch
+            .keys()
+            .all(|key| FORM_FIELDS.split(' ').any(|f| f == key))
+    {
         return Err(Fault::code("INVALID_INPUT"));
     }
     remember_form(

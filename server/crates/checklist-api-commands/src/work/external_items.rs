@@ -21,7 +21,6 @@ use checklist_store_admission::{
     CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
 };
 use checklist_store_core::{AuthError, Error};
-use checklist_store_integrations::IntegrationStoreError;
 use checklist_store_projects::ReadError;
 use checklist_store_runtime::events::EventDraft;
 use checklist_store_runtime::identity::{AgentAction, AgentCommand, OwnerCommand};
@@ -37,7 +36,7 @@ pub(crate) async fn dispatch(
     ) {
         return Ok(None);
     }
-    reject_raw_credentials_in_json(&command.input.args).map_err(map_intake_read_error)?;
+    reject_raw_credentials_in_json(&command.input.args).map_err(IntakeError::into_read_error)?;
     let project = command
         .input
         .project
@@ -120,7 +119,7 @@ async fn prepare_outside_tx(
             let prepared = intake
                 .prepare_external_item_link(&req)
                 .await
-                .map_err(map_intake_read_error)?;
+                .map_err(IntakeError::into_read_error)?;
             Ok(PreparedPayload::Link(Box::new((prepared, *req))))
         }
         ExternalPayload::Unlink(mut req) => {
@@ -253,54 +252,11 @@ fn finish_external_work(
             work
         }
         Err(err) => {
-            let (code, details) = intake_failure_code(err);
+            let (code, details) = err.failure_code();
             TransactionWork::new(CommandOutcome::Complete(Terminal::Failure {
                 code: code.to_owned(),
                 body: Some(ReceiptBody::Inline(details)),
             }))
         }
-    }
-}
-
-fn map_intake_read_error(err: IntakeError) -> ReadError {
-    if let Some(code) = err.refusal_code() {
-        return ReadError::Rule(code.as_str(), json!({ "detail": err.to_string() }));
-    }
-    match err {
-        IntakeError::Store(IntegrationStoreError::NotFound) => Error::NotFound.into(),
-        IntakeError::Store(IntegrationStoreError::Store(e)) | IntakeError::Database(e) => e.into(),
-        other => {
-            let (code, details) = intake_failure_code(other);
-            ReadError::Rule(code, details)
-        }
-    }
-}
-
-fn intake_failure_code(err: IntakeError) -> (&'static str, Value) {
-    if let Some(code) = err.refusal_code() {
-        return (code.as_str(), json!({ "detail": err.to_string() }));
-    }
-    match err {
-        IntakeError::InvalidInput(msg)
-        | IntakeError::Store(IntegrationStoreError::InvalidInput(msg)) => {
-            ("INVALID_INPUT", json!({ "detail": msg }))
-        }
-        IntakeError::Store(IntegrationStoreError::NotFound) => ("NOT_FOUND", json!({})),
-        IntakeError::Store(IntegrationStoreError::RevisionConflict { current_revision }) => (
-            "REVISION_CONFLICT",
-            json!({ "current_revision": current_revision }),
-        ),
-        IntakeError::Edge {
-            reason_code,
-            message,
-            ..
-        } => (
-            "INTEGRATION_PROVIDER_UNAVAILABLE",
-            match reason_code {
-                Some(r) => json!({ "detail": message, "reason_code": r.as_str() }),
-                None => json!({ "detail": message }),
-            },
-        ),
-        other => ("CONFLICT", json!({ "detail": other.to_string() })),
     }
 }

@@ -242,14 +242,18 @@ mod tests {
 
         // 4,001 characters (ASCII and multibyte) and embedded NUL refuse with field & limit.
         for bad in ["a".repeat(4001), "…".repeat(4001), "abc\0def".to_owned()] {
-            let err = validate_query_inputs(&input, &bad).unwrap_err();
-            let Fault::Rule(code, details) = err else {
-                panic!("expected Rule fault, got {err:?}");
-            };
-            assert_eq!(code, "INVALID_INPUT");
-            assert_eq!(details["field"], "text");
-            assert_eq!(details["limit"], 4000);
-            assert_eq!(details["unit"], "characters");
+            assert_invalid_text_query(&input, &bad);
         }
+    }
+
+    fn assert_invalid_text_query(input: &Input, bad: &str) {
+        let err = validate_query_inputs(input, bad).unwrap_err();
+        let Fault::Rule(code, details) = err else {
+            panic!("expected Rule fault, got {err:?}");
+        };
+        assert_eq!(code, "INVALID_INPUT");
+        assert_eq!(details["field"], "text");
+        assert_eq!(details["limit"], 4000);
+        assert_eq!(details["unit"], "characters");
     }
 }

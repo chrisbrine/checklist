@@ -156,26 +156,24 @@ async fn round_change(
     if auth.owner {
         return Ok(round.body);
     }
-    let mut result = pick(
-        &round.body,
-        &[
-            "id",
-            "project_id",
-            "type_id",
-            "title",
-            "state",
-            "revision",
-            "closure",
-            "cancellation_reason",
-            "predecessor_round_id",
-            "predecessor_manifest_id",
-            "successor",
-            "canceled_by",
-            "archived_by",
-            "closed_by",
-            "task_id",
-        ],
-    );
+    const FIELDS: &[&str] = &[
+        "id",
+        "project_id",
+        "type_id",
+        "title",
+        "state",
+        "revision",
+        "closure",
+        "cancellation_reason",
+        "predecessor_round_id",
+        "predecessor_manifest_id",
+        "successor",
+        "canceled_by",
+        "archived_by",
+        "closed_by",
+        "task_id",
+    ];
+    let mut result = pick(&round.body, FIELDS);
     result["task"] = task(db, &round).await?;
     if let Some(sent) = round.body.get("last_result_sent") {
         result["last_result_sent"] = safe_send(sent);

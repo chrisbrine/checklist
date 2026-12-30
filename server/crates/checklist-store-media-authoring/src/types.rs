@@ -275,11 +275,12 @@ async fn adopt(
 }
 
 pub(super) async fn draft(db: &mut PgConnection, record: &Record) -> Result<Record, Fault> {
+    let def_id = required(&record.body, "draft_revision_id")?;
     child(
         db,
         record.project(),
         DEFINITION,
-        required(&record.body, "draft_revision_id")?,
+        def_id,
         "type_id",
         record.id(),
     )
@@ -313,25 +314,22 @@ async fn change_view(
 
 fn change_fields(result: Value, auth: &Admission) -> Value {
     if auth.owner {
-        result
-    } else {
-        pick(
-            &result,
-            &[
-                "id",
-                "project_id",
-                "title",
-                "state",
-                "enabled",
-                "revision",
-                "starter_id",
-                "draft_revision_id",
-                "adopted_revision_id",
-                "observed_type_token",
-                "draft_revision",
-            ],
-        )
+        return result;
     }
+    const FIELDS: &[&str] = &[
+        "id",
+        "project_id",
+        "title",
+        "state",
+        "enabled",
+        "revision",
+        "starter_id",
+        "draft_revision_id",
+        "adopted_revision_id",
+        "observed_type_token",
+        "draft_revision",
+    ];
+    pick(&result, FIELDS)
 }
 
 pub(super) async fn get_view(

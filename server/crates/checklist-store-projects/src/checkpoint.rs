@@ -14,7 +14,8 @@ use crate::Fault;
 use parse::{
     parse_evidence_refs, parse_handoff, parse_issues, parse_role, parse_steps, parse_waits,
 };
-use serde_json::{Map, Value, json};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 const MAX_PROGRESS: usize = 32_000;
 const MAX_NEXT_STEP: usize = 4_000;
@@ -27,18 +28,7 @@ const MAX_PATHS: usize = 100;
 const ROLES: [&str; 4] = ["implementer", "reviewer", "coordinator", "owner"];
 const WAIT_KINDS: [&str; 4] = ["resource", "human_request", "review", "external"];
 const ISSUE_SEVERITIES: [&str; 2] = ["blocking", "non_blocking"];
-const CREDENTIAL_KEYS: [&str; 10] = [
-    "claim_token",
-    "access_token",
-    "refresh_token",
-    "authorization",
-    "bearer",
-    "password",
-    "secret",
-    "api_key",
-    "private_key",
-    "token_verifier",
-];
+const CREDENTIAL_KEYS: &str = "claim_token access_token refresh_token authorization bearer password secret api_key private_key token_verifier";
 
 pub struct AttemptMeta<'a> {
     pub id: &'a str,
@@ -81,32 +71,19 @@ pub fn parse_checkpoint(
     let handoff = parse_handoff(args.get("handoff"), token)?;
     let next_step_val = next_step.map(Value::String).unwrap_or(Value::Null);
     let report = json!({
-        "progress": progress,
-        "waiting_for_resource": waiting_for_resource,
-        "next_step": next_step_val,
-        "next_responsible_role": next_responsible_role,
-        "remaining_steps": remaining_steps,
-        "open_issues": open_issues,
-        "waits": waits,
-        "evidence_refs": evidence_refs,
-        "handoff": handoff
+        "progress": progress, "waiting_for_resource": waiting_for_resource,
+        "next_step": next_step_val, "next_responsible_role": next_responsible_role,
+        "remaining_steps": remaining_steps, "open_issues": open_issues,
+        "waits": waits, "evidence_refs": evidence_refs, "handoff": handoff
     });
-    let record = json!({
-        "attempt_id": meta.id,
-        "session_id": meta.session,
-        "phase": meta.phase,
-        "policy_revision": meta.policy_revision,
-        "progress": report["progress"],
-        "waiting_for_resource": waiting_for_resource,
-        "next_step": next_step_val,
-        "next_responsible_role": next_responsible_role,
-        "remaining_steps": remaining_steps,
-        "open_issues": open_issues,
-        "waits": waits,
-        "evidence_refs": evidence_refs,
-        "handoff": handoff,
-        "direction_ids": args["direction_ids"]
-    });
+    let mut record = report.clone();
+    if let Some(map) = record.as_object_mut() {
+        map.insert("attempt_id".into(), json!(meta.id));
+        map.insert("session_id".into(), json!(meta.session));
+        map.insert("phase".into(), json!(meta.phase));
+        map.insert("policy_revision".into(), json!(meta.policy_revision));
+        map.insert("direction_ids".into(), args["direction_ids"].clone());
+    }
     Ok(StructuredCheckpoint {
         report,
         record,
@@ -126,16 +103,8 @@ pub fn sanitize_ordinary_reply(value: &mut Value) {
     let Some(map) = value.as_object_mut() else {
         return;
     };
-    for key in [
-        "policy_snapshot",
-        "pending_policy_snapshot",
-        "final_report",
-        "final_report_author",
-        "final_report_origin",
-        "final_report_sha256",
-        "claim_token",
-    ] {
-        map.remove(key);
+    for k in "policy_snapshot pending_policy_snapshot final_report final_report_author final_report_origin final_report_sha256 claim_token".split(' ') {
+        map.remove(k);
     }
 }
 
@@ -145,7 +114,7 @@ pub fn strip_credentials(value: &mut Value) {
         Value::Object(map) => {
             map.retain(|k, _| {
                 let lower = k.to_ascii_lowercase();
-                !CREDENTIAL_KEYS.iter().any(|s| lower.contains(s))
+                !CREDENTIAL_KEYS.split(' ').any(|s| lower.contains(s))
             });
             for v in map.values_mut() {
                 strip_credentials(v);
@@ -160,24 +129,17 @@ pub fn strip_credentials(value: &mut Value) {
     }
 }
 
-fn check_object<'a>(
-    value: &'a Value,
-    field: &str,
-    allowed: &[&str],
-) -> Result<&'a Map<String, Value>, Fault> {
+fn decode_object<T: DeserializeOwned>(value: &Value, field: &str) -> Result<T, Fault> {
     let obj = value
         .as_object()
         .ok_or_else(|| invalid(field, "expected JSON object"))?;
     for key in obj.keys() {
         let lower = key.to_ascii_lowercase();
-        if CREDENTIAL_KEYS.iter().any(|k| lower.contains(k)) {
+        if CREDENTIAL_KEYS.split(' ').any(|k| lower.contains(k)) {
             return Err(credential_fault(field));
         }
-        if !allowed.contains(&key.as_str()) {
-            return Err(invalid(field, &format!("unexpected property {key}")));
-        }
     }
-    Ok(obj)
+    serde_json::from_value(value.clone()).map_err(|_| invalid(field, "invalid object fields"))
 }
 
 fn parse_optional_text(
@@ -186,10 +148,19 @@ fn parse_optional_text(
     max: usize,
     token: Option<&str>,
 ) -> Result<Option<String>, Fault> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => Ok(Some(clean_text(Some(v), field, max, token)?)),
+    value
+        .filter(|v| !v.is_null())
+        .map(|v| clean_text(Some(v), field, max, token))
+        .transpose()
+}
+
+fn clean_str(raw: &str, field: &str, max: usize, token: Option<&str>) -> Result<String, Fault> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > max || trimmed.contains('\0') {
+        return Err(invalid(field, &format!("non-empty text up to {max} bytes")));
     }
+    reject_credentials(trimmed, field, token)?;
+    Ok(trimmed.to_owned())
 }
 
 fn clean_text(
@@ -201,12 +172,7 @@ fn clean_text(
     let raw = value
         .and_then(Value::as_str)
         .ok_or_else(|| invalid(field, "non-empty string"))?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > max || trimmed.contains('\0') {
-        return Err(invalid(field, &format!("non-empty text up to {max} bytes")));
-    }
-    reject_credentials(trimmed, field, token)?;
-    Ok(trimmed.to_owned())
+    clean_str(raw, field, max, token)
 }
 
 /// Public wrapper rejecting credentials or secret markers in any durable handoff/wait text.
@@ -224,13 +190,13 @@ pub fn reject_credentials_with_token(
 }
 
 fn reject_credentials(text: &str, field: &str, live_token: Option<&str>) -> Result<(), Fault> {
-    if let Some(tok) = live_token.filter(|t| t.len() >= 16)
-        && text.contains(tok)
+    if live_token
+        .filter(|t| t.len() >= 16)
+        .is_some_and(|t| text.contains(t))
     {
         return Err(credential_fault(field));
     }
-    let lower = text.to_ascii_lowercase();
-    for needle in [
+    const NEEDLES: [&str; 12] = [
         "agent.access.",
         "owner.access.",
         "bearer ",
@@ -243,10 +209,10 @@ fn reject_credentials(text: &str, field: &str, live_token: Option<&str>) -> Resu
         "api_key:",
         "api_key=",
         "private_key:",
-    ] {
-        if lower.contains(needle) {
-            return Err(credential_fault(field));
-        }
+    ];
+    let lower = text.to_ascii_lowercase();
+    if NEEDLES.iter().any(|n| lower.contains(n)) {
+        return Err(credential_fault(field));
     }
     Ok(())
 }

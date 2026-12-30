@@ -201,11 +201,7 @@ impl SourceService {
         )
         .await
         .expect("assembled server readiness deadline");
-        let edge = tokio::spawn(async move {
-            while let Ok((socket, _)) = transfer.accept().await {
-                edge.accept(socket);
-            }
-        });
+        let edge = spawn_transfer_edge(transfer, edge);
         Self {
             origin,
             ca,
@@ -213,6 +209,17 @@ impl SourceService {
             edge,
         }
     }
+}
+
+fn spawn_transfer_edge(
+    transfer: tokio::net::TcpListener,
+    edge: Arc<Edge>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = transfer.accept().await {
+            edge.accept(socket);
+        }
+    })
 }
 
 struct SourceAddress<'a> {

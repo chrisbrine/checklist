@@ -95,22 +95,64 @@ impl Keys {
             "triages" => (&mut self.triage, "T"),
             _ => return Err(Error::InvalidInput),
         };
-        let sql =
-            format!("SELECT EXISTS(SELECT FROM checklist.{table} WHERE project_id=$1 AND key=$2)");
-        for _ in 0..1_000 {
-            let key = format!("{}-{marker}{number}", self.prefix);
-            *number = number.checked_add(1).ok_or(Error::Conflict)?;
-            if !sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(project)
-                .bind(&key)
-                .fetch_one(&mut *db)
-                .await?
-            {
-                return Ok(key);
-            }
-        }
-        Err(Error::Conflict)
+        allocate_unique_key(db, project, &self.prefix, (table, marker), number).await
     }
+}
+
+async fn allocate_unique_key(
+    db: &mut PgConnection,
+    project: &str,
+    prefix: &str,
+    (table, marker): (&str, &str),
+    number: &mut i64,
+) -> Result<String, Error> {
+    for _ in 0..1_000 {
+        let key = format!("{prefix}-{marker}{number}");
+        *number = number.checked_add(1).ok_or(Error::Conflict)?;
+        if !key_exists(db, project, table, &key).await? {
+            return Ok(key);
+        }
+    }
+    Err(Error::Conflict)
+}
+
+async fn key_exists(
+    db: &mut PgConnection,
+    project: &str,
+    table: &str,
+    key: &str,
+) -> Result<bool, Error> {
+    let exists = match table {
+        "tickets" => {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM checklist.tickets WHERE project_id=$1 AND key=$2)",
+            )
+            .bind(project)
+            .bind(key)
+            .fetch_one(db)
+            .await?
+        }
+        "epics" => {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM checklist.epics WHERE project_id=$1 AND key=$2)",
+            )
+            .bind(project)
+            .bind(key)
+            .fetch_one(db)
+            .await?
+        }
+        "triages" => {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM checklist.triages WHERE project_id=$1 AND key=$2)",
+            )
+            .bind(project)
+            .bind(key)
+            .fetch_one(db)
+            .await?
+        }
+        _ => return Err(Error::InvalidInput),
+    };
+    Ok(exists)
 }
 
 pub(super) fn label(entry: &Entry) -> &str {

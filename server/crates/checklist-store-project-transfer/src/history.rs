@@ -64,46 +64,27 @@ pub async fn archive(
     Ok(())
 }
 
+#[derive(Default)]
+struct HistoryCursor {
+    after: Option<(String, String)>,
+    inspected: Option<(String, bool)>,
+    bytes: usize,
+}
+
 pub async fn rows(
     db: &mut PgConnection,
     project: &str,
     receipt: Option<&str>,
 ) -> Result<Vec<Value>, Error> {
     let mut results = Vec::new();
-    let mut bytes = 0;
-    let mut after = None::<(String, String)>;
-    let mut inspected = None::<(String, bool)>;
+    let mut cursor = HistoryCursor::default();
     loop {
-        let rows = history_page(db, project, receipt, after.as_ref()).await?;
+        let rows = history_page(db, project, receipt, cursor.after.as_ref()).await?;
         if rows.is_empty() {
             break;
         }
-        for (mut record, details, payload_id, receipt_payload) in rows {
-            let id = record["import_receipt_id"]
-                .as_str()
-                .ok_or(Error::Conflict)?;
-            let row = record["id"].as_str().ok_or(Error::Conflict)?;
-            after = Some((id.to_owned(), row.to_owned()));
-            if inspected.as_ref().is_none_or(|(prior, _)| prior != id) {
-                let readable = recorded_receipt_is_intact(db, project, receipt_payload).await?;
-                inspected = Some((id.to_owned(), readable));
-            }
-            if inspected.as_ref().is_some_and(|(_, readable)| !readable) {
-                continue;
-            }
-            let payload = match payload_id {
-                Some(id) => read_receipt_payload(db, id).await?,
-                None => details["payload"].clone(),
-            };
-            bytes += serde_json::to_vec(&payload)
-                .map_err(|_| Error::InvalidInput)?
-                .len();
-            if bytes > 2 * MAX_DOCUMENT || results.len() == 30_001 {
-                return Err(Error::InvalidInput);
-            }
-            record["payload"] = payload;
-            record["authority"] = json!(HISTORICAL);
-            results.push((details["ordinal"].as_u64(), record));
+        for row in rows {
+            append_history_row(db, project, row, &mut cursor, &mut results).await?;
         }
     }
     results.sort_by(|left, right| {
@@ -113,6 +94,49 @@ pub async fn rows(
             .then_with(|| left.0.unwrap_or(u64::MAX).cmp(&right.0.unwrap_or(u64::MAX)))
     });
     Ok(results.into_iter().map(|(_, row)| row).collect())
+}
+
+async fn append_history_row(
+    db: &mut PgConnection,
+    project: &str,
+    (mut record, details, payload_id, receipt_payload): (Value, Value, Option<Uuid>, Option<Uuid>),
+    cursor: &mut HistoryCursor,
+    results: &mut Vec<(Option<u64>, Value)>,
+) -> Result<(), Error> {
+    let id = record["import_receipt_id"]
+        .as_str()
+        .ok_or(Error::Conflict)?;
+    let row = record["id"].as_str().ok_or(Error::Conflict)?;
+    cursor.after = Some((id.to_owned(), row.to_owned()));
+    if cursor
+        .inspected
+        .as_ref()
+        .is_none_or(|(prior, _)| prior != id)
+    {
+        let readable = recorded_receipt_is_intact(db, project, receipt_payload).await?;
+        cursor.inspected = Some((id.to_owned(), readable));
+    }
+    if cursor
+        .inspected
+        .as_ref()
+        .is_some_and(|(_, readable)| !readable)
+    {
+        return Ok(());
+    }
+    let payload = match payload_id {
+        Some(id) => read_receipt_payload(db, id).await?,
+        None => details["payload"].clone(),
+    };
+    cursor.bytes += serde_json::to_vec(&payload)
+        .map_err(|_| Error::InvalidInput)?
+        .len();
+    if cursor.bytes > 2 * MAX_DOCUMENT || results.len() == 30_001 {
+        return Err(Error::InvalidInput);
+    }
+    record["payload"] = payload;
+    record["authority"] = json!(HISTORICAL);
+    results.push((details["ordinal"].as_u64(), record));
+    Ok(())
 }
 
 async fn recorded_receipt_is_intact(

@@ -5,7 +5,6 @@ mod backup_identity;
 
 use crate::identity_fixture::{Fixture, OWNER_ID, OWNER_PRINCIPAL, PROJECT, sign_command};
 use checklist_api::backup_records as backup_api;
-use checklist_api_objects::object_retention as api;
 use checklist_domain::backup_records::Method;
 use checklist_object_operations::{
     backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer},
@@ -378,7 +377,9 @@ pub(super) async fn publish_finished_backup(
             run,
             lease,
             &Runner,
-            async |tx| api::finish_capture(tx, operation, verified.take().unwrap()).await,
+            async |tx| {
+                checklist_api_backup::finish_capture(tx, operation, verified.take().unwrap()).await
+            },
         )
         .await
         .unwrap();

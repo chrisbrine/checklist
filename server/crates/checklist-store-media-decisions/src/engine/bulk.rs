@@ -261,14 +261,15 @@ async fn successors(db: &mut PgConnection, operation: &Record) -> Result<Success
     let mut index = Successors::default();
     for id in ids {
         let successor = media::get_record(db, operation.project(), OPERATION, &id).await?;
-        if successor.body["supersedes_operation_id"] == operation.id() {
-            for item in values(&successor.body["selected_item_ids"])? {
-                index
-                    .0
-                    .entry(string(item)?.to_owned())
-                    .or_default()
-                    .push(id.clone());
-            }
+        if successor.body["supersedes_operation_id"] != operation.id() {
+            continue;
+        }
+        for item in values(&successor.body["selected_item_ids"])? {
+            index
+                .0
+                .entry(string(item)?.to_owned())
+                .or_default()
+                .push(id.clone());
         }
     }
     Ok(index)
@@ -281,57 +282,56 @@ struct Related {
 }
 
 impl Related {
-    async fn load(db: &mut PgConnection, operation: &Record) -> Result<Self, Fault> {
-        let mut receipts = BTreeMap::new();
-        for chunk in values(&operation.body["chunks"])? {
-            if let Some(receipt) = receipt(db, operation, chunk).await? {
-                receipts.insert(receipt.id().into(), receipt);
-            }
-        }
-        Ok(Self {
-            receipts,
-            successors: successors(db, operation).await?,
-        })
-    }
+    async fn load(db: &mut PgConnection, operation: &Record) -> Result<Self, Fault> { load_related(db, operation).await }
+    fn view(&self, operation: &Record) -> Result<Value, Fault> { build_related_view(self, operation) }
+}
 
-    fn view(&self, operation: &Record) -> Result<Value, Fault> {
-        let mut results = Vec::new();
-        let (mut committed, mut failed, mut uncommitted, mut superseded) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for chunk in values(&operation.body["chunks"])? {
-            let ids = item_ids(values(&chunk["items"])?)?;
-            let mut result = chunk.clone();
-            let receipt = self.receipts.get(string(&chunk["id"])?);
-            if let Some(receipt) = receipt {
-                result["receipt"] = receipt.body.clone();
-            }
-            let replacements = self.successors.replacements(&ids);
-            let (state, target) = match receipt.map(|record| &record.body["state"]) {
-                Some(state) if state == "committed" => ("committed", &mut committed),
-                _ if !replacements.is_empty() => {
-                    result["successor_operation_ids"] = json!(replacements);
-                    ("superseded", &mut superseded)
-                }
-                Some(_) => ("failed", &mut failed),
-                None => ("uncommitted", &mut uncommitted),
-            };
-            target.extend(ids);
-            result["state"] = json!(state);
-            results.push(result);
-        }
-        let mut view = operation.body.clone();
-        view["chunk_results"] = json!(results);
-        view["counts"] = json!({
-            "selected":values(&operation.body["selected_item_ids"])?.len(),
-            "committed":committed.len(),"failed":failed.len(),"uncommitted":uncommitted.len(),
-            "superseded":superseded.len()
-        });
-        view["committed_item_ids"] = json!(committed);
-        view["failed_item_ids"] = json!(failed);
-        view["uncommitted_item_ids"] = json!(uncommitted);
-        view["superseded_item_ids"] = json!(superseded);
-        Ok(view)
+async fn load_related(db: &mut PgConnection, operation: &Record) -> Result<Related, Fault> {
+    let mut receipts = BTreeMap::new();
+    for chunk in values(&operation.body["chunks"])? {
+        if let Some(receipt) = receipt(db, operation, chunk).await? { receipts.insert(receipt.id().into(), receipt); }
     }
+    Ok(Related { receipts, successors: successors(db, operation).await? })
+}
+
+fn classify_chunk(related: &Related, chunk: &Value, ids: &[&str]) -> Result<(Value, &'static str), Fault> {
+    let mut result = chunk.clone();
+    let receipt = related.receipts.get(string(&chunk["id"])?);
+    if let Some(receipt) = receipt { result["receipt"] = receipt.body.clone(); }
+    let replacements = related.successors.replacements(ids);
+    let state = match receipt.map(|record| &record.body["state"]) {
+        Some(state) if state == "committed" => "committed",
+        _ if !replacements.is_empty() => { result["successor_operation_ids"] = json!(replacements); "superseded" }
+        Some(_) => "failed",
+        None => "uncommitted",
+    };
+    result["state"] = json!(state);
+    Ok((result, state))
+}
+
+fn build_related_view(related: &Related, operation: &Record) -> Result<Value, Fault> {
+    let mut results = Vec::new();
+    let (mut committed, mut failed, mut uncommitted, mut superseded) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for chunk in values(&operation.body["chunks"])? {
+        let ids = item_ids(values(&chunk["items"])?)?;
+        let (result, state) = classify_chunk(related, chunk, &ids)?;
+        match state {
+            "committed" => committed.extend(ids),
+            "superseded" => superseded.extend(ids),
+            "failed" => failed.extend(ids),
+            _ => uncommitted.extend(ids),
+        }
+        results.push(result);
+    }
+    let mut view = operation.body.clone();
+    view["chunk_results"] = json!(results);
+    view["counts"] = json!({"selected":values(&operation.body["selected_item_ids"])?.len(),
+        "committed":committed.len(),"failed":failed.len(),"uncommitted":uncommitted.len(),"superseded":superseded.len()});
+    view["committed_item_ids"] = json!(committed);
+    view["failed_item_ids"] = json!(failed);
+    view["uncommitted_item_ids"] = json!(uncommitted);
+    view["superseded_item_ids"] = json!(superseded);
+    Ok(view)
 }
 
 struct Supersession<'a> {
@@ -340,43 +340,31 @@ struct Supersession<'a> {
     selected_ids: &'a [&'a str],
 }
 async fn add_supersession(
-    db: &mut PgConnection,
-    project: &str,
-    args: &Value,
-    input: Supersession<'_>,
-    fields: &mut Value,
-    refs: &mut Vec<Value>,
+    db: &mut PgConnection, project: &str, args: &Value,
+    Supersession { round, action, selected_ids }: Supersession<'_>,
+    fields: &mut Value, refs: &mut Vec<Value>,
 ) -> Result<(), Fault> {
-    let Supersession {
-        round,
-        action,
-        selected_ids,
-    } = input;
     if let Some(prior_id) = args.get("supersedes_operation_id") {
         let prior = get(db, project, OPERATION, prior_id).await?;
-        if prior.body["round_id"] != round.id() || prior.body["action"] != *action {
-            return Err(rule("INVALID_INPUT"));
-        }
+        if prior.body["round_id"] != round.id() || prior.body["action"] != *action { return Err(rule("INVALID_INPUT")); }
         let related = Related::load(db, &prior).await?;
         let view = related.view(&prior)?;
-        let eligible: BTreeSet<_> = values(&view["failed_item_ids"])?
-            .iter()
-            .chain(values(&view["uncommitted_item_ids"])?)
-            .map(string)
-            .collect::<Result<_, _>>()?;
-        if selected_ids.iter().any(|id| !eligible.contains(id)) {
-            return Err(rule("MEDIA_BULK_COMMITTED"));
-        }
-        let selected_ids: BTreeSet<_> = selected_ids.iter().copied().collect();
-        for original in values(&prior.body["chunks"])? {
-            let members: BTreeSet<_> = item_ids(values(&original["items"])?)?.into_iter().collect();
-            if !members.is_disjoint(&selected_ids) && !members.is_subset(&selected_ids) {
-                return Err(rule("INVALID_INPUT"));
-            }
-        }
+        let eligible: BTreeSet<_> = values(&view["failed_item_ids"])?.iter()
+            .chain(values(&view["uncommitted_item_ids"])?).map(string).collect::<Result<_, _>>()?;
+        if selected_ids.iter().any(|id| !eligible.contains(id)) { return Err(rule("MEDIA_BULK_COMMITTED")); }
+        check_superseded_chunks(&prior, selected_ids)?;
         fields["supersedes_operation_id"] = json!(prior.id());
         refs.push(prior.reference());
         refs.extend(related.receipts.values().map(Record::reference));
+    }
+    Ok(())
+}
+
+fn check_superseded_chunks(prior: &Record, selected_ids: &[&str]) -> Result<(), Fault> {
+    let selected_ids: BTreeSet<_> = selected_ids.iter().copied().collect();
+    for original in values(&prior.body["chunks"])? {
+        let members: BTreeSet<_> = item_ids(values(&original["items"])?)?.into_iter().collect();
+        if !members.is_disjoint(&selected_ids) && !members.is_subset(&selected_ids) { return Err(rule("INVALID_INPUT")); }
     }
     Ok(())
 }

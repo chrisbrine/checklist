@@ -148,11 +148,7 @@ impl MentionCase<'_> {
             );
             assert_eq!(reply["data"]["ordinary_routing"], "tagged_top_level");
             assert_eq!(reply["data"]["mentions"][0]["project_id"], PROJECT);
-            if let Some(saved) = &saved {
-                assert_eq!(saved, &reply);
-            } else {
-                saved = Some(reply);
-            }
+            assert_eq!(saved.get_or_insert_with(|| reply.clone()), &reply);
         }
         let consumed = self
             .call("message_send", note.clone(), StatusCode::CONFLICT)

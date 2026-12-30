@@ -37,10 +37,12 @@ impl<'a> Fields<'a> {
     }
 
     fn closed(&self, allowed: &[&str]) -> Result<(), Fault> {
-        for field in self.map.keys() {
-            if !allowed.contains(&field.as_str()) {
-                return Err(self.error(field, "is not a v1 field"));
-            }
+        if let Some(field) = self
+            .map
+            .keys()
+            .find(|field| !allowed.contains(&field.as_str()))
+        {
+            return Err(self.error(field, "is not a v1 field"));
         }
         Ok(())
     }
@@ -115,9 +117,7 @@ pub fn validate<'a>(source: &'a Value, canonical: &str, body: &str) -> Result<En
             "markdown" => block.closed(&["block_id", "type", "fallback"])?,
             "table" => table(&block, &mut rows)?,
             "chart" => chart(&block, &mut points)?,
-            "html" => {
-                html_block(&block, &mut html_nodes, &mut css_rules)?;
-            }
+            "html" => html_block(&block, &mut html_nodes, &mut css_rules)?,
             "media" => media.push(media_ref(&block, id)?),
             _ => unreachable!("closed block type"),
         }
@@ -167,15 +167,16 @@ fn table(block: &Fields<'_>, total: &mut usize) -> Result<(), Fault> {
         let path = format!("rows[{index}]");
         let cells = row
             .as_array()
-            .filter(|cells| cells.len() == columns.len())
+            .filter(|c| c.len() == columns.len())
             .ok_or_else(|| block.error(&path, "must have exactly one cell per column"))?;
-        for (index, cell) in cells.iter().enumerate() {
-            if cell.as_str().is_none_or(|text| text.len() > 2_000) {
-                return Err(block.error(
-                    &format!("{path}[{index}]"),
-                    "must be text of at most 2,000 bytes",
-                ));
-            }
+        let bad = cells
+            .iter()
+            .position(|cell| cell.as_str().is_none_or(|t| t.len() > 2_000));
+        if let Some(col) = bad {
+            return Err(block.error(
+                &format!("{path}[{col}]"),
+                "must be text of at most 2,000 bytes",
+            ));
         }
     }
     block.optional_text("caption", 4_000)
@@ -207,16 +208,7 @@ fn chart(block: &Fields<'_>, total: &mut usize) -> Result<(), Fault> {
         if *total > 1_000 {
             return Err(series.error("points", "the message exceeds 1,000 chart points"));
         }
-        for (index, item) in points.iter().enumerate() {
-            let point = Fields::new(item, format!("{}.points[{index}]", series.path))?;
-            point.closed(&["x", "y"])?;
-            point.finite("y")?;
-            if kind == "bar" {
-                point.text("x", 2_000)?;
-            } else {
-                point.finite("x")?;
-            }
-        }
+        validate_chart_points(&series, kind, points)?;
         series.text("label", 2_000)?;
     }
     block.text("x_label", 2_000)?;
@@ -224,6 +216,20 @@ fn chart(block: &Fields<'_>, total: &mut usize) -> Result<(), Fault> {
     block.optional_text("x_unit", 200)?;
     block.optional_text("y_unit", 200)?;
     block.optional_text("caption", 4_000)
+}
+
+fn validate_chart_points(series: &Fields<'_>, kind: &str, points: &[Value]) -> Result<(), Fault> {
+    for (index, item) in points.iter().enumerate() {
+        let point = Fields::new(item, format!("{}.points[{index}]", series.path))?;
+        point.closed(&["x", "y"])?;
+        point.finite("y")?;
+        if kind == "bar" {
+            point.text("x", 2_000)?;
+        } else {
+            point.finite("x")?;
+        }
+    }
+    Ok(())
 }
 
 fn media_ref<'a>(block: &Fields<'a>, id: &'a str) -> Result<Media<'a>, Fault> {

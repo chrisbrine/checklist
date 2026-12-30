@@ -172,26 +172,32 @@ async fn quiet_https_event_stream_delivers_two_heartbeats() {
     assert_eq!(reply.status(), StatusCode::OK);
     assert_eq!(reply.headers()[header::CONTENT_TYPE], "text/event-stream");
 
-    let mut wire = Vec::new();
-    tokio::time::timeout(std::time::Duration::from_secs(40), async {
-        while wire
-            .windows(b": heartbeat\n\n".len())
-            .filter(|frame| *frame == b": heartbeat\n\n")
-            .count()
-            < 2
-        {
-            let bytes = reply
-                .chunk()
-                .await
-                .unwrap()
-                .expect("quiet HTTPS stream closed before its heartbeat");
-            wire.extend_from_slice(&bytes);
-            assert!(wire.len() < 4096, "the quiet stream must stay bounded");
-        }
-    })
+    let wire = tokio::time::timeout(
+        std::time::Duration::from_secs(40),
+        read_two_heartbeats(&mut reply),
+    )
     .await
     .expect("the quiet HTTPS stream must deliver successive heartbeats");
     assert!(wire.starts_with(b"event: ready\n"));
+}
+
+async fn read_two_heartbeats(reply: &mut reqwest::Response) -> Vec<u8> {
+    let mut wire = Vec::new();
+    while wire
+        .windows(b": heartbeat\n\n".len())
+        .filter(|frame| *frame == b": heartbeat\n\n")
+        .count()
+        < 2
+    {
+        let bytes = reply
+            .chunk()
+            .await
+            .unwrap()
+            .expect("quiet HTTPS stream closed before its heartbeat");
+        wire.extend_from_slice(&bytes);
+        assert!(wire.len() < 4096, "the quiet stream must stay bounded");
+    }
+    wire
 }
 
 #[checklist_test_pg::pg_test]

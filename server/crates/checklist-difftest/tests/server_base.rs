@@ -212,15 +212,7 @@ async fn stalled_operator_connections_release_capacity() {
     kept.write_all(format!("HEAD /metrics HTTP/1.1\r\nHost: {operator_addr}\r\n\r\n").as_bytes())
         .await
         .unwrap();
-    let mut response_header = Vec::new();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !response_header.ends_with(b"\r\n\r\n") {
-            assert!(response_header.len() < 4096);
-            response_header.push(kept.read_u8().await.unwrap());
-        }
-    })
-    .await
-    .unwrap();
+    let response_header = tokio::time::timeout(Duration::from_secs(2), read_http_head(&mut kept)).await.unwrap();
     assert!(response_header.starts_with(b"HTTP/1.1 405"));
     kept.write_all(b"GET /metrics HTTP/1.1\r\nHost:")
         .await
@@ -366,6 +358,10 @@ async fn check_stalled_uploads(pid: u32, url: &str, client: &reqwest::Client) {
 #[tokio::test]
 #[ignore = "launched by the server base process test"]
 async fn server_entry() {
+    run_server_entry().await;
+}
+
+async fn run_server_entry() {
     if std::env::var_os("CHECKLIST_TEST_SERVER_BASE_CHILD").is_none() {
         return;
     }
@@ -381,6 +377,12 @@ async fn server_entry() {
     checklist_server::base::run_with_routes(plaintext_output::fixture_routes(), documents)
         .await
         .unwrap();
+}
+
+async fn read_http_head(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") { assert!(head.len() < 4096); head.push(stream.read_u8().await.unwrap()); }
+    head
 }
 
 struct ServerTestChild(process::Child);
@@ -417,41 +419,27 @@ impl ServerTestChild {
     }
 
     async fn wait_endpoint(&mut self, endpoint: &checklist_client::transport::Endpoint) {
-        tokio::time::timeout(Duration::from_secs(5), self.poll_health(endpoint))
-            .await
-            .expect("server became live");
+        tokio::time::timeout(Duration::from_secs(5), poll_child_health(&mut self.0, endpoint)).await.expect("server became live");
     }
 
-    async fn poll_health(&mut self, endpoint: &checklist_client::transport::Endpoint) {
-        loop {
-            assert!(self.0.try_wait().unwrap().is_none(), "server exited");
-            if endpoint.check_health().await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
     async fn stop(&mut self) {
-        assert!(
-            process::Command::new("kill")
-                .args(["-TERM", &self.0.id().to_string()])
-                .status()
-                .unwrap()
-                .success()
-        );
-        tokio::time::timeout(Duration::from_secs(6), self.poll_shutdown())
-            .await
-            .expect("server shut down");
+        assert!(process::Command::new("kill").args(["-TERM", &self.0.id().to_string()]).status().unwrap().success());
+        tokio::time::timeout(Duration::from_secs(6), poll_child_shutdown(&mut self.0)).await.expect("server shut down");
     }
+}
 
-    async fn poll_shutdown(&mut self) {
-        loop {
-            if let Some(status) = self.0.try_wait().unwrap() {
-                assert!(status.success(), "server shutdown failed");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+async fn poll_child_health(child: &mut process::Child, endpoint: &checklist_client::transport::Endpoint) {
+    loop {
+        assert!(child.try_wait().unwrap().is_none(), "server exited");
+        if endpoint.check_health().await.is_ok() { break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn poll_child_shutdown(child: &mut process::Child) {
+    loop {
+        if let Some(status) = child.try_wait().unwrap() { assert!(status.success(), "server shutdown failed"); break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 impl Drop for ServerTestChild {

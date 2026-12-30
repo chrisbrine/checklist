@@ -11,32 +11,6 @@ use checklist_store_projects::{
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-async fn has_duplicate(
-    db: &mut PgConnection,
-    p: &str,
-    source: &str,
-    target: &str,
-    kind: &str,
-) -> Result<bool, Error> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(
-            SELECT 1 FROM checklist.relations
-            WHERE project_id=$1 AND source_task_id=$2 AND relation=$4 AND target_task_id=$3
-              AND state<>'removed'
-            UNION ALL
-            SELECT 1 FROM checklist.relations
-            WHERE $4='related_to' AND project_id=$1 AND source_task_id=$3 AND relation='related_to'
-              AND target_task_id=$2 AND state<>'removed'
-        )",
-    )
-    .bind(p)
-    .bind(source)
-    .bind(target)
-    .bind(kind)
-    .fetch_one(db)
-    .await?)
-}
-
 async fn validate(
     db: &mut PgConnection,
     p: &str,
@@ -54,36 +28,62 @@ async fn validate(
     if state == "removed" {
         return Ok(());
     }
-    if has_duplicate(db, p, source, target, kind).await? {
+    let dup: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM checklist.relations
+            WHERE project_id=$1 AND source_task_id=$2 AND relation=$4 AND target_task_id=$3
+              AND state<>'removed'
+            UNION ALL
+            SELECT 1 FROM checklist.relations
+            WHERE $4='related_to' AND project_id=$1 AND source_task_id=$3 AND relation='related_to'
+              AND target_task_id=$2 AND state<>'removed'
+        )",
+    )
+    .bind(p)
+    .bind(source)
+    .bind(target)
+    .bind(kind)
+    .fetch_one(&mut *db)
+    .await?;
+    if dup {
         return Err(Fault::code("RELATION_EXISTS"));
     }
-    if matches!(kind, "depends_on" | "parent_child" | "duplicate_of") {
-        if kind == "duplicate_of" {
-            let prior: Option<String> = sqlx::query_scalar(
-                "SELECT details->>'duplicate_of_task_id' FROM checklist.tickets
-                WHERE project_id=$1 AND id=$2",
-            )
-            .bind(p)
-            .bind(source)
-            .fetch_one(&mut *db)
-            .await?;
-            if prior.as_deref().is_some_and(|id| id != target) {
-                return Err(Fault::code("ALIAS_CONFLICT"));
-            }
-        }
-        let cycle: bool = sqlx::query_scalar("WITH RECURSIVE path(id) AS (
-            SELECT $3::text COLLATE \"C\" UNION
-            SELECT next.id FROM path s CROSS JOIN LATERAL (
-                SELECT target_task_id::text AS id FROM checklist.relations
-                WHERE project_id=$1 AND source_task_id=s.id AND relation=$4 AND state<>'removed'
-                UNION SELECT details->>'duplicate_of_task_id' FROM checklist.tickets
-                    WHERE $4='duplicate_of' AND project_id=$1 AND id=s.id AND details ? 'duplicate_of_task_id'
-            ) next
-        ) SELECT EXISTS(SELECT 1 FROM path WHERE id=$2)")
-            .bind(p).bind(source).bind(target).bind(kind).fetch_one(&mut *db).await?;
-        if cycle {
-            return Err(Fault::code("RELATION_CYCLE"));
-        }
+    if !matches!(kind, "depends_on" | "parent_child" | "duplicate_of") {
+        return Ok(());
+    }
+    if kind == "duplicate_of" {
+        check_duplicate_alias(db, p, source, target).await?;
+    }
+    let cycle: bool = sqlx::query_scalar("WITH RECURSIVE path(id) AS (
+        SELECT $3::text COLLATE \"C\" UNION
+        SELECT next.id FROM path s CROSS JOIN LATERAL (
+            SELECT target_task_id::text AS id FROM checklist.relations
+            WHERE project_id=$1 AND source_task_id=s.id AND relation=$4 AND state<>'removed'
+            UNION SELECT details->>'duplicate_of_task_id' FROM checklist.tickets
+                WHERE $4='duplicate_of' AND project_id=$1 AND id=s.id AND details ? 'duplicate_of_task_id'
+        ) next
+    ) SELECT EXISTS(SELECT 1 FROM path WHERE id=$2)")
+        .bind(p).bind(source).bind(target).bind(kind).fetch_one(&mut *db).await?;
+    (!cycle)
+        .then_some(())
+        .ok_or_else(|| Fault::code("RELATION_CYCLE"))
+}
+
+async fn check_duplicate_alias(
+    db: &mut PgConnection,
+    p: &str,
+    source: &str,
+    target: &str,
+) -> Result<(), Fault> {
+    let prior: Option<String> = sqlx::query_scalar(
+        "SELECT details->>'duplicate_of_task_id' FROM checklist.tickets WHERE project_id=$1 AND id=$2",
+    )
+    .bind(p)
+    .bind(source)
+    .fetch_one(db)
+    .await?;
+    if prior.as_deref().is_some_and(|id| id != target) {
+        return Err(Fault::code("ALIAS_CONFLICT"));
     }
     Ok(())
 }

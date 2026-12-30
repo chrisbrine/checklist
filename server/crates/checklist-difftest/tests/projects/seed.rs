@@ -69,12 +69,7 @@ impl Seed<'_> {
                 VALUES($1,$2,1,$3,'fixture','system','system','note','all',$4,statement_timestamp())")
                 .bind(project).bind(id).bind(args["task_id"].as_str()).bind(body).execute(db).await.unwrap();
         } else {
-            let reference = args["target"].as_str().unwrap();
-            let nested = if args["nested_key"] == true {
-                json!({(reference):true})
-            } else {
-                json!({"value":reference})
-            };
+            let nested = nested_ref(args);
             sqlx::query(
                 "INSERT INTO checklist.workflow_records(id,project_id,family,revision,details)
                 VALUES($1,$2,'fixture_note_ref',1,$3)",
@@ -236,21 +231,7 @@ impl Seed<'_> {
     }
 
     async fn epic_count(&self) -> Value {
-        let project = self.project;
-        let mut args = json!({"project_id":project});
-        let mut groups = Vec::new();
-        for _ in 0..2 {
-            let response = self.server.read("epic_list", &args).send().await.unwrap();
-            let result: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-            let batch = result["data"]["groups"].as_array().unwrap();
-            groups.extend(batch.iter().map(|group| group["name"].clone()));
-            if let Some(cursor) = result["data"]["next_cursor"].as_str() {
-                args["cursor"] = json!(cursor);
-            } else {
-                break;
-            }
-        }
-        json!({"names":groups})
+        collect_epic_names(self.server, self.project).await
     }
 
     async fn import_replay(&self) -> Value {
@@ -348,20 +329,8 @@ impl Seed<'_> {
         let selection = args["selection"].as_u64().unwrap_or(count as u64) as usize;
         let tasks = task_selection(&ids[..selection], 1);
         let undo = task_selection(&ids[..selection], 2);
-        let revisions: Map<_, _> = ids
-            .iter()
-            .enumerate()
-            .map(|(i, id)| {
-                (
-                    id.clone(),
-                    json!(if i < selection {
-                        args["selection_revision"].as_i64().unwrap_or(1)
-                    } else {
-                        1
-                    }),
-                )
-            })
-            .collect();
+        let selected_rev = args["selection_revision"].as_i64().unwrap_or(1);
+        let revisions = scale_revisions(&ids, selection, selected_rev);
         json!({"ids":ids,"tasks":tasks,"undo":undo,"revisions":revisions})
     }
 
@@ -430,6 +399,28 @@ impl Seed<'_> {
         .unwrap();
         json!({"deletion":result["error"]["code"],"still_exists":exists})
     }
+}
+
+fn nested_ref(args: &Value) -> Value {
+    let reference = args["target"].as_str().unwrap();
+    if args["nested_key"] == true { json!({(reference):true}) } else { json!({"value":reference}) }
+}
+
+async fn collect_epic_names(server: &Server, project: Option<&str>) -> Value {
+    let mut args = json!({"project_id":project});
+    let mut groups = Vec::new();
+    for _ in 0..2 {
+        let response = server.read("epic_list", &args).send().await.unwrap();
+        let result: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        groups.extend(result["data"]["groups"].as_array().unwrap().iter().map(|g| g["name"].clone()));
+        let Some(cursor) = result["data"]["next_cursor"].as_str() else { break };
+        args["cursor"] = json!(cursor);
+    }
+    json!({"names":groups})
+}
+
+fn scale_revisions(ids: &[String], selection: usize, selected_rev: i64) -> Map<String, Value> {
+    ids.iter().enumerate().map(|(i, id)| (id.clone(), json!(if i < selection { selected_rev } else { 1 }))).collect()
 }
 
 async fn wait_for_epic_delete(db: &PgPool) {

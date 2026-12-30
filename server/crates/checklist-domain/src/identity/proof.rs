@@ -14,50 +14,54 @@ mod proof_jcs;
 #[derive(Clone)]
 pub struct Origin(String);
 
+fn parse_origin_host_port(host_port: &str) -> Result<(String, Option<&str>), InvalidIdentity> {
+    if host_port.starts_with('[') {
+        let (ip, suffix) = host_port.split_once(']').ok_or(InvalidIdentity)?;
+        let ip = ip[1..]
+            .parse::<std::net::Ipv6Addr>()
+            .map_err(|_| InvalidIdentity)?;
+        let port = if suffix.is_empty() {
+            None
+        } else {
+            Some(suffix.strip_prefix(':').ok_or(InvalidIdentity)?)
+        };
+        return Ok((format!("[{ip}]"), port));
+    }
+    let (host, port) = host_port
+        .split_once(':')
+        .map_or((host_port, None), |(host, port)| (host, Some(port)));
+    if host.len() > 253 || !host.split('.').all(valid_hostname_label) {
+        return Err(InvalidIdentity);
+    }
+    Ok((host.to_owned(), port))
+}
+
+fn valid_hostname_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn format_canonical_origin(host: &str, port: Option<&str>) -> Result<String, InvalidIdentity> {
+    let Some(port) = port else {
+        return Ok(format!("https://{host}"));
+    };
+    let port = port.parse::<u16>().map_err(|_| InvalidIdentity)?;
+    if port == 0 || port == 443 {
+        return Err(InvalidIdentity);
+    }
+    Ok(format!("https://{host}:{port}"))
+}
+
 impl Origin {
     pub fn parse(value: &str) -> Result<Self, InvalidIdentity> {
         let host_port = value.strip_prefix("https://").ok_or(InvalidIdentity)?;
-        let (host, port) = if host_port.starts_with('[') {
-            let (ip, suffix) = host_port.split_once(']').ok_or(InvalidIdentity)?;
-            let ip = ip[1..]
-                .parse::<std::net::Ipv6Addr>()
-                .map_err(|_| InvalidIdentity)?;
-            let host = format!("[{ip}]");
-            let port = if suffix.is_empty() {
-                None
-            } else {
-                Some(suffix.strip_prefix(':').ok_or(InvalidIdentity)?)
-            };
-            (host, port)
-        } else {
-            let (host, port) = host_port
-                .split_once(':')
-                .map_or((host_port, None), |(host, port)| (host, Some(port)));
-            if host.len() > 253
-                || !host.split('.').all(|label| {
-                    !label.is_empty()
-                        && label.len() <= 63
-                        && !label.starts_with('-')
-                        && !label.ends_with('-')
-                        && label
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                })
-            {
-                return Err(InvalidIdentity);
-            }
-            (host.to_owned(), port)
-        };
-        let canonical = match port {
-            Some(port) => {
-                let port = port.parse::<u16>().map_err(|_| InvalidIdentity)?;
-                if port == 0 || port == 443 {
-                    return Err(InvalidIdentity);
-                }
-                format!("https://{host}:{port}")
-            }
-            None => format!("https://{host}"),
-        };
+        let (host, port) = parse_origin_host_port(host_port)?;
+        let canonical = format_canonical_origin(&host, port)?;
         if canonical != value {
             return Err(InvalidIdentity);
         }

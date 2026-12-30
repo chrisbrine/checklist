@@ -33,60 +33,67 @@ impl Moves {
     }
 
     fn validate(&self) -> Result<()> {
-        let mut sources = BTreeSet::new();
-        let mut destinations = BTreeSet::new();
-        for entry in &self.0 {
-            let from = (entry.rule.as_str(), entry.from.as_str());
-            let to = (entry.rule.as_str(), entry.to.as_str());
-            if [from.0, from.1, to.1]
-                .iter()
-                .any(|value| value.trim().is_empty())
-                || from == to
-                || !sources.insert(from)
-                || !destinations.insert(to)
-            {
-                return Err(format!(
-                    "invalid or duplicate baseline move: {} {} -> {}",
-                    from.0, from.1, to.1
-                )
-                .into());
-            }
-        }
-        Ok(())
+        validate_moves(&self.0)
     }
 
     pub(super) fn added_key_issues(&self, old: &Index<'_>, new: &Index<'_>) -> Vec<String> {
-        let sources: BTreeMap<Key<'_>, _> = self
-            .0
-            .iter()
-            .map(|entry| {
-                (
-                    (entry.rule.as_str(), entry.to.as_str()),
-                    entry.from.as_str(),
-                )
-            })
-            .collect();
-        new.iter()
-            .filter(|(key, _)| !old.contains_key(*key))
-            .filter_map(|(&(rule, subject), entry)| {
-                let source = sources.get(&(rule, subject)).map(|source| (rule, *source));
-                let prior = source
-                    .filter(|key| !new.contains_key(key))
-                    .and_then(|key| old.get(&key));
-                match prior {
-                    Some(prior) if entry.cap > prior.cap => Some(format!(
-                        "moved baseline cap grew: {rule} {subject} ({} > {})",
-                        entry.cap, prior.cap
-                    )),
-                    Some(prior) if entry.origin != prior.origin => {
-                        Some(format!("moved baseline origin changed: {rule} {subject}"))
-                    }
-                    Some(_) => None,
-                    None => Some(format!("new baseline entry: {rule} {subject}")),
-                }
-            })
-            .collect()
+        collect_added_key_issues(&self.0, old, new)
     }
+}
+
+fn validate_moves(moves: &[Move]) -> Result<()> {
+    let mut sources = BTreeSet::new();
+    let mut destinations = BTreeSet::new();
+    for entry in moves {
+        let from = (entry.rule.as_str(), entry.from.as_str());
+        let to = (entry.rule.as_str(), entry.to.as_str());
+        if [from.0, from.1, to.1]
+            .iter()
+            .any(|value| value.trim().is_empty())
+            || from == to
+            || !sources.insert(from)
+            || !destinations.insert(to)
+        {
+            return Err(format!(
+                "invalid or duplicate baseline move: {} {} -> {}",
+                from.0, from.1, to.1
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn collect_added_key_issues(moves: &[Move], old: &Index<'_>, new: &Index<'_>) -> Vec<String> {
+    let sources: BTreeMap<Key<'_>, _> = moves
+        .iter()
+        .map(|entry| {
+            (
+                (entry.rule.as_str(), entry.to.as_str()),
+                entry.from.as_str(),
+            )
+        })
+        .collect();
+    new.iter()
+        .filter(|(key, _)| !old.contains_key(*key))
+        .filter_map(|(&(rule, subject), entry)| {
+            let source = sources.get(&(rule, subject)).map(|source| (rule, *source));
+            let prior = source
+                .filter(|key| !new.contains_key(key))
+                .and_then(|key| old.get(&key));
+            match prior {
+                Some(prior) if entry.cap > prior.cap => Some(format!(
+                    "moved baseline cap grew: {rule} {subject} ({} > {})",
+                    entry.cap, prior.cap
+                )),
+                Some(prior) if entry.origin != prior.origin => {
+                    Some(format!("moved baseline origin changed: {rule} {subject}"))
+                }
+                Some(_) => None,
+                None => Some(format!("new baseline entry: {rule} {subject}")),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -5,11 +5,18 @@ mod credentials;
 mod items;
 mod listing;
 
-use std::fmt;
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
-use crate::model::{ExternalAction, ExternalScope, LinkCursorState, LinkMappingConfig};
-use crate::source::{EdgeRequestContext, IssueSource, ResolvedCredential};
+use crate::{
+    error::SourceError,
+    model::{
+        ExternalAction, ExternalItem, ExternalScope, LinkCursorState, LinkFilterConfig,
+        LinkMappingConfig,
+    },
+    source::{
+        ChangedItemsPage, ChangedItemsRequest, EdgeRequestContext, IssueSource, ResolvedCredential,
+    },
+};
 
 /// Inputs supplied by an adapter test harness to exercise every §1.6 conformance requirement.
 #[derive(Clone, Debug)]
@@ -63,32 +70,43 @@ impl ConformanceFailure {
 }
 
 pub(crate) fn ensure(
-    condition: bool,
+    cond: bool,
     check: &'static str,
     detail: impl Into<String>,
 ) -> Result<(), ConformanceFailure> {
-    if condition {
-        Ok(())
-    } else {
-        Err(ConformanceFailure::new(check, detail))
-    }
+    cond.then_some(())
+        .ok_or_else(|| ConformanceFailure::new(check, detail))
+}
+
+pub(crate) async fn list_changed_page(
+    source: &dyn IssueSource,
+    s: &ConformanceScenario,
+    scope: &ExternalScope,
+    cursor: &LinkCursorState,
+    limit: u32,
+) -> Result<ChangedItemsPage, SourceError> {
+    let filters = LinkFilterConfig::default();
+    let req = ChangedItemsRequest {
+        scope,
+        cursor,
+        filters: &filters,
+        limit,
+    };
+    source
+        .list_changed_items(&s.ctx, &s.valid_credential, req)
+        .await
 }
 
 pub(crate) async fn fetch_primary_item(
     source: &dyn IssueSource,
-    scenario: &ConformanceScenario,
+    s: &ConformanceScenario,
     item_id: &str,
     check: &'static str,
-) -> Result<crate::model::ExternalItem, ConformanceFailure> {
+) -> Result<ExternalItem, ConformanceFailure> {
     source
-        .fetch_item_full(
-            &scenario.ctx,
-            &scenario.valid_credential,
-            &scenario.primary_scope,
-            item_id,
-        )
+        .fetch_item_full(&s.ctx, &s.valid_credential, &s.primary_scope, item_id)
         .await
-        .map_err(|err| ConformanceFailure::new(check, format!("fetch_item_full failed: {err}")))
+        .map_err(ConformanceFailure::wrap(check, "fetch_item_full failed"))
 }
 
 impl fmt::Display for ConformanceFailure {
@@ -109,6 +127,18 @@ pub struct ConformanceReport {
     pub provider_id: String,
     pub passed_checks: Vec<&'static str>,
 }
+
+const CHECKS: &[&str] = &[
+    "registry_and_manifest",
+    "credential_validation",
+    "scope_paging",
+    "changed_items_paging_overlap_etag_and_pr_exclusion",
+    "missing_deleted_or_transferred_item",
+    "rate_limit_response",
+    "idempotent_action_and_restore_replay",
+    "oversized_fields_and_attachments",
+    "mapping_and_ref_projection",
+];
 
 /// Reusable conformance runner invoked by `CL-745` (`FakeIssueSource`) and adapter crates (`CL-752`–`CL-754`).
 pub struct ConformanceSuite {
@@ -138,17 +168,7 @@ impl ConformanceSuite {
         actions::check_mapping_and_projection(src, scenario).await?;
         Ok(ConformanceReport {
             provider_id: self.source.manifest().id.clone(),
-            passed_checks: vec![
-                "registry_and_manifest",
-                "credential_validation",
-                "scope_paging",
-                "changed_items_paging_overlap_etag_and_pr_exclusion",
-                "missing_deleted_or_transferred_item",
-                "rate_limit_response",
-                "idempotent_action_and_restore_replay",
-                "oversized_fields_and_attachments",
-                "mapping_and_ref_projection",
-            ],
+            passed_checks: CHECKS.to_vec(),
         })
     }
 }

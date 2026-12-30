@@ -104,15 +104,7 @@ impl Shim {
 
     fn finish(&mut self) {
         self.input.take();
-        let limit = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < limit {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                assert!(status.success(), "shim exited with {status}");
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("shim did not exit after the local client closed stdin");
+        wait_shim_exit(&mut self.child);
     }
 
     fn rss_kib(&self) -> usize {
@@ -594,6 +586,15 @@ async fn disconnect_broker(
         cancelled.await.unwrap();
     }
     // The original upstream attempt may have committed before the channel broke.
+}
+
+fn wait_shim_exit(child: &mut std::process::Child) {
+    let limit = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < limit {
+        if let Some(status) = child.try_wait().unwrap() { assert!(status.success(), "shim exited with {status}"); return; }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("shim did not exit after the local client closed stdin");
 }
 
 fn assert_unknown(reply: &Value, command: uuid::Uuid) {

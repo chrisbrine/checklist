@@ -117,10 +117,7 @@ impl Case {
             .submit_owner(
                 &self.db.owner.access_token,
                 signed.command(method, None, &args),
-                |db, proof| {
-                    let args = args.clone();
-                    Box::pin(async move { communication::set_owner(db, &args, &proof).await })
-                },
+                |db, proof| Box::pin(apply_owner_designation(db, args.clone(), proof)),
             )
             .await
             .unwrap();
@@ -192,19 +189,7 @@ impl Case {
             .submit_owner(
                 &self.db.owner.access_token,
                 signed.command(method, Some(PROJECT), &args),
-                |db, proof| {
-                    let args = args.clone();
-                    Box::pin(async move {
-                        communication::apply(
-                            db,
-                            method,
-                            PROJECT,
-                            &args,
-                            communication::Author::Owner(&proof),
-                        )
-                        .await
-                    })
-                },
+                |db, proof| Box::pin(apply_owner_note(db, method, args.clone(), proof)),
             )
             .await
             .unwrap();
@@ -553,6 +538,18 @@ async fn assert_health_notices(case: &Case, auth: &Authority) {
 #[path = "history_pages.rs"]
 mod history_pages;
 pub(crate) use history_pages::{boundaries, designation, hole};
+
+async fn apply_owner_designation(
+    db: &mut sqlx::PgConnection, args: Value, proof: checklist_store_runtime::identity::VerifiedOwner,
+) -> Result<checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>, Error> {
+    communication::set_owner(db, &args, &proof).await
+}
+
+async fn apply_owner_note(
+    db: &mut sqlx::PgConnection, method: &'static str, args: Value, proof: checklist_store_runtime::identity::VerifiedOwner,
+) -> Result<checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>, Error> {
+    communication::apply(db, method, PROJECT, &args, communication::Author::Owner(&proof)).await
+}
 
 #[path = "history_reads.rs"]
 mod history_reads;

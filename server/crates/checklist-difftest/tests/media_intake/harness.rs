@@ -110,34 +110,7 @@ impl Harness {
             "SELECT EXISTS(SELECT FROM checklist.media_records WHERE project_id=$1 AND id='plain-text')",
         ).bind(PROJECT).fetch_one(&mut *db).await.unwrap();
         if !exists {
-            let schema = json!({"schema_version":1,"id":"plain-text","name":"Text",
-                "fields":[{"id":"votes","kind":"number"}],
-                "slots":[{"id":"text","kind":"text","required":true},{"id":"sound","kind":"audio"}],"max_candidates":4});
-            for (id, family, body) in [
-                (
-                    "plain-text",
-                    "media_review_type",
-                    json!({
-                        "id":"plain-text","project_id":PROJECT,"revision":1,"state":"enabled","title":"Text",
-                        "draft_revision_id":"plain-text-v1","adopted_revision_id":"plain-text-v1",
-                        "adoptions":[{"type_revision_id":"plain-text-v1"}],"enabled":true,
-                        "created_at":"2026-12-02T00:00:00Z","record_references":[]
-                    }),
-                ),
-                (
-                    "plain-text-v1",
-                    "media_review_type_revision",
-                    json!({
-                        "id":"plain-text-v1","project_id":PROJECT,"revision":1,"type_id":"plain-text",
-                        "schema":schema,"rubric":"","created_at":"2026-12-02T00:00:00Z","record_references":[]
-                    }),
-                ),
-            ] {
-                sqlx::query("INSERT INTO checklist.media_records(id,project_id,revision,family,type_id,state,details,authored_at)
-                    VALUES($1,$2,1,$3,$4,$5,$6,clock_timestamp())")
-                    .bind(id).bind(PROJECT).bind(family).bind(body["type_id"].as_str())
-                    .bind(body["state"].as_str()).bind(&body).execute(&mut *db).await.unwrap();
-            }
+            seed_plain_text_type(&mut db).await;
         }
         db.commit().await.unwrap();
         let args = json!({"type_id":"plain-text","title":title});
@@ -615,6 +588,29 @@ impl Authorize for Runner {
             return Err(Error::Unauthorized);
         }
         Ok(())
+    }
+}
+
+async fn seed_plain_text_type(db: &mut PgConnection) {
+    let schema = json!({"schema_version":1,"id":"plain-text","name":"Text",
+        "fields":[{"id":"votes","kind":"number"}],
+        "slots":[{"id":"text","kind":"text","required":true},{"id":"sound","kind":"audio"}],"max_candidates":4});
+    for (id, family, body) in [
+        ("plain-text", "media_review_type", json!({
+            "id":"plain-text","project_id":PROJECT,"revision":1,"state":"enabled","title":"Text",
+            "draft_revision_id":"plain-text-v1","adopted_revision_id":"plain-text-v1",
+            "adoptions":[{"type_revision_id":"plain-text-v1"}],"enabled":true,
+            "created_at":"2026-12-02T00:00:00Z","record_references":[]
+        })),
+        ("plain-text-v1", "media_review_type_revision", json!({
+            "id":"plain-text-v1","project_id":PROJECT,"revision":1,"type_id":"plain-text",
+            "schema":schema,"rubric":"","created_at":"2026-12-02T00:00:00Z","record_references":[]
+        })),
+    ] {
+        sqlx::query("INSERT INTO checklist.media_records(id,project_id,revision,family,type_id,state,details,authored_at)
+            VALUES($1,$2,1,$3,$4,$5,$6,clock_timestamp())")
+            .bind(id).bind(PROJECT).bind(family).bind(body["type_id"].as_str())
+            .bind(body["state"].as_str()).bind(&body).execute(&mut *db).await.unwrap();
     }
 }
 

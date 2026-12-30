@@ -243,22 +243,28 @@ mod tests {
             json!({"progress":"captured progress"}),
             json!({"known_wait":"fixture wait"}),
         ] {
-            let mut args = answer;
-            args["expected_revision"] = json!(7);
-            args["request_id"] = json!("health-request");
-            let mut explicit = args.clone();
-            explicit["task_id"] = json!("task-one");
-            for supplied in [&args, &explicit] {
-                let (normalized, answer) = command_answer("task-one", supplied, &mutation).unwrap();
-                assert_eq!(normalized["task_id"], "task-one");
-                assert_eq!(answer.request_id, "health-request");
-                assert_eq!(answer.expected_revision, 7);
-            }
-            args["task_id"] = json!("other-task");
-            assert!(matches!(
-                command_answer("task-one", &args, &mutation),
-                Err(Error::InvalidInput)
-            ));
+            check_normalized_answer(answer, &mutation);
         }
+    }
+
+    fn check_normalized_answer(
+        mut args: serde_json::Value,
+        mutation: &checklist_store_runtime::identity::Mutation<'_>,
+    ) {
+        args["expected_revision"] = json!(7);
+        args["request_id"] = json!("health-request");
+        let mut explicit = args.clone();
+        explicit["task_id"] = json!("task-one");
+        for supplied in [&args, &explicit] {
+            let (normalized, answer) = command_answer("task-one", supplied, mutation).unwrap();
+            assert_eq!(normalized["task_id"], "task-one");
+            assert_eq!(answer.request_id, "health-request");
+            assert_eq!(answer.expected_revision, 7);
+        }
+        args["task_id"] = json!("other-task");
+        assert!(matches!(
+            command_answer("task-one", &args, mutation),
+            Err(Error::InvalidInput)
+        ));
     }
 }

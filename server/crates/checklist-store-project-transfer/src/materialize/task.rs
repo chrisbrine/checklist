@@ -84,57 +84,79 @@ impl Mapper<'_> {
         taxonomy: &mut Taxonomy,
     ) -> Result<(String, BTreeSet<String>), Fault> {
         let mut made = Vec::new();
-        let status = if let Some(status) = self.mapped("status", &raw["status_id"]) {
-            status.to_owned()
-        } else {
-            let signature = status_signature(raw);
-            if let Some(status) = taxonomy.fallback_status.get(&signature) {
-                status.clone()
-            } else {
-                let category = match raw["state"].as_str() {
-                    Some("done") => "done",
-                    Some("canceled" | "cancelled" | "split") => "canceled",
-                    Some("parked" | "later" | "blocked" | "you") => "parked",
-                    _ => "queued",
-                };
-                let status = id();
-                taxonomy
-                    .status(
-                        db,
-                        self.project,
-                        StatusInput {
-                            id: &status,
-                            name: &format!("Imported {signature}"),
-                            category,
-                            raw: &json!({"sort_order":999}),
-                        },
-                    )
-                    .await?;
-                taxonomy.fallback_status.insert(signature, status.clone());
-                made.push(("statuses", status.clone()));
-                status
+        let status = match self.mapped("status", &raw["status_id"]) {
+            Some(status) => status.to_owned(),
+            None => {
+                self.resolve_fallback_status(db, raw, taxonomy, &mut made)
+                    .await?
             }
         };
-
         let mut tags: BTreeSet<String> = strings(&raw["tag_ids"])
             .filter_map(|tag| self.lookup("tag", tag).map(str::to_owned))
             .collect();
         for name in strings(&raw["tags"]) {
-            if let Some(tag) = taxonomy.fallback_tag.get(name) {
-                tags.insert(tag.clone());
-            } else {
-                let tag = id();
-                taxonomy
-                    .tag(db, self.project, &tag, name, &Value::Null)
-                    .await?;
-                taxonomy.fallback_tag.insert(name.into(), tag.clone());
-                tags.insert(tag.clone());
-                made.push(("tags", tag));
-            }
+            tags.insert(
+                self.resolve_fallback_tag(db, name, taxonomy, &mut made)
+                    .await?,
+            );
         }
         for (table, id) in made {
             self.record(table, id);
         }
         Ok((status, tags))
+    }
+
+    async fn resolve_fallback_status(
+        &self,
+        db: &mut PgConnection,
+        raw: &Value,
+        taxonomy: &mut Taxonomy,
+        made: &mut Vec<(&'static str, String)>,
+    ) -> Result<String, Fault> {
+        let signature = status_signature(raw);
+        if let Some(status) = taxonomy.fallback_status.get(&signature) {
+            return Ok(status.clone());
+        }
+        let category = match raw["state"].as_str() {
+            Some("done") => "done",
+            Some("canceled" | "cancelled" | "split") => "canceled",
+            Some("parked" | "later" | "blocked" | "you") => "parked",
+            _ => "queued",
+        };
+        let status = id();
+        taxonomy
+            .status(
+                db,
+                self.project,
+                StatusInput {
+                    id: &status,
+                    name: &format!("Imported {signature}"),
+                    category,
+                    raw: &json!({"sort_order":999}),
+                },
+            )
+            .await?;
+        taxonomy.fallback_status.insert(signature, status.clone());
+        made.push(("statuses", status.clone()));
+        Ok(status)
+    }
+
+    async fn resolve_fallback_tag(
+        &self,
+        db: &mut PgConnection,
+        name: &str,
+        taxonomy: &mut Taxonomy,
+        made: &mut Vec<(&'static str, String)>,
+    ) -> Result<String, Fault> {
+        if let Some(tag) = taxonomy.fallback_tag.get(name) {
+            return Ok(tag.clone());
+        }
+        let tag = id();
+        taxonomy
+            .tag(db, self.project, &tag, name, &Value::Null)
+            .await?;
+        taxonomy.fallback_tag.insert(name.into(), tag.clone());
+        made.push(("tags", tag.clone()));
+        Ok(tag)
     }
 }

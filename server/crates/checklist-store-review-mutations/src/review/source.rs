@@ -88,23 +88,6 @@ pub async fn source_selections(
     if !source_workflow(method) {
         return Ok(Vec::new());
     }
-    if method == "batch_complete_passing" {
-        let manifests =
-            super::batches::completion_manifests(db, project, &args["batch_id"]).await?;
-        return Ok(sqlx::query_as(
-            "SELECT DISTINCT task_id::text,attempt_id::text,
-                details->'evidence'->'source_capture'->>'capture_id'
-             FROM checklist.manifests
-             WHERE project_id=$1 AND id=ANY($2::text[]) AND attempt_id IS NOT NULL
-               AND details->'evidence'->'source_capture'->>'format'=$3
-             ORDER BY 1,2,3",
-        )
-        .bind(project)
-        .bind(manifests)
-        .bind(checklist_store_native::source_capture::FORMAT)
-        .fetch_all(db)
-        .await?);
-    }
     if matches!(
         method,
         "human_request_create" | "human_request_revise" | "human_request_answer"
@@ -193,20 +176,29 @@ async fn requests(
         if let Some(request) = attempts::load(db, project, attempt).await?.request {
             requests.insert(request);
         }
-    } else if matches!(method, "work_takeover" | "review_prepare_assessment") {
-        let reference = args["task_id"].as_str().or(args["key"].as_str());
-        if let Some(reference) = reference {
-            let ticket = checklist_store_tickets::task_ref(db, project, reference).await?;
-            if let Some(attempt) = ticket["active_attempt_id"].as_str()
-                && let Some(request) = attempts::load(db, project, attempt).await?.request
-            {
-                requests.insert(request);
-            }
-        }
+    } else if matches!(method, "work_takeover" | "review_prepare_assessment")
+        && let Some(request) = active_task_request(db, project, args).await?
+    {
+        requests.insert(request);
     }
     let requests: Vec<_> = requests.into_iter().collect();
 
     Ok(requests)
+}
+
+async fn active_task_request(
+    db: &mut PgConnection,
+    project: &str,
+    args: &Value,
+) -> Result<Option<String>> {
+    let Some(reference) = args["task_id"].as_str().or(args["key"].as_str()) else {
+        return Ok(None);
+    };
+    let ticket = checklist_store_tickets::task_ref(db, project, reference).await?;
+    let Some(attempt) = ticket["active_attempt_id"].as_str() else {
+        return Ok(None);
+    };
+    Ok(attempts::load(db, project, attempt).await?.request)
 }
 struct Selectors<'a> {
     manifest: Option<&'a str>,

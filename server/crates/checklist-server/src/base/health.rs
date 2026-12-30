@@ -84,15 +84,15 @@ impl Probes {
             .merge(profiling::routes(self.profiling.clone()))
     }
     async fn check_readiness(&self) -> Health {
-        if self.quiescing.load(Ordering::Acquire) {
-            return Health::Unavailable {
-                reason: "quiescing",
-            };
-        }
-        if self.starting.load(Ordering::Acquire) {
-            return Health::Unavailable {
-                reason: "startup_migration_pending",
-            };
+        let reason = if self.quiescing.load(Ordering::Acquire) {
+            Some("quiescing")
+        } else if self.starting.load(Ordering::Acquire) {
+            Some("startup_migration_pending")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Health::Unavailable { reason };
         }
         let Ok(permit) = self.readiness.clone().try_acquire_owned() else {
             return Health::Unavailable {
@@ -122,28 +122,22 @@ impl Probes {
                 reason: "quiescing",
             };
         }
-        use DatabaseReadiness::{ReadOnly, Schema, Unavailable, Writable};
-        let (db, s3) = results.map_or((Unavailable, false), |(db, s3)| {
-            (db.unwrap_or(Unavailable), s3.unwrap_or(false))
+        let (db, s3) = results.map_or((DatabaseReadiness::Unavailable, false), |(db, s3)| {
+            (db.unwrap_or(DatabaseReadiness::Unavailable), s3.unwrap_or(false))
         });
-        match (db, s3) {
-            (Writable, true) => Health::Ok,
-            (Schema, _) => Health::Unavailable {
-                reason: "postgres_schema_not_current",
-            },
-            (ReadOnly, _) => Health::Unavailable {
-                reason: "postgres_read_only",
-            },
-            (Unavailable, true) => Health::Unavailable {
-                reason: "postgres_unavailable",
-            },
-            (Writable, false) => Health::Unavailable {
-                reason: "object_store_unavailable",
-            },
-            (Unavailable, false) => Health::Unavailable {
-                reason: "postgres_and_object_store_unavailable",
-            },
-        }
+        classify_readiness(db, s3)
+    }
+}
+
+fn classify_readiness(db: DatabaseReadiness, s3: bool) -> Health {
+    use DatabaseReadiness::{ReadOnly, Schema, Unavailable, Writable};
+    match (db, s3) {
+        (Writable, true) => Health::Ok,
+        (Schema, _) => Health::Unavailable { reason: "postgres_schema_not_current" },
+        (ReadOnly, _) => Health::Unavailable { reason: "postgres_read_only" },
+        (Unavailable, true) => Health::Unavailable { reason: "postgres_unavailable" },
+        (Writable, false) => Health::Unavailable { reason: "object_store_unavailable" },
+        (Unavailable, false) => Health::Unavailable { reason: "postgres_and_object_store_unavailable" },
     }
 }
 async fn unsupported() -> StatusCode {

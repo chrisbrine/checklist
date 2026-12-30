@@ -25,41 +25,37 @@ impl BackupWorker {
             .stage(async |db| prune_refusal(stage_prune_batch(db, id, selection, reviewed).await))
             .await?;
         if let Some(code) = result {
-            return operation
-                .finish(async |_| {
-                    Ok(TransactionWork::new(Terminal::Failure {
-                        code: code.into(),
-                        body: None,
-                    }))
-                })
-                .await;
+            let terminal = Terminal::Failure {
+                code: code.into(),
+                body: None,
+            };
+            return finish_inline_terminal(operation, terminal).await;
         }
         match operation
             .stage(async |db| next_prune_member(db, id).await)
             .await?
         {
             Ok(value) => {
-                operation
-                    .finish(async |_| {
-                        Ok(TransactionWork::new(Terminal::Success(
-                            ReceiptBody::Inline(value),
-                        )))
-                    })
+                finish_inline_terminal(operation, Terminal::Success(ReceiptBody::Inline(value)))
                     .await
             }
-            Err(member) => {
-                let (generation, proof) = self
-                    .retire(member, async || operation.renew().await)
-                    .await?;
-                operation
-                    .stage(async move |db| {
-                        checklist_api_objects::object_retention::finish_prune(db, proof).await?;
-                        complete_prune_member(db, id, generation).await
-                    })
-                    .await?;
-                operation.yield_work().await
-            }
+            Err(member) => self.retire_manual_member(operation, id, member).await,
         }
+    }
+
+    async fn retire_manual_member(
+        &self,
+        operation: &mut PrivateOperation<'_>,
+        id: Uuid,
+        member: Retirement,
+    ) -> Result<(), Error> {
+        let (generation, proof) = self
+            .retire(member, async || operation.renew().await)
+            .await?;
+        operation
+            .stage(async move |db| finish_and_complete_prune(db, id, generation, proof).await)
+            .await?;
+        operation.yield_work().await
     }
 
     pub(super) async fn automatic_retention(&self, store: &Store) -> Result<bool, Error> {
@@ -96,19 +92,29 @@ impl BackupWorker {
         {
             Ok(value) => store.finish_backup_retention(lease, value).await?,
             Err(member) => {
-                let (generation, proof) = self
-                    .retire(member, async || store.renew_job(lease).await)
-                    .await?;
-                store
-                    .backup_retention_step(lease, async move |db| {
-                        checklist_api_objects::object_retention::finish_prune(db, proof).await?;
-                        complete_prune_member(db, key, generation).await
-                    })
-                    .await?;
-                store.defer_job(lease).await?;
+                self.retire_automatic_member(store, lease, key, member)
+                    .await?
             }
         }
         Ok(true)
+    }
+
+    async fn retire_automatic_member(
+        &self,
+        store: &Store,
+        lease: &mut checklist_store_runtime::queues::Lease,
+        key: Uuid,
+        member: Retirement,
+    ) -> Result<(), Error> {
+        let (generation, proof) = self
+            .retire(member, async || store.renew_job(lease).await)
+            .await?;
+        store
+            .backup_retention_step(lease, async move |db| {
+                finish_and_complete_prune(db, key, generation, proof).await
+            })
+            .await?;
+        store.defer_job(lease).await
     }
 
     async fn retire(
@@ -136,31 +142,43 @@ impl BackupWorker {
             return Ok(false);
         };
         for _ in 0..4 {
-            store.renew_job(&mut lease).await?;
-            let permit = WorkerPermit {
-                job_id: lease.id(),
-                owner: lease.owner(),
-                epoch: lease.epoch(),
-            };
-            let step = self.cleanup_step(kind, permit);
-            let result = renew_during(step, async || store.renew_job(&mut lease).await).await?;
-            match result {
-                Ok(Step::Finished) => {
-                    store.complete_job(&lease).await?;
-                    return Ok(true);
-                }
-                Ok(Step::Recorded | Step::Admitted) => (),
-                Err(CleanupError::Busy | CleanupError::CaptureBlocked) => break,
-                Err(error) => {
-                    store
-                        .fail_job(&lease, error.code(), FailureDisposition::SafeRetry)
-                        .await?;
-                    return Ok(false);
-                }
+            match self.drive_cleanup_turn(store, kind, &mut lease).await? {
+                CleanupTurn::Continue => (),
+                CleanupTurn::Defer => break,
+                CleanupTurn::Done(done) => return Ok(done),
             }
         }
         store.defer_job(&lease).await?;
         Ok(true)
+    }
+
+    async fn drive_cleanup_turn(
+        &self,
+        store: &Store,
+        kind: &str,
+        lease: &mut checklist_store_runtime::queues::Lease,
+    ) -> Result<CleanupTurn, Error> {
+        store.renew_job(lease).await?;
+        let permit = WorkerPermit {
+            job_id: lease.id(),
+            owner: lease.owner(),
+            epoch: lease.epoch(),
+        };
+        let step = self.cleanup_step(kind, permit);
+        match renew_during(step, async || store.renew_job(lease).await).await? {
+            Ok(Step::Finished) => {
+                store.complete_job(lease).await?;
+                Ok(CleanupTurn::Done(true))
+            }
+            Ok(Step::Recorded | Step::Admitted) => Ok(CleanupTurn::Continue),
+            Err(CleanupError::Busy | CleanupError::CaptureBlocked) => Ok(CleanupTurn::Defer),
+            Err(error) => {
+                store
+                    .fail_job(lease, error.code(), FailureDisposition::SafeRetry)
+                    .await?;
+                Ok(CleanupTurn::Done(false))
+            }
+        }
     }
     async fn cleanup_step(&self, kind: &str, permit: WorkerPermit) -> Result<Step, CleanupError> {
         if kind == "retention_bytes" {
@@ -174,6 +192,31 @@ impl BackupWorker {
             self.cleanup.step(permit).await
         }
     }
+}
+
+enum CleanupTurn {
+    Continue,
+    Defer,
+    Done(bool),
+}
+
+async fn finish_inline_terminal(
+    operation: &mut PrivateOperation<'_>,
+    terminal: Terminal,
+) -> Result<(), Error> {
+    operation
+        .finish(async move |_| Ok(TransactionWork::new(terminal)))
+        .await
+}
+
+async fn finish_and_complete_prune(
+    db: &mut sqlx::PgConnection,
+    batch_id: Uuid,
+    generation: Uuid,
+    proof: checklist_object_recovery::backups::VerifiedRetirement,
+) -> Result<(), Error> {
+    finish_prune(db, proof).await?;
+    complete_prune_member(db, batch_id, generation).await
 }
 
 fn prune_refusal(result: Result<(), PruneError>) -> Result<Option<&'static str>, Error> {

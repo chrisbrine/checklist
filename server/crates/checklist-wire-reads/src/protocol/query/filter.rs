@@ -49,31 +49,10 @@ pub(super) fn match_fields(value: &str) -> Option<Vec<String>> {
     parse_match_fields(&base64url(value)?)
 }
 
-pub(super) fn base64url(value: &str) -> Option<Vec<u8>> {
-    if value.len() % 4 == 1 || value.is_empty() {
-        return None;
-    }
-    let mut output = Vec::with_capacity(value.len() * 3 / 4);
-    let (mut pending, mut bits) = (0u16, 0);
-    for byte in value.bytes() {
-        pending = (pending << 6) | u16::from(sextet(byte)?);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            output.push((pending >> bits) as u8);
-            pending &= (1 << bits) - 1;
-        }
-    }
-    (pending == 0).then_some(output)
-}
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
-pub(super) fn sextet(byte: u8) -> Option<u8> {
-    Some(match byte {
-        b'A'..=b'Z' => byte - b'A',
-        b'a'..=b'z' => byte - b'a' + 26,
-        b'0'..=b'9' => byte - b'0' + 52,
-        b'-' => 62,
-        b'_' => 63,
-        _ => return None,
-    })
+pub(super) fn base64url(value: &str) -> Option<Vec<u8>> {
+    (!value.is_empty())
+        .then(|| URL_SAFE_NO_PAD.decode(value).ok())
+        .flatten()
 }

@@ -82,15 +82,9 @@ pub fn validate(method: Method, args: &Value) -> Result<(), Error> {
             if args
                 .get("reason")
                 .is_some_and(|v| v.as_str().is_none_or(|text| text.len() > 2000))
-                || args.get("qualification_name").is_some_and(|v| {
-                    v.as_str().is_none_or(|name| {
-                        name.is_empty()
-                            || name.len() > 64
-                            || !name
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                    })
-                })
+                || args
+                    .get("qualification_name")
+                    .is_some_and(|v| !valid_qualification_name(v))
             {
                 return Err(Error::InvalidInput);
             }
@@ -159,6 +153,16 @@ pub fn prune_args(method: Method, args: &Value) -> Result<(Selection, Option<Dig
         _ => return Err(Error::InvalidInput),
     };
     Ok((selection, reviewed))
+}
+
+fn valid_qualification_name(v: &Value) -> bool {
+    v.as_str().is_some_and(|name| {
+        !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
 }
 
 pub fn retirement_method(name: &str) -> Result<Method, Error> {

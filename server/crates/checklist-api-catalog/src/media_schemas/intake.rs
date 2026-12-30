@@ -1,4 +1,6 @@
-use super::{SchemaBuilder, collect_worker_tools};
+use super::{
+    SchemaBuilder, collect_worker_tools, schema_digest, schema_revision, schema_string, schema_uuid,
+};
 use checklist_domain::media_intake::{
     MAX_CAPTURE, MAX_PAGE, MAX_ROWS, MAX_TEXT_BYTES, MAX_TSV_BYTES, METHODS, Method,
 };
@@ -10,40 +12,26 @@ pub fn worker_tools() -> impl Iterator<Item = (Method, Value)> {
 
 fn schema(method: Method) -> Value {
     use Method::*;
-    let mut builder = SchemaBuilder::new();
-    builder.field("project_id", identifier(), true);
+    let mut b = SchemaBuilder::new();
+    let id = schema_string(4000);
+    b.field("project_id", id.clone(), true);
     if method != Get {
-        builder.field("command_id", uuid(), true);
+        b.field("command_id", schema_uuid(), true);
     }
-    if matches!(method, Preview | Publish) {
-        builder.field("round_id", identifier(), true);
+    let scope_key = if matches!(method, Preview | Publish) {
+        "round_id"
     } else {
-        builder.field("intake_id", identifier(), true);
-    }
+        "intake_id"
+    };
+    b.field(scope_key, id.clone(), true);
     if matches!(method, Revise | Confirm | Capture | Publish) {
-        builder.field("expected_revision", revision(), true);
+        b.field("expected_revision", schema_revision(), true);
     }
     if matches!(method, Preview | Revise) {
-        builder.field(
-            "mapping",
-            json!({"type":"object","additionalProperties":false,"required":["input"],
-            "properties":{"input":{"enum":["selected_files","tsv","explicit_metadata"]},
-              "candidate_grouping":{"const":"explicit_preview_only"},
-              "assignments":{"type":"array","maxItems":20,"items":{"type":"object",
-                "required":["field_id","source"],"additionalProperties":false,"properties":{
-                  "field_id":{"type":"string","maxLength":256},"source":{"oneOf":[
-                    {"type":"object","additionalProperties":false,"required":["kind","column_id"],
-                      "properties":{"kind":{"const":"column"},"column_id":{"type":"string","maxLength":256}}},
-                    {"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"enum":["stem","source_index"]}}},
-                    {"type":"object","additionalProperties":false,"required":["kind","delimiter","index"],
-                      "properties":{"kind":{"const":"stem_token"},"delimiter":{"type":"string","maxLength":32},"index":{"type":"integer","minimum":0,"maximum":63}}}
-                  ]}
-                }}}}}),
-            false,
-        );
+        b.field("mapping", mapping_schema(), false);
     }
-    method_fields(method, &mut |k, v, m| builder.field(k, v, m));
-    let mut root = builder.finish();
+    method_fields(method, &id, &mut b);
+    let mut root = b.finish();
     if method == Preview {
         root["oneOf"] =
             json!([{"required":["text"]},{"required":["tsv"]},{"required":["sources"]}]);
@@ -51,97 +39,65 @@ fn schema(method: Method) -> Value {
     root
 }
 
-fn identifier() -> Value {
-    json!({"type":"string","minLength":1,"maxLength":4000})
+fn mapping_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["input"],
+    "properties":{"input":{"enum":["selected_files","tsv","explicit_metadata"]},
+      "candidate_grouping":{"const":"explicit_preview_only"},
+      "assignments":{"type":"array","maxItems":20,"items":{"type":"object",
+        "required":["field_id","source"],"additionalProperties":false,"properties":{
+          "field_id":{"type":"string","maxLength":256},"source":{"oneOf":[
+            {"type":"object","additionalProperties":false,"required":["kind","column_id"],
+              "properties":{"kind":{"const":"column"},"column_id":{"type":"string","maxLength":256}}},
+            {"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"enum":["stem","source_index"]}}},
+            {"type":"object","additionalProperties":false,"required":["kind","delimiter","index"],
+              "properties":{"kind":{"const":"stem_token"},"delimiter":{"type":"string","maxLength":32},"index":{"type":"integer","minimum":0,"maximum":63}}}
+          ]}
+        }}}}})
 }
 
-fn revision() -> Value {
-    json!({"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64})
-}
-
-fn uuid() -> Value {
-    json!({"type":"string","format":"uuid"})
-}
-
-fn digest() -> Value {
-    json!({"type":"string","pattern":"^[0-9a-f]{64}$"})
-}
-
-fn method_fields(method: Method, field: &mut impl FnMut(&'static str, Value, bool)) {
+fn method_fields(method: Method, id: &Value, b: &mut SchemaBuilder) {
     use Method::*;
-    match method {
-        Preview => preview_fields(field),
-        Get => {
-            field(
-                "limit",
-                json!({"type":"integer","minimum":1,"maximum":MAX_PAGE}),
-                false,
-            );
-            field("cursor", json!({"type":"string","maxLength":1024}), false);
-        }
-        Revise => field(
+    let pairs: &[(&str, Value, bool)] = match method {
+        Preview => &[
+            ("sources", json!({"type":"array","minItems":1,"maxItems":MAX_ROWS,"items":{
+                "type":"object","additionalProperties":false,"required":["object_id"],"properties":{
+                    "object_id":schema_uuid(),"capture_object_id":schema_uuid(),
+                    "columns":{"type":"object","maxProperties":64,"additionalProperties":{"type":["string","number","boolean","null"]}}
+                }}}), false),
+            ("text", schema_string(MAX_TEXT_BYTES), false),
+            ("tsv", schema_string(MAX_TSV_BYTES), false),
+        ],
+        Get => &[
+            ("limit", json!({"type":"integer","minimum":1,"maximum":MAX_PAGE}), false),
+            ("cursor", json!({"type":"string","maxLength":1024}), false),
+        ],
+        Revise => &[(
             "resolutions",
             json!({"type":"array","maxItems":MAX_ROWS,"items":{
-            "type":"object","additionalProperties":false,"required":["row_id","disposition"],"properties":{
-                "row_id":identifier(),"disposition":{"enum":["include","skip"]},
-                "slot_id":{"type":"string","maxLength":256},"group_id":{"type":"string","maxLength":256},
-                "title":{"type":"string","maxLength":2000}
-            }}}),
+                "type":"object","additionalProperties":false,"required":["row_id","disposition"],"properties":{
+                    "row_id":id,"disposition":{"enum":["include","skip"]},
+                    "slot_id":{"type":"string","maxLength":256},"group_id":{"type":"string","maxLength":256},
+                    "title":{"type":"string","maxLength":2000}
+                }}}),
             false,
-        ),
-        Confirm => {
-            field("plan_id", identifier(), true);
-            field("plan_digest", digest(), true);
-        }
-        Capture => {
-            field("plan_id", identifier(), true);
-            field(
-                "row_ids",
-                json!({"type":"array","minItems":1,"maxItems":MAX_CAPTURE,"uniqueItems":true,"items":identifier()}),
-                true,
-            );
-        }
-        Publish => publish_fields(field),
+        )],
+        Confirm => &[("plan_id", id.clone(), true), ("plan_digest", schema_digest(), true)],
+        Capture => &[
+            ("plan_id", id.clone(), true),
+            ("row_ids", json!({"type":"array","minItems":1,"maxItems":MAX_CAPTURE,"uniqueItems":true,"items":id}), true),
+        ],
+        Publish => &[
+            ("observed_context_token", json!({"type":"string","minLength":1,"maxLength":1024}), true),
+            ("items", json!({"type":"array","minItems":1,"items":{
+                "type":"object","additionalProperties":false,
+                "required":["item_id","expected_revision","target_id","review_basis_signature"],
+                "properties":{"item_id":id,"expected_revision":schema_revision(),
+                    "target_id":id,"review_basis_signature":schema_digest()}
+            }}), true),
+        ],
         PublicationPreview => unreachable!("owner read omitted from MCP"),
+    };
+    for (k, v, req) in pairs {
+        b.field(k, v.clone(), *req);
     }
-}
-
-fn preview_fields(field: &mut impl FnMut(&'static str, Value, bool)) {
-    field(
-        "sources",
-        json!({"type":"array","minItems":1,"maxItems":MAX_ROWS,"items":{
-        "type":"object","additionalProperties":false,"required":["object_id"],"properties":{
-            "object_id":uuid(),"capture_object_id":uuid(),
-            "columns":{"type":"object","maxProperties":64,"additionalProperties":{"type":["string","number","boolean","null"]}}
-        }}}),
-        false,
-    );
-    field(
-        "text",
-        json!({"type":"string","minLength":1,"maxLength":MAX_TEXT_BYTES}),
-        false,
-    );
-    field(
-        "tsv",
-        json!({"type":"string","minLength":1,"maxLength":MAX_TSV_BYTES}),
-        false,
-    );
-}
-
-fn publish_fields(field: &mut impl FnMut(&'static str, Value, bool)) {
-    field(
-        "observed_context_token",
-        json!({"type":"string","minLength":1,"maxLength":1024}),
-        true,
-    );
-    field(
-        "items",
-        json!({"type":"array","minItems":1,"items":{
-            "type":"object","additionalProperties":false,
-            "required":["item_id","expected_revision","target_id","review_basis_signature"],
-            "properties":{"item_id":identifier(),"expected_revision":revision(),
-                "target_id":identifier(),"review_basis_signature":digest()}
-        }}),
-        true,
-    );
 }

@@ -198,12 +198,7 @@ async fn dispatch<D: BodyDecoder>(
 }
 
 pub fn machine_header(headers: &HeaderMap) -> Option<&str> {
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let (scheme, token) = values.next()?.to_str().ok()?.split_once(' ')?;
-    (values.next().is_none()
-        && scheme.eq_ignore_ascii_case("bearer")
-        && (1..=128).contains(&token.len()))
-    .then_some(token)
+    checklist_api_base::headers::agent_bearer(headers).ok()
 }
 
 fn response(

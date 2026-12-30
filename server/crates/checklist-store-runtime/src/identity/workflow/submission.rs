@@ -39,28 +39,38 @@ impl IdentityService {
             (mutation.command_id, mutation.admission), files,
         ).await?;
         let prep = prep.with_file_scopes(scopes);
-        let role = prep.role(&mut db).await?;
-        let capability = prep.capability(&mut db).await?;
+        let (role, capability) = (prep.role(&mut db).await?, prep.capability(&mut db).await?);
         db.commit().await?;
-        let action = AgentAction {
+        let base = AgentAction {
             method,
             capability,
             role,
             permission: Permission::Write,
         };
-        let action = self
-            .finding_action(access, project, audience, action)
+        let action = self.finding_action(access, project, audience, base).await?;
+        let source = self
+            .prepare_resolved_archives(
+                (access, project, method),
+                resolved_args.as_ref(),
+                action,
+                mutation.command_id,
+            )
             .await?;
-        let source = self.prepare_resolved_archives((access, project, method), resolved_args.as_ref(), action, mutation.command_id).await?;
         let prep = prep.with_archives(source.verified.clone());
         let scope = WorkflowScope {
             audience,
             action,
             grant,
         };
-        let request = WorkflowRequest { access, project, method, args, mutation };
+        let req = WorkflowRequest {
+            access,
+            project,
+            method,
+            args,
+            mutation,
+        };
         let result = self
-            .submit_workflow(request, scope, prep, subject, transient)
+            .submit_workflow(req, scope, prep, subject, transient)
             .await;
         self.release_source_archives(source).await;
         result
@@ -102,17 +112,12 @@ impl IdentityService {
         subject: Subject,
         transient: Arc<Mutex<Option<Value>>>,
     ) -> Result<Receipt, ReadError> {
-        let WorkflowRequest {
-            access,
-            project,
-            method,
-            args,
-            mutation,
-        } = request;
-        if method == "batch_review_record" {
-            let request = WorkflowRequest { access, project, method, args, mutation };
-            return self.submit_batch_verdict(request, prep, (&subject, scope.grant)).await;
+        if request.method == "batch_review_record" {
+            return self
+                .submit_batch_verdict(request, prep, (&subject, scope.grant))
+                .await;
         }
+        let (access, project, method) = (request.access, request.project, request.method);
         let prep = Arc::new(prep);
         let subject = Arc::new(subject);
         let run = Execution {
@@ -120,16 +125,9 @@ impl IdentityService {
             subject: subject.clone(),
             store: self.store.clone(),
             key_version: self.key_version,
-            command_id: mutation.command_id.into(),
+            command_id: request.mutation.command_id.into(),
             grant: scope.grant,
             transient: transient.clone(),
-        };
-        let request = WorkflowRequest {
-            access,
-            project,
-            method,
-            args,
-            mutation,
         };
         let mut receipt = self.admit_workflow(request, &scope, &prep, run).await?;
         if let ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(value))) =
@@ -169,13 +167,10 @@ impl IdentityService {
             args,
             mutation,
         } = request;
+        if scope.audience == Audience::Owner && !owner_workflow_allowed(method) {
+            return Err(Error::Unauthorized.into());
+        }
         if scope.audience == Audience::Owner {
-            if !(OWNER_AUTHORITY.contains(&method)
-                || OWNER_REVIEW.contains(&method)
-                || TRIAGE.contains(&method))
-            {
-                return Err(Error::Unauthorized.into());
-            }
             return Ok(self
                 .submit_owner_with_preparation(
                     access,
@@ -207,6 +202,10 @@ impl IdentityService {
             })
             .await?)
     }
+}
+
+fn owner_workflow_allowed(method: &str) -> bool {
+    OWNER_AUTHORITY.contains(&method) || OWNER_REVIEW.contains(&method) || TRIAGE.contains(&method)
 }
 
 fn finding_actions(worker: AgentAction) -> Vec<AgentAction> {

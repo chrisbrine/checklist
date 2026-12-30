@@ -143,37 +143,10 @@ impl Signer {
         let id = id.to_string();
         let presigned = match transfer {
             Transfer::Get { range } => {
-                let mut op = self
-                    .client
-                    .get_object()
-                    .bucket(locator.bucket())
-                    .key(locator.key());
-                if let Some(range) = range {
-                    op = op.range(range.header());
-                }
-                op.customize()
-                    .mutate_request(move |req| {
-                        req.headers_mut().insert(GRANT_HEADER, id.clone());
-                    })
-                    .presigned(config)
-                    .await
-                    .map_err(|_| Error::Signing)?
+                presign_get(&self.client, &locator, range, id, config).await?
             }
             Transfer::Put { bytes, sha256 } => {
-                let bytes = i64::try_from(bytes).map_err(|_| Error::InvalidTransfer)?;
-                self.client
-                    .put_object()
-                    .bucket(locator.bucket())
-                    .key(locator.key())
-                    .content_length(bytes)
-                    .checksum_sha256(checksum(&sha256))
-                    .customize()
-                    .mutate_request(move |req| {
-                        req.headers_mut().insert(GRANT_HEADER, id.clone());
-                    })
-                    .presigned(config)
-                    .await
-                    .map_err(|_| Error::Signing)?
+                presign_put(&self.client, &locator, (bytes, sha256), id, config).await?
             }
         };
         self.signed_transfer(locator, transfer, authority_epoch, &presigned)
@@ -205,16 +178,7 @@ impl Signer {
             return Err(Error::Signing);
         }
         let target = format!("{}?{query}", url.path());
-        let mut headers = HeaderMap::new();
-        for (name, value) in presigned.headers() {
-            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| Error::Signing)?;
-            let value =
-                reqwest::header::HeaderValue::from_str(value).map_err(|_| Error::Signing)?;
-            if name != reqwest::header::HOST {
-                headers.append(name, value);
-            }
-        }
+        let headers = copy_non_host_headers(presigned)?;
         Ok(SignedTransfer {
             url,
             headers,
@@ -230,6 +194,65 @@ impl Signer {
             },
         })
     }
+}
+
+async fn presign_get(
+    client: &Client,
+    locator: &Locator,
+    range: Option<super::ReadRange>,
+    id: String,
+    config: PresigningConfig,
+) -> Result<PresignedRequest, Error> {
+    let mut op = client
+        .get_object()
+        .bucket(locator.bucket())
+        .key(locator.key());
+    if let Some(range) = range {
+        op = op.range(range.header());
+    }
+    op.customize()
+        .mutate_request(move |req| {
+            req.headers_mut().insert(GRANT_HEADER, id.clone());
+        })
+        .presigned(config)
+        .await
+        .map_err(|_| Error::Signing)
+}
+
+async fn presign_put(
+    client: &Client,
+    locator: &Locator,
+    (bytes, sha256): (u64, [u8; 32]),
+    id: String,
+    config: PresigningConfig,
+) -> Result<PresignedRequest, Error> {
+    let bytes = i64::try_from(bytes).map_err(|_| Error::InvalidTransfer)?;
+    client
+        .put_object()
+        .bucket(locator.bucket())
+        .key(locator.key())
+        .content_length(bytes)
+        .checksum_sha256(checksum(&sha256))
+        .customize()
+        .mutate_request(move |req| {
+            req.headers_mut().insert(GRANT_HEADER, id.clone());
+        })
+        .presigned(config)
+        .await
+        .map_err(|_| Error::Signing)
+}
+
+fn copy_non_host_headers(presigned: &PresignedRequest) -> Result<HeaderMap, Error> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in presigned.headers() {
+        let name =
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| Error::Signing)?;
+        let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| Error::Signing)?;
+        if name != reqwest::header::HOST {
+            headers.append(name, value);
+        }
+    }
+    Ok(headers)
 }
 
 #[cfg(test)]

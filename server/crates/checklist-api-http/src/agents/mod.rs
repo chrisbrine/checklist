@@ -163,29 +163,7 @@ impl AgentReads {
     }
 
     fn text(&self, body: String, permit: OwnedSemaphorePermit) -> Response {
-        struct TextBytes(String, OwnedSemaphorePermit);
-        impl AsRef<[u8]> for TextBytes {
-            fn as_ref(&self) -> &[u8] {
-                let _permit = &self.1;
-                self.0.as_bytes()
-            }
-        }
-        let bytes = Bytes::from_owner(TextBytes(body, permit));
-        let stream = futures_util::stream::unfold(bytes, |mut remaining| async move {
-            if remaining.is_empty() {
-                return None;
-            }
-            let frame = remaining.split_to(remaining.len().min(PART_BYTES));
-            Some((Ok::<_, Infallible>(frame), remaining))
-        });
-        let mut response = Response::new(Body::from_stream(stream));
-        response.extensions_mut().insert(BoundedRawOutput);
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
-        no_store(&mut response);
-        response
+        text_stream_response(body, permit)
     }
 
     fn error(&self, extensions: &Extensions, error: ReadError) -> Response {
@@ -222,4 +200,35 @@ impl AgentReads {
         no_store(&mut response);
         response
     }
+}
+
+struct TextBytes(String, OwnedSemaphorePermit);
+
+impl AsRef<[u8]> for TextBytes {
+    fn as_ref(&self) -> &[u8] {
+        let _permit = &self.1;
+        self.0.as_bytes()
+    }
+}
+
+fn next_text_frame(mut remaining: Bytes) -> Option<(Result<Bytes, Infallible>, Bytes)> {
+    if remaining.is_empty() {
+        return None;
+    }
+    let frame = remaining.split_to(remaining.len().min(PART_BYTES));
+    Some((Ok(frame), remaining))
+}
+
+fn text_stream_response(body: String, permit: OwnedSemaphorePermit) -> Response {
+    let bytes = Bytes::from_owner(TextBytes(body, permit));
+    let stream =
+        futures_util::stream::unfold(bytes, |rem| std::future::ready(next_text_frame(rem)));
+    let mut response = Response::new(Body::from_stream(stream));
+    response.extensions_mut().insert(BoundedRawOutput);
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    no_store(&mut response);
+    response
 }

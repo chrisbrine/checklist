@@ -142,17 +142,22 @@ async fn waiting_import(pool: &sqlx::PgPool, operation: &str) -> Option<String> 
     .unwrap()
 }
 
+async fn poll_waiting_import(pool: &sqlx::PgPool, left_id: &str) -> String {
+    loop {
+        if let Some(blocker) = waiting_import(pool, left_id).await {
+            return blocker;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 async fn wait_for_import(server: &Assembly, left_id: &str) -> String {
     // The executor commits up to four deletion phases per turn, with a
     // two-second defer between turns before it can park on the import.
-    let blocker = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if let Some(blocker) = waiting_import(&server.db.pool, left_id).await {
-                break blocker;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
+    let blocker = tokio::time::timeout(
+        Duration::from_secs(20),
+        poll_waiting_import(&server.db.pool, left_id),
+    )
     .await;
     match blocker {
         Ok(blocker) => blocker,

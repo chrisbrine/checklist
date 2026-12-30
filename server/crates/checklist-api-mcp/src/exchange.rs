@@ -122,25 +122,12 @@ impl Exchange<'_> {
         if !params.is_object() {
             return self.bad_params(rpc.id, "Invalid params");
         }
-        let legacy = if version == Some(MODERN) {
-            if !modern_headers(self.headers, rpc.method, &params) {
-                return self.bad_params(rpc.id, "Invalid protocol headers");
-            }
-            None
-        } else if rpc.method == "initialize" {
-            return initialize(
-                self.mcp,
-                self.ext,
-                self.headers,
-                self.subject,
-                rpc.id,
-                &params,
-            );
-        } else {
-            match self.mcp.sessions.check(self.headers, self.subject, false) {
-                Ok(binding) => Some(binding),
-                Err(error) => return self.mcp.core.reject(self.ext, error.into()),
-            }
+        if version == Some(MODERN) && !modern_headers(self.headers, rpc.method, &params) {
+            return self.bad_params(rpc.id, "Invalid protocol headers");
+        }
+        let legacy = match self.check_legacy_session(version, rpc.method, &rpc.id, &params) {
+            Ok(binding) => binding,
+            Err(response) => return response,
         };
         let Some(id) = rpc.id else {
             return StatusCode::ACCEPTED.into_response();
@@ -150,6 +137,26 @@ impl Exchange<'_> {
             protect_response(&mut response, legacy.authority(self.mcp.sessions.clone()));
         }
         response
+    }
+
+    fn check_legacy_session(
+        &self,
+        version: Option<&str>,
+        method: &str,
+        id: &Option<Value>,
+        params: &Value,
+    ) -> Result<Option<LegacyBinding>, Response> {
+        if version == Some(MODERN) {
+            return Ok(None);
+        }
+        if method == "initialize" {
+            return Err(initialize(self.mcp, self.ext, self.headers, self.subject, id.clone(), params));
+        }
+        self.mcp
+            .sessions
+            .check(self.headers, self.subject, false)
+            .map(Some)
+            .map_err(|error| self.mcp.core.reject(self.ext, error.into()))
     }
 
     async fn dispatch(&self, id: Value, method: &str, params: Value, raw: &str) -> Response {

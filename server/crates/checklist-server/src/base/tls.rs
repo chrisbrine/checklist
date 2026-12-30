@@ -18,20 +18,21 @@ pub(super) async fn configure(settings: &Settings) -> Result<Option<RustlsConfig
     let (Some(cert), Some(key)) = (&settings.tls_certificate_file, &settings.tls_key_file) else {
         return Ok(None);
     };
-    let host = settings
+    let raw = settings
         .authority
         .as_ref()
         .ok_or("client authority is required")?
         .0
         .host();
-    let host = host
+    let host = raw
         .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw);
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| "invalid TLS server name")?;
     let files = TlsFiles {
         cert: cert.clone(),
         key: key.clone(),
-        name: ServerName::try_from(host.to_owned()).map_err(|_| "invalid TLS server name")?,
+        name,
     };
     let tls = files.load().await?;
     #[cfg(unix)]
@@ -72,14 +73,23 @@ fn reload_on_signal(files: TlsFiles, config: RustlsConfig) -> Result<(), &'stati
         signal(SignalKind::hangup()).map_err(|_| "could not install certificate reload signal")?;
     tokio::spawn(async move {
         while reload.recv().await.is_some() {
-            match files.load().await {
-                Ok(replacement) => {
-                    config.reload_from_config(replacement.get_inner());
-                    tracing::info!("TLS certificate reloaded");
-                }
-                Err(_) => tracing::error!("TLS certificate reload refused"),
-            }
+            reload_once(&files, &config).await;
         }
     });
     Ok(())
+}
+
+#[cfg(unix)]
+async fn reload_once(files: &TlsFiles, config: &RustlsConfig) {
+    if let Ok(replacement) = files.load().await {
+        config.reload_from_config(replacement.get_inner());
+        tracing::info!("TLS certificate reloaded");
+    } else {
+        log_tls_reload_refused();
+    }
+}
+
+#[cfg(unix)]
+fn log_tls_reload_refused() {
+    tracing::error!("TLS certificate reload refused");
 }

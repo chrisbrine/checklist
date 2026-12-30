@@ -76,14 +76,8 @@ async fn append_pages(
             break;
         }
         for (body, ordinal) in batch {
-            if next >= pages || ordinal != Some(next as i64) {
-                return Err(invalid());
-            }
-            append_manifest_members(
-                check_manifest_page(&body, total, next)?,
-                &mut last_item,
-                hash,
-            )?;
+            let members = check_ordered_manifest_page(&body, ordinal, next, pages, total)?;
+            append_manifest_members(members, &mut last_item, hash)?;
             next += 1;
         }
     }
@@ -91,6 +85,19 @@ async fn append_pages(
         return Err(invalid());
     }
     Ok(())
+}
+
+fn check_ordered_manifest_page(
+    body: &Value,
+    ordinal: Option<i64>,
+    next: u64,
+    pages: u64,
+    total: u64,
+) -> Result<&[Value], Fault> {
+    if next >= pages || ordinal != Some(next as i64) {
+        return Err(invalid());
+    }
+    check_manifest_page(body, total, next)
 }
 
 pub(super) fn is_paged(manifest: &Record) -> bool {

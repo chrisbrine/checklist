@@ -236,21 +236,30 @@ async fn check_private_worker_result(
     );
 }
 
+async fn visit_private_artifact(
+    entry: tokio::fs::DirEntry,
+    directories: &mut Vec<PathBuf>,
+    artifacts: &mut usize,
+    payload: &[u8],
+) {
+    if entry.file_type().await.unwrap().is_dir() {
+        directories.push(entry.path());
+        return;
+    }
+    *artifacts += 1;
+    let bytes = tokio::fs::read(entry.path()).await.unwrap();
+    assert!(bytes.starts_with(b"age-encryption.org/v1\n"));
+    assert!(!bytes.windows(5).any(|part| part == b"PGDMP"));
+    assert!(!bytes.windows(payload.len()).any(|part| part == payload));
+}
+
 async fn assert_private_artifacts_encrypted(root: &Path, payload: &[u8]) {
     let mut directories = vec![root.to_path_buf()];
     let mut artifacts = 0;
     while let Some(path) = directories.pop() {
         let mut dir = tokio::fs::read_dir(path).await.unwrap();
         while let Some(entry) = dir.next_entry().await.unwrap() {
-            if entry.file_type().await.unwrap().is_dir() {
-                directories.push(entry.path());
-            } else {
-                artifacts += 1;
-                let bytes = tokio::fs::read(entry.path()).await.unwrap();
-                assert!(bytes.starts_with(b"age-encryption.org/v1\n"));
-                assert!(!bytes.windows(5).any(|part| part == b"PGDMP"));
-                assert!(!bytes.windows(payload.len()).any(|part| part == payload));
-            }
+            visit_private_artifact(entry, &mut directories, &mut artifacts, payload).await;
         }
     }
     assert_eq!(

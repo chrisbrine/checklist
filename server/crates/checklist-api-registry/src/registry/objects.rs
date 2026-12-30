@@ -75,7 +75,7 @@ async fn schedule(
         };
         match service.create(access, &project, &filter, query.limit).await {
             Ok(page) => Ok(page),
-            Err(checklist_api_objects::object_retention::CreateError::Authentication(error)) => {
+            Err(checklist_api_backup::object_retention::CreateError::Authentication(error)) => {
                 Err(error)
             }
             Err(error) => {
@@ -147,7 +147,7 @@ async fn apply(
         request,
         Some(project),
         ("schedule_id", schedule),
-        checklist_api_objects::object_retention::CLEAR_APPLY,
+        checklist_api_backup::object_retention::CLEAR_APPLY,
     )
     .await
 }
@@ -162,7 +162,7 @@ async fn export(
         request,
         None,
         ("backup_id", backup),
-        checklist_api_objects::object_retention::BACKUP_EXPORT,
+        checklist_api_backup::object_retention::BACKUP_EXPORT,
     )
     .await
 }
@@ -205,7 +205,7 @@ async fn write(
         let (admission, signature) = checklist_api_registry_core::mutation_headers(&parts.headers)?;
         let mutation =
             checklist_api_registry_core::build_mutation(&input.id, admission, signature.as_ref());
-        if method == checklist_api_objects::object_retention::CLEAR_APPLY {
+        if method == checklist_api_backup::object_retention::CLEAR_APPLY {
             service.apply(access, &project, &args, mutation).await
         } else {
             service.export(access, &project, &args, mutation).await

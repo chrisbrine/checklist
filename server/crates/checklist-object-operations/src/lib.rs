@@ -33,14 +33,7 @@ pub mod s3 {
             (access_key, "invalid CHECKLIST_S3_ACCESS_KEY"),
             (secret_key, "invalid CHECKLIST_S3_SECRET_KEY"),
         ] {
-            // The SigV4 signer builds an Authorization header from the key ID and region.
-            // Require plain HTTP header text and reject controls, including horizontal tab.
-            if value.trim().is_empty()
-                || value.chars().any(char::is_control)
-                || !HeaderValue::from_str(value).is_ok_and(|header| header.to_str().is_ok())
-            {
-                return Err(error);
-            }
+            validate_signing_header(value, error)?;
         }
 
         let endpoint = parse_s3_endpoint(endpoint)?;
@@ -54,6 +47,15 @@ pub mod s3 {
             .with_allow_http(endpoint.scheme() == "http")
             .build()
             .map_err(|_| "invalid Checklist S3 configuration")
+    }
+
+    fn validate_signing_header(value: &str, error: &'static str) -> Result<(), &'static str> {
+        // The SigV4 signer builds an Authorization header from the key ID and region.
+        // Require plain HTTP header text and reject controls, including horizontal tab.
+        let ok = !value.trim().is_empty()
+            && !value.chars().any(char::is_control)
+            && HeaderValue::from_str(value).is_ok_and(|h| h.to_str().is_ok());
+        ok.then_some(()).ok_or(error)
     }
 
     fn parse_s3_endpoint(endpoint: &str) -> Result<Url, &'static str> {

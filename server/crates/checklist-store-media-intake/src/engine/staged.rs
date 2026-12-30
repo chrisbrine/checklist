@@ -95,22 +95,27 @@ impl<'a> Window<'a> {
     ) -> Result<Value, Fault> {
         self.load(db, state, state.pages - 1).await?;
         let (_, query) = self.id(state, 0);
-        let hex = |bytes: &[u8]| -> String {
-            use std::fmt::Write as _;
-            let mut value = String::with_capacity(64);
-            for byte in bytes {
-                write!(&mut value, "{byte:02x}").expect("write to string");
-            }
-            value
-        };
         Ok(
-            json!({"scope":hex(self.issuer.as_ref()),"query":hex(query.as_ref()),
+            json!({"scope":encode_hex(self.issuer.as_ref()),"query":encode_hex(query.as_ref()),
             "pages":state.pages,"preview_expires_at":state.issued_at + page::MAX_CURSOR_AGE}),
         )
     }
 
     pub(super) fn admitted(&self, token: &str) -> Result<Staged, Fault> {
         page::unseal(self.key, &self.scope, token).map(|(state, _)| state)
+    }
+
+    async fn check_append_order(
+        &self,
+        db: &mut PgConnection,
+        state: &Staged,
+        first_item_id: &str,
+    ) -> Result<(), Fault> {
+        let last = self.load(db, state, state.pages - 1).await?;
+        if last.last().expect("nonempty page").item_id.as_str() >= first_item_id {
+            return Err(rule("INVALID_INPUT"));
+        }
+        Ok(())
     }
 
     pub(super) async fn append(
@@ -120,10 +125,8 @@ impl<'a> Window<'a> {
         items: Vec<Selection>,
     ) -> Result<String, Fault> {
         if state.pages > 0 {
-            let last = self.load(db, &state, state.pages - 1).await?;
-            if last.last().expect("nonempty page").item_id >= items[0].item_id {
-                return Err(rule("INVALID_INPUT"));
-            }
+            self.check_append_order(db, &state, &items[0].item_id)
+                .await?;
         }
         let (id, query) = self.id(&state, state.pages);
         let bytes = serde_json::to_vec(&items).map_err(|_| Error::InvalidInput)?;
@@ -190,6 +193,15 @@ impl<'a> Window<'a> {
                     .bind(payload).execute(&mut *db).await?;
         Ok(())
     }
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut value = String::with_capacity(64);
+    for byte in bytes {
+        write!(&mut value, "{byte:02x}").expect("write to string");
+    }
+    value
 }
 
 impl Staged {

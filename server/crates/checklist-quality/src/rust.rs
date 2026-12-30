@@ -40,26 +40,26 @@ pub(crate) struct RustFile {
     api_types: Vec<(Location, String)>,
 }
 
+fn validate_file_expectations(expectations: &[Expectation]) -> Result<()> {
+    for (index, entry) in expectations.iter().enumerate() {
+        let conflict = expectations[..index].iter().find(|other| {
+            entry.lint == other.lint
+                && (entry.range.encloses(other.range) || other.range.encloses(entry.range))
+        });
+        if let Some(other) = conflict {
+            return Err(format!(
+                "nested expectations for {}: {} (line {}) and {} (line {})",
+                entry.lint, other.subject, other.range.start.0, entry.subject, entry.range.start.0
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 impl RustFile {
     fn validate_expectations(&self) -> Result<()> {
-        for (index, entry) in self.expectations.iter().enumerate() {
-            let conflict = self.expectations[..index].iter().find(|other| {
-                entry.lint == other.lint
-                    && (entry.range.encloses(other.range) || other.range.encloses(entry.range))
-            });
-            if let Some(other) = conflict {
-                return Err(format!(
-                    "nested expectations for {}: {} (line {}) and {} (line {})",
-                    entry.lint,
-                    other.subject,
-                    other.range.start.0,
-                    entry.subject,
-                    entry.range.start.0
-                )
-                .into());
-            }
-        }
-        Ok(())
+        validate_file_expectations(&self.expectations)
     }
 
     pub(crate) fn nesting_at(&self, line: usize, column: usize) -> usize {

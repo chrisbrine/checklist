@@ -31,111 +31,54 @@ impl Trigger {
             Err(error) => return Err(error),
         };
         if let Phase::Recipients { after, body } = progress.phase {
-            let run = RoundRun {
-                project,
-                round: &progress.id,
-                cutoff,
-                trigger: id,
-            };
-            let next = self
-                .notify_page(
-                    db,
-                    round.as_ref(),
-                    run,
-                    notes,
-                    RecipientPage {
-                        after: &after,
-                        body: &body,
-                    },
-                )
-                .await?;
-            if let Some(last) = next.last {
-                self.round = Some(Progress {
-                    phase: Phase::Recipients { after: last, body },
-                    ..progress
-                });
-            }
-            return Ok((next.events, false));
+            return self.step_recipients(db, (project, cutoff, id), round.as_ref(), notes, (progress.id, progress.revision, after, body)).await;
         }
-        let Some(round) = round else {
-            return Ok((Vec::new(), false));
-        };
-        self.advance_progress(db, (project, cutoff, id), round, progress)
-            .await
+        let Some(round) = round else { return Ok((Vec::new(), false)) };
+        self.advance_progress(db, (project, cutoff, id), round, progress).await
+    }
+
+    async fn step_recipients(
+        &mut self, db: &mut PgConnection, (project, cutoff, id): (&str, OffsetDateTime, &str),
+        round: Option<&Record>, notes: &impl TerminalMediaNotes, (round_id, revision, after, body): (String, i64, String, String),
+    ) -> Result<(Vec<EventDraft>, bool), Fault> {
+        let run = RoundRun { project, round: &round_id, cutoff, trigger: id };
+        let next = self.notify_page(db, round, run, notes, RecipientPage { after: &after, body: &body }).await?;
+        if let Some(last) = next.last {
+            self.round = Some(Progress { id: round_id, revision, phase: Phase::Recipients { after: last, body } });
+        }
+        Ok((next.events, false))
     }
 
     async fn advance_progress(
-        &mut self,
-        db: &mut PgConnection,
-        coordinates: (&str, OffsetDateTime, &str),
-        mut round: Record,
-        mut progress: Progress,
+        &mut self, db: &mut PgConnection, (project, cutoff, id): (&str, OffsetDateTime, &str),
+        mut round: Record, mut progress: Progress,
     ) -> Result<(Vec<EventDraft>, bool), Fault> {
-        let (project, cutoff, id) = coordinates;
-        let state = round.body["state"].as_str();
-        if !matches!(state, Some("draft" | "open" | "closed" | "canceled")) {
+        if !matches!(round.body["state"].as_str(), Some("draft" | "open" | "closed" | "canceled")) {
             return Ok((Vec::new(), false));
         }
         if progress.revision != round.revision() {
             // The authoring head moved. Rebase the scan before acting on it.
-            progress.phase = Phase::Named {
-                after: String::new(),
-            };
+            progress.phase = Phase::Named { after: String::new() };
             progress.revision = round.revision();
         }
-        let run = RoundRun {
-            project,
-            round: &progress.id,
-            cutoff,
-            trigger: id,
-        };
+        let run = RoundRun { project, round: &progress.id, cutoff, trigger: id };
         let mut events = Vec::new();
-        let phase = self
-            .advance_round(db, &mut round, run, progress.phase, &mut events)
-            .await?;
-        if let Some(phase) = phase {
-            self.round = Some(Progress {
-                phase,
-                revision: round.revision(),
-                ..progress
-            });
+        if let Some(phase) = self.advance_round(db, &mut round, run, progress.phase, &mut events).await? {
+            self.round = Some(Progress { phase, revision: round.revision(), ..progress });
         }
         Ok((events, false))
     }
 
     async fn advance_round(
-        &self,
-        db: &mut PgConnection,
-        round: &mut Record,
-        run: RoundRun<'_>,
-        phase: Phase,
-        events: &mut Vec<EventDraft>,
+        &self, db: &mut PgConnection, round: &mut Record, run: RoundRun<'_>, phase: Phase, events: &mut Vec<EventDraft>,
     ) -> Result<Option<Phase>, Fault> {
-        let phase = match phase {
-            Phase::Named { after } => self.named_phase(db, round, run, &after, events).await?,
-            Phase::Draft { after, pending } => {
-                self.draft_phase(
-                    db,
-                    round,
-                    run,
-                    DraftPage {
-                        after: &after,
-                        pending,
-                    },
-                    events,
-                )
-                .await?
-            }
-            Phase::Manifest { ordinal, pending } => {
-                self.scan_manifest(db, round, run, ManifestPage { ordinal, pending }, events)
-                    .await?
-            }
-            Phase::CloseManifest { ordinal } => {
-                self.close_manifest(db, round, run, ordinal, events).await?
-            }
-            Phase::Recipients { .. } => return Err(Error::Conflict.into()),
-        };
-        Ok(phase)
+        match phase {
+            Phase::Named { after } => self.named_phase(db, round, run, &after, events).await,
+            Phase::Draft { after, pending } => self.draft_phase(db, round, run, DraftPage { after: &after, pending }, events).await,
+            Phase::Manifest { ordinal, pending } => self.scan_manifest(db, round, run, ManifestPage { ordinal, pending }, events).await,
+            Phase::CloseManifest { ordinal } => self.close_manifest(db, round, run, ordinal, events).await,
+            Phase::Recipients { .. } => Err(Error::Conflict.into()),
+        }
     }
 
     async fn next_round(

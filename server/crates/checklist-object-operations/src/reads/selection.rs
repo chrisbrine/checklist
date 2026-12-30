@@ -64,7 +64,6 @@ async fn selected(
         [] => return Ok(None),
         _ => return Err(Error::Conflict),
     };
-    // A present but unavailable preview never silently serves different bytes.
     let Some(object) = lock_object(db, &attachment.project_id, &attachment.task_id, id).await?
     else {
         return Err(Error::OriginalUnavailable(attachment.availability.clone()));
@@ -117,7 +116,7 @@ async fn visible_link(
     representation: Representation,
     historical: bool,
 ) -> Result<Option<bool>, Error> {
-    let active = sqlx::query_scalar(include_str!("visible_link.sql"))
+    Ok(sqlx::query_scalar(include_str!("visible_link.sql"))
         .bind(project)
         .bind(&attachment.task_id)
         .bind(&attachment.id)
@@ -125,8 +124,7 @@ async fn visible_link(
         .bind(representation.name())
         .bind(historical)
         .fetch_optional(db)
-        .await?;
-    Ok(active)
+        .await?)
 }
 
 async fn lock_object(

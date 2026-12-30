@@ -2,7 +2,7 @@ use checklist_domain::identity::identifier_valid;
 use checklist_store_core::Error;
 use sqlx::PgConnection;
 
-pub(crate) async fn resolve_ticket_id(
+pub async fn resolve_ticket_id(
     db: &mut PgConnection,
     project: &str,
     raw: &str,

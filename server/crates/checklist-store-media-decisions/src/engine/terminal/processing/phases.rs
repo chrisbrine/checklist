@@ -48,32 +48,43 @@ impl Trigger {
         let mut events = Vec::new();
         let recipients = named_page(db, run.project, run.round, run.cutoff, after).await?;
         for task in &recipients {
-            if self.reason.is_none() && round.is_some_and(|round| legacy_warning_sent(round, task))
-            {
-                continue;
-            }
-            let fence = self
-                .recipient_fence(db, run.project, round, task, run.cutoff)
+            self.notify_recipient(db, (round, run), notes, (task, body), &mut events)
                 .await?;
-            warning_dispatch::dispatch_recipient(
-                db,
-                notes,
-                warning_dispatch::Warning {
-                    project: run.project,
-                    round: run.round,
-                    task,
-                    trigger: self.reason.as_ref().map(|_| self.task.as_str()),
-                    body,
-                    fence: fence.as_ref(),
-                },
-                &mut events,
-            )
-            .await?;
         }
         Ok(RecipientOutcome {
             events,
             last: recipients.into_iter().next_back(),
         })
+    }
+
+    async fn notify_recipient(
+        &self,
+        db: &mut PgConnection,
+        (round, run): (Option<&Record>, RoundRun<'_>),
+        notes: &impl TerminalMediaNotes,
+        (task, body): (&str, &str),
+        events: &mut Vec<EventDraft>,
+    ) -> Result<(), Fault> {
+        if self.reason.is_none() && round.is_some_and(|round| legacy_warning_sent(round, task)) {
+            return Ok(());
+        }
+        let fence = self
+            .recipient_fence(db, run.project, round, task, run.cutoff)
+            .await?;
+        warning_dispatch::dispatch_recipient(
+            db,
+            notes,
+            warning_dispatch::Warning {
+                project: run.project,
+                round: run.round,
+                task,
+                trigger: self.reason.as_ref().map(|_| self.task.as_str()),
+                body,
+                fence: fence.as_ref(),
+            },
+            events,
+        )
+        .await
     }
 
     pub(super) async fn named_phase(
@@ -84,45 +95,58 @@ impl Trigger {
         after: &str,
         events: &mut Vec<EventDraft>,
     ) -> Result<Option<Phase>, Fault> {
-        let state = round.body["state"].as_str();
-        let phase = if let Some(reason) = &self.reason {
-            if matches!(state, Some("draft" | "open"))
-                && !array(&round.body["terminal_task_warnings"])
-                    .iter()
-                    .any(|warning| warning["task_id"] == self.task)
-            {
-                let title = round.body["title"].as_str().unwrap_or("Media round");
-                Some(self.warning(round, events, format!(
+        let state = round.body["state"].as_str().map(str::to_owned);
+        if let Some(reason) = &self.reason {
+            return Ok(self.warning_phase_for_reason(round, state.as_deref(), reason, events));
+        }
+        let named = named_page(db, run.project, run.round, run.cutoff, after).await?;
+        if !all_done(db, run.project, &named, run.cutoff).await? {
+            return Ok(None);
+        }
+        if let Some(last) = named.last() {
+            return Ok(Some(Phase::Named {
+                after: last.clone(),
+            }));
+        }
+        if state.as_deref() == Some("open") {
+            return Ok(Some(Phase::Manifest {
+                ordinal: 0,
+                pending: 0,
+            }));
+        }
+        if state.as_deref() == Some("draft") {
+            return Ok(Some(Phase::Draft {
+                after: String::new(),
+                pending: 0,
+            }));
+        }
+        self.archive(db, round, events).await?;
+        Ok(None)
+    }
+
+    fn warning_phase_for_reason(
+        &self,
+        round: &mut Record,
+        state: Option<&str>,
+        reason: &str,
+        events: &mut Vec<EventDraft>,
+    ) -> Option<Phase> {
+        if !matches!(state, Some("draft" | "open"))
+            || array(&round.body["terminal_task_warnings"])
+                .iter()
+                .any(|warning| warning["task_id"] == self.task)
+        {
+            return None;
+        }
+        let title = round.body["title"].as_str().unwrap_or("Media round");
+        Some(self.warning(
+            round,
+            events,
+            format!(
                 "{title} stays open because linked ticket {} is {reason}; change its ticket links or cancel and archive the round.",
                 self.key
-            )))
-            } else {
-                None
-            }
-        } else {
-            let named = named_page(db, run.project, run.round, run.cutoff, after).await?;
-            if !all_done(db, run.project, &named, run.cutoff).await? {
-                None
-            } else if let Some(last) = named.last() {
-                Some(Phase::Named {
-                    after: last.clone(),
-                })
-            } else if state == Some("open") {
-                Some(Phase::Manifest {
-                    ordinal: 0,
-                    pending: 0,
-                })
-            } else if state == Some("draft") {
-                Some(Phase::Draft {
-                    after: String::new(),
-                    pending: 0,
-                })
-            } else {
-                self.archive(db, round, events).await?;
-                None
-            }
-        };
-        Ok(phase)
+            ),
+        ))
     }
 
     pub(super) async fn draft_phase(
@@ -203,35 +227,32 @@ impl Trigger {
     ) -> Result<Option<Phase>, Fault> {
         let manifest = get(db, run.project, media::MANIFEST, &round.body["manifest_id"]).await?;
         let actor = system_actor(&self.task);
-        let phase = if let Some(members) =
-            media::manifest::manifest_member_page(db, &manifest, ordinal).await?
-        {
-            let references = array(&round.body["record_references"]).len();
-            rework::terminal_finish_page(
-                db,
-                round,
-                &manifest,
-                members,
-                rework::TerminalPage {
-                    trigger: run.trigger,
-                    ordinal,
-                    task: &self.task,
-                    actor: &actor,
-                },
-            )
-            .await?;
-            if array(&round.body["record_references"]).len() != references {
-                media::replace_head(db, round).await?;
-            }
-            Some(Phase::CloseManifest {
-                ordinal: ordinal + 1,
-            })
-        } else {
+        let Some(members) = media::manifest::manifest_member_page(db, &manifest, ordinal).await?
+        else {
             rework::terminal_finish(db, round, &manifest, &actor, run.trigger).await?;
             self.archive(db, round, events).await?;
-            None
+            return Ok(None);
         };
-        Ok(phase)
+        let references = array(&round.body["record_references"]).len();
+        rework::terminal_finish_page(
+            db,
+            round,
+            &manifest,
+            members,
+            rework::TerminalPage {
+                trigger: run.trigger,
+                ordinal,
+                task: &self.task,
+                actor: &actor,
+            },
+        )
+        .await?;
+        if array(&round.body["record_references"]).len() != references {
+            media::replace_head(db, round).await?;
+        }
+        Ok(Some(Phase::CloseManifest {
+            ordinal: ordinal + 1,
+        }))
     }
 }
 

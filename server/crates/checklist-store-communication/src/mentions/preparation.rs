@@ -70,15 +70,19 @@ pub(super) fn resolve(
         });
         if let Some(target) = chosen {
             result["target"] = json!(target);
-            if !targets.contains(&target) {
-                targets.push(target);
-            }
+            push_unique_item(&mut targets, target);
         } else {
             unresolved = true;
         }
         results.push(result);
     }
     Ok((results, targets, unresolved))
+}
+
+fn push_unique_item<T: PartialEq>(items: &mut Vec<T>, item: T) {
+    if !items.contains(&item) {
+        items.push(item);
+    }
 }
 
 pub(super) fn verify_plan(

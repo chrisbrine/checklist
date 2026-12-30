@@ -1,7 +1,7 @@
 //! One-use non-journaled credential staging (`POST /v1/integrations/credentials/stage`, §7.1).
 
 use axum::http::HeaderMap;
-use checklist_api_base::headers::{field, owner_headers};
+use checklist_api_base::headers::{owner_headers, single as field};
 use checklist_domain::identity::{Audience as A, Digest, identifier_valid};
 use checklist_integration_core::{
     CredentialKind as Ck, IntegrationProviderManifest, IntegrationRefusalCode as R,

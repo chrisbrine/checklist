@@ -124,29 +124,24 @@ impl GitHubHttpClient {
     }
 
     pub(crate) fn parse_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, SourceError> {
-        serde_json::from_slice(body).map_err(|err| SourceError::ProviderUnreachable {
-            status: None,
-            message: format!("invalid GitHub JSON payload: {err}"),
-        })
+        checklist_integration_core::ProviderHttp::decode_json(body, "invalid GitHub JSON payload")
     }
 
     pub(crate) fn parse_json_with_raw<T: DeserializeOwned>(
         body: &[u8],
     ) -> Result<(T, Value), SourceError> {
-        let raw: Value = Self::parse_json(body)?;
-        let value = T::deserialize(&raw).map_err(|err| SourceError::ProviderUnreachable {
-            status: None,
-            message: format!("invalid GitHub JSON payload: {err}"),
-        })?;
-        Ok((value, raw))
+        checklist_integration_core::ProviderHttp::decode_json_with_raw(
+            body,
+            "invalid GitHub JSON payload",
+        )
     }
 
     pub(crate) fn parse_json_list_with_raw<T: DeserializeOwned>(
         body: &[u8],
     ) -> Result<(Vec<T>, Vec<Value>), SourceError> {
-        let raw_list: Vec<Value> = Self::parse_json(body)?;
-        checklist_integration_core::transport::deserialize_json_list_with_raw(
-            raw_list,
+        checklist_integration_core::ProviderHttp::decode_json_list_with_raw(
+            body,
+            false,
             "invalid GitHub JSON payload",
         )
     }

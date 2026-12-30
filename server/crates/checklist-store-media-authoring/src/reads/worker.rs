@@ -29,14 +29,10 @@ pub(crate) async fn worker_round(
     let active = matches!(round.body["state"].as_str(), Some("draft" | "open"));
     let lists::ItemPage { mut summary, rows } = lists::page(
         db,
-        lists::PageRequest {
-            round,
-            manifest: manifest.as_ref(),
-            definition: &definition,
-            args,
-            method: Method::RoundGet,
-        },
+        (round, manifest.as_ref(), &definition),
+        args,
         access,
+        Method::RoundGet,
     )
     .await?;
     let mut items = Vec::new();

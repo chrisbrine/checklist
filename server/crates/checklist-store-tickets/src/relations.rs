@@ -1,6 +1,6 @@
 use checklist_store_core::Error;
 use checklist_store_core::ticket_batch::{PrerequisiteRow, format_prerequisite};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 use std::collections::HashMap;
 
@@ -87,18 +87,25 @@ pub(crate) async fn canonical_many(
 }
 
 async fn aliases(db: &mut PgConnection, p: &str, task: Option<&str>) -> Result<Vec<Value>, Error> {
-    if let Some(t) = task {
-        let q = sqlx::query_scalar(concat!(
+    let rows = if let Some(t) = task {
+        sqlx::query_scalar(concat!(
             sql_alias!(),
             " AND task_id=$2 ORDER BY created_at NULLS FIRST,id LIMIT 1001"
-        ));
-        return Ok(q.bind(p).bind(t).fetch_all(db).await?);
-    }
-    let q = sqlx::query_scalar(concat!(
-        sql_alias!(),
-        " ORDER BY created_at NULLS FIRST,id LIMIT 1001"
-    ));
-    Ok(q.bind(p).fetch_all(db).await?)
+        ))
+        .bind(p)
+        .bind(t)
+        .fetch_all(db)
+        .await?
+    } else {
+        sqlx::query_scalar(concat!(
+            sql_alias!(),
+            " ORDER BY created_at NULLS FIRST,id LIMIT 1001"
+        ))
+        .bind(p)
+        .fetch_all(db)
+        .await?
+    };
+    Ok(rows)
 }
 
 async fn relation_rows(
@@ -106,24 +113,38 @@ async fn relation_rows(
     p: &str,
     id: Option<&str>,
 ) -> Result<Vec<Value>, Error> {
-    if let Some(id) = id {
-        let q = sqlx::query_scalar(concat!(
+    let rows = if let Some(id) = id {
+        sqlx::query_scalar(concat!(
             "WITH matched AS (
                 SELECT r.* FROM checklist.relations r WHERE r.project_id=$1 AND r.source_task_id=$2 AND r.state<>'removed'
                 UNION ALL
                 SELECT r.* FROM checklist.relations r WHERE r.project_id=$1 AND r.target_task_id=$2
                   AND r.source_task_id IS DISTINCT FROM $2 AND r.state<>'removed'
             ) SELECT ", sql_edge!(), " FROM matched r ORDER BY r.created_at NULLS FIRST,r.id LIMIT 1001"
-        ));
-        return Ok(q.bind(p).bind(id).fetch_all(db).await?);
-    }
-    let q = sqlx::query_scalar(concat!(
-        "SELECT ",
-        sql_edge!(),
-        " FROM checklist.relations r WHERE r.project_id=$1 AND r.state<>'removed' ORDER BY r.created_at NULLS FIRST,r.id LIMIT 1001"
-    ));
-    Ok(q.bind(p).fetch_all(db).await?)
+        ))
+        .bind(p).bind(id).fetch_all(db).await?
+    } else {
+        sqlx::query_scalar(concat!(
+            "SELECT ", sql_edge!(),
+            " FROM checklist.relations r WHERE r.project_id=$1 AND r.state<>'removed' ORDER BY r.created_at NULLS FIRST,r.id LIMIT 1001"
+        ))
+        .bind(p).fetch_all(db).await?
+    };
+    Ok(rows)
 }
+
+const ELIGIBILITY_KEYS: &[&str] = &[
+    "prerequisites",
+    "prerequisite_ids",
+    "required_prerequisite_ids",
+    "prerequisite_blockers",
+    "prerequisites_satisfied",
+    "queue_eligible",
+    "pickup_eligible",
+    "canonical_task_id",
+    "blocked_reason",
+    "effective_readiness",
+];
 
 pub async fn relation_list(
     db: &mut PgConnection,
@@ -155,23 +176,9 @@ pub async fn relation_list(
         .into_iter()
         .next()
         .ok_or(Error::Conflict)?;
-    let mut elig = json!({});
-    let keys = [
-        "prerequisites",
-        "prerequisite_ids",
-        "required_prerequisite_ids",
-        "prerequisite_blockers",
-        "prerequisites_satisfied",
-        "queue_eligible",
-        "pickup_eligible",
-        "canonical_task_id",
-        "blocked_reason",
-        "effective_readiness",
-    ];
-    for f in keys {
-        if let Some(v) = proj.get(f) {
-            elig[f] = v.clone();
-        }
-    }
-    Ok(json!({"relations":rows,"aliases":aliases,"eligibility":elig}))
+    let elig: Map<String, Value> = ELIGIBILITY_KEYS
+        .iter()
+        .filter_map(|&k| proj.get(k).map(|v| (k.to_owned(), v.clone())))
+        .collect();
+    Ok(json!({"relations":rows,"aliases":aliases,"eligibility":Value::Object(elig)}))
 }
