@@ -1,11 +1,13 @@
 """Exercise NTFS sharing violations and rollback with real Windows handles."""
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "updater"))
-from storage import Busy, Layout, lease, save
+from storage import Busy, Layout, lease, manifest, save
+from session import launch
 
 
 @unittest.skipUnless(sys.platform == "win32", "requires NTFS")
@@ -59,6 +61,31 @@ class Native(unittest.TestCase):
     def test_live_cli_prevents_first_rename(self):
         with (self.root / self.files[0]).open("rb"), self.assertRaises(Busy):
             self.swap()
+        self.restored()
+
+    def test_process_exit_between_replacements_keeps_launchers_closed(self):
+        floors = {s: dict(sequence=0, version=f"0.0.0-{s}.00000000.0") for s in manifest.STREAMS}
+        save(self.layout.state, dict(target=manifest.WINDOWS, floors=floors, pending=dict(phase="switch")))
+        child = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from storage import Layout, lease
+root = Path(sys.argv[2])
+layout = Layout(dict(root=root, trash=root / "Trash", target="windows-amd64"))
+with lease(root / ".sessions.lock"), (root / "checklist-relay.exe").open("rb"):
+    try:
+        layout.swap(root, root / "release-new", root / ".work-swap")
+    except Exception:
+        os._exit(42)
+"""
+        result = subprocess.run([sys.executable, "-IB", "-c", child, sys.path[0], self.root], timeout=15)
+        self.assertEqual(result.returncode, 42)
+        self.assertEqual((self.root / self.files[0]).read_bytes(), b"after")
+        self.assertEqual((self.root / self.files[1]).read_bytes(), b"before")
+        for program in ("checklist", "checklist-relay"):
+            with self.assertRaisesRegex(Busy, "recovery"):
+                launch(self.root, program, [])
         self.restored()
 
     def test_pair_rollback_and_state_replacement(self):

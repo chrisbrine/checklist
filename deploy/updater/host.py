@@ -7,12 +7,13 @@ import sys
 from pathlib import Path
 
 from channel_client import REPO, manifest, require
-from stage_release import programs
+from stage_release import digest, programs
 from storage import Busy
+from server_adapter import ServerAdapter
 import sockets_ready
 
 
-def run(args, *, timeout=90, env=None, busy=False):
+def run(args, *, timeout=90, env=None, busy=False, raw=False):
     env = dict(os.environ if env is None else env)
     for key in ("GITEA_TOKEN", "GITHUB_RELEASE_TOKEN", "GITHUB_TOKEN", "CHECKLIST_RELEASE_SIGNING_KEY_B64"):
         env.pop(key, None)
@@ -21,7 +22,7 @@ def run(args, *, timeout=90, env=None, busy=False):
     if busy and result.returncode == 75:
         raise Busy("host in use")
     result.check_returncode()
-    return result.stdout.strip()
+    return result.stdout if raw else result.stdout.strip()
 
 
 def connections(paths):
@@ -51,7 +52,10 @@ class Host:
         self.target = config["target"]
         self.server = self.target == manifest.LINUX
         self.pennyford = config.get("pennyford", False)
-        require(Path(config["hook"][0]).is_absolute(), "absolute gate command required")
+        self.adapter = ServerAdapter(config, run) if self.server and "server" in config else None
+        require(not self.adapter or "hook" not in config, "choose one server adapter")
+        if not self.adapter:
+            require(Path(config["hook"][0]).is_absolute(), "absolute gate command required")
         if self.pennyford:
             sys.path.insert(0, str(REPO / "deploy/clients/pennyford"))
             import relay
@@ -61,12 +65,14 @@ class Host:
                     "expected broker socket paths")
 
     def gate(self, action, tx):
+        if self.adapter:
+            return self.adapter.gate(action, tx)
         args = [*self.config["hook"], action, tx["candidate"], tx["previous"], tx["manifest"]]
         return run(args, timeout=3600, busy=action == "fence")
 
     def prepare(self, tx):
         candidate = Path(tx["candidate"])
-        if self.server:
+        if self.server and not self.adapter:
             script = REPO / "deploy/nalgrove/check-preparation.py"
             env = dict(os.environ, TMPDIR=tx["work"])
             run([sys.executable, "-B", script, "--require-web", self.config["stack"]], env=env)
@@ -142,6 +148,6 @@ def prepare_pennyford(tx):
     previous = release.active(relay.profile.RELEASES)
     require(previous == Path(tx["previous"]), "wrong broker installation")
     candidate = Path(tx["candidate"])
-    doc = json.loads(Path(tx["manifest"]).read_bytes())
-    pin = doc["artifacts"]["cli"][manifest.STATIC]["sha256"]
-    release.configure(candidate, profile, pin, previous)
+    # The signed digest authenticates the compressed archive. The broker pins
+    # the executable inode it admits, before the host preflight can touch it.
+    release.configure(candidate, profile, digest(candidate / "checklist").hex(), previous)

@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 import platform
-import re
 import sys
 import uuid
 from contextlib import ExitStack
@@ -13,19 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from channel_client import Unchanged, manifest, pull, require
 from host import Host
 from stage_release import digest, selection, snapshot, unpack
-from storage import Busy, Layout, lease, regular, save
-
-
-def read_state(layout):
-    regular(layout.state)
-    state = json.loads(layout.state.read_bytes())
-    require(state["target"] == layout.target, "wrong installation state")
-    for stream in manifest.STREAMS:
-        floor = state["floors"][stream]
-        manifest.integer(floor["sequence"], 0)
-        require(re.fullmatch(rf"[0-9]+\.[0-9]+\.[0-9]+-{stream}\.[0-9]{{8}}\.{floor['sequence']}",
-                             floor["version"]), "invalid version floor")
-    return state
+from storage import Busy, Layout, lease, read_state, save
 
 
 def cleanup(layout, state):
@@ -52,6 +39,19 @@ def finish(layout, state, success):
     save(layout.state, state)
 
 
+def decide(layout, state, success):
+    # Both a new release and a restored release may receive writes as soon
+    # as resume starts. Recovery past this durable decision is forward-only.
+    state["pending"]["success"] = success
+    phase(layout, state, "resume_pending")
+
+
+def resume(layout, host, state):
+    tx = state["pending"]
+    host.gate("resume", tx)
+    finish(layout, state, tx["success"])
+
+
 def recover(layout, host, state):
     tx = state["pending"]
     previous = Path(tx["previous"])
@@ -63,8 +63,8 @@ def recover(layout, host, state):
     if tx["phase"] == "switch":
         host.control("start", tx)
         host.health(previous, tx, rollback=True)
-    host.gate("resume", tx)
-    finish(layout, state, False)
+    decide(layout, state, False)
+    resume(layout, host, state)
 
 
 def phase(layout, state, name):
@@ -94,13 +94,13 @@ def activate(layout, host, state, tx):
         active = layout.previous()
         require(snapshot(active, layout.target) == inventory, "installed contents changed")
         host.health(active, tx)
-        host.gate("resume", tx)
-        finish(layout, state, True)
+        decide(layout, state, True)
     except BaseException:
-        persisted = read_state(layout)
-        if "pending" in persisted:
+        persisted = read_state(layout.root, layout.target)
+        if persisted["pending"]["phase"] != "resume_pending":
             recover(layout, host, persisted)
         raise
+    resume(layout, host, state)
 
 
 def install(config, layout, host, state, feeds):
@@ -125,12 +125,15 @@ def install(config, layout, host, state, feeds):
             activate(layout, host, state, tx)
         return dict(status="updated", provider=folder.name, stream=stream, **tx["floor"])
     finally:
-        persisted = read_state(layout)
+        persisted = read_state(layout.root, layout.target)
         if "pending" not in persisted:
             cleanup(layout, persisted)
             if candidate != layout.previous():
                 layout.retire(candidate)
             layout.retire(work)
+
+
+PENNYFORD_LOCK = Path("/run/checklist-relay.lock")
 
 
 def poll(config, feeds=None):
@@ -141,10 +144,15 @@ def poll(config, feeds=None):
         with ExitStack() as stack:
             stack.enter_context(lease(layout.root / ".update.lock"))
             if host.pennyford:
-                stack.enter_context(lease(Path("/run/checklist-relay.lock")))
-            state = read_state(layout)
+                stack.enter_context(lease(PENNYFORD_LOCK))
+            state = read_state(layout.root, layout.target)
             if "pending" in state:
                 with lease(layout.root / ".sessions.lock"):
+                    if state["pending"]["phase"] == "resume_pending":
+                        tx = state["pending"]
+                        resume(layout, host, state)
+                        cleanup(layout, state)
+                        return dict(status="updated" if tx["success"] else "restored", stream=tx["stream"])
                     host.gate("fence", state["pending"])
                     host.idle()
                     recover(layout, host, state)

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {hasUnsent, releaseProbe, ReleaseNotice} from "./release-reload.js";
+import {hasUnsent, releaseProbe, ReleaseNotice, watchRelease} from "./release-reload.js";
 
 const manifest = JSON.stringify({schema_version: 1, files: [{path: "main.js", sha256: "a".repeat(64)}]});
 const response = (tag = null) => new Response(manifest, {headers: {"Content-Type": "application/json", ...(tag ? {ETag: tag} : {})}});
@@ -21,7 +21,7 @@ function page() {
   });
   const win = Object.assign(new EventTarget(), {
     document, location: {origin: "https://checklist.invalid", protocol: "https:"},
-    setInterval(callback) { this.tick = callback; return 33; },
+    setInterval(callback, delay) { this.delay = delay; this.tick = callback; return 33; },
     clearInterval(timer) { this.cleared = timer; },
     PerformanceObserver: class {
       static supportedEntryTypes = ["resource"];
@@ -174,4 +174,42 @@ test("desktop and stopped tabs never publish a late notice", async () => {
   const pending = notice.look(true);
   notice.stop();
   assert.equal(await pending, false);
+});
+
+test("the wired notice checks an idle visible tab without replacing the CL-1026 actions", () => {
+  const win = page(), calls = [];
+  const reload = () => assert.fail("the watcher must never reload a tab");
+  const notice = {look: async force => { calls.push(force); }, reload, forms: new Map([["note", {draft: {text: "keep"}}]])};
+  const watched = watchRelease(notice, {window: win});
+  assert.equal(watched, notice);
+  assert.equal(watched.reload, reload);
+  assert.equal(win.delay, 60000);
+  assert.deepEqual(calls, []);
+  win.tick();
+  win.document.hidden = true;
+  win.tick();
+  win.dispatchEvent(new Event("online"));
+  assert.deepEqual(calls, [false]);
+  win.document.hidden = false;
+  win.document.dispatchEvent(new Event("visibilitychange"));
+  for (const event of ["pageshow", "online", "checklist:sse-reconnect"]) win.dispatchEvent(new Event(event));
+  assert.deepEqual(calls, Array(5).fill(false));
+  assert.equal(watched.forms.get("note").draft.text, "keep");
+  win.dispatchEvent(Object.assign(new Event("pagehide"), {persisted: true}));
+  win.dispatchEvent(new Event("pageshow"));
+  assert.equal(calls.length, 6);
+  win.dispatchEvent(new Event("pagehide"));
+  assert.equal(win.cleared, 33);
+  win.dispatchEvent(new Event("online"));
+  win.dispatchEvent(new Event("checklist:sse-reconnect"));
+  win.document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(calls.length, 6);
+});
+
+test("watchRelease never schedules browser probes for desktop shells", () => {
+  const win = page();
+  win.__checklistHost = {};
+  const notice = {look: () => assert.fail("desktop should use its host")};
+  assert.equal(watchRelease(notice, {window: win}), notice);
+  assert.equal(win.tick, undefined);
 });

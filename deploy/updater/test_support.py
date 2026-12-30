@@ -70,6 +70,9 @@ class SignedCase(ReleaseCase):
         self.schema.write_text("070270")
         self.host(manifest.STATIC)
         self.publish()
+        self.bind_services()
+
+    def bind_services(self):
         self.commands = []
         self.enterContext(patch("host.run", self.command))
         self.sockets = self.enterContext(patch("sockets_ready.wait_ready"))

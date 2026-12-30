@@ -83,6 +83,19 @@ def regular(path):
     require(path.is_file() and not path.is_symlink(), "expected installed regular file")
 
 
+def read_state(root, target):
+    path = root / ".channel.json"
+    regular(path)
+    state = json.loads(path.read_bytes())
+    require(state["target"] == target, "wrong installation state")
+    for stream in manifest.STREAMS:
+        floor = state["floors"][stream]
+        manifest.integer(floor["sequence"], 0)
+        require(re.fullmatch(rf"[0-9]+\.[0-9]+\.[0-9]+-{stream}\.[0-9]{{8}}\.{floor['sequence']}",
+                             floor["version"]), "invalid version floor")
+    return state
+
+
 class Layout:
     def __init__(self, config):
         self.root = Path(config["root"])

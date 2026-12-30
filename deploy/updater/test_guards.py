@@ -15,7 +15,7 @@ from channel_client import Feed, REPO, manifest
 from session import launch
 from sockets_ready import generation, wait_ready
 from stage_release import extract_tar
-from storage import Busy, lease
+from storage import Busy, lease, save
 from test_support import SignedCase
 
 
@@ -57,6 +57,8 @@ class Guards(unittest.TestCase):
     def test_real_session_lease_blocks_update_and_concurrent_launch(self):
         lock = self.root / ".sessions.lock"
         lock.touch()
+        floors = {s: dict(sequence=0, version=f"0.0.0-{s}.00000000.0") for s in manifest.STREAMS}
+        save(self.root / ".channel.json", dict(target=manifest.STATIC, floors=floors))
 
         def actual(args):
             self.assertEqual(args[-1], "--help")

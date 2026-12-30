@@ -79,12 +79,81 @@ by the session launcher. Missing or damaged channel state stops the poll.
 ```
 
 Run `python3 -IB deploy/updater/update.py CONFIG.json`. A successful poll
-reports `updated`, `unchanged` or `deferred` as JSON. Deferred hosts retry
+reports `updated`, `restored`, `unchanged` or `deferred` as JSON. Deferred hosts retry
 on the next tick. A nonzero exit needs investigation. Check the local
 gate logs without exposing credentials. Keep one persistent state per
 installation across provider, channel, tool and config changes.
 
-## Host gate contract
+## Fleet server adapter
+
+Use [server_adapter.py](../deploy/updater/server_adapter.py) for an installation
+with dedicated systemd services. Supply this `server` section alongside the
+common `root`, `trash`, `pins`, `stream` and `target` fields. Omit `hook`.
+These unit names and internal probe addresses are examples. The stock
+Nalgrove deployment uses Compose and Fleet slots. It still requires the
+authorized deployment route until a separate channel layout is provisioned.
+
+```json
+{
+  "target": "linux-amd64",
+  "stack": "/opt/fleet/stacks/checklist",
+  "server": {
+    "deploy": "/opt/checklist/deploy",
+    "state": "/var/lib/checklist-deploy",
+    "slots": "/var/lib/checklist-channel/qualified",
+    "ingress": "checklist-channel-admission.service",
+    "units": {
+      "checklist-server": "checklist-channel-server.service",
+      "checklist-web-gateway": "checklist-channel-web.service",
+      "checklist-transfer-edge": "checklist-channel-transfer.service",
+      "checklist-integration-edge": "checklist-channel-integration.service"
+    },
+    "ready_url": "http://127.0.0.1:8081/readyz",
+    "web_url": "http://127.0.0.1:8181/"
+  }
+}
+```
+
+Each unit must execute its binary directly under `ROOT/current`. Point
+the gateway's private assets listener at `current/web-bundle`. Keep
+`current/slot` bound to the matching protected settings and owned store.
+The admission unit must drain writers and streams on stop, keep them
+fenced through service restarts, and reopen idempotently on start.
+Keep its control and the probe listeners private.
+
+1. Prepare a trusted directory under `slots` named for the full signed commit.
+   Give it the Fleet `migration-plan.json` with `before_sha`, `target_sha`,
+   `applied_rows` and `upcoming_rows`, plus `server.toml` for a separately
+   restored candidate database. The backup operator supplies
+   `qualification.json` with `commit`, `forward` and `prior` (server binary
+   SHA-256 values), Fleet settings `slot`, absolute protected `backup` path
+   and independently verified `backup_sha256`. Keep credentials in private
+   mounts. Never point the candidate at the active database. The operator
+   must ensure the prepared store reflects the fenced source, including
+   writes since the snapshot. Do not enable the timer without that guarantee.
+2. Before closing admission, the adapter calls Fleet's
+   `deploy_runner.py --prepare` for that commit. It checks the returned
+   run, server and transfer-edge hashes, nonempty answer suite, and Mac
+   and web compatibility. An open or waived result stops the poll.
+3. Under the fence the adapter runs `manage.sh check-backup`, hashes the
+   protected backup and invokes `deploy_migrate.py protect` for ledger
+   transitions. It runs the staged server with `--migrate-only` and
+   `CHECKLIST_SERVER_CONFIG` pointing into the new slot. An optional
+   `migration_prefix` argv array can enter the installation's private
+   migration context. The exact ledger must hash to the qualified target
+   and meet the signed schema floor. The page receipt is checked again.
+4. One pointer rename selects all four executables, web files and slot.
+   The adapter verifies each systemd MainPID's executable inode, HTTP
+   readiness and the length and SHA-256 of every served web asset.
+   A failure before the durable decision restores the prior selection,
+   including its unmigrated store, and checks it before reopening.
+
+The [isolated installation test](../deploy/updater/test_server_installed.py)
+uses real processes, HTTP, a disposable SQLite migration and fixture Fleet
+commands. It substitutes a local supervisor for systemd. It never starts
+the production stack or touches production data.
+
+## Custom host gate contract
 
 A host administrator supplies the protected `hook` command array. The
 updater appends four arguments, `ACTION CANDIDATE PREVIOUS MANIFEST`.
@@ -107,7 +176,7 @@ other failure nonzero. Actions must be safe to retry after interruption.
 | `rollback` | Undo any started qualification or protected upgrade, including compatible data restoration if needed. Never manually edit a live store. |
 | `resume` | Release only this transaction's admission fence. Verify web reopening where approved. Be safe when the fence was never acquired. |
 
-The server adapter first runs [the preparation suite](../deploy/nalgrove/check-preparation.py)
+The custom server hook path first runs [the preparation suite](../deploy/nalgrove/check-preparation.py)
 with `--require-web`, including [web closure](../deploy/nalgrove/check_web_preparation.py).
 Those fixtures alone cannot qualify live storage. The live hooks above
 are mandatory and specific to the installed service. Follow the
@@ -127,7 +196,10 @@ edge and web assets together. Keep all service paths under this pointer.
   Task Scheduler, two NTFS executables and local managed Trash.
 
 Use [session.py](../deploy/updater/session.py) for operator launches. It holds
-a shared lease for the entire process. The updater requires exclusive access.
+a shared lease for the entire process. Before launch it reads the durable
+installation state under that lease. Missing, malformed or pending state
+blocks both programs, even after an updater crash releases the OS lock.
+The updater requires exclusive access.
 Pinned MCP shims must keep their verified native launch path. For these and
 all launches outside the wrapper, integrate the host's own admission lock in
 `fence` and `resume`. Socket snapshots alone cannot prevent a new turn from
@@ -143,27 +215,29 @@ A failed switch restores the old pointer or binaries, restarts and verifies
 the old service and leaves the sequence unchanged. The local journal
 retains unfinished recovery for the next poll before any download. If
 recovery fails keep the installation fenced, preserve the journal and
-repair the failing gate. Success atomically records the new floor before
+repair the failing gate. While still fenced, the updater saves its healthy
+or restored decision as `resume_pending`. From that point a retry only
+resumes admission and finalizes the journal. It never rolls back writes
+accepted after reopening. Success atomically records the new floor before
 retiring superseded files and staging to managed Trash. A retirement error
 leaves a retry record. Never lower a floor for manual rollback. Ship a
 reviewed fix with a higher sequence.
 
-## Browser wiring and verification
+## Browser behavior and verification
 
-After the concurrent workspace changes land, insert this line immediately
-after the existing `release = new ReleaseNotice(...)` in
-[workspace-boot.js](../apps/web/workspace-boot.js), before callbacks capture it.
+[Workspace startup](../apps/web/workspace-boot.js) already calls
+`watchRelease(release)` on the existing [CL-1026 notice](../apps/web/release-notice.js).
+A visible idle tab asks the notice to check once a minute, on page show,
+visibility return, online and the `checklist:sse-reconnect` event. These
+calls use `look(false)`, which respects the notice's one-minute throttle.
+A final page hide stops the watcher. A cached page keeps it for restoration.
 
-```js
-release = (await import("./release-reload.js")).watchRelease(release);
-```
-
-The watcher checks every minute when visible, on visibility or connectivity
-return and at stream reconnect. It reads the manifest build digest, ETag or
-SHA-256. An edge that keeps the manifest private uses deployed JS, Wasm and
-CSS ETags. A notice offers reload only on a clean click. Unsent forms,
-hidden drafts, file selections, ongoing writes and composition block reload.
-A rollback removes the notice. Desktop shells keep their native update route.
+The live notice compares the Wasm ETag with a HEAD request for
+`/checklist_web_core_bg.wasm`. Once shown, it stops probing. The user
+chooses Reload. If there is unsent text, the first click warns and
+preserves the text. Only a second, explicit **Reload anyway** discards it.
+The standalone manifest probe and alternate notice exports are separate
+from this path. Desktop shells retain their native update route.
 
 Run the following in disposable Fleet task scratch. Native Windows lock
 tests run separately with `python -IB deploy/clients/windows/test_windows_native.py`
@@ -172,5 +246,5 @@ on Pennyford and retire their own NTFS fixture directories.
 ```sh
 /shared/bin/fleet-task -- python3 -B -m unittest discover -s deploy/updater -v
 /shared/bin/fleet-task -- python3 -B -m unittest discover -s deploy/clients/pennyford -p test_relay.py -v
-/shared/bin/fleet-task -- node --test apps/web/release-reload.test.js
+/shared/bin/fleet-task -- node --test apps/web/release-reload.test.js apps/web/release-notice-browser.test.js
 ```
