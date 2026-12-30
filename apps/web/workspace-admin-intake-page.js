@@ -42,6 +42,10 @@ function restoreTyping(content, edits) {
   }
 }
 
+export const ownerSections = {
+  media_type_list: "Review types", media_intake_preview: "Import items",
+};
+
 export function mountAdmin(root, port, resume) {
   const desk = el("section", {className: "intake-desk", attrs: {"aria-label": "Media setup and intake"}});
   const status = el("p", {attrs: {role: "status"}}), content = el("div");

@@ -112,6 +112,7 @@ export class App {
    * Synchronous, so no protected content stays visible while a later bootstrap is pending.
    */
   wipe(message) {
+    this.owner?.clear();
     this.releaseMedia(); this.abort();
     for (const part of [this.cache, this.reader, this.session, this.writes]) part.clear();
     clearSyncedProjects(this.core); clearAlphaCanvas(); clearOpenExternalCards();
@@ -214,6 +215,7 @@ export class App {
   paintRail() {
     setMode(this.state.projects.some(project => project.writable_actions?.length));
     renderRail(this.state, next => this.go(next), id => this.icon("rail", id));
+    this.owner?.sync();
   }
 
   loadIcon(projectId) { return loadHeadingIcon(this, projectId); }

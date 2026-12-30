@@ -86,7 +86,9 @@ export function createSeparator({label, min, max, value, reverse = false, onChan
 /** Banner rendered above the list when viewing an archived project (row 119). */
 export function renderArchivedBanner(project, host) {
   if (!project?.archived) return null;
-  const restore = host?.can("native_sheet")
+  const restore = host?.owner?.canRestore
+    ? button("Restore project…", () => host.owner.restore(project))
+    : host?.can("native_sheet")
     ? button("Restore project…", () => { void host.ask("native_sheet", {project_id: project.id, sheet: "project_settings"}).catch(() => {}); }, {
       className: "quiet-button", data: {key: "archived:restore"},
     })
@@ -239,7 +241,8 @@ export class RailController {
       if (interrupted(error)) return;
       if (error instanceof ReadRefused && (error.status === 400 || error.status === 404)) {
         this.#archivedStatus = "unsupported";
-        this.#archivedError = "Archived projects are available on the desktop.";
+        this.#archivedError = app.owner?.canWrite ? "Archived projects are unavailable on this server."
+          : "Archived projects are available on the desktop.";
       } else {
         this.#archivedStatus = "error";
         this.#archivedError = failureText(error);

@@ -3,6 +3,7 @@
  * The app sets window.__checklistHost before the page starts. The page asks for capabilities and never for the name of a platform.
  * Every request is a proposal with plain IDs. No answer gives the page a right, a key or a decision.
  */
+import {host as transport} from "./host.js";
 import {readNote} from "./place-note.js";
 import {invalidateLayoutCache, portCapabilities, resolveDesktopPort} from "./web-helpers.js";
 
@@ -69,7 +70,7 @@ function scaled(value) {
 /** The few things that the app may ask of the page: to move, to play and to read again. None of them decides anything. */
 export function offerPage(scope, {refresh, move, select, playAll}) {
   scope.__checklistPage = Object.freeze({version: contract, refresh, move, select, playAll, setTextScale: scaled});
-  if (desktop(scope).can("chrome")) document.documentElement.dataset.chrome = "host";
+  if (desktop(scope).can("chrome")) document.documentElement.dataset.chrome = transport().capabilities?.chrome ?? "host";
 }
 
 /** The pictures of a clip that only the app can decode, as the shared player wants them. */

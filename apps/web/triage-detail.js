@@ -120,7 +120,7 @@ function renderTriageTicketsPanel(data = {}, ctx = {}) {
 
 /** Render the Triage Notes panel (row 106: reading-only in browser, native strip focus on desktop). */
 export function renderTriageNotesPanel(data = {}, ctx = {}) {
-  const canWriteNote = Boolean(ctx.triage?.project_id && ctx.triage.id && ctx.host?.can?.("note") && ctx.host?.hasStrip);
+  const canWriteNote = Boolean(ctx.triage?.project_id && ctx.triage.id && ctx.host?.can?.("note") && (ctx.host.hasStrip || ctx.host.owner?.active));
   const topHint = canWriteNote
     ? el("div", {className: "triage-note-bar"},
       button("Write a note…", () => void ctx.host.ask("note", {project_id: ctx.triage.project_id, triage_id: ctx.triage.id}).catch(() => {}), {

@@ -19,6 +19,8 @@ export class PageDraft {
 
   get #parts() {
     const {draft} = this.form;
+    draft.uploads ??= blank();
+    draft.inspected ??= [];
     draft.text ??= blank();
     draft.selections ??= blank();
     draft.explanation ??= "";
@@ -29,7 +31,7 @@ export class PageDraft {
   chosen(id) { return this.#parts.selections[id] ?? []; }
   get note() { return this.#parts.explanation; }
   set note(value) { this.#parts.explanation = value; }
-  get isEmpty() { return !this.note.trim() && this.#hasNoAnswer; }
+  get isEmpty() { return !this.note.trim() && this.#hasNoAnswer && !Object.values(this.#parts.uploads).some(rows => rows.length); }
   get #hasNoAnswer() { return !Object.values(this.#parts.text).some(text => text.trim()) && !Object.values(this.#parts.selections).some(ids => ids.length); }
 
   write(field, change) {
@@ -39,7 +41,7 @@ export class PageDraft {
   }
 
   /** As `requestState` of the shared core takes it. */
-  get values() { return {text: this.#parts.text, selections: this.#parts.selections, files: {}, explanation: this.note, inspected: []}; }
+  get values() { return {text: this.#parts.text, selections: this.#parts.selections, files: this.#parts.uploads, explanation: this.note, inspected: this.#parts.inspected}; }
 
   /** Starts or goes on with the draft of this form. When it was written for an earlier form, this gives what was answered there and has to be answered again. */
   begin(form, fields) {
@@ -57,12 +59,17 @@ export class PageDraft {
       if (field.kind === "text" && isSame(field)) text[field.id] = this.text(field.id);
       else if (labels.length || this.text(field.id).trim()) lost.set(field.id, [...labels, this.text(field.id)].filter(Boolean).join(", "));
     }
-    Object.assign(this.#parts, {text, selections: blank()});
+    Object.assign(this.#parts, {text, selections: blank(), uploads: blank(), inspected: []});
     return lost;
   }
 
   mark() { return null; }
-  files() { return {seen: 0, items: []}; }
+  files(id) { return {seen: 0, items: this.#parts.uploads[id] ?? []}; }
+  add(id, items) { this.#parts.uploads[id] = items; }
+  inspect(id, checked) {
+    const rest = this.#parts.inspected.filter(item => item !== id);
+    this.#parts.inspected = checked ? [...rest, id] : rest;
+  }
 }
 
 /** What one change hands over: the text of a question, or for a question with options the part that changed. */

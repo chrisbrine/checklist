@@ -292,6 +292,7 @@ export class Workspace {
   async #refreshVisible(batch) {
     const {app} = this, {main, detail} = app, before = app.cache.answers, facets = invalidateBatchFacets(main, batch);
     const listed = main.paths(), detailed = detail.paths(), counted = app.reviewPaths?.() ?? [], wanted = this.#wanted(batch, listed, detailed, counted), work = new Map();
+    app.owner?.onBatch(batch);
     this.#invalidateHidden(batch, [...listed, ...detailed, ...counted], wanted.flag);
     const late = new Map(); // What the new projects made the page read again, after the reads of this round.
     if (wanted.projects) { app.reader?.clear(); work.set("projects", this.#refreshProjects(late)); }

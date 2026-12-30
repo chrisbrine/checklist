@@ -1,5 +1,6 @@
 /* The form of a request: one part for each question, with its choices or its text. In a desktop app each part also says whether the text is safe. */
 import {button, el, note} from "./dom.js";
+import {inspection, requestPicker} from "./owner-request-files.js";
 import {choiceField, textField} from "./needs-you-fields.js";
 import {isEqualText, isFileField, optionsOf, sizeText} from "./needs-you-model.js";
 import {commandWords, plain} from "./needs-you-text.js";
@@ -60,6 +61,7 @@ function chosenFile(pane, field, file, at) {
 }
 
 function filePart(pane, field, describedBy) {
+  if (pane.commands.full) return [requestPicker(pane, field), field.explains_file ? textArea(pane, field, {label: field.label, rows: 2, describedBy}) : null];
   if (field.kind === "directory" && !pane.host.can("relink_file")) return [note("This needs a folder. An uploaded copy cannot hold one.", "small quiet")];
   const {items} = pane.draft.files(field.id);
   const label = field.kind === "directory" ? "Choose folder on this Mac…" : "Choose file…";
@@ -104,7 +106,7 @@ export function questionParts(pane, id) {
 
 /** The questions with their fields. */
 export const formPart = pane => el("div", {className: "ask-form", attrs: {role: "group", "aria-label": "Your answer"}, data: {item: "form"}},
-  ...pane.detail.fields.map((field, at) => el("fieldset", {className: "ask-question", data: {item: `question:${field.id}`}}, ...question(pane, field, at))));
+  inspection(pane), ...pane.detail.fields.map((field, at) => el("fieldset", {className: "ask-question", data: {item: `question:${field.id}`}}, ...question(pane, field, at))));
 
 /** The questions where nobody can answer them: their words and what could be chosen. */
 export function questionsPart(pane) {

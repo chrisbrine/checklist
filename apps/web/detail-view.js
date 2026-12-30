@@ -148,7 +148,7 @@ export function buildTicketPaneContext(pane, repaint, notify = null) {
   const flip = name => value => { pane.flags[name] = value; repaint(); };
   return {
     ...panelContext(pane, repaint),
-    submissionFileAction: pane.host.available ? null : file => submissionFileAction(pane, file),
+    submissionFileAction: pane.host.available && !pane.host.owner ? null : file => submissionFileAction(pane, file),
     open: pane.open, state: pane.sections, host: pane.host, handles: pane.extras.handles, openSources: pane.openSources,
     segment: pane.segmentState.activeFor("ticket"), canBack: pane.canBack, menuOpen: pane.flags.menu, submissionLoading: pane.flags.submissionLoading,
     requests: pane.extras.requests, earlierFiles: pane.extras.earlierFiles, submissions: pane.extras.submissions,

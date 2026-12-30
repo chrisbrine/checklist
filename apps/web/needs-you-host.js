@@ -14,6 +14,7 @@
  * {presentation, fields: {ID: {value, version, second, state, reason}}, files: {ID: {seen, items: [{name, size, state, local?, kind?}]}}, drafts: [{project_id, request_id}]}.
  * `value` is a text or {selections, text}, `second` the other text of a conflict or null, and `state` of a file `added`, `checking`, `unsure`, `beside` or `earlier`.
  * `drafts` names every request with saved text. */
+import {host} from "./host.js";
 import {offerPage} from "./media-host.js";
 import {portCapabilities, resolveDesktopPort} from "./web-helpers.js";
 
@@ -38,7 +39,7 @@ export class PageHost {
   }
 
   /** The app shows the open request on a strip of its own, and the owner answers there. */
-  get hasStrip() { return this.can("request_selection"); }
+  get hasStrip() { return host().capabilities?.chrome !== "app" && this.can("request_selection"); }
   /** The place of the page before this one, when the app had to build the page again. */
   get place() { return this.can("place") && typeof this.#port.place === "string" ? this.#port.place : null; }
 

@@ -261,10 +261,10 @@ export class TicketHost {
     this.modifier = this.#port?.modifier === "Ctrl" ? "Ctrl " : "⌘";
   }
 
-  get available() { return this.#port !== null; }
+  get available() { return this.owner ? this.owner.active : this.#port !== null; }
   get hasStrip() { return this.can("ticket_selection"); }
   get place() { return this.can("place") ? readTicketsPlace(this.#port.place) : null; }
-  can(capability) { return this.#grants.has(capability); }
+  can(capability) { return this.owner ? this.owner.can(capability) : this.#grants.has(capability); }
 
   deselect(view) {
     if (["ticket", "triage"].includes(view?.kind) && this.can("deselect")) {
@@ -278,6 +278,7 @@ export class TicketHost {
 
   /** Send a closed, validated intent to the desktop host. Rejects if unsupported or malformed. */
   ask(kind, given = {}) {
+    if (this.owner) return this.owner.ask(kind, given);
     let payload;
     try { payload = buildTicketIntent(kind, given); } catch (error) { return Promise.reject(error); }
     if (!this.can(kind)) return Promise.reject(new Error(`The Checklist app does not offer ${kind}`));

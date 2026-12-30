@@ -143,7 +143,7 @@ export class WorkspacePages {
       openInbox: (project, kind, id, query) => (host.can("open_inbox")
         ? host.ask("open_inbox", {project_id: project, kind, id, query})
         : openInbox(app, project, kind, id, query)),
-      composer: host.active ? null : agent => agentComposer(app, this.#agents.panel, agent),
+      composer: host.active && !app.owner ? null : agent => agentComposer(app, this.#agents.panel, agent),
       sendNote: host.can("native_sheet") ? ({project, session, ticket}) =>
         host.ask("native_sheet", {sheet: "send_note", project_id: project, session_id: session, task_id: ticket}) : null,
       changeComputer: host.can("native_sheet") ? (sheet, {project, machine, session}) =>
@@ -168,7 +168,7 @@ export class WorkspacePages {
   }
 
   #mountOverview() {
-    const app = this.#app, ports = this.#ports(), digest = desktopDigest(this.#host);
+    const app = this.#app, ports = this.#ports(), digest = app.owner ? undefined : desktopDigest(this.#host);
     const read = async (query, signal) => {
       if (digest && (query.surface === "summary" || Object.hasOwn(query, "since"))) {
         const since = await digest.cutoff(query.project_id ?? null, signal);
@@ -190,7 +190,8 @@ export class WorkspacePages {
 
   #mountInfo(project) {
     const app = this.#app, ports = this.#ports();
-    const desktopPorts = this.#host.active ? {openSettings: ports.openSettings} : null;
+    const desktopPorts = app.owner?.writable(project) ? {openSettings: id => app.owner.admin("settings", id)}
+      : this.#host.active && !app.owner ? {openSettings: ports.openSettings} : null;
     this.#infoProject = project;
     this.#info = workspaceInfo(ui.list, {
       project, reader: app.reader, desktop: desktopPorts, openProject: ports.openProject,

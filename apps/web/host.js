@@ -11,6 +11,7 @@ const commandNameFormat = /^[a-z][a-z0-9_]{0,127}$/;
 const writeHeaders = {"Content-Type": "application/json"};
 const uploadPutFormat = /^\/v1\/web\/projects\/p1_(?:[0-9a-f]{2})+\/uploads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const httpWritePatterns = [
+  /^\/v1\/backups\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/export$/,
   /^\/v1\/projects\/[^/?\\]+\/uploads(?:\/[^/?\\]+\/(?:commit|reissue))?$/,
   /^\/v1\/integrations\/(?:credentials\/stage|app-flow\/start)$/,
   /^\/v1\/auth\/(?:owner|machines)\/enrollments$/,
@@ -19,6 +20,10 @@ const httpWritePatterns = [
   /^\/v1\/auth\/container-workspaces\/[^/?\\]+\/revoke$/,
   /^\/v1\/auth\/project-grants\/[^/?\\]+\/[^/?\\]+\/revoke$/,
 ];
+
+export function isOwnerHttpPath(path) {
+  return typeof path === "string" && httpWritePatterns.some(pattern => pattern.test(path));
+}
 
 /** Legacy core browser action names retained for backwards-compatible callers and tests. */
 export const writeMethods = new Set(["human_request_answer", "human_request_snooze", "human_request_cancel", "message_send"]);
@@ -95,7 +100,7 @@ export class WebHost {
   /** POST an admitted non-`/v1/commands/*` owner HTTP route (staged uploads, integrations, auth admin). */
   httpWrite({path, projectId, args, commandId, csrf, signal}) {
     requireCsrf(csrf);
-    if (typeof path !== "string" || !httpWritePatterns.some(pattern => pattern.test(path))) {
+    if (!isOwnerHttpPath(path)) {
       throw new Error("Unsupported Checklist owner write route");
     }
     return this.fetch(path, {

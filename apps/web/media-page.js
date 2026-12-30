@@ -4,6 +4,8 @@ import {button, el, note, replace} from "./dom.js";
 import {glyph} from "./glyphs.js";
 import {announce, ui} from "./layout.js";
 import {failureText} from "./loader.js";
+import {ownerAllowed} from "./owner-actions.js";
+import {decisionStrip} from "./owner-media-actions.js";
 import {itemCard, quickDetails} from "./media-cards.js";
 import {desktop, isDesktop} from "./media-host.js";
 import {MediaKeys, keyList} from "./media-keys.js";
@@ -120,7 +122,7 @@ export class MediaPage {
     this.place.look();
     ui.shell.dataset.backdrop = rounds.settings.backdrop;
     replace(ui.mainHeading, [title], {passive: true, announce, scroll: true});
-    if (!rounds.header) return {toolbar: null, nodes: this.#empty(), next: null, status: ""};
+    if (!rounds.header) return {toolbar: decisionStrip(this.app, rounds), nodes: this.#empty(), next: null, status: ""};
     if (rounds.isSearching) return {toolbar: this.#head(this.context()), nodes: [note(searchWords, "quiet"), this.#foot()], next: null, status: searchWords};
     const ctx = this.context();
     return {toolbar: this.#head(ctx),
@@ -129,7 +131,7 @@ export class MediaPage {
 
   #head(ctx) {
     const {rounds} = this;
-    return el("div", {className: "round-head"}, roundFacts(rounds, ctx), roundTools(rounds, ctx, this.menus), roundFilters(rounds), ribbon(rounds, this.width));
+    return el("div", {className: "round-head"}, decisionStrip(this.app, rounds), roundFacts(rounds, ctx), roundTools(rounds, ctx, this.menus), roundFilters(rounds), ribbon(rounds, this.width));
   }
 
   #empty() {
@@ -165,7 +167,7 @@ export class MediaPage {
 
   /** Below the pictures a browser says calmly where decisions are made. On the desktop the app's own strip stands there. */
   #foot() {
-    if (desktop().can("strip")) return null;
+    if (desktop().can("strip") || ownerAllowed(this.app, this.rounds.project)) return null;
     const words = `You can look at everything here. ${isDesktop() ? "Decisions are unavailable in this window." : "Decisions are signed in the Checklist desktop app."}`;
     return el("p", {className: "viewer"}, glyph("lock"), el("span", {text: words}));
   }

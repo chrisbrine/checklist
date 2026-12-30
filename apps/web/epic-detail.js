@@ -47,6 +47,7 @@ export function epicMenuItems(epic, host) {
     items.push({id: "move_out", label: "Move tickets out…", danger: false});
   }
   items.push({id: "archive", label: archived ? "Restore Epic…" : "Archive…", danger: !archived});
+  if (host.owner?.active) items.push({id: "delete", label: "Delete unused Epic…", danger: true});
   return items;
 }
 

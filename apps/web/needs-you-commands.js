@@ -5,6 +5,8 @@ import {glyph} from "./glyphs.js";
 import {textField} from "./needs-you-fields.js";
 import {totalOf} from "./needs-you-files.js";
 import {actionOf, browserActions, commandFor, isFileField, isOpen, missingLabels, quoted, rulesOf, valueTexts} from "./needs-you-model.js";
+import {ownerAllowed} from "./owner-actions.js";
+import {bindEvidence} from "./owner-request-files.js";
 import {Popover, menuRow} from "./popover.js";
 import {formStatus, unresolvedNotice} from "./write-view.js";
 
@@ -35,7 +37,8 @@ export class PageCommands {
   #stateOf(part) { return this.writes.forms.get(this.keys[part]); }
   get isBusy() { return !this.pane.host.hasStrip && ["answer", "manage"].some(part => this.#stateOf(part)?.busy); }
 
-  can(action) { return !this.pane.host.hasStrip && browserActions(this.pane.detail, grant => this.writes.allowed(this.pane.row.project_id, grant)).has(action); }
+  get full() { return ownerAllowed(this.pane.app, this.pane.row.project_id); }
+  can(action) { return !this.pane.host.hasStrip && browserActions(this.pane.detail, grant => this.writes.allowed(this.pane.row.project_id, grant), this.full).has(action); }
   get rules() { return rulesOf(this.pane.app.core, this.pane.detail, this.pane.draft.values); }
 
   /** Sends one answer or change, or says what is still missing and goes there. */
@@ -44,6 +47,7 @@ export class PageCommands {
     if (this.isBusy || pane.newer || !this.can(action)) return;
     const rules = this.rules, reason = rules.actions[action], {part, method, args} = commandFor(action, detail, rules.answers, pane.draft.note);
     if (reason) return this.#explain(rules, reason);
+    if (this.full && method === "human_request_answer") bindEvidence(pane, args);
     if (this.writes.unresolved(keys[part])) return;
     const left = action === "partial" ? missingLabels(detail, rules.missing) : [];
     await this.#run(keys[part], action, left, render => this.writes.submit(keys[part], method, detail.summary.project_id, args, render));
@@ -70,6 +74,7 @@ export class PageCommands {
     page.receipt.settle(told);
     if (!form) return; // The access ended, and with it this page.
     if (receipt) {
+      void app.owner?.badge();
       this.isAsking = false;
       return page.recorded(told, receipt.result);
     }
@@ -163,6 +168,7 @@ export class PageCommands {
   get reason() {
     const {pane} = this, {detail} = pane;
     if (pane.host.hasStrip || !isOpen(detail.summary) || this.can("answer")) return null;
+    if (this.full) return "Checklist has not made answering available for this request.";
     if (pane.isProtected && hasLostFile(detail)) return "The file of this request changed. Answer it in the Checklist desktop app.";
     if (pane.isProtected || detail.fields.some(isFileField)) return "Answer this in the Checklist desktop app.";
     return this.can("snooze") || this.can("unsnooze") || this.can("cancel") ? null : "This browser can read this request and not change it.";

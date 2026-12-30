@@ -104,13 +104,14 @@ export class LiveConnection {
       const started = performance.now();
       try {
         await app.session.protect(signal, () => readEvents(frontier.applied, signal,
-          (frame, data) => { this.isOpen = true; return this.workspace.receive(frame, data); }));
+          (frame, data) => { this.isOpen = true; app.owner?.connected(true); return this.workspace.receive(frame, data); }));
       } catch (error) {
         if (signal.aborted || error instanceof AccessRequired) return;
         this.isOpen = false;
         if (error instanceof TemporaryReadFailure) app.status(streamAway, true);
       }
       if (signal.aborted) return;
+      app.owner?.connected(false);
       this.workspace.disconnected = true;
       // A ready frame followed by immediate EOF must not defeat exponential backoff.
       if (performance.now() - started >= 15000) backoff.reset();

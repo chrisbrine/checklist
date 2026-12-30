@@ -75,14 +75,15 @@ export function requestArgs(summary, extra = {}) {
 export class OwnerWrites {
   forms = new Map();
   #intents = new Map();
-  #lane = new Lane();
+  #lanes = new Set();
 
   constructor(app) {
     this.app = app;
   }
 
   clear() {
-    this.#lane.abort();
+    for (const lane of this.#lanes) lane.abort();
+    this.#lanes.clear();
     this.forms.clear();
     this.#intents.clear();
   }
@@ -94,29 +95,35 @@ export class OwnerWrites {
 
   /** True when the project's primary snapshot grants this owner action (or `"*"` full owner parity). */
   allowed(projectId, action) {
-    const actions = this.app.state.projects.find(item => item.id === projectId)?.writable_actions;
+    const row = this.app.state.projects.find(item => item.id === projectId);
+    const actions = row?.writable_actions;
+    const caps = host().capabilities;
+    if (row && caps?.chrome === "app" && caps.actions?.includes("*")) return true;
     return Boolean(actions?.includes("*") || actions?.includes(action));
   }
 
   /** The retained intent for `key` when it is the same command; otherwise a new intent with a new ID. */
-  #intent(key, method, projectId, args) {
+  #intent(key, method, projectId, args, path) {
     const body = JSON.stringify(args);
     const known = this.#intents.get(key);
-    if (known && known.method === method && known.projectId === projectId && known.body === body) return known;
-    const intent = {method, projectId, args, body, commandId: commandId()};
+    if (known && (known.path ?? null) === path && known.method === method && known.projectId === projectId && known.body === body) return known;
+    const intent = {method, projectId, args, body, ...(path ? {path} : {}), commandId: commandId()};
     this.#intents.set(key, intent);
     return intent;
   }
 
-  async #send(intent) {
-    const path = `/v1/commands/${intent.method}`;
-    return this.app.run(this.#lane, async signal => {
+  async #send(intent, lane) {
+    const path = intent.path ?? `/v1/commands/${intent.method}`;
+    return this.app.run(lane, async signal => {
       const {method, projectId, args, commandId: id} = intent;
-      const response = await host().write({method, projectId, args, commandId: id, csrf: this.app.session.csrfToken, signal});
+      const request = {projectId, args, commandId: id, csrf: this.app.session.csrfToken, signal};
+      const response = await (intent.path ? host().httpWrite({...request, path}) : host().write({...request, method}));
       const text = await writeText(response, path, signal);
       try {
         const scope = projectId == null ? {method, command_id: id} : {project_id: projectId, method, command_id: id};
-        return host().decodeReceipt(this.app.core, text, scope);
+        const receipt = host().decodeReceipt(this.app.core, text, scope);
+        if (receipt.status && receipt.status !== "succeeded") throw new TemporaryReadFailure();
+        return receipt;
       } catch {
         throw new TemporaryReadFailure("Unconfirmed Checklist receipt");
       }
@@ -127,9 +134,9 @@ export class OwnerWrites {
    * Submit one owner command for form `key`. Resolves the decoded receipt on success and null otherwise;
    * `render()` repaints the form after each state change. An access refusal wipes the page instead.
    */
-  async submit(key, method, projectId, args, render) {
-    if (this.form(key).busy || !isOwnerCommandMethod(method)) return null;
-    return this.#run(key, this.#intent(key, method, projectId, args), render);
+  async submit(key, method, projectId, args, render, path = null) {
+    if (this.form(key).busy || (!path && !isOwnerCommandMethod(method))) return null;
+    return this.#run(key, this.#intent(key, method, projectId, args, path), render);
   }
 
   /** The retained intent for form `key` whose outcome Checklist has not confirmed, or null. */
@@ -156,8 +163,10 @@ export class OwnerWrites {
     const {method, args} = intent;
     Object.assign(state, {busy: true, message: "Sending…", tone: "hint"});
     render();
+    const lane = new Lane();
+    this.#lanes.add(lane);
     try {
-      const receipt = await this.#send(intent);
+      const receipt = await this.#send(intent, lane);
       this.#intents.delete(key);
       Object.assign(state, {draft: {}, busy: false, retry: false, validation: false, tone: "done", message: receiptText(method, receipt.result, args)});
       return receipt;
@@ -168,6 +177,7 @@ export class OwnerWrites {
       Object.assign(state, {busy: false, retry, tone: "warning", message: text});
       return null;
     } finally {
+      this.#lanes.delete(lane);
       state.busy = false;
       if (this.forms.get(key) === state) render();
     }

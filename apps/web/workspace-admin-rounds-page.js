@@ -40,6 +40,10 @@ function restorePaintFocus(body, key, saved) {
 }
 
 // The host issues one version per read or edit. No proposal is ever retried on failure.
+export const ownerSections = {
+  media_round_list: "Prepare", media_round_publish: "Review", media_round_link_task: "Tickets", media_round_cancel: "Close or remove",
+};
+
 export function mountAdmin(root, port, resume) {
   let closed = false, busy = false, edited = false, snapshot, fields, section, message, recovery;
   const notice = el("p", {className: "round-notice", attrs: {role: "status", tabindex: -1}});

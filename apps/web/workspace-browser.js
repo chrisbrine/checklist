@@ -31,5 +31,6 @@ export function agentComposer(app, panel, agent) {
     const receipt = await writes.submit(key, "message_send", project, {recipient, body}, render);
     if (receipt && selected()) await panel.read().catch(() => {});
   }
-  return composer({key, label: "Message to this agent", action: "Send message", writes, render, send});
+  return composer({key, label: "Message to this agent", action: "Send message", writes, render, send,
+    retry: () => allowed() && writes.retry(key, render)});
 }

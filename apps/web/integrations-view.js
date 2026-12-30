@@ -1,6 +1,6 @@
 /* Strictly read-only Integrations status view and loader for GET /v1/integrations (CL-E14, CL-757). */
 import {cachedRead} from "./cache.js";
-import {el, facts, note, replace} from "./dom.js";
+import {button, el, facts, note, replace} from "./dom.js";
 import {
   categoryGlyph, expiringSoon, formatActiveRun, formatCountSummary, formatInterval,
   formatLocalDate, formatLocalTime, integrationGlyph,
@@ -157,11 +157,11 @@ function projectSections(model, projectName) {
   el("ul", {className: "integrations-list"}, ...links.map(link => linkRow(link, connMap, model.providers)))));
 }
 
-/** Render the strictly read-only Integrations status page (zero forms, inputs or command buttons). */
+const manageAction = app => app.owner?.canWrite ? () => app.owner.admin("integrations") : null;
 export function integrationsView(model, options = {}) {
   const projectName = options.projectName ?? (id => id);
   const nodes = [
-    note("Set up accounts, change links, or start checks in the Checklist Mac app, or ask an AI agent.", "hint integrations-pointer"),
+    options.manage ? button("Manage integrations", options.manage, {className: "primary"}) : note("Set up accounts, change links, or start checks in the Checklist Mac app, or ask an AI agent.", "hint integrations-pointer"),
   ];
   if (model.paused_restore_count > 0) {
     nodes.push(el("section", {className: "warning integrations-notice", attrs: {"aria-label": "Links paused after restore"}},
@@ -220,7 +220,8 @@ export async function loadIntegrations(pane, signal, mode) {
     pane.page = {kind: "integrations", data: model, pagesLoaded: 1, loadedPaths: [integrationsPath(null, pageSize)], olderFrom: null};
     ui.toolbar.replaceChildren();
     setPager({hasMore: false});
-    replace(ui.list, integrationsView(model, {projectName: id => app.projectName(id)}), {passive: mode === "passive", announce});
+    replace(ui.list, integrationsView(model, {projectName: id => app.projectName(id),
+      manage: manageAction(app)}), {passive: mode === "passive", announce});
     setStatus("", false);
     if (mode === "enter") ui.mainHeading.focus();
     return true;

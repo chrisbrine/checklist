@@ -3,6 +3,10 @@ import {adminNotice, captureAdminFocus, restoreAdminFocus} from "./workspace-adm
 import {collect, matches, recovery} from "./workspace-admin-settings-drafts.js";
 import {settingsView} from "./workspace-admin-settings-form.js";
 
+export const ownerSections = {
+  project_settings_get: "Project", project_icon_import: "Artwork", status_create: "Statuses", tag_create: "Tags", policy_propose: "Policy",
+};
+
 const messages = {
   stale: "Settings changed. Review the latest version before continuing.",
   pending: "Waiting for the result. Check again before making another change.",

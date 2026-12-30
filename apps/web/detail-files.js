@@ -74,6 +74,7 @@ function filesToolbar(ctx) {
 
 function desktopFileActions({row, available, handle, ctx}) {
   const actions = [];
+  if (ctx.host.owner?.active) handle = row.id;
   if (!handle) return actions;
   if (available && ctx.host.can("hand_out")) {
     const open = () => (ctx.onHandOut
@@ -83,12 +84,14 @@ function desktopFileActions({row, available, handle, ctx}) {
   }
   if (ctx.host.can("file_manage")) {
     const manage = () => (ctx.onManageFile
-      ? ctx.onManageFile(handle)
+      ? ctx.onManageFile(handle, row)
       : void ctx.host.ask("file_manage", {project_id: ctx.projectId, task_id: ctx.taskId, handle}).catch(() => {}));
     actions.push(button("Manage…", manage, {className: "files-action-btn", data: {key: `file-manage:${row.id}`}}));
   }
   return actions;
 }
+
+const canDownload = (host, item) => (!host?.available || host.owner?.active) && !item?.kind && item?.download;
 
 function fileRowActions({row, item, card, handle, ctx}) {
   const actions = [];
@@ -98,7 +101,7 @@ function fileRowActions({row, item, card, handle, ctx}) {
       {className: "link small", data: {key: `text:${row.id}`}}));
   }
   if (ctx.host?.available) actions.push(...desktopFileActions({row, available, handle, ctx}));
-  else if (available && !card && !item?.kind && item?.download) actions.push(downloadLink(item));
+  if (canDownload(ctx.host, item) && available && !card) actions.push(downloadLink(item));
   return actions.length ? el("div", {className: "file-row-actions"}, ...actions) : null;
 }
 
@@ -133,6 +136,7 @@ function renderEarlierFileRow(row, handle, ctx) {
     row.unlinked_at ? `Unlinked ${formatStamp(row.unlinked_at)}` : null,
   ].filter(Boolean);
   // Earlier files have no bytes, version, digest, preview, Download or hand_out — only Restore link via file_manage handle.
+  if (ctx.host?.owner?.active) handle = row.id;
   const canRestore = Boolean(row.can_restore && ctx.host?.can("file_manage") && handle);
   return el("li", {className: "earlier-file-row", data: {key: `earlier-file:${row.id}`}},
     el("div", {className: "file-card-head"},

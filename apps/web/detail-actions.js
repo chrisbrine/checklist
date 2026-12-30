@@ -41,7 +41,7 @@ export class DetailActions {
       writes: this.app.writes,
       render: () => this.repaint(),
       retry: formKey => this.#commit(formKey, render => this.app.writes.retry(formKey, render)),
-      desktopNote: browserDesktopNotice,
+      desktopNote: this.pane.host?.owner?.active ? null : browserDesktopNotice,
       send: body => this.#write(key, "message_send", plainTicketNoteArgs(id, body)),
     });
   }
@@ -66,7 +66,7 @@ export class DetailActions {
     return {
       projectId: project, taskId: id, host,
       onHandOut: handle => void host?.ask("hand_out", {project_id: project, handle}).catch(() => {}),
-      onManageFile: handle => void host?.ask("file_manage", {project_id: project, task_id: id, handle}).catch(() => {}),
+      onManageFile: (handle, row) => void host?.ask("file_manage", {project_id: project, task_id: id, handle, ...(host.owner ? {row} : {})}).catch(() => {}),
       onRestoreFile: handle => void host?.ask("file_manage", {project_id: project, task_id: id, handle}).catch(() => {}),
     };
   }

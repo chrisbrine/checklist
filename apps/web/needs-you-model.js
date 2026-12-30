@@ -40,8 +40,8 @@ const grants = {answer: "human_request_answer", partial: "human_request_answer",
   snooze: "human_request_snooze", unsnooze: "human_request_snooze", cancel: "human_request_cancel"};
 
 /** What this browser may do with the request: the service offers it, the project grants it, and no file is asked for. A command that would be refused has no button. */
-export function browserActions(detail, isGranted) {
-  const needsApp = detail.fields.some(isFileField);
+export function browserActions(detail, isGranted, filesAllowed = false) {
+  const needsApp = !filesAllowed && detail.fields.some(isFileField);
   return new Set(offered(detail).filter(action => isGranted(grants[action]) && !(needsApp && grants[action] === "human_request_answer")));
 }
 

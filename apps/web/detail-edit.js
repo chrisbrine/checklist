@@ -113,7 +113,7 @@ function readyQuickButton(summary, {host, onIntent, onError}) {
   const category = displayCategory(summary);
   const isOpenDraft = summary.readiness === "draft" && !summary.archived && !closedCategories.has(category);
   if (!isOpenDraft || !host?.can?.("ticket_change") || !canEditTicket(summary)) return null;
-  return button("Mark Ready", event => runTrigger(askFactChange(host, summary, "status", event.currentTarget), {onIntent, onError}, {kind: "ticket_change", what: "status", quick: "ready"}), {
+  return button("Mark Ready", event => runTrigger(host.owner?.active ? host.ask("ticket_change", {project_id: summary.project_id, task_id: summary.id, what: "readiness"}) : askFactChange(host, summary, "status", event.currentTarget), {onIntent, onError}, {kind: "ticket_change", what: "status", quick: "ready"}), {
     className: "edit-fact-btn edit-ready-btn",
     data: {key: "edit-fact:ready", fact: "ready"},
     attrs: {"aria-label": "Mark ticket Ready", "aria-haspopup": "dialog"},
@@ -136,6 +136,7 @@ function tagsFactControl(summary, {host, onIntent, onError}) {
 }
 
 function priorityFact(summary, opts) {
+  if (opts.host?.owner?.active && canEditTicket(summary)) return opts.host.owner.priority(summary);
   const label = priorityLabels[summary.priority] ?? "";
   const urgent = summary.priority === "urgent" || summary.priority === "high";
   const ariaLabel = label ? `Change priority: ${label}` : "Set priority";
@@ -180,6 +181,7 @@ export function renderTicketEditActions(summary, {host = null, onIntent = null, 
   });
   return el("div", {className: "edit-actions-bar", attrs: {role: "group", "aria-label": "Ticket edit actions"}},
     trigger("Edit…", "title"),
+    host.owner?.active ? trigger("Acceptance…", "acceptance") : null,
     trigger("Links…", "links"),
     trigger(summary.archived ? "Unarchive…" : "Archive…", "archive", summary.archived ? "" : "danger"));
 }

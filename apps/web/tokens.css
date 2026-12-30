@@ -1,10 +1,10 @@
 /* The names that every shared page uses (docs/server/shared-ui-design.md, "Design tokens"). A page never writes a raw color, size or duration. */
 :root {
   color-scheme: light dark;
-  --bench: #f3f3f3; --sheet: #ffffff; --well: #e9e9e9; --line: #dedede; --edge: #808080; --raised: #ffffff;
-  --ink: #171717; --ink-2: #4d4d4d; --ink-3: #636363; --on-ink: #ffffff;
-  --accent: #05666e; --accent-soft: #dcebec; --focus: #0a7a84; --danger: #b3261e;
-  --accept: #1d6b3a; --change: #994009; --look: #3d51b5; --wait: #5a5a5a; --stale: #745300; --out: #636363; --advice: #83348a;
+  --bench: light-dark(#f3f3f3, #131313); --sheet: light-dark(#ffffff, #1d1d1d); --well: light-dark(#e9e9e9, #0b0b0b); --line: light-dark(#dedede, #303030); --edge: light-dark(#808080, #7c7c7c); --raised: light-dark(#ffffff, #353535);
+  --ink: light-dark(#171717, #f1f1f1); --ink-2: light-dark(#4d4d4d, #bdbdbd); --ink-3: light-dark(#636363, #999999); --on-ink: light-dark(#ffffff, #131313);
+  --accent: light-dark(#05666e, #52bcc3); --accent-soft: light-dark(#dcebec, #17383b); --focus: light-dark(#0a7a84, #5fd0d8); --danger: light-dark(#b3261e, #ff8b80);
+  --accept: light-dark(#1d6b3a, #74cf94); --change: light-dark(#994009, #f2a06a); --look: light-dark(#3d51b5, #a5b4ff); --wait: light-dark(#5a5a5a, #b4b4b4); --stale: light-dark(#745300, #dcb955); --out: light-dark(#636363, #999999); --advice: light-dark(#83348a, #dd9fe2);
   --shadow-float: 0 1px 2px rgb(0 0 0 / .08), 0 12px 32px rgb(0 0 0 / .16);
   --shadow-strip: 0 -1px 0 var(--line), 0 -10px 28px rgb(0 0 0 / .06);
   /* The same in both themes, so that a picture is judged the same way by day and by night. */
@@ -19,16 +19,8 @@
   font: calc(93.75% * var(--text-scale)) / 1.5 var(--font-ui);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bench: #131313; --sheet: #1d1d1d; --well: #0b0b0b; --line: #303030; --edge: #7c7c7c; --raised: #353535;
-    --ink: #f1f1f1; --ink-2: #bdbdbd; --ink-3: #999999; --on-ink: #131313;
-    --accent: #52bcc3; --accent-soft: #17383b; --focus: #5fd0d8; --danger: #ff8b80;
-    --accept: #74cf94; --change: #f2a06a; --look: #a5b4ff; --wait: #b4b4b4; --stale: #dcb955; --out: #999999; --advice: #dd9fe2;
-    --shadow-float: 0 0 0 1px #3a3a3a, 0 16px 40px rgb(0 0 0 / .6);
-    --shadow-strip: 0 -1px 0 var(--line), 0 -10px 28px rgb(0 0 0 / .35);
-  }
-}
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
 
 @media (pointer: coarse) { :root { --hit: 44px; } }
 

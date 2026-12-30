@@ -36,7 +36,9 @@ function filterPill(page, [status, label]) {
 export function toolbarNodes(page) {
   const projects = page.app.state.projects.map(project => ({...project, name: plain(project.name)}));
   if (page.segment === "tickets") return [segments(page)];
-  return [segments(page), el("div", {className: "ask-filters", attrs: {role: "search"}, data: {item: "filters"}}, searchField(page),
+  const access = page.app.owner?.canWrite ? button("Devices and access", () => page.app.owner.admin("devices", page.filter.project),
+    {className: "quiet-button", data: {item: "devices"}}) : null;
+  return [segments(page), ...(access ? [access] : []), el("div", {className: "ask-filters", attrs: {role: "search"}, data: {item: "filters"}}, searchField(page),
     el("div", {className: "ask-pills", attrs: {role: "group", "aria-label": "State"}}, ...filters.map(filter => filterPill(page, filter))),
     projects.length > 1 ? projectPick(projects, page.filter.project, project => page.setFilter({project: project ?? ""})) : null)];
 }

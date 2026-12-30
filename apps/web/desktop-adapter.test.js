@@ -358,3 +358,22 @@ test("custom configure hook replaces default __checklistHost and supports POST /
   assert.equal(sent.at(-1).operation, "uploadBytes");
   assert.equal(sent.at(-1).bytes_base64, "aGk=");
 });
+
+test("desktop media responses decode arbitrary binary bytes and retain content metadata", async t => {
+  const media = {bytes_base64: "AP+JUE5H", body: "ignored", type: "image/png", status: 200, etag: '"png"'};
+  const installed = await installDesktopAdapter({view: VIEW, scope: makeScope(), useHost: h => h,
+    transport: msg => msg.operation === "open" ? openReply(VIEW, msg.number) : {...msg, ...media}});
+  t.after(installed.close);
+  const read = () => installed.host.fetch("/v1/media/item");
+  const response = await read(), expected = Uint8Array.of(0, 255, 137, 80, 78, 71);
+  assert.equal(response.headers.get("etag"), media.etag);
+  assert.equal(response.headers.get("content-type"), media.type);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), expected);
+  assert.deepEqual(new Uint8Array(await (await (await read()).blob()).arrayBuffer()), expected);
+  assert.deepEqual(await (await read()).bytes(), expected);
+  assert.equal(await (await read()).text(), new TextDecoder().decode(expected));
+  media.bytes_base64 = "";
+  assert.equal((await (await read()).arrayBuffer()).byteLength, 0);
+  media.bytes_base64 = "invalid!!!";
+  await assert.rejects(read());
+});

@@ -56,7 +56,12 @@ function reconcileFields(draft, current, previous, limits, accepted) {
   }
 }
 
-/** Installation or project Storage. All authority, confirmations and recovery stay in the Mac desk. */
+/** Group shared storage actions separately from the legacy embedded page below. */
+export const ownerSections = {
+  storage_status: "Health", backup_create: "Backups", backup_export: "Portable exports",
+  backup_retention_get: "Retention", storage_missing_list: "Missing files",
+};
+
 export function mountAdmin(root, port, resume) {
   const status = el("p", {className: "status", attrs: {role: "status", "aria-atomic": "true"}});
   const body = el("div", {on: {keydown: e => { if (e.repeat && ["Enter", " "].includes(e.key)) e.preventDefault(); }}});

@@ -3,7 +3,7 @@
 import {renderAttemptsSection} from "./attempts-view.js";
 import {plainText, renderConversationsSection, scrubWorkPayload, secretFieldNames} from "./conversations-view.js";
 import {detailSegments} from "./detail-segments.js";
-import {el, note} from "./dom.js";
+import {button, el, note} from "./dom.js";
 import {renderReviewsSection} from "./review-view.js";
 import {paths} from "./routes.js";
 import {renderSubmissionsSection} from "./submission-view.js";
@@ -121,6 +121,9 @@ export function renderWorkPanel(ctx = {}) {
     ? null
     : note("Everything else is changed in the Checklist desktop app.", "micro quiet work-browser-hint");
   return el("div", {className: "work-panel", data: {ticket: plainText(data.taskId ?? "")}},
+    data.host?.owner?.active ? button("Work and review actions…", () => void data.host.ask("work_form", {
+      project_id: data.projectId, task_id: data.taskId, form: "start",
+    })) : null,
     ...[ctx.attempts, ctx.review, ctx.health, ctx.sources].filter(page => page?.error).map(page => note(page.error, "warning")),
     renderAttemptsSection({
       detail: data.detail, health: data.health, attempts: data.attempts, host: data.host,

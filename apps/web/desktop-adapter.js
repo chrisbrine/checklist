@@ -1,12 +1,7 @@
-/*
- * Shared cross-platform desktop WebView adapter for Checklist.
- *
- * Bridges apps/web to the native desktop host over protocol v1 across all three host transports:
- *   1. wry unified IPC (`window.ipc.postMessage`, macOS WKWebView / Windows WebView2 / Linux WebKitGTK)
- *   2. Legacy macOS WKWebView Promise handler (`window.webkit.messageHandlers.desktop.postMessage`)
- *   3. Raw Windows WebView2 host (`window.chrome.webview.postMessage` + `"message"` listener)
- */
-import {isOwnerCommandMethod, useHost as defaultUseHost} from "./host.js";
+/* Shared WebView adapter for wry IPC, legacy WKWebView and WebView2. */
+import {encodeBytesBase64, toResponse} from "./desktop-bytes.js";
+export {encodeBytesBase64};
+import {isOwnerHttpPath, isOwnerCommandMethod, useHost as defaultUseHost} from "./host.js";
 
 export const PROTOCOL_VERSION = "1";
 const queryNameFormat = /^[a-z][a-z0-9_]{0,127}$/;
@@ -14,16 +9,6 @@ const validEventTypes = new Set(["change", "heartbeat", "reset"]);
 const validModifiers = new Set(["⌘", "Ctrl"]);
 const encoder = new TextEncoder();
 const uploadPutFormat = /^\/v1\/web\/projects\/p1_(?:[0-9a-f]{2})+\/uploads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const httpWritePatterns = [
-  /^\/v1\/projects\/[^/?\\]+\/uploads(?:\/[^/?\\]+\/(?:commit|reissue))?$/,
-  /^\/v1\/integrations\/(?:credentials\/stage|app-flow\/start)$/,
-  /^\/v1\/auth\/(?:owner|machines)\/enrollments$/,
-  /^\/v1\/auth\/issuers\/[^/?\\]+\/(?:revoke|key-approvals|host|grants)$/,
-  /^\/v1\/auth\/computers\/[^/?\\]+\/rename$/,
-  /^\/v1\/auth\/container-workspaces\/[^/?\\]+\/revoke$/,
-  /^\/v1\/auth\/project-grants\/[^/?\\]+\/[^/?\\]+\/revoke$/,
-];
-
 /** Format a desktop change frame into the gateway SSE JSON shape expected by checklist-web-core. */
 export function formatChangePayload(frame) {
   const {project, classes, kind, id} = frame;
@@ -49,26 +34,6 @@ export function resolvePlatformModifier(options = {}, capabilities = null, scope
   if (validModifiers.has(capabilities?.modifier)) return capabilities.modifier;
   const platform = String(scope?.navigator?.userAgentData?.platform ?? scope?.navigator?.platform ?? "");
   return /mac|iphone|ipad/i.test(platform) ? "⌘" : "Ctrl";
-}
-
-async function toUint8Array(body) {
-  if (body == null) return new Uint8Array(0);
-  if (typeof body === "string") return encoder.encode(body);
-  if (body instanceof Uint8Array) return body;
-  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
-  if (body instanceof ArrayBuffer) return new Uint8Array(body);
-  if (typeof body?.arrayBuffer === "function") return new Uint8Array(await body.arrayBuffer());
-  throw new TypeError("Unsupported upload body");
-}
-
-/** Encode UTF-8 strings, TypedArrays, ArrayBuffers, or Blobs/Files to standard base64. */
-export async function encodeBytesBase64(body) {
-  const bytes = await toUint8Array(body);
-  const parts = [];
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    parts.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
-  }
-  return btoa(parts.join(""));
 }
 
 function parseIncoming(raw) {
@@ -179,12 +144,6 @@ function allowsAction(actions, method) {
   return isOwnerCommandMethod(method) && (actions.includes("*") || actions.includes(method));
 }
 
-function toResponse(result) {
-  const headers = {"Content-Type": result.type ?? "application/json"};
-  if (result.etag) headers.ETag = result.etag;
-  return new Response(result.body ?? null, {status: result.status, headers});
-}
-
 function validEventFrame(frame, view) {
   if (!frame || frame.view !== view) return false;
   if (!validEventTypes.has(frame.type) || !Number.isSafeInteger(frame.sequence) || frame.sequence < 0) return false;
@@ -260,9 +219,7 @@ function createPortBridge(scope, capabilities, modifier, request) {
 }
 
 function parseCommandPath(path) {
-  if (typeof path !== "string") return null;
-  const parts = path.split("/");
-  return parts.length === 4 && parts[0] === "" && parts[1] === "v1" && parts[2] === "commands" ? parts[3] : null;
+  return typeof path === "string" ? /^\/v1\/commands\/([^/]+)$/.exec(path)?.[1] : null;
 }
 
 function dispatchWriteFetch(path, options, getActions, write) {
@@ -316,7 +273,7 @@ function createDesktopHost(request, stream, getActions) {
   const httpWrite = async ({path, projectId, args, commandId, signal}) => {
     signal?.throwIfAborted();
     requireWritableActions(getActions, true, "Unsupported Checklist owner write route");
-    if (typeof path !== "string" || !httpWritePatterns.some(pattern => pattern.test(path))) {
+    if (!isOwnerHttpPath(path)) {
       throw new Error("Unsupported Checklist owner write route");
     }
     const result = await request("httpWrite", {path, project_id: projectId ?? "", command_id: commandId ?? "", body: JSON.stringify(args ?? {})});

@@ -2,12 +2,12 @@ import {host} from "./host.js";
 
 async function boot() {
   const transport = host();
-  if (transport.kind === "desktop" && transport.capabilities?.start?.surface === "administration") {
+  if (transport.kind === "desktop" && transport.capabilities?.chrome !== "app" && transport.capabilities?.start?.surface === "administration") {
     const {startAdmin} = await import("./workspace-admin.js");
     if (await startAdmin()) return;
   }
   const {startWorkspace} = await import("./workspace-boot.js");
-  await startWorkspace();
+  await startWorkspace(async area => (await import("./workspace-admin.js")).loadAdminPanel(area));
 }
 
 boot().catch(() => {

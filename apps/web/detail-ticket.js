@@ -116,7 +116,7 @@ const isSourceOpen = (key, ctx) => Boolean(ctx.openSources?.has?.(key) || (key.s
 const richOpts = (sourceKey, ctx, isBrief = false) => ({
   baseHeadingLevel: 4, showSource: true, sourceKey, sourceOpen: isSourceOpen(sourceKey, ctx),
   onToggleSource: next => (ctx.onToggleSource ? ctx.onToggleSource(sourceKey, next) : isBrief && ctx.onToggleBriefSource?.(next)),
-  onCopySource: isBrief || !ctx.host?.available ? ctx.onCopySource : null,
+  onCopySource: isBrief || !ctx.host?.available || ctx.host.owner?.active ? ctx.onCopySource : null,
   onCopyUrl: ctx.onCopyUrl, handles: ctx.handles ?? null, onOpenLink: ctx.onOpenLink,
   onOpenMedia: ctx.onOpenMedia, allowHtml: Boolean(ctx.host?.can?.("html_blocks")),
 });
@@ -159,7 +159,13 @@ function overflowMenu(summary, ctx) {
       renderTicketEditActions(summary, {host: ctx.host, onIntent: () => ctx.onToggleMenu?.(false), onError: ctx.onError}),
       ctx.host.can("native_sheet") ? button("Open project settings", ask("native_sheet", {project_id: summary.project_id, sheet: "project_settings"}), {data: {key: "menu:settings"}}) : null,
     ].filter(Boolean)
-    : [button("Copy key", () => { ctx.onToggleMenu?.(false); ctx.onCopyKey?.(stripBidi(summary.key)); }, {data: {key: "menu:copy-key"}})];
+    : [];
+  if (!ctx.host?.available || ctx.host.owner?.active) {
+    items.push(button("Copy key", () => {
+      ctx.onToggleMenu?.(false);
+      ctx.onCopyKey?.(stripBidi(summary.key));
+    }, {data: {key: "menu:copy-key"}}));
+  }
   return el("div", {className: "detail-overflow-menu", attrs: {role: "menu", "aria-label": "Ticket actions"}}, ...items);
 }
 

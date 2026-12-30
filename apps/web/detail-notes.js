@@ -164,7 +164,7 @@ function composerBlock(ctx) {
       ? {project_id: ctx.projectId, triage_id: ctx.parentId}
       : {project_id: ctx.projectId, task_id: ctx.parentId};
     return el("div", {className: "notes-desktop-bar"},
-      button("Write note in strip", () => void ctx.host.ask("note", payload).catch(() => {}),
+      button(ctx.host.owner?.active ? "Write note or direction…" : "Write note in strip", () => void ctx.host.ask("note", payload).catch(() => {}),
         {className: "notes-strip-trigger", data: {key: "notes:focus-strip"}}));
   }
   if (parentKind === "triage") {

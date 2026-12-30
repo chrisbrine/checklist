@@ -12,6 +12,10 @@ const pages = Object.freeze({
   rounds: ["Media round management", "workspace-admin-rounds-page.css", () => import("./workspace-admin-rounds-page.js")],
 });
 
+export function loadAdminPanel(area) {
+  return Object.hasOwn(pages, area) ? pages[area][2]() : null;
+}
+
 function stylesheet(href) {
   return new Promise((resolve, reject) => {
     const link = document.createElement("link");

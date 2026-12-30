@@ -4,6 +4,7 @@ import {announce, setNav, setStatus, ui} from "./layout.js";
 import {Workspace} from "./live.js";
 import {deadlineMilliseconds} from "./loader.js";
 import {offerPage} from "./media-host.js";
+import {mountOwnerShell} from "./owner-shell.js";
 import {loadWebCore} from "./read.js";
 import {ReleaseNotice} from "./release-notice.js";
 
@@ -45,13 +46,14 @@ function wire(current) {
 }
 
 /** Boot the interactive Checklist workspace after checking that this view is not a desktop administration sheet. */
-export async function startWorkspace() {
+export async function startWorkspace(adminPanel) {
   ui.navToggle.prepend(glyph("menu"));
   ui.refresh.prepend(glyph("refresh"));
   document.querySelector(".brand").prepend(glyph("check"));
   setStatus("Loading Checklist…");
   const core = await loadWebCore(deadlineMilliseconds);
   app = new App(core, clearAccess);
+  app.adminPanel = adminPanel;
   workspace = new Workspace(app);
   release = new ReleaseNotice(app.writes.forms, document.querySelector(".topbar"));
   app.reader.onMisfit = () => void release.look();
@@ -61,5 +63,6 @@ export async function startWorkspace() {
     known = csrfToken;
   };
   wire(app);
+  mountOwnerShell(app, release, workspace);
   void workspace.bootstrap(false);
 }

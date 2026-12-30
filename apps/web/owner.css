@@ -1,0 +1,44 @@
+.owner-controls, .owner-body, .owner-body form, .owner-body fieldset, .owner-picker {
+  display: grid; gap: var(--s3); grid-template-columns: minmax(0, 1fr); min-width: 0;
+}
+.owner-controls { margin: var(--s3) var(--s2) var(--s4); }
+.owner-controls input, .owner-body :is(input, select, textarea):not([type=checkbox]) {
+  background: var(--sheet); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-control);
+  min-width: 0; width: 100%; min-height: var(--hit); padding: var(--s3);
+}
+.owner-controls button { text-align: left; }
+.owner-controls .primary { text-align: center; }
+.owner-status, .owner-strip, .owner-dialog header, .owner-check {
+  display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap;
+}
+.owner-status, .owner-dialog header { justify-content: space-between; }
+.owner-status { gap: var(--s1); font-size: .8rem; }
+.owner-status button { font-size: inherit; }
+.owner-strip { margin: var(--s2) 0; }
+.owner-picker { max-height: 55vh; overflow: auto; }
+.owner-dialog {
+  width: min(32rem, 96vw); max-height: 90dvh; color: var(--ink); background: var(--raised);
+  box-shadow: var(--shadow-float); border: 1px solid var(--line); border-radius: var(--r-sheet);
+  padding: 0; overscroll-behavior: contain;
+}
+.owner-dialog::backdrop { background: rgb(0 0 0 / .35); }
+.owner-dialog header { position: sticky; top: 0; z-index: 1; background: var(--raised); padding: var(--s4); border-bottom: 1px solid var(--line); }
+.owner-dialog h2 { flex: 1; }
+.owner-body { padding: var(--s5); }
+.owner-body fieldset { border: 0; margin: 0; padding: 0; gap: var(--s4); }
+.owner-field { display: grid; gap: var(--s2); font-size: .92rem; }
+.owner-dialog .owner-option { text-align: left; padding: var(--s3); }
+.owner-check input { order: -1; }
+.owner-body textarea { resize: vertical; }
+.owner-result { white-space: pre-wrap; overflow-wrap: anywhere; }
+.owner-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.owner-compact { display: none; }
+@container page (48rem <= width < 73.3rem) {
+  .rail .owner-controls { display: none; }
+  .owner-compact { display: block; width: 100%; padding-inline: 0; }
+  [data-key="nav:inbox"] { position: relative; }
+  .owner-count { position: absolute; top: -.4rem; right: -.3rem; font-size: .68rem; padding: .1rem; }
+}
+@container page (width < 48rem) { .owner-switch { font-size: .8rem; padding-inline: .3rem; } }
+.owner-drop { padding: var(--s3); border: 1px dashed var(--edge); border-radius: var(--r-control); overflow-wrap: anywhere; }
+.owner-drop li { padding-block: var(--s1); }
