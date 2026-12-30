@@ -1,3 +1,5 @@
+mod holds;
+
 use super::*;
 use crate::updater::{mac, native, restart, storage::Transaction};
 use flate2::{Compression, write::GzEncoder};
@@ -116,19 +118,22 @@ fn fail_and_restore(store: &Store, tx: &Transaction) {
     );
 }
 
-fn assert_held(store: &Store, tx: &Transaction) {
-    assert!(restart::cleanup(store, &tx.installed).is_err());
+fn assert_held(store: &Store, tx: &Transaction) -> String {
+    let reason = restart::cleanup(store, &tx.installed).unwrap_err();
     assert_eq!(
         store.ledger().unwrap().retire.last().unwrap().work,
         tx.work()
     );
     assert!(tx.work().exists());
+    reason.to_string()
 }
 
 fn protect_markers(store: &Store, tx: &Transaction) {
     let parent = tx.installed.parent().unwrap();
     let id = "0123456789abcdef0123456789abcdef";
     for path in [
+        tx.work()
+            .join(format!(".saved-.checklist-trash-.checklist-trash-{id}.app")),
         tx.work().join(format!("backup-.checklist-trash-{id}.app")),
         tx.staged()
             .join(format!(".previous.checklist-retiring-{id}")),
@@ -177,6 +182,8 @@ fn retire_previous(store: &Store, tx: &Transaction) {
     store.save(&ledger).unwrap();
     protect_markers(store, tx);
     protect_replacements(store, tx);
+    holds::recovery(store, tx);
+    holds::process(store, tx);
     for path in [tx.helper(), archive::program(&tx.staged())] {
         let open = fs::File::open(&path).unwrap();
         assert_held(store, tx);

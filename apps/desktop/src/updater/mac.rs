@@ -1,3 +1,6 @@
+mod processes;
+mod recovery;
+
 use super::archive::program;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -176,16 +179,20 @@ fn nonce(text: &str) -> bool {
 
 // Match is_trash_stage and SCRATCH_STAGE_NAME in script/retire_old_bundles.py.
 // A staged Trash item may retain an extension, including additional dots.
+fn trash_stage(name: &str) -> bool {
+    // Two possible markers can share a hyphen. Test each possible start.
+    name.match_indices('-').any(|(at, _)| {
+        name[at..]
+            .strip_prefix("-.checklist-trash-")
+            .is_some_and(|tail| nonce(tail.split('.').next().unwrap_or_default()))
+    })
+}
+
 fn interrupted(name: &str) -> bool {
-    if name
-        .match_indices("-.checklist-trash-")
-        .any(|(at, marker)| {
-            let suffix = &name[at + marker.len()..];
-            nonce(suffix.split('.').next().unwrap_or_default())
-        })
-    {
-        return true;
-    }
+    trash_stage(name) || scratch_stage(name)
+}
+
+fn scratch_stage(name: &str) -> bool {
     name.starts_with('.')
         && name
             .rsplit_once(".checklist-retiring-")
@@ -246,6 +253,7 @@ fn snapshot(work: &Path, expected: &Retired) -> Result<Inventory> {
     }
     let mut entries = Inventory::new();
     inventory(work, &mut entries)?;
+    recovery::check(work, &entries)?;
     expected.verify(work)?;
     Ok(entries)
 }
@@ -258,6 +266,7 @@ pub fn retire(item: &super::storage::Retirement) -> Result<()> {
         .as_ref()
         .context("unverified retirement identities")?;
     let before = snapshot(work, expected)?;
+    processes::check(work)?;
     let open = Command::new("/usr/sbin/lsof")
         .args(["-nP", "-F", "p", "+D"])
         .arg(work)
