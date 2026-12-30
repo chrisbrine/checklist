@@ -134,46 +134,34 @@ independent of installation.
    the explicit project ID. Qualify a claim, message and source capture on
    a disposable project before relying on writes. For another authorized
    workspace, follow the [folder binding flow](../../../docs/server/auth.md#container-folder-binding-cl-586).
-6. On Nalgrove, run `sudo bash install.sh sender` from this directory. Verify
-   `systemctl cat fleet-align.service fleet-pc-updates.service` shows the
-   post-update hook on both existing jobs. No new schedule or agent turn is
-   created. Only install this sender after the receiver is ready.
+6. For automatic updates follow the [Linux timer setup](../linux/README.md)
+   and [channel guide](../../../docs/auto-update.md). Set `pennyford` to true,
+   use the existing `shared/run/checklist-relay` root and configure all three
+   broker sockets. The host pulls signed CLI and relay archives locally.
+   The manual digest command is for bootstrap only once channel state exists.
 
 ## Updates, diagnostics and rollback
 
-Fleet sync carries the static Linux binary every 15 minutes. The PC update
-job refreshes the Ubuntu kit, including its MCP registry. Both jobs then
-run [forward.py](forward.py) on Nalgrove. It checks the completed deploy
-receipt against the active binary and sends only the digest through Fleet's
-existing Pennyford SSH route. Offline or busy hosts retry at the next sync.
-The receiver uses Fleet's own idle test and serializes activation. Other
-Fleet jobs continue on failure. Inspect the two job journals on Nalgrove
-and `journalctl -u checklist-container-host` on Pennyford for errors.
+Retire the former SSH sender on Nalgrove. Running `install.sh sender` with
+the reviewed package replaces the old sender with a status notice. Move
+the installed `checklist-relay.conf` drop-ins under both `fleet-align` and
+`fleet-pc-updates` to managed Trash and run `systemctl daemon-reload`.
+No new sender or Fleet job is needed. Fleet kit sync can still carry the
+bootstrap binary. It has no authority to replace the selected channel.
 
-The active broker and shim use a hard link under `shared/run/checklist-relay`,
-which Fleet excludes from sync. The source and run directory must share a
-filesystem. Each activation keeps the previous admitted inode and atomically
-switches the executable and configuration together. It checks the new
-sockets, authenticated read-only connection, server ID, incarnation and
-home project before accepting the release. It parses each provider's named
-Checklist command and arguments before committing the update. Failed startup
-or registration restores the previous release or stops a failed first
-install. Recovery removes a registry entry added by the failed activation
-and resyncs provider settings. An interrupted switch recovers at the next run. Retired
-directories go to Fleet Trash. Sync repairs the MCP entry after kit updates.
-An existing different Checklist entry is a conflict and stays untouched.
-If the mounted registry is stale, reload the container during maintenance
-and repeat the update. The optional operator executable and these installation
-scripts are versioned separately from the automatically updated Linux runtime.
+The updater takes the relay operation lock, verifies enrollment and registry
+mounts, prepares the matching broker config and preserves the old shim
+inode. It checks Fleet usage and live sockets inside the host admission fence.
+A busy machine retries on the next timer tick. A stale registry or conflicting
+provider entry requires separate maintenance. Activation verifies the three
+fresh sockets and the paired server, incarnation and home project. Read the
+update and container-host service journals for failures.
 
-To pause updates, move only the installed `checklist-relay.conf` drop-ins
-out of both units' drop-in directories and run `systemctl daemon-reload`.
-To roll back, restore the reviewed release on Nalgrove and run its normal
-sync and update with the matching pin. To retire the relay, pause updates,
-disable and stop the broker, retire its managed MCP entry, sync provider
-settings while idle and revoke the issuers through the owner channel.
-Use managed Trash for retired files. Preserve private state until revocation
-is confirmed. After any interrupted write use `command_status` before retry.
+To retire this relay, pause the pull timer, disable and stop the broker,
+retire its managed MCP entry, sync provider settings while idle and revoke
+the issuers through the owner channel. Use managed Trash. Preserve private
+state until revocation is confirmed. Reconcile interrupted writes with
+`command_status` before retry.
 
 ## Focused checks
 

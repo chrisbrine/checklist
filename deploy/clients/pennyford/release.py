@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -42,7 +41,7 @@ def verify(binary, pin):
         raise ValueError("client is not executable by the agent")
     with binary.open("rb") as handle:
         if hashlib.file_digest(handle, "sha256").hexdigest() != pin:
-            raise ValueError("client differs from the approved Nalgrove release")
+            raise ValueError("client differs from the approved release")
 
 
 def private_json(path, value):
@@ -58,7 +57,7 @@ def private_json(path, value):
     except BaseException:
         if created:
             try:
-                os.unlink(path)
+                path.rename(path.with_name(f".failed-{uuid.uuid4().hex}"))
             except FileNotFoundError:
                 pass
         raise
@@ -96,7 +95,7 @@ def point(root, directory):
         link.replace(root / "current")
     except BaseException:
         try:
-            os.unlink(link)
+            link.rename(root / f".failed-{uuid.uuid4().hex}")
         except FileNotFoundError:
             pass
         raise
@@ -110,31 +109,36 @@ def stage(root, source, profile, pin, prior):
     try:
         binary = directory / "checklist"
         os.link(source, binary, follow_symlinks=False)
-        verify(binary, pin)
-        # The read-only broker has a fallback workspace. Give the native client an
-        # executable path only for explicitly approved folders, so typos fail closed.
-        queries = directory / "queries"
-        queries.mkdir()
-        for slug in profile["projects"]:
-            (queries / slug).symlink_to("../checklist")
-        queries.chmod(0o755)
-        fsync_dir(queries)
-        settings = host_config(profile, directory, pin)
-        if prior:
-            previous = directory / "checklist.previous"
-            os.link(prior / "checklist", previous, follow_symlinks=False)
-            old_pin = config(prior)["shim_sha256"]
-            verify(previous, old_pin)
-            settings["previous_shim"] = {"path": str(previous), "sha256": old_pin}
-        private_json(directory / "config.json", settings)
-        directory.chmod(0o755)
-        fsync_dir(directory)
-        fsync_dir(root)
+        configure(directory, profile, pin, prior)
         return directory
     except BaseException:
-        shutil.rmtree(directory, ignore_errors=True)
+        directory.rename(root / f".failed-{uuid.uuid4().hex}")
         fsync_dir(root)
         raise
+
+
+def configure(directory, profile, pin, prior):
+    binary = directory / "checklist"
+    verify(binary, pin)
+    # The read-only broker has a fallback workspace. Give the native client an
+    # executable path only for explicitly approved folders, so typos fail closed.
+    queries = directory / "queries"
+    queries.mkdir()
+    for slug in profile["projects"]:
+        (queries / slug).symlink_to("../checklist")
+    queries.chmod(0o755)
+    fsync_dir(queries)
+    settings = host_config(profile, directory, pin)
+    if prior:
+        previous = directory / "checklist.previous"
+        os.link(prior / "checklist", previous, follow_symlinks=False)
+        old_pin = config(prior)["shim_sha256"]
+        verify(previous, old_pin)
+        settings["previous_shim"] = {"path": str(previous), "sha256": old_pin}
+    private_json(directory / "config.json", settings)
+    directory.chmod(0o755)
+    fsync_dir(directory)
+    fsync_dir(directory.parent)
 
 
 def restore(root, previous, service):
@@ -211,7 +215,7 @@ def switch(root, source, profile, pin, service, registry=None):
     except Exception:
         recover(root, service, registry)
         if not unchanged and candidate != active(root):
-            shutil.rmtree(candidate, ignore_errors=True)
+            candidate.rename(root / f".failed-{uuid.uuid4().hex}")
             fsync_dir(root)
         raise
     (root / "pending").rename(record)

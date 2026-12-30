@@ -172,3 +172,24 @@ taking another step. To abandon an attempt, preserve any new installation
 separately under root protection and reconcile or revoke its specific issuer.
 Restoring the original directory while unloaded restores the fenced state for
 diagnosis only. It cannot make a spent approval or refresh usable again.
+
+## Signed machine-host pull updates
+
+After installing and enrolling the supervisor, follow the
+[channel guide](../../../docs/auto-update.md) for `darwin-universal`.
+Preinstall the reviewed operator relay beside the CLI in
+`/Library/ChecklistMachine`. Use a protected Python installation with
+cryptography, the root-owned updater tree and `update.json` paths in
+[the LaunchDaemon template](com.checklist.channel-update.plist). Configure
+the machine's workload sockets, admission and readiness hooks. The universal
+CLI must also pass the installer's hardened runtime and Apple team and
+identifier checks. A lipo build alone does not qualify. Pairing and
+provisioning files stay in place.
+
+Use the updater account's managed Trash on the same volume, such as
+`/private/var/root/.Trash` for root. Verify a manual poll first. With schedule
+authorization install the template as root:wheel, mode 0644 in
+`/Library/LaunchDaemons`, then bootstrap that plist with `launchctl bootstrap
+system`. Check `update.log`. Pause with `launchctl bootout
+system/com.checklist.channel-update`. The updater unloads and bootstraps
+the supervisor only inside the admission fence and waits for fresh sockets.

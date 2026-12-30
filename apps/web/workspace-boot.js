@@ -56,6 +56,7 @@ export async function startWorkspace(adminPanel) {
   app.adminPanel = adminPanel;
   workspace = new Workspace(app);
   release = new ReleaseNotice(app.writes.forms, document.querySelector(".topbar"));
+  release = (await import("./release-reload.js")).watchRelease(release);
   app.reader.onMisfit = () => void release.look();
   let known = null;
   workspace.onSession = ({csrfToken}) => { // The same token comes from the same gateway, and a release brings a new one.

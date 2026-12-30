@@ -57,3 +57,22 @@ refuses inherited volumes and runs `down -v --remove-orphans` on exit. Retain
 the Fleet image's full image ID, provider UID, context digest and CLI digest with
 the check result. A CLI build and mount check establish delivery. Enrollment
 and native operations are separate launcher checks.
+
+## Signed pull updates for enrolled container hosts
+
+Follow the [channel guide](../../../docs/auto-update.md). Use
+`linux-amd64-musl` on Nalgrove and Pennyford WSL2. Keep the systemd service,
+its exact shim configuration, and launches on the same managed `current`
+pointer. Do not change the inode behind the pinned read-only file mounts
+described above. Qualify new mounts and shim paths in the host gate before
+switching. The WSL2 adapter prepares a matching broker configuration and
+preserves its previous admitted shim.
+
+Install [the service](checklist-update@.service) and [timer](checklist-update@.timer)
+as root-owned files in the system unit directory. Use a protected
+`/etc/checklist-updater/relay.json` and the reviewed tree under
+`/usr/local/lib/checklist`. Run `systemctl daemon-reload`. After separate
+approval, start a single check with `systemctl start checklist-update@relay.service`
+and inspect its journal. To schedule checks enable and start
+`checklist-update@relay.timer`. Disable and stop the timer to pause.
+The `server` instance uses its own config, root, gates and authorization.

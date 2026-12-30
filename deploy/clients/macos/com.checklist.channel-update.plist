@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.checklist.channel-update</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/lib/checklist/python/bin/python3</string>
+    <string>-IB</string>
+    <string>/usr/local/lib/checklist/deploy/updater/update.py</string>
+    <string>/Library/ChecklistMachine/update.json</string>
+  </array>
+  <key>StartInterval</key><integer>900</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/Library/ChecklistMachine/update.log</string>
+  <key>StandardErrorPath</key><string>/Library/ChecklistMachine/update.log</string>
+</dict>
+</plist>

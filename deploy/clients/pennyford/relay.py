@@ -135,6 +135,8 @@ def docker(*args, timeout=20):
 
 
 def update(pin):
+    if (profile.RELEASES / ".channel.json").exists():
+        raise ValueError("signed channel manages this installation")
     release.protected(SETTINGS)
     settings = json.loads(SETTINGS.read_bytes())
     if command("bash", KIT / "ubuntu-update.sh", "use", timeout=45):

@@ -14,13 +14,10 @@ case "${1:-}" in
     install -m 0644 checklist-container-host.service "$units/"
     ;;
   sender)
-    [[ -f /opt/fleet/stacks/ai-agents/shared/run/checklist-deploy-status.json ]]
+    # Replace an old sender in place, without installing any new drop-ins.
     install -d -m 0755 "$dest"
     install -m 0644 forward.py "$dest/"
-    for job in fleet-align fleet-pc-updates; do
-      install -d -m 0755 "$units/$job.service.d"
-      install -m 0644 checklist-relay.conf "$units/$job.service.d/"
-    done
+    echo "Sender retired. Configure the pull timer on the receiving host."
     ;;
   *) echo 'usage: install.sh receiver | sender' >&2; exit 2 ;;
 esac

@@ -231,14 +231,11 @@ class Releases(unittest.TestCase):
 
 
 class Fleet(unittest.TestCase):
-    def test_no_failed_incomplete_or_malformed_receipt_can_be_forwarded(self):
-        pin = "a" * 64
-        self.assertEqual(forward.approved({"state": "succeeded", "client_sha256": pin}), pin)
-        for state in ("running", "failed", "succeeded_web_closed", None):
-            self.assertIsNone(forward.approved({"state": state, "client_sha256": pin}))
-        for invalid in ("", None, pin + ";whoami", pin.upper()):
-            with self.assertRaises(ValueError):
-                forward.approved({"state": "succeeded", "client_sha256": invalid})
+    def test_legacy_sender_never_starts_a_remote_command(self):
+        with patch.object(subprocess, "run") as run, patch("builtins.print") as notice:
+            forward.main()
+            run.assert_not_called()
+            self.assertIn("retired", notice.call_args.args[0])
 
     def test_root_check_rejects_unsafe_entries(self):
         for mode, owner in ((0o100777, 0), (0o100755, 1000), (0o120755, 0)):
@@ -321,9 +318,7 @@ class Fleet(unittest.TestCase):
         with patch.object(Path, "lstat", side_effect=stats):
             self.assertEqual(relay.socket_generation(), ((1, 10, 100), (1, 11, 101), (1, 12, 102)))
 
-    def test_ssh_keepalives_and_concurrent_lock_handling(self):
-        self.assertIn("ServerAliveInterval=15", forward.SSH)
-        self.assertIn("ServerAliveCountMax=3", forward.SSH)
+    def test_concurrent_lock_handling(self):
         lock_file = scratch() / "relay.lock"
         with patch.object(relay, "Path", return_value=lock_file), \
              patch.object(relay.os, "geteuid", return_value=0), \
@@ -334,21 +329,6 @@ class Fleet(unittest.TestCase):
                 with self.assertRaises(SystemExit) as exited:
                     relay.main()
                 self.assertEqual(exited.exception.code, 1)
-
-    def test_offline_is_deferred_and_receiver_errors_are_visible(self):
-        receipt = json.dumps({"state": "succeeded", "client_sha256": "a"*64})
-        client = scratch() / "active"
-        client.write_bytes(b"deployed")
-        self.enterContext(patch.object(forward, "ACTIVE", client))
-        with patch.object(Path, "read_bytes", return_value=receipt), self.assertRaises(ValueError):
-            forward.main()
-        receipt = receipt.replace("a"*64, hashlib.sha256(b"deployed").hexdigest())
-        with patch.object(Path, "read_bytes", return_value=receipt), patch.object(subprocess, "run") as run:
-            run.return_value = subprocess.CompletedProcess([], 255)
-            forward.main()
-            run.return_value = subprocess.CompletedProcess([], 1)
-            with self.assertRaises(subprocess.CalledProcessError):
-                forward.main()
 
 
 class Registration(unittest.TestCase):

@@ -1,0 +1,9 @@
+[Unit]
+Description=Pull signed Checklist %i channel
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/checklist/deploy/updater/update.py /etc/checklist-updater/%i.json
+TimeoutStartSec=infinity
