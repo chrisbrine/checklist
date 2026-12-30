@@ -290,13 +290,6 @@ ticket = "CL-691"
 max_worst_cost = 142.0
 
 [[allow]]
-id = "c6ae5c7e0ec4"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop owner_proofs (uuid_text_cast) at restore.rs"
-ticket = "CL-691"
-max_worst_cost = 30.0
-
-[[allow]]
 id = "cc25337cfb48"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 project transfer events scan without occurred_at bound (unpruned_partitions) at export.rs"

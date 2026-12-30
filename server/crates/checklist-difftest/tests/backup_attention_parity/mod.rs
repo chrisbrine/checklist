@@ -128,8 +128,7 @@ async fn owner_backup_status_has_observed_schedule_and_rehearsal_only() {
     assert!(status.get("last_verified_rehearsal").is_none());
 }
 
-#[checklist_test_pg::pg_test]
-async fn owner_backup_failure_links_are_exact_and_currently_scoped() {
+async fn seed_attention_fixture() -> (Fixture, Uuid, BackupRecords) {
     let fixture = Fixture::new().await;
     fixture.store.prepare_event_window().await.unwrap();
     sqlx::raw_sql(include_str!("fixtures.sql"))
@@ -138,6 +137,12 @@ async fn owner_backup_failure_links_are_exact_and_currently_scoped() {
         .unwrap();
     let command = seed_failed_operation(&fixture, BACKUP.parse().unwrap()).await;
     let service = BackupRecords::new(fixture.store.clone(), fixture.service.clone());
+    (fixture, command, service)
+}
+
+#[checklist_test_pg::pg_test]
+async fn owner_backup_failure_links_are_exact_and_currently_scoped() {
+    let (fixture, command, service) = seed_attention_fixture().await;
     let owner = &fixture.owner.access_token;
     record(&fixture, FOREIGN_SOURCE).await;
     assert_no_links(&service.storage_status(owner).await.unwrap()["latest"]);
@@ -246,4 +251,68 @@ fn assert_no_links(latest: &Value) {
     for field in ["project_id", "task_id", "request_id", "note_id"] {
         assert!(latest.get(field).is_none(), "unexpected {field}");
     }
+}
+
+#[checklist_test_pg::pg_test]
+async fn browser_reader_storage_status_reads_missing_attachment_attention() {
+    use checklist_difftest_support::browser::reader::{LOGIN, ORIGIN, enroll};
+    use checklist_store_core::{VerifiedBrowserOwner, with_verified_browser_owner};
+
+    let (fixture, command, service) = seed_attention_fixture().await;
+    record(&fixture, SOURCE).await;
+    let reader = enroll(&fixture).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1"
+        )
+        .bind(&reader.credentials.issuer_id)
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap(),
+        0
+    );
+    let verified = VerifiedBrowserOwner {
+        login: LOGIN.into(),
+        origin: ORIGIN.into(),
+        session: reader.session.clone(),
+    };
+    let status = with_verified_browser_owner(
+        verified,
+        service.storage_status(&reader.credentials.access_token),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["latest"]["project_id"], PROJECT);
+    assert_eq!(status["latest"]["task_id"], "affected-ticket");
+    assert_eq!(status["latest"]["request_id"], "affected-request");
+    assert_eq!(status["latest"]["note_id"], "affected-note");
+    assert_eq!(status["backup_missing_attachment_attention"]["command_id"], json!(command));
+    assert_eq!(status["backup_missing_attachment_attention"]["record_id"], SOURCE);
+    assert_browser_storage_status_fences(&fixture, &service, &reader.credentials.issuer_id).await;
+}
+
+async fn assert_browser_storage_status_fences(
+    fixture: &Fixture,
+    service: &BackupRecords,
+    reader_id: &str,
+) {
+    use checklist_domain::identity::Permission;
+    use checklist_store_backup_records::attention;
+
+    let (_, machine) = fixture.machine(Permission::Read).await;
+    assert!(service.storage_status(&machine.access_token).await.is_err());
+    let mut tx = fixture.pool.begin().await.unwrap();
+    let machine_status = attention::status(&mut tx, &machine.issuer_id).await.unwrap();
+    assert_no_links(&machine_status["latest"]);
+    assert!(machine_status["backup_missing_attachment_attention"].is_null());
+
+    sqlx::query("UPDATE checklist.issuer_bindings SET revoked_at=clock_timestamp() WHERE id=$1")
+        .bind(reader_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let revoked_status = attention::status(&mut tx, reader_id).await.unwrap();
+    assert_no_links(&revoked_status["latest"]);
+    assert!(revoked_status["backup_missing_attachment_attention"].is_null());
+    tx.rollback().await.unwrap();
 }

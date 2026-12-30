@@ -11,6 +11,7 @@ const pending = "22222222-2222-4333-8444-555555555555";
 const operation = "33333333-2222-4333-8444-555555555555";
 const granted = {session_id: "worker", home_project_id: project, label: "Orchid", active: true};
 const settings = {id: project, revision: 3, settings_revision: 2, policy_revision: 5,
+  policy: {agent_rule_changes: "owner_only"},
   work_health_settings: {enabled: true, inactivity_minutes: 20, response_grace_minutes: 14},
   workspace_binding: {label: "Orchid workspace", machine_id: "Studio", revision: 9}};
 const policy = {routing_preset: "shared", allowed_providers: ["codex", "claude"], agent_rule_changes: "owner_only",
@@ -109,7 +110,9 @@ test("L31 Chromium probes admission on an interrupted write without automaticall
   await ready(tab, "inactivity_minutes");
   await tab.run((queue, operation, project) => {
     const fetchFromFixture = window.fetch;
+    const waitPrefix = "/v1/operations/" + operation + "/wait";
     window.fetch = async (path, init) => {
+      if (typeof path === "string" && path.startsWith(waitPrefix)) return new Response(null, {status: 503});
       const result = await fetchFromFixture(path, init);
       if (path !== "/v1/commands/project_settings_save") return result;
       const {command_id} = await result.json();
@@ -126,6 +129,37 @@ test("L31 Chromium probes admission on an interrupted write without automaticall
   await press(tab, "Recent changes");
   await seen(tab, "project settings save");
   assert.equal(sent.length, 1);
+  assert.deepEqual(tab.problems, []);
+});
+
+test("L31 Chromium renders coded 409 terminal receipts and fails closed on unverified or 502 replies", {skip}, async t => {
+  const {tab, sent} = await admin(t);
+  const opPath = "/v1/operations/" + operation;
+  await tab.run((queuePath, path, cmd, op) => {
+    responses[queuePath] = {data: {surface: "admission", write_admission: "writable", pending_count: 1,
+      pending: [{command_id: cmd, id: op, method: "backup_create", state: "running", project_id: null}]}};
+    window.receiptReply = () => Response.json({command_id: cmd, operation_id: op, command_outcome: "rejected",
+      error: {code: "BACKUP_INCOMPLETE", details: {}}}, {status: 409});
+    const prev = window.fetch;
+    window.fetch = (url, init) => url === path ? Promise.resolve(window.receiptReply()) : prev(url, init);
+    window.dispatchEvent(new Event("focus"));
+  }, queue, opPath, pending, operation);
+  await tab.until("queue banner", () => document.querySelector(".topbar")?.innerText.includes("1 pending"));
+  await press(tab, "Recent changes");
+  await press(tab, "backup create · Installation · running");
+  await seen(tab, "Current result · rejected");
+  await seen(tab, "BACKUP_INCOMPLETE");
+  assert.equal(await tab.run(() => document.querySelector("dialog[open]").innerText.includes("Receipt unavailable")), false);
+  await tab.run(op => {
+    window.receiptReply = () => Response.json({command_id: "wrong", operation_id: op, command_outcome: "rejected",
+      error: {code: "BACKUP_INCOMPLETE"}}, {status: 409});
+  }, operation);
+  await press(tab, "backup create · Installation · running");
+  await seen(tab, "Receipt unavailable");
+  await tab.run(() => { window.receiptReply = () => new Response(null, {status: 502}); });
+  await press(tab, "backup create · Installation · running");
+  await seen(tab, "Receipt unavailable");
+  assert.deepEqual(sent, []);
   assert.deepEqual(tab.problems, []);
 });
 
@@ -280,7 +314,8 @@ test("L182 Chromium bounds inactivity settings and uses the fresh project revisi
   assert.equal(await tab.run(() => document.querySelector('[name="inactivity_minutes"]').validity.rangeOverflow), true);
   await fill(tab, {inactivity_minutes: "44"});
   await seen(tab, "Work health settings saved");
-  assert.deepEqual(sent[0].args, {expected_revision: 3, work_health_settings: {...settings.work_health_settings, inactivity_minutes: 44}});
+  assert.deepEqual(sent[0].args, {expected_revision: 3, policy: {agent_rule_changes: "owner_only"},
+    work_health_settings: {...settings.work_health_settings, inactivity_minutes: 44}});
 });
 
 test("Chromium taxonomy binds edits and same-category remaps to the displayed status revision", {skip}, async t => {

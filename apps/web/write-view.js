@@ -4,12 +4,16 @@
  * so an explicit retry after a temporary or ambiguous failure resends the exact same command.
  */
 import {button, el, note} from "./dom.js";
-import {host, isOwnerCommandMethod} from "./host.js";
+import {applicationFetch, host, isOwnerCommandMethod} from "./host.js";
 import {composerKey, confirmDrafts, draftEvents, draftSnapshot, draftWarning} from "./owner-drafts.js";
 import {Lane} from "./loader.js";
-import {AccessRequired, CapabilityRefused, ReadRefused, TemporaryReadFailure, writeText} from "./read.js";
+import {AccessRequired, CapabilityRefused, ReadRefused, TemporaryReadFailure, readBoundedBytes, writeText} from "./read.js";
 
 const uuidFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const waitLimit = 6;
+const waitBytes = 4 * 1024 * 1024;
+const codedWait = new Set([400, 404, 409, 410, 412, 413, 422, 428]);
+const waitDecoder = new TextDecoder("utf-8", {fatal: true});
 export const browserDesktopNotice = "Everything else is changed in the Checklist desktop app.";
 
 const codeText = {
@@ -72,18 +76,81 @@ export function requestArgs(summary, extra = {}) {
   return {request_id: summary.id, expected_revision: Number(summary.revision), form_revision: Number(summary.form_revision), ...extra};
 }
 
+function waitTarget(operationId, projectId) {
+  const query = new URLSearchParams(projectId == null ? {wait_seconds: "10"} : {project_id: projectId, wait_seconds: "10"});
+  return `/v1/operations/${encodeURIComponent(operationId)}/wait` + "?" + query;
+}
+
+function matchesWaitScope(waited, intent, operationId) {
+  if (!waited || typeof waited !== "object" || waited.command_id !== intent.commandId) return false;
+  if (waited.operation_id != null && waited.operation_id !== operationId) return false;
+  const scope = waited.reconciliation ?? {};
+  return [["command_id", intent.commandId], ["operation_id", operationId],
+    ["method", intent.method], ["project_id", intent.projectId]]
+    .every(([key, value]) => scope[key] == null || scope[key] === value);
+}
+
+async function parseWaitJson(response, signal) {
+  const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  if (type !== "application/json") { void response.body?.cancel?.().catch?.(() => {}); return null; }
+  try {
+    return JSON.parse(waitDecoder.decode(await readBoundedBytes(response, waitBytes, signal)));
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error?.name === "AbortError") throw error;
+    return null;
+  }
+}
+
+function resolveWaitSuccess(waited, receipt, intent, operationId) {
+  if (!matchesWaitScope(waited, intent, operationId)) throw new TemporaryReadFailure("Unconfirmed Checklist receipt");
+  if (waited.command_outcome === "succeeded" && waited.data !== undefined) {
+    return {...receipt, status: "succeeded", result: waited.data};
+  }
+  if ((waited.command_outcome === "accepted" || waited.command_outcome === "running") && waited.wait?.finished === false) {
+    return null;
+  }
+  throw new TemporaryReadFailure("Unconfirmed Checklist receipt");
+}
+
+function resolveWaitRefusal(status, waited, intent, operationId) {
+  const verified = matchesWaitScope(waited, intent, operationId);
+  const code = typeof waited?.error?.code === "string" ? waited.error.code : null;
+  if (status === 403) {
+    if (code === "CAPABILITY_FORBIDDEN") throw new CapabilityRefused();
+    if (verified && waited.command_outcome === "rejected" && code) throw new ReadRefused(403, code);
+    throw new AccessRequired();
+  }
+  if (codedWait.has(status) && verified && code &&
+      (waited.command_outcome === "rejected" || waited.command_outcome === "not_committed")) {
+    throw new ReadRefused(status, code);
+  }
+  throw new TemporaryReadFailure("Unconfirmed Checklist receipt");
+}
+
+async function waitStep(path, receipt, intent, operationId, signal) {
+  const response = await host().fetch(path, {...applicationFetch, signal});
+  signal?.throwIfAborted();
+  const {status} = response;
+  if (status === 401) { void response.body?.cancel?.().catch?.(() => {}); throw new AccessRequired(); }
+  if (status === 429 || status >= 500) { void response.body?.cancel?.().catch?.(() => {}); throw new TemporaryReadFailure(); }
+  const waited = await parseWaitJson(response, signal);
+  return status === 200 ? resolveWaitSuccess(waited, receipt, intent, operationId)
+    : resolveWaitRefusal(status, waited, intent, operationId);
+}
+
 /** Page-memory drafts, form status and retained intents. Nothing is persisted. */
 export class OwnerWrites {
   forms = new Map();
   #intents = new Map();
-  #lanes = new Set();
+  #lanes = new Map();
 
   constructor(app) {
     this.app = app;
   }
 
   clear() {
-    for (const lane of this.#lanes) lane.abort();
+    for (const lane of this.#lanes.values()) lane.abort();
     this.#lanes.clear();
     this.forms.clear();
     this.#intents.clear();
@@ -115,22 +182,37 @@ export class OwnerWrites {
     return intent;
   }
 
-  async #send(intent, lane) {
+  async #wait(key, receipt, intent, lane) {
+    const operationId = receipt.result?.id ?? receipt.operation_id;
+    if (typeof operationId !== "string" || !uuidFormat.test(operationId)) {
+      throw new TemporaryReadFailure("Unconfirmed Checklist receipt");
+    }
+    const path = waitTarget(operationId, intent.projectId);
+    for (let attempt = 0; attempt < waitLimit; attempt += 1) {
+      if (this.#lanes.get(key) !== lane) throw new DOMException("Aborted", "AbortError");
+      const done = await this.app.run(lane, signal => waitStep(path, receipt, intent, operationId, signal));
+      if (done) return done;
+    }
+    throw new TemporaryReadFailure("Operation still in progress");
+  }
+
+  async #send(key, intent, lane) {
     const path = intent.path ?? `/v1/commands/${intent.method}`;
-    return this.app.run(lane, async signal => {
+    const receipt = await this.app.run(lane, async signal => {
       const {method, projectId, args, commandId: id} = intent;
       const request = {projectId, args, commandId: id, csrf: this.app.session.csrfToken, signal};
       const response = await (intent.path ? host().httpWrite({...request, path}) : host().write({...request, method}));
       const text = await writeText(response, path, signal);
       try {
         const scope = projectId == null ? {method, command_id: id} : {project_id: projectId, method, command_id: id};
-        const receipt = host().decodeReceipt(this.app.core, text, scope);
-        if (receipt.status && receipt.status !== "succeeded") throw new TemporaryReadFailure();
-        return receipt;
+        return host().decodeReceipt(this.app.core, text, scope);
       } catch {
         throw new TemporaryReadFailure("Unconfirmed Checklist receipt");
       }
     });
+    if (!receipt.status || receipt.status === "succeeded") return receipt;
+    if (receipt.status === "queued" || receipt.status === "running") return this.#wait(key, receipt, intent, lane);
+    throw new TemporaryReadFailure("Unconfirmed Checklist receipt");
   }
 
   /**
@@ -159,6 +241,8 @@ export class OwnerWrites {
 
   /** Forget the unresolved intent for `key` at the owner's request; the next action is a new command. */
   discard(key) {
+    this.#lanes.get(key)?.abort();
+    this.#lanes.delete(key);
     this.#intents.delete(key);
     Object.assign(this.form(key), {retry: false, message: null, tone: null});
   }
@@ -170,23 +254,23 @@ export class OwnerWrites {
     Object.assign(state, {busy: true, message: "Sending…", tone: "hint"});
     render();
     const lane = new Lane();
-    this.#lanes.add(lane);
+    this.#lanes.set(key, lane);
     try {
-      const receipt = await this.#send(intent, lane);
+      const receipt = await this.#send(key, intent, lane);
       this.#intents.delete(key);
       const newer = method === "message_send" && intent.snapshot.length && state.draft.body !== intent.snapshot[0][1];
       Object.assign(state, {draft: newer ? state.draft : {}, busy: false, retry: false, validation: false, tone: "done", message: receiptText(method, receipt.result, args)});
       confirmDrafts(intent, key);
       return receipt;
     } catch (error) {
-      if (error instanceof AccessRequired) return null;
+      if (error instanceof AccessRequired || error?.name === "AbortError") return null;
       const {text, retry} = failure(error);
       if (retry) this.app.owner?.refreshAdmission?.();
       if (!retry) this.#intents.delete(key);
       Object.assign(state, {busy: false, retry, tone: "warning", message: text});
       return null;
     } finally {
-      this.#lanes.delete(lane);
+      if (this.#lanes.get(key) === lane) this.#lanes.delete(key);
       state.busy = false;
       if (this.forms.get(key) === state) render();
     }

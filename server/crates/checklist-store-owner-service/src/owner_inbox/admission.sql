@@ -17,9 +17,12 @@ WITH owned AS MATERIALIZED (
     SELECT o.id,o.project_id,o.command_id,o.method,o.state,o.revision,o.created_at
     FROM owned c JOIN checklist.operations o ON o.principal=$1 AND o.command_id=c.command_id
         AND o.project_id IS NOT DISTINCT FROM c.project_id AND o.method=c.method AND o.incarnation=$3
+    JOIN checklist.issuer_bindings b ON b.id=$2 AND b.revoked_at IS NULL
     LEFT JOIN checklist.project_grants g ON (g.project_id,g.issuer_id)=(o.project_id,$2)
     WHERE c.state='accepted' AND o.state IN ('queued','running')
-        AND (o.project_id IS NULL OR (g.revoked_at IS NULL AND o.grant_generation=g.generation))
+        AND (o.project_id IS NULL
+             OR (b.kind='browser_reader' AND o.project_id=ANY($4::text[]) AND o.grant_generation=1)
+             OR (g.revoked_at IS NULL AND o.grant_generation=g.generation))
 ), ranked AS (
     SELECT * FROM pending ORDER BY created_at DESC,id DESC LIMIT 20
 )

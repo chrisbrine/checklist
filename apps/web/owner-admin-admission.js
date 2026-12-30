@@ -1,14 +1,18 @@
 import {button, el, note} from "./dom.js";
+import {applicationFetch, host} from "./host.js";
 import {Lane} from "./loader.js";
 import {ownerAllowed} from "./owner-actions.js";
 import {recoveredPreview} from "./owner-admin-backup.js";
 import {follow} from "./owner-admin-controls.js";
 import {modal} from "./owner-dialog.js";
-import {readPage} from "./read.js";
+import {AccessRequired, readBoundedBytes, readPage} from "./read.js";
 
 const sessions = new WeakMap();
 const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const admissionPath = "/v1/owner/workspace?surface=admission";
+const receiptStatuses = new Set([200, 400, 404, 409, 410, 412, 413, 428]);
+const receiptBytes = 4 * 1024 * 1024;
+const receiptDecoder = new TextDecoder("utf-8", {fatal: true});
 
 function description(app, row) {
   const project = app.state.projects.find(item => item.id === row.project_id);
@@ -31,21 +35,39 @@ function verifiedState(row, reply) {
   return state;
 }
 
+async function fetchReceipt(path, signal) {
+  const response = await host().fetch(path, {...applicationFetch, signal});
+  signal?.throwIfAborted();
+  const {status} = response;
+  const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  if (status === 401) { void response.body?.cancel?.().catch?.(() => {}); throw new AccessRequired(); }
+  if ((!receiptStatuses.has(status) && status !== 403) || type !== "application/json") {
+    void response.body?.cancel?.().catch?.(() => {});
+    throw status === 403 ? new AccessRequired() : new Error("Receipt unavailable");
+  }
+  const reply = JSON.parse(receiptDecoder.decode(await readBoundedBytes(response, receiptBytes, signal)));
+  if (status === 403 && !reply?.command_id) {
+    throw reply?.error?.code === "CAPABILITY_FORBIDDEN" ? new Error("Receipt unavailable") : new AccessRequired();
+  }
+  return {status, reply};
+}
+
 async function receipt(view, row, target, lane) {
   const {app} = view;
   const operation = row.id != null;
   const id = operation ? row.id : row.command_id;
   const query = row.project_id == null ? "" : "?" + new URLSearchParams({project_id: row.project_id});
-  const path = (operation ? "/v1/operations/" : "/v1/commands/") + id + query;
+  const base = operation ? `/v1/operations/${encodeURIComponent(id)}` : `/v1/commands/${encodeURIComponent(id)}`;
+  const path = base + query;
   target.textContent = "Checking…";
   try {
     if (!idPattern.test(id)) throw new Error();
-    const reply = await app.run(lane, async signal => JSON.parse(await readPage(path, signal)));
+    const {status, reply} = await app.run(lane, signal => fetchReceipt(path, signal));
     const state = verifiedState(row, reply);
     // A general receipt can include transient access material. Only show recovery coordinates.
     target.textContent = [description(app, row), "Current result · " + state, reply.error?.code,
       "Command " + row.command_id, reply.operation_id && "Operation " + reply.operation_id].filter(Boolean).join("\n");
-    if (state === "succeeded" && row.project_id == null) {
+    if (status === 200 && state === "succeeded" && row.project_id == null) {
       const preview = recoveredPreview(row.method, reply.data);
       if (preview) target.append(el("br"), follow(view, preview));
     }

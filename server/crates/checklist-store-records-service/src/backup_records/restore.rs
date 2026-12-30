@@ -45,11 +45,19 @@ async fn selection(
         .ok_or(Error::Unauthorized)?;
     let principal: Option<String> = sqlx::query_scalar(
         "SELECT o.principal::text FROM checklist.operations o JOIN checklist.installation i ON i.incarnation=o.incarnation
-            JOIN checklist.owner_proofs p ON p.command_id::text=o.command_id AND p.principal=o.principal
+            JOIN checklist.owner_proofs p
+               ON p.command_id=CASE WHEN pg_input_is_valid(o.command_id,'uuid')
+                    AND o.command_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                    THEN o.command_id::uuid END
+               AND p.principal=o.principal
                AND p.action=o.method AND p.payload_digest=o.intent_digest AND p.incarnation=i.incarnation
-               AND p.signed_envelope->>'server_id'=i.server_id::text
+               AND i.server_id=CASE WHEN pg_input_is_valid(p.signed_envelope->>'server_id','uuid')
+                    AND (p.signed_envelope->>'server_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                    THEN (p.signed_envelope->>'server_id')::uuid END
             JOIN checklist.issuer_bindings owner ON owner.id=p.device_id AND owner.generation=p.device_generation
-               AND owner.kind='owner_device' AND owner.revoked_at IS NULL
+               AND ((owner.kind='owner_device' AND p.proof_kind='owner_device')
+                    OR (owner.kind='browser_reader' AND p.proof_kind='browser_authelia_session'))
+               AND owner.revoked_at IS NULL
             JOIN checklist.internal_receipts r ON r.id='operation-authority:' || o.id::text
                AND r.family='operation_authority' AND r.state=$2
             WHERE o.id=$1 AND o.state='running' AND o.method=$3

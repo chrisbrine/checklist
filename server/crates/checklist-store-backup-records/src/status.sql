@@ -20,14 +20,17 @@ WITH verified AS MATERIALIZED (
                             THEN (l.details->>'failure_object_id')::uuid END)
     JOIN checklist.backup_capture_barriers b ON b.backup_id=c.backup_id
     JOIN checklist.objects o ON (o.id,o.sha256,o.size)=(c.object_id,c.sha256,c.size)
-    JOIN checklist.project_grants g ON (g.project_id,g.issuer_id)=(o.project_id,$1)
+    JOIN checklist.issuer_bindings issuer ON issuer.id=$1 AND issuer.revoked_at IS NULL
+    LEFT JOIN checklist.project_grants g ON (g.project_id,g.issuer_id)=(o.project_id,$1)
+       AND g.revoked_at IS NULL
     JOIN checklist.projects p ON p.id=o.project_id
     LEFT JOIN checklist.tickets t ON (t.project_id,t.id)=(o.project_id,o.ticket_id)
        AND NOT t.trashed AND NOT t.purged
     WHERE l.state='incomplete' AND l.details->>'failure_code'='NOT_FOUND'
       AND b.state='aborted' AND c.dispatch_at IS NOT NULL AND c.released_at IS NOT NULL
       AND NOT (l.details ? 'attention_dismissed_at')
-      AND g.revoked_at IS NULL AND o.bucket_role='managed'
+      AND ((issuer.kind='owner_device' AND g.issuer_id IS NOT NULL) OR issuer.kind='browser_reader')
+      AND o.bucket_role='managed'
 ), target_requests AS MATERIALIZED (
     SELECT h.project_id,h.task_id,h.id,h.form_revision
     FROM failed_source s

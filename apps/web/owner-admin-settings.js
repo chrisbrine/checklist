@@ -18,15 +18,18 @@ function workspace(original, project) {
 }
 
 function health() {
-  return settingsStep("Work health", ({work_health_settings: settings}, expected_revision) =>
-    action("Save work health", "project_settings_save", [
+  return settingsStep("Work health", ({work_health_settings: settings, policy}, expected_revision) => {
+    const rule = policy?.agent_rule_changes;
+    if (rule !== "allowed" && rule !== "owner_only") throw new Error("Refresh the project settings.");
+    return action("Save work health", "project_settings_save", [
       field("enabled", "Check active work for inactivity", "checkbox", settings.enabled),
       integer("inactivity_minutes", "Minutes without progress", settings.inactivity_minutes, 1, 10080),
       integer("response_grace_minutes", "Minutes to wait for a reply", settings.response_grace_minutes, 1, 10080),
-    ], work_health_settings => ({expected_revision, work_health_settings}), {
+    ], work_health_settings => ({expected_revision, policy: {agent_rule_changes: rule}, work_health_settings}), {
       hint: "These checks flag quiet work. They never start an agent or release a claim.",
       present: (view, {result}) => receipt(view, result, "Work health settings saved.", health()),
-    }));
+    });
+  });
 }
 
 function taxonFields(kind, row) {

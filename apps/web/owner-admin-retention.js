@@ -18,15 +18,18 @@ function archiveSettings() {
 }
 
 function schedule() {
-  return settingsStep("Closed ticket cleanup", ({ticket_cleanup: policy}, expected_revision) =>
-    action("Save cleanup schedule", "project_settings_save", [
-      field("done_evidence_enabled", "Delete eligible evidence from closed tickets", "checkbox", policy.done_evidence_enabled),
-      field("closed_purge_enabled", "Purge eligible closed tickets", "checkbox", policy.closed_purge_enabled),
-      integer("closed_days", "Days closed before cleanup", policy.closed_days, 1, 36500),
-    ], ticket_cleanup => ({expected_revision, ticket_cleanup}), {
+  return settingsStep("Closed ticket cleanup", ({ticket_cleanup: cleanup, policy}, expected_revision) => {
+    const rule = policy?.agent_rule_changes;
+    if (rule !== "allowed" && rule !== "owner_only") throw new Error("Refresh the project settings.");
+    return action("Save cleanup schedule", "project_settings_save", [
+      field("done_evidence_enabled", "Delete eligible evidence from closed tickets", "checkbox", cleanup.done_evidence_enabled),
+      field("closed_purge_enabled", "Purge eligible closed tickets", "checkbox", cleanup.closed_purge_enabled),
+      integer("closed_days", "Days closed before cleanup", cleanup.closed_days, 1, 36500),
+    ], ticket_cleanup => ({expected_revision, policy: {agent_rule_changes: rule}, ticket_cleanup}), {
       hint: "Evidence and ticket removal run separately. Check both choices before saving. Purged tickets cannot be restored here.",
       present: (view, {result}) => receipt(view, result, "Cleanup schedule saved.", schedule()),
-    }));
+    });
+  });
 }
 
 function receipts(params = {}) {

@@ -283,3 +283,115 @@ async fn check_request_search_fences(
         .await;
     assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
 }
+
+async fn seed_browser_admission_ops(pool: &sqlx::PgPool, reader_id: &str) {
+    for (cmd, project, grant_gen) in [
+        ("6ccbcdb8-6ff4-4549-927d-8febad0af341", Some(PROJECT), Some(1i64)),
+        ("6ccbcdb8-6ff4-4549-927d-8febad0af342", None, None),
+        ("6ccbcdb8-6ff4-4549-927d-8febad0af343", Some(PROJECT), Some(2i64)),
+    ] {
+        sqlx::query(
+            "INSERT INTO checklist.commands(principal,command_id,project_id,method,digest,incarnation,
+                admitted_at,state,semantic_committed)
+             SELECT 'fixture-owner',$1,$2,'project_edit',sha256('fixture'),i.incarnation,
+                statement_timestamp(),'accepted',false FROM checklist.installation i",
+        )
+        .bind(cmd).bind(project).execute(pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO checklist.owner_proofs(challenge_id,device_id,device_generation,principal,
+                command_id,action,project_id,incarnation,payload_digest,key_fingerprint,signature,
+                signed_envelope,admitted_at,proof_kind)
+             SELECT gen_random_uuid(),$1,1,'fixture-owner',$2::uuid,'project_edit',$3,i.incarnation,
+                sha256('fixture'),sha256('browser'),decode(repeat('00',64),'hex'),'{}',
+                statement_timestamp(),'browser_authelia_session' FROM checklist.installation i",
+        )
+        .bind(reader_id).bind(cmd).bind(project).execute(pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO checklist.operations(id,principal,command_id,project_id,revision,method,
+                grant_generation,incarnation,intent_digest,state,removal_scope,created_at)
+             SELECT gen_random_uuid(),'fixture-owner',$1,$2,1,'project_edit',$3,i.incarnation,
+                sha256('fixture'),'queued',CASE WHEN $2 IS NULL THEN 'store' ELSE 'project' END,
+                statement_timestamp() FROM checklist.installation i",
+        )
+        .bind(cmd).bind(project).bind(grant_gen).execute(pool).await.unwrap();
+    }
+}
+
+async fn read_browser_admission(
+    fixture: &Fixture,
+    reader: &checklist_difftest_support::browser::reader::Reader,
+    project: Option<&str>,
+) -> Result<Value, checklist_store_core::AuthError> {
+    use checklist_difftest_support::browser::reader::{LOGIN, ORIGIN};
+    use checklist_store_core::{VerifiedBrowserOwner, with_verified_browser_owner};
+    use checklist_store_runtime::owner_inbox::{WorkspaceAdmissionQuery, WorkspaceRead, workspace};
+
+    let cursors = WorkspaceCursorKey::new(1, &[41; 32]);
+    let raw = match project {
+        Some(id) => json!({"surface": "admission", "project_id": id}),
+        None => json!({"surface": "admission"}),
+    };
+    let query: WorkspaceAdmissionQuery = serde_json::from_value(raw).unwrap();
+    let verified = VerifiedBrowserOwner {
+        login: LOGIN.into(),
+        origin: ORIGIN.into(),
+        session: reader.session.clone(),
+    };
+    with_verified_browser_owner(
+        verified,
+        workspace(
+            &fixture.store,
+            fixture.service.clone(),
+            &reader.credentials.access_token,
+            WorkspaceRead::Admission(&query),
+            &cursors,
+        ),
+    )
+    .await
+}
+
+#[checklist_test_pg::pg_test]
+async fn browser_reader_admission_reads_project_scoped_pending_ops() {
+    use checklist_difftest_support::browser::reader::enroll;
+    use checklist_store_runtime::owner_inbox::{WorkspaceAdmissionQuery, WorkspaceRead, workspace};
+
+    let fixture = Fixture::new().await;
+    let reader = enroll(&fixture).await;
+    let has_grant: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM checklist.project_grants WHERE issuer_id=$1)",
+    )
+    .bind(&reader.credentials.issuer_id)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert!(!has_grant);
+    seed_browser_admission_ops(&fixture.pool, &reader.credentials.issuer_id).await;
+
+    let scoped = read_browser_admission(&fixture, &reader, Some(PROJECT)).await.unwrap();
+    assert_eq!(scoped["pending_count"], 1);
+    assert_eq!(scoped["pending"][0]["command_id"], "6ccbcdb8-6ff4-4549-927d-8febad0af341");
+    let global = read_browser_admission(&fixture, &reader, None).await.unwrap();
+    assert_eq!(global["pending_count"], 2);
+
+    let (_, machine) = fixture.machine(Permission::Read).await;
+    let global_q: WorkspaceAdmissionQuery =
+        serde_json::from_value(json!({"surface": "admission"})).unwrap();
+    let cursors = WorkspaceCursorKey::new(1, &[41; 32]);
+    assert!(
+        workspace(
+            &fixture.store,
+            fixture.service.clone(),
+            &machine.access_token,
+            WorkspaceRead::Admission(&global_q),
+            &cursors,
+        )
+        .await
+        .is_err()
+    );
+    sqlx::query("UPDATE checklist.issuer_bindings SET revoked_at=clock_timestamp() WHERE id=$1")
+        .bind(&reader.credentials.issuer_id)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    assert!(read_browser_admission(&fixture, &reader, None).await.is_err());
+}

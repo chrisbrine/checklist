@@ -7,6 +7,7 @@ const {backup_id, manifest_sha256} = backup;
 const hash = "b".repeat(64);
 const projectRoute = "/v1/projects/" + projectSelector(project);
 const projectSettings = {id: project, revision: 8, settings_revision: 5,
+  policy: {agent_rule_changes: "owner_only"},
   archive_storage: {preset: "keep_originals", large_original_bytes: 200, retained_budget_bytes: 100},
   ticket_cleanup: {closed_days: 90, closed_purge_enabled: false, done_evidence_enabled: false}};
 const task_id = "ticket-one";
@@ -255,7 +256,7 @@ test("L201 L202 Chromium reloads scoped archive limits and preserves the ticket 
   await shows(tab, "Cleanup schedule saved");
   assert.deepEqual(sent[0].args, {expected_revision: 8, settings_revision: 5,
     archive_storage: {preset: "clean_large_managed_on_archive", large_original_bytes: 500, retained_budget_bytes: 0}});
-  assert.deepEqual(sent[1].args, {expected_revision: 8,
+  assert.deepEqual(sent[1].args, {expected_revision: 8, policy: {agent_rule_changes: "owner_only"},
     ticket_cleanup: {closed_days: 90, closed_purge_enabled: false, done_evidence_enabled: true}});
   assert.deepEqual(methods(sent), ["archive_storage_settings", "project_settings_save"]);
   assert.ok(sent.every(item => item.project_id === project));
@@ -335,4 +336,59 @@ test("Chromium backup retention is installation-wide, bounded and independent of
   assert.deepEqual(methods(sent), ["backup_retention_set"]);
   assert.deepEqual(sent[0].args, {backup_keep_count: 2});
   assert.equal(sent[0].project_id, undefined);
+});
+
+test("L197 L199 Chromium waits on queued backup and restore operations and fails closed on terminal error", {skip}, async t => {
+  const {tab, sent} = await setup(t);
+  await tab.run((previewData, planData) => {
+    const baseFetch = window.fetch;
+    const ops = new Map();
+    let seq = 0;
+    window.waitLog = [];
+    window.failNextWait = null;
+    window.fetch = async (url, init) => {
+      if (typeof url === "string" && url.startsWith("/v1/operations/") && url.includes("/wait")) {
+        window.waitLog.push(url);
+        const opId = url.split("/")[3];
+        const entry = ops.get(opId);
+        if (window.failNextWait) {
+          const code = window.failNextWait;
+          window.failNextWait = null;
+          return Response.json({command_id: entry.command_id, operation_id: opId, command_outcome: "rejected",
+            wait: {finished: true}, error: {code, details: {}}}, {status: 409});
+        }
+        if (entry.polls-- > 0) {
+          return Response.json({command_id: entry.command_id, operation_id: opId, command_outcome: "accepted",
+            wait: {finished: false}, data: {id: opId, state: "running", revision: 1}});
+        }
+        return Response.json({command_id: entry.command_id, operation_id: opId, command_outcome: "succeeded",
+          wait: {finished: true}, data: entry.data});
+      }
+      const res = await baseFetch(url, init);
+      const method = typeof url === "string" ? url.split("/").at(-1) : "";
+      if (!["restore_preview", "backup_prune_preview", "backup_prune"].includes(method)) return res;
+      const body = await res.json();
+      const opId = `66666666-2222-4333-8444-55555555555${++seq}`;
+      const data = method === "restore_preview" ? previewData : method === "backup_prune_preview" ? planData : {retired: 1};
+      ops.set(opId, {command_id: body.command_id, polls: method === "restore_preview" ? 1 : 0, data});
+      return Response.json({command_id: body.command_id, status: "queued", proof_kind: "browser_authelia_session",
+        result: {id: opId, state: "queued", revision: 1}});
+    };
+  }, preview, inventory(false));
+  await openStorage(tab, "Preview restore");
+  await fill(tab, {backup_id});
+  await shows(tab, "Restore rehearsal verified");
+  await press(tab, "Close");
+  await plan(tab);
+  await confirm(tab, "Apply prune");
+  await shows(tab, "Retirement result recorded");
+  await press(tab, "Close");
+  await tab.run(() => { window.failNextWait = "BACKUP_INCOMPLETE"; });
+  await openStorage(tab, "Preview restore");
+  await fill(tab, {backup_id});
+  await shows(tab, "BACKUP_INCOMPLETE");
+  assert.equal(await tab.run(() => document.querySelector("dialog[open]").innerText.includes("Retry exact request")), false);
+  assert.equal((await tab.run(() => window.waitLog)).length, 5);
+  assert.deepEqual(methods(sent), ["restore_preview", "backup_prune_preview", "backup_prune", "restore_preview"]);
+  assert.deepEqual(tab.problems, []);
 });

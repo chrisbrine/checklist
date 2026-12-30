@@ -4,6 +4,8 @@ pub use checklist_difftest_support::identity as identity_fixture;
 
 #[path = "backup_records/application_restore.rs"]
 mod application_restore;
+#[path = "backup_records/browser_restore.rs"]
+mod browser_restore;
 #[path = "backup_records/retired_locators.rs"]
 mod retired_locators;
 #[path = "backup_records/scenarios.rs"]
@@ -89,4 +91,9 @@ async fn verified_application_restore_stays_fenced_and_revokes_old_authority() {
 #[checklist_test_pg::pg_test]
 async fn retired_locators_skips_drained_generations_and_keeps_live() {
     retired_locators::retired_locators_skips_drained_generations_and_keeps_live().await;
+}
+
+#[checklist_test_pg::pg_test]
+async fn browser_reader_restore_proof_verifies_and_non_owners_refused() {
+    browser_restore::browser_reader_restore_proof_verifies_and_non_owners_refused().await;
 }
