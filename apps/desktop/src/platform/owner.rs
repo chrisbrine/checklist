@@ -8,6 +8,23 @@ pub fn available() -> bool {
         .any(|app| installed(app).is_some())
 }
 
+pub fn picker_available() -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
+    }
+}
+
+pub fn pick_media_files() -> Option<Vec<PathBuf>> {
+    rfd::FileDialog::new()
+        .set_title("Choose media files")
+        .pick_files()
+}
+
 fn installed(app: App) -> Option<PathBuf> {
     application(app).into_iter().find(|path| {
         let Ok(meta) = path.symlink_metadata() else {

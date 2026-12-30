@@ -148,3 +148,17 @@ test("native export requires a real click, bounds every chunk and forgets bytes 
   window.checklistMacFinish();
   assert.equal(await window.checklistMacChunk(0, 1), null);
 });
+
+test("cross-window checklistChange event with detail.project schedules bridge refresh cleanly", async () => {
+  const {listeners, window, sent} = host();
+  const requests = [];
+  window.checklistDesktop = {request(operation, fields) {
+    requests.push({operation, fields});
+    return Promise.resolve({body: JSON.stringify({data: {tickets_page: {human_task_count: 2}}})});
+  }};
+  listeners.checklistChange({detail: {project: "project-one"}});
+  await listeners.timer();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].operation, "read");
+  assert.deepEqual(sent, [5]);
+});

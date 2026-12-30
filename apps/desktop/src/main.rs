@@ -6,6 +6,7 @@ mod drafts;
 mod events;
 mod ipc;
 mod journal;
+mod media;
 mod objects;
 mod platform;
 mod recovery;

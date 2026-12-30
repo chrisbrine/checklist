@@ -50,6 +50,7 @@ pub fn envelope(raw: &str) -> Result<Cow<'_, str>> {
         Some(name @ ("machine_pairing" | "attachment_reference_save" | "open_provider")) => {
             name.to_owned()
         }
+        Some(name) if crate::media::is_native_operation(name) => name.to_owned(),
         _ => return Ok(Cow::Borrowed(raw)),
     };
     let fields = value.as_object_mut().context("invalid envelope")?;
@@ -136,6 +137,8 @@ pub enum Request {
 pub enum Work {
     Reference(reference::Action),
     Pairing(pairing::Proposal),
+    MediaIntake(crate::media::intake::IntakeJob),
+    VerifyStill(crate::media::verify::VerifyStillJob),
 }
 
 impl Work {
@@ -143,6 +146,8 @@ impl Work {
         match self {
             Self::Reference(action) => action.run(session).await,
             Self::Pairing(proposal) => proposal.verify(session).await,
+            Self::MediaIntake(job) => job.run(session).await,
+            Self::VerifyStill(job) => job.run(session).await,
         }
     }
 }
@@ -177,6 +182,9 @@ fn native(value: &str, scope: &DesktopScope) -> Result<Request> {
             let provider: Provider = serde_json::from_str(raw)?;
             let opened = platform::owner::open(provider.provider);
             Ok(Request::Response(json!({"opened":opened})))
+        }
+        "media_intake_files" => {
+            crate::media::intake::prepare(raw, scope, platform::owner::picker_available())
         }
         _ => anyhow::bail!("unknown native operation"),
     }

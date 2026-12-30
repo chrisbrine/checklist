@@ -146,27 +146,40 @@ impl Target {
     async fn media(
         &self,
         session: &Session,
-        round: &str,
-        item: &str,
-        target: &str,
-        reference: &str,
+        media: &crate::media::MediaHub,
+        (round, item, target, reference): (&str, &str, &str, &str),
     ) -> Result<Value> {
         canonical_id(reference)?;
         let args = json!({"project_id":self.project,"round_id":round,"item_id":item,"target_id":target,
             "reference_id":reference,"representation":"lease","seconds":180});
         let request = session.authorized(session.post("/v1/commands/media_original_read"));
         let lease: Value = read_success(with_json(request, &args)?).await?;
-        self.consume_media(
-            reference,
-            lease,
-            async |full| Objects::signed(session, full).await,
-            async |path, body| {
-                read_success(with_json(session.authorized(session.post(path)), body)?)
-                    .await
-                    .map_err(Into::into)
+        let reply = self
+            .consume_media(
+                reference,
+                lease,
+                async |full| Objects::signed(session, full).await,
+                async |path, body| {
+                    read_success(with_json(session.authorized(session.post(path)), body)?)
+                        .await
+                        .map_err(Into::into)
+                },
+            )
+            .await?;
+        let mime = reply["type"].as_str().unwrap_or("application/octet-stream");
+        media.record_verified_original(
+            crate::media::dwell::OriginalKey {
+                project_id: self.project.clone(),
+                round_id: round.to_owned(),
+                item_id: item.to_owned(),
+                target_id: target.to_owned(),
+                reference_id: reference.to_owned(),
+                version: self.version,
+                sha256: self.digest.clone(),
             },
-        )
-        .await
+            mime,
+        );
+        Ok(reply)
     }
 
     async fn consume_media(
@@ -212,7 +225,11 @@ impl Target {
     }
 }
 
-pub(super) async fn managed(session: &Session, request: &Request) -> Result<Value> {
+pub(super) async fn managed(
+    session: &Session,
+    request: &Request,
+    media: &crate::media::MediaHub,
+) -> Result<Value> {
     ensure!(!request.headers().contains_key("range"), "whole files only");
     let url = request.url();
     let path = url
@@ -237,7 +254,11 @@ pub(super) async fn managed(session: &Session, request: &Request) -> Result<Valu
         }
         ["media", round, item, target, reference] => {
             object
-                .media(session, &id(round)?, &id(item)?, &id(target)?, reference)
+                .media(
+                    session,
+                    media,
+                    (&id(round)?, &id(item)?, &id(target)?, reference),
+                )
                 .await
         }
         _ => anyhow::bail!("unsupported managed download"),

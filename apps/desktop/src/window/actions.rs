@@ -7,6 +7,8 @@ pub enum Action {
     Capture,
     Clipboard,
     Lifecycle(bool),
+    #[cfg(checklist_mac_bundle)]
+    Occlusion(bool),
     Connection(Option<crate::recovery::Issue>),
     Close,
     Show,

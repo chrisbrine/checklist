@@ -71,3 +71,36 @@ pub fn dismiss_preview() {
         checklist_dismiss_preview();
     }
 }
+
+#[cfg(checklist_mac_bundle)]
+pub fn reduce_motion() -> bool {
+    unsafe extern "C" {
+        fn checklist_reduce_motion() -> i32;
+    }
+    // SAFETY: queries AppKit accessibility display reduce-motion setting.
+    unsafe { checklist_reduce_motion() == 1 }
+}
+
+#[cfg(windows)]
+pub fn reduce_motion() -> bool {
+    use std::ffi::c_void;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut enabled: i32 = 1;
+    // SAFETY: writes a single 32-bit BOOL into `enabled` with valid size/pointer.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            std::ptr::from_mut(&mut enabled).cast::<c_void>(),
+            0,
+        )
+    };
+    ok != 0 && enabled == 0
+}
+
+#[cfg(not(any(checklist_mac_bundle, windows)))]
+pub fn reduce_motion() -> bool {
+    false
+}

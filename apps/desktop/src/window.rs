@@ -206,6 +206,7 @@ pub fn run(
     let mut manager = Manager {
         windows: HashMap::new(),
         views: Arc::default(),
+        media: crate::media::MediaHub::default(),
         checks: Default::default(),
         state,
         scope,

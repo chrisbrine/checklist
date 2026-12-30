@@ -42,8 +42,10 @@ pub enum Job {
 }
 
 pub struct Worker {
+    view: Uuid,
     proxy: Proxy,
     objects: Objects,
+    media: crate::media::MediaHub,
     stream: Option<JoinHandle<()>>,
     subscription: watch::Receiver<bool>,
     shared: Shared,
@@ -81,13 +83,16 @@ pub fn start(
     proxy: Proxy,
     view: Uuid,
     subscription: watch::Receiver<bool>,
+    media: crate::media::MediaHub,
 ) -> Queue {
     let (tx, mut rx) = Queue::open();
     let mut worker = Worker {
+        view,
         shared: shared.clone(),
         subscription,
         proxy,
-        objects: Objects::default(),
+        objects: Objects::with_media(media.clone()),
+        media,
         stream: None,
     };
     tokio::spawn(async move {
@@ -166,7 +171,10 @@ impl Worker {
                     project: project_id.clone(),
                     args,
                 };
-                let reply = write(session, intent, command_id).await?;
+                let reply = self
+                    .media
+                    .execute_command(self.view, &self.proxy, session, intent, command_id)
+                    .await?;
                 self.objects.project(reply, project_id.as_deref())?
             }
             BridgeDispatch::HttpTransfer { request, .. } => {
@@ -186,17 +194,9 @@ impl Worker {
         if matches!(path, BOOT | "/v1/projects") {
             return self.projects(session, path == BOOT).await;
         }
-        let resource = path.split('?').next().unwrap_or_default();
-        let path = if checklist_wire::browser_write::is_owner_read_path(resource) {
-            native_path(path)?
-        } else {
-            format!("/v1/owner/web{path}")
-        };
-        session
-            .transport
-            .read(&path, Some(validator))
+        self.media
+            .read_and_observe(self.view, &self.proxy, session, path, validator)
             .await
-            .map_err(Into::into)
     }
 
     async fn projects(&mut self, session: &Session, boot: bool) -> Result<TransportReply> {

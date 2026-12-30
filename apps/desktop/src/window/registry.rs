@@ -47,6 +47,7 @@ pub(super) struct Manager {
     pub(super) assets: Arc<Assets>,
     pub(super) updater: Updater,
     pub(super) views: Arc<()>,
+    pub(super) media: crate::media::MediaHub,
     pub(super) profile: PathBuf,
     pub(super) proxy: EventLoopProxy<Input>,
     pub(super) smoke: bool,
@@ -97,6 +98,8 @@ impl Manager {
             assets: self.assets.clone(),
             probe,
         };
+        self.media
+            .set_window_visibility(view, mount::window_visibility(&win, false));
         self.windows.insert(
             win.id(),
             Mounted {
@@ -114,7 +117,9 @@ impl Manager {
         let Some(window) = self.windows.get_mut(&id) else {
             return Ok(false);
         };
+        let view = window.gui.page.bridge.view();
         window.gui.page.worker.close();
+        self.media.close_window(view);
         if !window.capture {
             self.state
                 .store("last-workspace", &window.gui.page.windows.route)?;
@@ -138,7 +143,14 @@ impl Manager {
                     let _ = crate::settings::post(&self.state, &notice, request);
                 }
             }
-            Input::Native(Action::Lifecycle(locked)) => self.shared.wake(locked),
+            Input::Native(Action::Lifecycle(locked)) => {
+                self.media.set_host_state(Some(locked), None);
+                self.shared.wake(locked);
+            }
+            #[cfg(checklist_mac_bundle)]
+            Input::Native(Action::Occlusion(occluded)) => {
+                self.media.set_host_state(None, Some(occluded));
+            }
             Input::Native(Action::Connection(issue)) => self.connection(issue)?,
             Input::Native(Action::Quit) => return self.quit(),
             Input::Native(action) => self.create(target, action, None)?,
@@ -172,21 +184,32 @@ impl Manager {
         view: Uuid,
         signal: Signal,
     ) -> Result<bool> {
-        let Some(w) = self.windows.get_mut(&id) else {
+        let Some(signal) = self.intercept_media_signal(id, view, signal)? else {
             return Ok(false);
         };
-        if w.gui.page.bridge.view() != view {
+        let matches_view = self
+            .windows
+            .get(&id)
+            .is_some_and(|w| w.gui.page.bridge.view() == view);
+        if !matches_view {
             return Ok(false);
         }
         checks::check_failure(self.smoke, &signal)?;
-        if let Signal::Scope(ref projects) = signal {
-            self.scope.replace_projects(projects.clone())?;
-        }
-        if w.gui.signal(&w.web, signal)? {
+        let live_media = self.before_page_signal(&signal)?;
+        let w = self.windows.get_mut(&id).expect("verified window");
+        let finished = w.gui.signal(&w.web, signal)?;
+        if finished {
             return self.verified(target, id);
         }
         let action = w.gui.page.windows.action.take();
         let capture = w.capture;
+        if let Some((project, round_id)) = live_media {
+            self.broadcast_media_change(&crate::media::MediaNotice {
+                project,
+                round_id,
+                source: Some(view),
+            })?;
+        }
         self.act(target, id, action, capture)
     }
 
@@ -237,18 +260,13 @@ impl Manager {
     pub(super) fn event(&mut self, target: &Target, event: Event<'_, Input>) -> Result<bool> {
         match event {
             Event::WindowEvent {
-                event: WindowEvent::Focused(true),
-                ..
-            } if !self.smoke && !self.shared.link.borrow().online() => {
-                self.shared.wake(crate::platform::lifecycle::locked());
-            }
-            Event::WindowEvent {
                 window_id,
                 event: WindowEvent::CloseRequested,
                 ..
-            } => {
-                return self.close_request(window_id);
-            }
+            } => return self.close_request(window_id),
+            Event::WindowEvent {
+                window_id, event, ..
+            } => self.handle_window_event(window_id, event),
             Event::UserEvent(input) => return self.input(target, input),
             #[cfg(checklist_mac_bundle)]
             Event::Opened { urls } if !self.smoke => {

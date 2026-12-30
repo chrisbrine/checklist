@@ -111,15 +111,38 @@ pub fn project(bridge: &mut DesktopBridge, frame: Frame) -> Option<BridgeEvent> 
     }
 }
 
+/// Extract `(project_id, entity_id)` when a live SSE change concerns media
+/// so sibling windows also recheck pending round receipts.
+pub fn media_change_project(frame: &Frame) -> Option<(String, String)> {
+    if frame.event != "change" {
+        return None;
+    }
+    let (v, project, kind, id) = parse_change_fields(serde_json::from_str(&frame.data).ok()?)?;
+    classes(&v, &kind)
+        .iter()
+        .any(|c| c == "media")
+        .then_some((project, id))
+}
+
 fn change(bridge: &mut DesktopBridge, v: Value) -> Option<BridgeEvent> {
+    let (v, project, kind, id) = parse_change_fields(v)?;
+    bridge.emit_change(&project, &kind, &id, classes(&v, &kind))
+}
+
+fn parse_change_fields(v: Value) -> Option<(Value, String, String, String)> {
     crate::runtime::check_public(&v).ok()?;
-    let project = v["project_id"].as_str()?;
+    let project = v["project_id"].as_str()?.to_owned();
     let kind = v["entity_kind"]
         .as_str()
         .or(v["kind"].as_str())
-        .unwrap_or("unknown");
-    let id = v["entity_id"].as_str().or(v["id"].as_str()).unwrap_or("*");
-    bridge.emit_change(project, kind, id, classes(&v, kind))
+        .unwrap_or("unknown")
+        .to_owned();
+    let id = v["entity_id"]
+        .as_str()
+        .or(v["id"].as_str())
+        .unwrap_or("*")
+        .to_owned();
+    Some((v, project, kind, id))
 }
 
 fn classes(event: &Value, entity: &str) -> Vec<String> {

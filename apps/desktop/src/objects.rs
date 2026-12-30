@@ -13,9 +13,16 @@ use uuid::Uuid;
 #[derive(Default)]
 pub struct Objects {
     grants: HashMap<String, (String, Value)>,
+    media: crate::media::MediaHub,
 }
 
 impl Objects {
+    pub fn with_media(media: crate::media::MediaHub) -> Self {
+        Self {
+            grants: HashMap::new(),
+            media,
+        }
+    }
     pub fn project(
         &mut self,
         mut reply: TransportReply,
@@ -82,7 +89,7 @@ impl Objects {
     pub async fn send(&mut self, session: &Session, request: Request) -> Result<Value> {
         let upload = request.method() == Method::PUT;
         if !upload && request.url().path().starts_with("/v1/web/projects/") {
-            return download::managed(session, &request).await;
+            return download::managed(session, &request, &self.media).await;
         }
         let size = request
             .body()
@@ -138,7 +145,7 @@ impl Objects {
         Ok((response.status().as_u16(), mime.into(), bytes))
     }
 
-    async fn signed(session: &Session, lease: &Value) -> Result<Value> {
+    pub(crate) async fn signed(session: &Session, lease: &Value) -> Result<Value> {
         let transfer = &lease["transfer"];
         let url = transfer["url"].as_str().context("missing signed URL")?;
         let headers = transfer["headers"].as_object().context("missing grant")?;

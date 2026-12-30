@@ -123,6 +123,11 @@ struct BuildIdentity: Codable {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(resume),
             name: NSApplication.didBecomeActiveNotification, object: nil)
+        for name in [NSApplication.didResignActiveNotification, NSApplication.didHideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(occluded), name: name, object: nil)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged),
+            name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         let center = DistributedNotificationCenter.default()
         center.addObserver(self, selector: #selector(pause), name: .init("com.apple.screenIsLocked"), object: nil)
         center.addObserver(self, selector: #selector(resume), name: .init("com.apple.screenIsUnlocked"), object: nil)
@@ -134,8 +139,26 @@ struct BuildIdentity: Codable {
     }
 
     @objc private func resume(_ notification: Notification) {
-        MacWindow.shared.send?(checklistSessionLocked() == 1 ? 20 : 21, nil, 0)
+        let locked = checklistSessionLocked() == 1
+        MacWindow.shared.send?(locked ? 20 : 21, nil, 0)
+        if !locked { MacWindow.shared.send?(23, nil, 0) }
     }
+
+    @objc private func occluded(_ notification: Notification) {
+        MacWindow.shared.send?(22, nil, 0)
+    }
+
+    @objc private func occlusionChanged(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              window === MacWindow.shared.web?.window else { return }
+        let visible = window.occlusionState.contains(.visible) && NSApp.isActive && !NSApp.isHidden
+        MacWindow.shared.send?(visible ? 23 : 22, nil, 0)
+    }
+}
+
+@_cdecl("checklist_reduce_motion")
+public func checklistReduceMotion() -> Int32 {
+    NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0
 }
 
 @_cdecl("checklist_dismiss_preview")
@@ -163,6 +186,7 @@ public func checklistSessionLocked() -> Int32 {
         let current = try BuildIdentity.check(info, icon: true, previous: previous)
         let stale = BuildIdentity(number: 2, source: previous.source)
         guard preview.releases == 2, current.number == 2,
+              (0...1).contains(checklistReduceMotion()),
               (try? BuildIdentity.check(info, icon: false, previous: previous)) == nil,
               (try? BuildIdentity.check(info, icon: true, previous: stale)) == nil,
               (try? BuildIdentity.check(info.filter { $0.key != "NSLocalNetworkUsageDescription" },

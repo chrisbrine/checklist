@@ -25,6 +25,9 @@ impl Page {
             return (direct || place.starts_with("capture_"))
                 .then(|| Err(anyhow::anyhow!("page is not ready")));
         }
+        if let Some(raw) = place.strip_prefix("native:media_still:") {
+            return Some(self.media_still(raw, direct, reply));
+        }
         let action =
             match capabilities::prepare(place, self.bridge.scope(), &mut self.clipboard, direct) {
                 Ok(request) => request?,
@@ -44,6 +47,54 @@ impl Page {
                 .map(|()| true)
                 .map_err(|_| anyhow::anyhow!("workspace busy")),
         })
+    }
+
+    fn media_still(&mut self, raw: &str, direct: bool, reply: &mut BridgeReply) -> Result<bool> {
+        anyhow::ensure!(direct, "invalid capability");
+        let proposal = crate::media::dwell::StillProposal::parse(raw, self.bridge.scope())?;
+        let view = self.bridge.view();
+        match self.media.propose_still(view, proposal) {
+            crate::media::dwell::ProposalOutcome::Away { credited } => {
+                set_reply_json(reply, json!({"accepted": true, "credited": credited}));
+                Ok(false)
+            }
+            crate::media::dwell::ProposalOutcome::WaitingForVisibility { credited } => {
+                set_reply_json(
+                    reply,
+                    json!({"accepted": true, "verified": true, "credited": credited}),
+                );
+                Ok(false)
+            }
+            crate::media::dwell::ProposalOutcome::DwellActive { deadline, credited } => {
+                let proxy = self.proxy.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(deadline).await;
+                    let _ = proxy.send_event(Signal::DwellTick);
+                });
+                set_reply_json(
+                    reply,
+                    json!({"accepted": true, "verified": true, "credited": credited}),
+                );
+                Ok(false)
+            }
+            crate::media::dwell::ProposalOutcome::NeedsVerification(key) => {
+                let job = crate::media::verify::VerifyStillJob {
+                    view,
+                    key,
+                    media: self.media.clone(),
+                    proxy: self.proxy.clone(),
+                };
+                self.worker
+                    .try_send((
+                        reply.number.parse().expect("bridge sequence"),
+                        crate::runtime::Job::Capability(Box::new(capabilities::Work::VerifyStill(
+                            job,
+                        ))),
+                    ))
+                    .map(|()| true)
+                    .map_err(|_| anyhow::anyhow!("workspace busy"))
+            }
+        }
     }
 
     pub(super) fn folder_request<'a>(&self, req: &'a BridgeRequest, ok: bool) -> Option<&'a str> {
@@ -88,4 +139,8 @@ impl Page {
             ),
         )
     }
+}
+
+fn set_reply_json(reply: &mut BridgeReply, value: serde_json::Value) {
+    reply.data = value.as_object().cloned().unwrap_or_default();
 }

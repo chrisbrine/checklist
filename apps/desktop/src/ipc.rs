@@ -18,6 +18,8 @@ pub enum Signal {
     Reply(BridgeReply),
     Frame(Frame),
     Scope(Vec<PageProject>),
+    MediaBroadcast(crate::media::MediaNotice),
+    DwellTick,
     Timeout,
 }
 
@@ -61,6 +63,7 @@ pub(super) fn host_capabilities() -> BridgeCapabilities {
         capabilities::pairing_available(),
         crate::platform::owner::available(),
     );
+    crate::media::advertise(&mut caps, crate::platform::owner::picker_available(), true);
     caps
 }
 
@@ -135,6 +138,8 @@ pub struct Page {
     pub subscription: tokio::sync::watch::Sender<bool>,
     pub draft_buffer: crate::drafts::Buffer,
     pub windows: crate::window::Actions,
+    pub media: crate::media::MediaHub,
+    pub proxy: crate::window::Proxy,
     pub ready: bool,
     pub rendered: bool,
     pub confirmed: bool,
@@ -155,7 +160,9 @@ impl Page {
                     deliver(web, "event", &event)?
                 }
             }
-            Signal::Entry(..) | Signal::Timeout => anyhow::bail!("unexpected window event"),
+            Signal::Entry(..) | Signal::Timeout | Signal::MediaBroadcast(_) | Signal::DwellTick => {
+                anyhow::bail!("unexpected window event")
+            }
         }
         Ok(())
     }
@@ -268,6 +275,28 @@ impl Page {
 }
 
 pub(crate) use crate::drafts::draft;
+
+pub(crate) fn dispatch_media_change(
+    web: &WebView,
+    bridge: &mut DesktopBridge,
+    ready: bool,
+    notice: &crate::media::MediaNotice,
+) -> Result<()> {
+    if !ready || bridge.is_closed() || !bridge.scope().allows_project(Some(&notice.project)) {
+        return Ok(());
+    }
+    if let Some(event) = bridge.emit_change(
+        &notice.project,
+        "media_round",
+        &notice.round_id,
+        vec!["media".into()],
+    ) {
+        return deliver(web, "event", &event);
+    }
+    let script = crate::media::desk::change_event_script(&notice.project)?;
+    web.evaluate_script(&script)?;
+    Ok(())
+}
 
 fn deliver(web: &WebView, method: &str, value: &impl serde::Serialize) -> Result<()> {
     let text = serde_json::to_string(&serde_json::to_string(value)?)?;
