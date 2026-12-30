@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from bundles import PROGRAM, SERVER, check_plist
-from manifest import DARWIN, LINUX, STATIC, WINDOWS
+from manifest import DARWIN, LINUX, STATIC, WINDOWS, describe
 from signatures import require
 
 REPO = Path(__file__).resolve().parents[2]
@@ -43,16 +43,35 @@ def build_plan(component, names, triple=None):
     return project, args, target / "release"
 
 
-def cargo(component, names, triple=None):
+def cargo(component, names, triple=None, **build_env):
     project, args, output = build_plan(component, names, triple)
-    subprocess.run(args, cwd=project, check=True)
+    if triple in MAC_TARGETS:
+        # Match the Mac build lane. Stripped build scripts can fail to load on macOS.
+        build_env.update(MACOSX_DEPLOYMENT_TARGET="14.0", CARGO_PROFILE_RELEASE_STRIP="none")
+    subprocess.run(args, cwd=project, check=True, env={**os.environ, **build_env})
     return output
+
+
+def stage_server(stage):
+    component = "server-bundle"
+    dest = stage / component / LINUX
+    dest.mkdir(parents=True)
+    edge = "checklist-transfer-edge"
+    source = cargo(component, (edge,))
+    shutil.copy(source / edge, dest / edge)
+    digest = describe(dest / edge)["sha256"]
+    remaining = tuple(name for name in SERVER if name != edge)
+    source = cargo(component, remaining, CHECKLIST_TRANSFER_EDGE_SHA256=digest)
+    for name in remaining:
+        shutil.copy(source / name, dest / name)
+    embedded = subprocess.check_output([dest / "checklist-server", "--transfer-edge-sha256"], text=True)
+    require(embedded.strip() == digest, "server transfer edge digest mismatch")
 
 
 def stage_programs(stage, component, platform):
     dest = stage / component / platform
     dest.mkdir(parents=True)
-    names = SERVER if component == "server-bundle" else (PROGRAM[component],)
+    names = (PROGRAM[component],)
     if platform == DARWIN:
         name, = names
         paths = [cargo(component, names, arch) / name for arch in MAC_TARGETS]
@@ -61,11 +80,11 @@ def stage_programs(stage, component, platform):
     source = cargo(component, names, TRIPLES.get(platform))
     for name in names:
         filename = name + (".exe" if platform == WINDOWS else "")
-        shutil.copyfile(source / filename, dest / filename)
+        shutil.copy(source / filename, dest / filename)
 
 
 def stage_linux(stage):
-    stage_programs(stage, "server-bundle", LINUX)
+    stage_server(stage)
     for component in ("cli", "relay"):
         stage_programs(stage, component, STATIC)
     stage_programs(stage, "desktop", LINUX)

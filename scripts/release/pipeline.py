@@ -103,6 +103,7 @@ def main():
     matches(args.commit_sha, "[0-9a-f]{40}")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     require(args.commit_sha == head, "checkout differs from workflow commit")
+    os.environ["CHECKLIST_BUILD_COMMIT"] = head
     home = Path(os.environ["CHECKLIST_RELEASE_HOME"])
     with (home / "publisher.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
