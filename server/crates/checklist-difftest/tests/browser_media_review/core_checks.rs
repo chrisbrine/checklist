@@ -187,6 +187,7 @@ async fn assert_bad_filters_refused(
 
 pub(super) async fn check_scope_refusals_and_revocation(f: &Fixture, http: &Http, sel: &str) {
     let full = reader::enroll_all(f).await;
+    check_media_write_switch(f, http, &full).await;
     let unknown_sel = browser_selector::encode("unknown-media-project").unwrap();
     let forbidden = http
         .browser_request(
@@ -231,7 +232,7 @@ pub(super) async fn check_scope_refusals_and_revocation(f: &Fixture, http: &Http
     assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
 }
 
-pub(super) async fn check_every_media_command_refused_for_browser(http: &Http, reader: &Reader) {
+fn media_methods() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = checklist_store_media_authoring::METHODS
         .iter()
         .map(|m| m.name())
@@ -252,19 +253,42 @@ pub(super) async fn check_every_media_command_refused_for_browser(http: &Http, r
         names.len() >= 25,
         "expected complete media method inventory"
     );
-    for method in names {
+    names
+}
+
+async fn check_media_write_switch(f: &Fixture, http: &Http, reader: &Reader) {
+    let (read_only, _run) = Http::start(f).await;
+    for method in media_methods() {
         let path = format!("/v1/commands/{method}");
-        let resp = http
-            .browser_request(&http.gateway, Method::POST, &path, reader)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(json!({"project_id": PROJECT, "args": {}}).to_string())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "browser credential must be refused 403 on {path}"
-        );
+        let disabled = read_only.browser_request(&read_only.gateway, Method::POST, &path, reader);
+        assert_media_refusal(disabled, &path, StatusCode::FORBIDDEN).await;
+
+        // A paired Web owner reaches command validation, which requires a command ID.
+        let owner = http.browser_request(&http.gateway, Method::POST, &path, reader);
+        assert_media_refusal(owner, &path, StatusCode::BAD_REQUEST).await;
+    }
+}
+
+pub(super) async fn check_every_media_command_refused_for_browser(http: &Http, reader: &Reader) {
+    for method in media_methods() {
+        let path = format!("/v1/commands/{method}");
+        let published = http.browser_request(&http.native, Method::POST, &path, reader);
+        assert_media_refusal(published, &path, StatusCode::FORBIDDEN).await;
+        let anonymous = http.gateway.post(format!("{}{path}", http.url));
+        assert_media_refusal(anonymous, &path, StatusCode::UNAUTHORIZED).await;
+    }
+}
+
+async fn assert_media_refusal(request: reqwest::RequestBuilder, path: &str, expected: StatusCode) {
+    let resp = request
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(json!({"project_id": PROJECT, "args": {}}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), expected, "{path}");
+    if expected == StatusCode::BAD_REQUEST {
+        let body: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+        assert_eq!(body["error"]["code"], "INVALID_INPUT", "{path}");
     }
 }
