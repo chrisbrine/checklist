@@ -169,3 +169,141 @@ async fn grant_paths_sign_exact_issuer_and_project_without_adding_them_to_reques
         assert_eq!(value["result"]["issuer_id"], "box");
     }
 }
+
+#[tokio::test]
+async fn host_rename_and_workspace_revoke_sign_exact_canonical_payloads() {
+    let session = storage::connected(storage::profile()).await;
+    let cid = "22222222-2222-4222-8222-222222222222";
+    let pid = "33333333-3333-4333-8333-333333333333";
+    let root = format!("container-folder:{}", "b".repeat(64));
+    let host = json!({"computer_id":cid,"name":"Mac Studio","platform":"macos"});
+    let cases = [
+        (
+            format!("/v1/auth/computers/{cid}/rename"),
+            None,
+            json!({"name":"Mac Studio"}),
+            ("host", host.clone()),
+        ),
+        (
+            "/v1/auth/issuers/box/host".to_owned(),
+            None,
+            json!({"host":host}),
+            ("issuer_id", json!("box")),
+        ),
+        (
+            format!("/v1/auth/container-workspaces/{root}/revoke"),
+            None,
+            json!({"project_id":pid}),
+            ("revoked_grants", json!(1)),
+        ),
+        (
+            format!("/v1/auth/container-workspaces/{root}/revoke"),
+            Some(pid.to_owned()),
+            json!({"project_id":pid}),
+            ("revoked_grants", json!(1)),
+        ),
+    ];
+    for (route, project, args, (field, expected)) in cases {
+        let intent = Intent {
+            route,
+            project,
+            args,
+        };
+        let value = run(&session, intent, Uuid::new_v4()).await.unwrap();
+        assert_eq!(value["result"][field], expected);
+    }
+}
+
+#[tokio::test]
+async fn enrollment_and_key_approval_routes_sign_canonical_payloads() {
+    let session = storage::connected(storage::profile()).await;
+    let pid = "33333333-3333-4333-8333-333333333333";
+    let fp = "a".repeat(64);
+    let cases = [
+        (
+            "/v1/auth/owner/enrollments",
+            json!({"purpose":"additional_owner","target":{"issuer_id":"owner-2","fingerprint":fp,"purpose":"owner_signing"}}),
+            "55555555-5555-4555-8555-555555555555",
+        ),
+        (
+            "/v1/auth/issuers/owner-2/key-approvals",
+            json!({"purpose":"owner_key_rotation","target":{"issuer_id":"owner-2","fingerprint":fp,"purpose":"owner_signing","generation":"2"}}),
+            "66666666-6666-4666-8666-666666666666",
+        ),
+        (
+            "/v1/auth/machines/enrollments",
+            json!({
+                "purpose":"machine_enroll",
+                "target":{"issuer_id":"mach-1","fingerprint":fp,"purpose":"machine_attestation"},
+                "machine":{
+                    "providers":["gemini","codex"],
+                    "workspaces":[{
+                        "id":"ws-1","project_id":pid,"root_ref":"repo","root_fingerprint":fp,
+                        "binding_scope":"codex_cli","permission":"write","capabilities":["task_edit","task_create"]
+                    }],
+                    "host":null,
+                    "all_projects":false
+                }
+            }),
+            "77777777-7777-4777-8777-777777777777",
+        ),
+    ];
+    for (route, args, approval_id) in cases {
+        let intent = Intent {
+            route: route.into(),
+            project: None,
+            args,
+        };
+        let value = run(&session, intent, Uuid::new_v4()).await.unwrap();
+        assert_eq!(value["result"]["approval_id"], approval_id);
+    }
+}
+
+#[tokio::test]
+async fn malformed_or_mismatched_auth_routes_fail_before_journal_admission() {
+    let session = storage::connected(storage::profile()).await;
+    let cid = "22222222-2222-4222-8222-222222222222";
+    let pid = "33333333-3333-4333-8333-333333333333";
+    let other = "44444444-4444-4444-8444-444444444444";
+    let fp = "a".repeat(64);
+    for (route, project, args) in [
+        (
+            "/v1/auth/computers/not-a-uuid/rename",
+            None,
+            json!({"name":"Mac Studio"}),
+        ),
+        (
+            "/v1/auth/issuers/box/host",
+            None,
+            json!({"issuer_id":"box","host":{"computer_id":cid,"name":"Mac Studio","platform":"macos"}}),
+        ),
+        (
+            "/v1/auth/container-workspaces/root-1/revoke",
+            Some(other),
+            json!({"project_id":pid}),
+        ),
+        (
+            "/v1/auth/issuers/wrong/key-approvals",
+            None,
+            json!({"purpose":"owner_key_rotation","target":{"issuer_id":"owner-2","fingerprint":fp,"purpose":"owner_signing","generation":"2"}}),
+        ),
+        (
+            "/v1/auth/owner/enrollments",
+            Some(pid),
+            json!({"purpose":"additional_owner","target":{"issuer_id":"owner-2","fingerprint":fp,"purpose":"owner_signing"}}),
+        ),
+        (
+            "/v1/auth/machines/enrollments",
+            None,
+            json!({"purpose":"machine_enroll","target":{"issuer_id":"mach-1","fingerprint":fp,"purpose":"machine_attestation"}}),
+        ),
+    ] {
+        let intent = Intent {
+            route: route.into(),
+            project: project.map(str::to_owned),
+            args,
+        };
+        assert!(run(&session, intent, Uuid::new_v4()).await.is_err());
+    }
+    assert!(session.state.load::<Value>("commands").unwrap().is_none());
+}
