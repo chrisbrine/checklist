@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {fill, openPage, press, project, skip, submit} from "./testing/owner-browser.js";
-import {validateMachine} from "./agents-enrollment.js";
+import {validateCapabilities, validateMachine} from "./agents-enrollment.js";
 
 const scope = {project_id: project, task_id: "ticket-one"};
 const target = {issuer_id: "machine-2", fingerprint: "a".repeat(64), purpose: "machine_attestation"};
@@ -52,7 +52,7 @@ test("Chromium sends to a selected Gemini conversation without an open ticket an
   await clickKey(tab, '[data-key="session:send"]');
   await select(tab, "sess-orch");
   await fill(tab, {body: "For the first session only"});
-  await tab.until("recipient warning", () => document.querySelector("dialog [role=alert]").innerText.includes("conversation changed"));
+  await tab.until("recipient warning", () => document.querySelector("dialog[open] [role=alert]").innerText.includes("conversation changed"));
   assert.equal(sent.length, 1);
 });
 
@@ -66,11 +66,11 @@ test("Chromium refuses a closed ticket before admission and replays only the ori
   await press(tab, "Conversation actions…");
   await press(tab, "Send message");
   await fill(tab, {body: "Ready?"});
-  await tab.until("closed", () => document.querySelector("dialog [role=alert]")?.innerText.includes("closed"));
+  await tab.until("closed", () => document.querySelector("dialog[open] [role=alert]")?.innerText.includes("closed"));
   assert.equal(sent.length, 0);
   context.task.status_category = "active";
   await fill(tab, {body: "Reopened"});
-  await tab.until("unconfirmed", () => document.querySelector('dialog [type="submit"]').textContent === "Retry exact request");
+  await tab.until("unconfirmed", () => document.querySelector('dialog[open] [type="submit"]').textContent === "Retry exact request");
   context.task.status_category = "done";
   await submit(tab, {});
   assert.deepEqual(sent[0], sent[1]);
@@ -122,7 +122,7 @@ test("Chromium prepares a selected continuation, independent review and Triage i
     await press(tab, "Conversation actions…");
     if (!label.includes("Triage")) await press(tab, label);
     if (label.includes("independent")) await press(tab, "Prepare instruction");
-    await tab.until(text, word => document.querySelector("dialog pre")?.innerText.includes(word), text);
+    await tab.until(text, word => document.querySelector("dialog[open] pre")?.innerText.includes(word), text);
     await press(tab, "Close");
   }
   assert.equal(sent.length, 0);
@@ -142,13 +142,13 @@ test("Chromium refuses overflow, duplicate bindings and unsupported dispatch bef
   for (const [bad, warning] of [[[...rows, binding(32)], "32"], [[binding(0), binding(0)], "unique"],
     [[{...binding(1), capabilities: ["t3_thread_start"]}], "Unsupported"], [[{...binding(1), capabilities: ["made_up"]}], "Unsupported"]]) {
     await send(bad);
-    await tab.until("refused", word => document.querySelector("dialog [role=alert]").innerText.includes(word), warning);
+    await tab.until("refused", word => document.querySelector("dialog[open] [role=alert]").innerText.includes(word), warning);
   }
   await send(rows);
-  await tab.until("exact target", () => document.querySelector("dialog").innerText.includes("machine-2"));
+  await tab.until("exact target", () => document.querySelector("dialog[open]").innerText.includes("machine-2"));
   assert.equal(sent.length, 0);
   await press(tab, "Approve enrollment");
-  await tab.until("receipt", () => document.querySelector(".owner-result"));
+  await tab.until("receipt", () => document.querySelector("dialog[open] .owner-result"));
   assert.deepEqual(sent[0].args, proposal({providers: ["gemini"], workspaces: rows}));
 });
 
@@ -159,7 +159,7 @@ test("Chromium confirms CLI proposals and pairs a verified Mac only within its a
   const cli = proposal({providers: ["codex"], workspaces: [binding(1, "codex_cli")]});
   await fill(tab, {proposal: JSON.stringify(cli)});
   await press(tab, "Approve enrollment");
-  await tab.until("receipt", () => document.querySelector(".owner-result"));
+  await tab.until("receipt", () => document.querySelector("dialog[open] .owner-result"));
   assert.deepEqual(sent[0].args, cli);
   await press(tab, "Close");
   const id = "11111111-2222-4333-8444-555555555555";
@@ -175,6 +175,14 @@ test("Chromium confirms CLI proposals and pairs a verified Mac only within its a
   await devices(tab);
   await press(tab, "Pair Mac host");
   await press(tab, "Approve enrollment");
-  await tab.until("receipt", () => document.querySelector(".owner-result"));
+  await tab.until("receipt", () => document.querySelector("dialog[open] .owner-result"));
   assert.deepEqual(sent[1].args, mac);
+});
+
+test("Explicit grants include the current worker reads and refuse native dispatch", () => {
+  const reads = ["human_request_get", "work_wait_list", "triage_overview", "task_find_related", "integration_list"];
+  assert.doesNotThrow(() => validateCapabilities(reads));
+  for (const method of ["t3_thread_start", "codex_thread_start", "agent_message_send"]) {
+    assert.throws(() => validateCapabilities([method]), /Unsupported capability/);
+  }
 });

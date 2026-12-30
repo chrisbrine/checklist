@@ -1,5 +1,6 @@
 /* Reuse the existing field, list, file, group and work triggers. The legacy host keeps its own strip. */
-import {ownerAllowed} from "./owner-actions.js";
+import {verifyTicket} from "./work-context.js";
+import {ownerAllowed, ownerQuery} from "./owner-actions.js";
 import {bulkForm} from "./owner-bulk.js";
 import {openActions} from "./owner-dialog.js";
 import {groupForms, newGroup} from "./owner-group-forms.js";
@@ -47,6 +48,13 @@ export function bindIntents(app, ticketHost, project) {
     get canRestore() { return ownerAllowed(app); },
     restore: row => app.owner.restore(row),
     priority: row => priorityEditor(app, row),
+    async requirements(row) {
+      const project_id = row.project_id;
+      if (!ownerAllowed(app, project_id)) throw new Error("Read-only");
+      const context = await ownerQuery(app, "task_context", {project_id, task_id: row.id, detail_level: "summary"});
+      verifyTicket(context, project_id, row);
+      return context.task.acceptance;
+    },
     can(kind) { return shared.has(kind) && this.active; },
     async ask(kind, args) {
       if (!this.can(kind) || !ownerAllowed(app, args.project_id)) throw new Error("Read-only");

@@ -1,10 +1,10 @@
 import {action, field, required} from "./owner-dialog.js";
-import {exactRevision, offered, ticketStep, ticketTarget} from "./work-context.js";
+import {exactRevision, ticketStep, ticketTarget} from "./work-context.js";
 import {providerLabel} from "./conversations-view.js";
 import {choices, instructionView} from "./agents-instructions.js";
+import {verdict} from "./review-verdict.js";
 
 const types = ["test", "installed", "native", "owner"];
-const blank = ["", "Choose…"];
 
 async function requirements({task}, work) {
   const {policy} = await work.readFresh("policy_get", {project_id: task.project_id});
@@ -21,24 +21,6 @@ async function requirements({task}, work) {
   }, {hint});
 }
 
-function verdict(context) {
-  const {attempt_id, review_request_id, target_manifest_id, gate} = offered(context, "review_record");
-  if (!review_request_id || !target_manifest_id || !gate || context.handler.phase !== "review") {
-    throw new Error("An independent reviewer claim is required.");
-  }
-  const fields = [required("verdict", "Verdict", [blank, "pass", "reject", "blocked", "evidence_missing", "not_run"]),
-    required("reason", "Rationale", "area"), required("final_report", "Review report", "area"),
-    field("blocked_on", "Blocked on", ["", "implementation", "reviewer"]),
-    field("hold_reason", "Reason for hold"), field("checks", "Checks performed", "json"),
-    field("findings", "Findings and evidence", "json"), field("finding_resolutions", "Finding resolutions", "json"),
-    field("review_assessment", "Assessment against the review contract", "json"),
-    field("inspected_images", "Inspected image references", "json"), field("supersedes_verdict_id", "Previous verdict")];
-  return action("Record verdict", "review_record", fields, input => ({
-    attempt_id, review_request_id, target_manifest_id, gate, expected_revision: exactRevision(context.task.revision),
-    direction_cursor: context.direction_cursor, ...input,
-  }), {hint: "Reviewing " + gate + " · " + target_manifest_id + ". Recording a verdict ends your review claim."});
-}
-
 function targets(context, states) {
   const rows = context.open_review_requests.filter(r => states.includes(r.state) && r.gate !== "human_approval");
   if (!rows.length) throw new Error("There is no eligible independent review for this submission.");
@@ -47,14 +29,40 @@ function targets(context, states) {
 
 const requestField = rows => required("request", "Review", rows.map(r => [r.id, r.gate + " · " + r.manifest_id]));
 
+function validRef(row) {
+  return row && typeof row.artifact_id === "string" && row.artifact_id.trim() &&
+    new TextEncoder().encode(row.artifact_id).length <= 512 && typeof row.sha256 === "string" && /^[0-9a-f]{64}$/.test(row.sha256);
+}
+
 function retry(context) {
   const rows = targets(context, ["blocked", "evidence_requested"]);
-  return action("Retry review", "review_request", [requestField(rows), required("reason", "What changed?", "area"),
-    field("supplemental_evidence_refs", "Additional evidence", "list")], ({request, ...args}) => {
-    const row = rows.find(r => r.id === request);
-    return {...ticketTarget(context.task), gate: row.gate, target_manifest_id: row.manifest_id,
-      supersedes_request_id: row.id, ...args};
-  });
+  const selected = id => rows.find(row => row.id === id);
+  const fields = [requestField(rows), required("reason", "What changed?", "area")];
+  if (rows.some(row => row.state === "evidence_requested")) {
+    fields.push(field("supplemental_evidence_refs", "Additional evidence (array of artifact_id and sha256 objects)", "json"));
+  }
+  return action("Retry review", "review_request", fields, ({request, reason, supplemental_evidence_refs: refs}) => {
+    const row = selected(request);
+    if (!row) throw new Error("Choose a current review request.");
+    const args = {...ticketTarget(context.task), gate: row.gate, target_manifest_id: row.manifest_id,
+      supersedes_request_id: row.id, reason};
+    if (row.state === "evidence_requested" && refs !== undefined) {
+      if (!Array.isArray(refs) || !refs.length || refs.length > 50 || !refs.every(validRef)) {
+        throw new Error("Include 1 to 50 evidence objects, each with an artifact ID and SHA-256 digest.");
+      }
+      args.supplemental_evidence_refs = refs;
+    }
+    return args;
+  }, {prepare(form) {
+    const {request, supplemental_evidence_refs: refs} = form.elements;
+    if (!refs) return;
+    const update = () => {
+      refs.closest("label").hidden = selected(request.value)?.state !== "evidence_requested";
+      refs.value = "";
+    };
+    request.addEventListener("change", update);
+    update();
+  }});
 }
 
 export async function prepareReview(context, work) {
@@ -83,6 +91,6 @@ export function reviewSteps(row, request) {
     ticketStep(row, "Edit review requirements", "task_edit", requirements),
     ticketStep(row, "Prepare independent review", "review_prepare", (context, work) => prepareReview(scoped(context), work)),
     ticketStep(row, "Retry independent review", "review_request", context => retry(scoped(context))),
-    ticketStep(row, "Record independent verdict", "review_record", verdict),
+    ticketStep(row, "Prepare independent verdict", "review_record", verdict),
   ];
 }

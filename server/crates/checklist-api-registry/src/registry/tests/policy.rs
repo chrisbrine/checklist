@@ -1,6 +1,7 @@
 use super::*;
 
 const POLICY_CAPABILITIES: &[&str] = &[
+    "policy_get",
     "policy_preview",
     "policy_propose",
     "policy_apply",
@@ -170,6 +171,7 @@ async fn check_sessions(fixture: &Fixture, token: &str) {
         .await;
     assert_eq!(sessions["sessions"].as_array().unwrap().len(), 2);
     check_session_list_query(fixture, token).await;
+    check_policy_get_query(fixture, token).await;
     let (status, updated) = write(
         fixture,
         token,
@@ -220,4 +222,39 @@ async fn check_session_list_query(fixture: &Fixture, token: &str) {
         )
         .await;
     assert_eq!(status, 404, "{preview_reply}");
+}
+
+async fn check_policy_get_query(fixture: &Fixture, token: &str) {
+    let (status, reply) = fixture
+        .request(
+            &format!(
+                "GET /v1/queries/policy_get?project_id={PROJECT} HTTP/1.1\r\nAuthorization: Bearer {token}"
+            ),
+            "",
+        )
+        .await;
+    assert_eq!(status, 200, "{reply}");
+    let body: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(body["data"]["revision"], 2);
+    let (status, task_reply) = fixture
+        .request(
+            &format!(
+                "GET /v1/queries/policy_get?project_id={PROJECT}&task_id=fixture-ticket HTTP/1.1\r\nAuthorization: Bearer {token}"
+            ),
+            "",
+        )
+        .await;
+    assert_eq!(status, 200, "{task_reply}");
+    let task_body: Value = serde_json::from_str(&task_reply).unwrap();
+    assert_eq!(task_body["data"]["revision"], 2);
+    assert!(task_body["data"]["policy"].is_object());
+    let (status, invalid_reply) = fixture
+        .request(
+            &format!(
+                "GET /v1/queries/policy_get?project_id={PROJECT}&extra=1 HTTP/1.1\r\nAuthorization: Bearer {token}"
+            ),
+            "",
+        )
+        .await;
+    assert_eq!(status, 400, "{invalid_reply}");
 }

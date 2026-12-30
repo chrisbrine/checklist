@@ -33,7 +33,12 @@ function validateBundle(bundle) {
       !Array.isArray(bundle.screenshots) || !Array.isArray(bundle.state_files)) {
     throw new Error("Include the build, platform, version, log, scenario, screenshots and state files.");
   }
-  [bundle.build, bundle.log, bundle.scenario, ...bundle.screenshots, ...bundle.state_files].forEach(artifact);
+  if (!bundle.state_files.length || !bundle.screenshots.length) throw new Error("Include at least one state file and one screenshot.");
+  const files = [bundle.build, bundle.log, bundle.scenario, ...bundle.screenshots, ...bundle.state_files];
+  files.forEach(artifact);
+  if (files.length > 100 || new Set(files.map(row => row.artifact_id)).size !== files.length) {
+    throw new Error("Choose up to 100 distinct playtest files.");
+  }
 }
 
 export function manifestFor({evidence_manifest, decision, test_report, measures, playtest_bundle}) {
@@ -50,27 +55,26 @@ export function manifestFor({evidence_manifest, decision, test_report, measures,
     }
     manifest.measures = measures;
   }
-  if (playtest_bundle) {
-    validateBundle(playtest_bundle);
-    manifest.playtest_bundle = playtest_bundle;
-  }
+  if (playtest_bundle !== undefined) manifest.playtest_bundle = playtest_bundle;
+  if (manifest.playtest_bundle !== undefined) validateBundle(manifest.playtest_bundle);
   return manifest;
 }
 
 function evidenceForm(context, decision) {
   const {task, direction_cursor} = context;
-  const {attempt_id} = offered(context, "work_submit");
+  const {attempt_id} = offered(context);
   const source = decision ? [required("decision", "Recorded decision", "area")] : [
     required("evidence_manifest", "Current source or artifact manifest", "json"),
     field("test_report", "Test output (NUnit, TRX or XCTest)", "area"),
     field("measures", "Measures with name, unit, before, after and limit", "json"),
     field("playtest_bundle", "Playtest build, log, scenario, screenshots and state files", "json"),
   ];
-  return action("Submit evidence", "work_submit", [...source, required("final_report", "Final report", "area"),
+  // final_report is agent-authored. A signed owner submits only the evidence and its coverage.
+  return action("Submit evidence", "work_submit", [...source,
     required("acceptance_evidence", "Evidence for each criterion (numbered from zero)", "json")],
-  ({final_report, acceptance_evidence, ...input}) => ({
+  ({acceptance_evidence, ...input}) => ({
     attempt_id, expected_revision: exactRevision(task.revision), acceptance_revision: exactRevision(task.acceptance_revision),
-    direction_cursor, evidence_manifest: manifestFor(input), final_report, acceptance_evidence,
+    direction_cursor, evidence_manifest: manifestFor(input), acceptance_evidence,
   }), {prepare: decision ? undefined : previewReport,
     hint: task.acceptance.map((item, i) => i + " · " + (item.text ?? item)).join(" • ")});
 }

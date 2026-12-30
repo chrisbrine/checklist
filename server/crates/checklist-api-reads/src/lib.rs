@@ -206,6 +206,7 @@ async fn query(
         | "work_impact_preview"
         | "external_item_get"
         | "media_intake_get"
+        | "policy_get"
         | "session_list" => method.as_str(),
         _ => "other",
     };

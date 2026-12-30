@@ -12,8 +12,7 @@ function acknowledge(context) {
   const args = ticketTarget(task);
   if (!task.pending_policy_revision) throw new Error("No workflow change is waiting for acknowledgment.");
   if (task.active_attempt_id) {
-    const {attempt_id} = offered(context, "policy_acknowledge");
-    if (handler.phase !== "implementation") throw new Error("Only active implementation work can acknowledge these changes.");
+    const {attempt_id} = offered(context);
     Object.assign(args, {attempt_id, expected_attempt_revision: exactRevision(handler.revision),
       policy_revision: exactRevision(task.pending_policy_revision)});
   }

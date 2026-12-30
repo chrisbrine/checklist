@@ -1849,7 +1849,7 @@ the source conflict codes. The route requires the current Epic revision.
 | `group_membership` | `POST /v1/commands/group_membership` | Catalog, App |
 | `policy_acknowledge` | `POST /v1/commands/policy_acknowledge` | Catalog, App |
 | `policy_apply` | `POST /v1/commands/policy_apply`. Returns the committed project inline. | Catalog |
-| `policy_get` | `GET /v1/projects/{project_id}/policy` | Catalog, App |
+| `policy_get` | `GET /v1/projects/{project_id}/policy` or `GET /v1/queries/policy_get` | Catalog, App |
 | `policy_preview` | POST /v1/commands/policy_preview. Read-only validation with an inline body. | Catalog |
 | `policy_propose` | `POST /v1/commands/policy_propose`. Returns the stored proposal inline. | Catalog, App |
 | `project_archive` | `POST /v1/commands/project_archive` | Catalog, App |

@@ -12,17 +12,30 @@ function reviewDetails(row, select) {
     ...lines, manifest && select ? button("Open reviewed submission", () => select(manifest)) : null);
 }
 
+function criterion(item) {
+  const proof = [...(item.required_proof ?? [])];
+  if (item.required_council) proof.push("Council " + item.required_council);
+  return note(plainText(item.text ?? item) + " · " + (proof.join(", ") || "Standard review"), "small work-subline");
+}
+
+function summary(owner, row) {
+  const panel = el("div", {attrs: {role: "status", "aria-label": "Required proof"}, text: "Loading required proof…"});
+  owner.requirements(row).then(items => {
+    if (!owner.active || !Array.isArray(items)) throw new Error("Missing acceptance criteria");
+    panel.replaceChildren(...(items.length ? items.map(criterion) : [note("No acceptance criteria.")]));
+  }).catch(() => { panel.textContent = "Required proof unavailable. Refresh this ticket to check."; });
+  return panel;
+}
+
 export function reviewPanel(data, select) {
   const owner = data.host?.owner;
   if (!owner?.active) return null;
   const ask = (label, form) => button(label, () => void owner.ask("review_form",
     {project_id: data.projectId, task_id: data.taskId, form}), {className: "work-btn"});
-  const proof = (data.detail.acceptance ?? []).map(item => note(plainText(item.text ?? item) + " · " +
-    (item.required_proof?.join(", ") || "Standard review"), "small work-subline"));
   return el("section", {className: "work-section", attrs: {"aria-label": "Ticket review"}},
-    el("h3", {text: "Ticket review"}), ...proof,
+    el("h3", {text: "Ticket review"}), summary(owner, data.detail.summary),
     el("div", {className: "work-actions-row"}, ask("Edit requirements…", "requirements"), ask("Review history…", "inspect"),
       ask("Prepare reviewer…", "prepare"), ask("Retry review…", "retry"),
-      data.ownerReviewClaim ? ask("Record verdict…", "verdict") : null),
+      ask("Prepare verdict…", "verdict")),
     ...data.review.rows.map(row => reviewDetails(row, select)));
 }
