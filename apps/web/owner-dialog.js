@@ -102,19 +102,23 @@ async function runForm(view, spec, controls, work, input) {
   const {status, submit, fieldset} = controls;
   const project = input.project ?? view.project;
   const {dialog} = view;
+  work.inFlight = true;
   submit.disabled = fieldset.disabled = view.close.disabled = true;
   status.textContent = spec.inspect || spec.next ? "Loading…" : "Saving…";
   try {
+    await work.capture?.begin();
     await execute(view, spec, work, input, project);
     controls.confirmDraft?.();
   } catch (error) {
     if (!dialog.open) return;
     status.textContent = error.message || "Could not save this change.";
+    await work.capture?.failed();
     fieldset.disabled = work.locked;
     submit.textContent = work.locked ? "Retry exact request" : "Try again";
     view.close.textContent = work.locked ? "Discard and close" : "Close";
     status.focus();
   } finally {
+    work.inFlight = false;
     submit.disabled = view.close.disabled = false;
   }
 }
@@ -141,7 +145,7 @@ function showForm(view, spec) {
     } catch (error) { status.textContent = error.message; }
   });
   view.body.replaceChildren(form);
-  spec.prepare?.(form, view.dialog);
+  spec.prepare?.(form, view.dialog, work);
   form.querySelector("input,select,textarea,button")?.focus();
   if (spec.inspect) form.requestSubmit();
 }

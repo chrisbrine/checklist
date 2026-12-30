@@ -47,7 +47,7 @@ import Quartz
         let data = try store.read(pin.account)!
         let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         precondition(fields?["unknown"] as? String == "preserved")
-        try checkReplacement(store, pin, data)
+        try checkReplacement(store, pin, read)
         let changed = Installation(origin: origin, serverID: id, incarnation: id, authorityEpoch: "73")
         try store.write(JSONEncoder().encode(changed), to: pinKey)
         rejected { try read.replaceRefresh("lost", expected: "second") }
@@ -110,23 +110,40 @@ import Quartz
         print("AppKit menus, Carbon registration, Dock badge and Quick Look preview item passed")
     }
 
-    static func checkReplacement(_ store: PrivateFileStore, _ pin: Installation, _ data: Data) throws {
+    static func checkReplacement(_ store: PrivateFileStore, _ pin: Installation, _ old: Owner) throws {
+        let oldJournal = try old.legacyJournal()
+        let data = try fixture(incomplete: true)
+        try store.write(data, to: pin.account)
+        rejected { _ = try Owner(store: store, origin: origin) }
         let setup = Provisioning(store: store, origin: origin)
         try setup.reset()
         let pending = try setup.perform(8, data: Data())
         let previous = try store.read("previous-owner:" + data.sha256)
         let unchanged = try store.read(pin.account)
         precondition(!pending.isEmpty && previous == data && unchanged == data)
+        try store.write(data + Data([32]), to: pin.account)
+        rejected { _ = try setup.perform(8, data: Data()) }
+        try store.write(data, to: pin.account)
+        let retry = Provisioning(store: store, origin: origin)
+        let retried = try retry.perform(8, data: Data())
+        precondition(retried == pending)
         let scope = Device.Scope(origin: origin, serverID: id, incarnation: id, authorityEpoch: "72",
                                  issuer: UUID().uuidString.lowercased(), issuerGeneration: "2")
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(scope))
         let input = try JSONSerialization.data(withJSONObject: [
             "scope": json, "refresh": "fixture", "publicKey": pending.base64EncodedString(),
         ])
-        _ = try setup.perform(11, data: input)
+        _ = try retry.perform(11, data: input)
         let paired = try Owner(store: store, origin: origin)
         let publicKey = try paired.device.signer().publicKey.x963Representation
-        let active = try setup.perform(8, data: Data())
+        let relaunched = Provisioning(store: store, origin: origin)
+        let active = try relaunched.perform(8, data: Data())
+        let retained = try old.legacyJournal()
+        let isolated = try paired.legacyJournal()
+        precondition(retained != nil && oldJournal == retained && isolated == nil)
+        let fingerprint = Data(SHA256.hash(data: publicKey))
+        rejected { _ = try paired.journalKey(fingerprint: fingerprint, create: false) }
+        print("Missing sealedReference reset, changed predecessor refusal, retry, approval, journal isolation and relaunch passed")
         precondition(publicKey == pending && active.isEmpty)
         print("Lost hardware key reset preserved the old record and re-paired with Secure Enclave")
     }
@@ -169,12 +186,12 @@ import Quartz
         print("Finder capture passed byte preservation, name, directory, symlink and size checks")
     }
 
-    static func fixture() throws -> Data {
+    static func fixture(incomplete: Bool = false) throws -> Data {
         let scope = Device.Scope(origin: origin, serverID: id, incarnation: id, authorityEpoch: "72",
                                  issuer: id, issuerGeneration: "1")
         let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(scope))
         return try JSONSerialization.data(withJSONObject: [
-            "key": ["publicKey": "AA==", "sealedReference": "AA=="],
+            "key": incomplete ? ["publicKey": "AA=="] : ["publicKey": "AA==", "sealedReference": "AA=="],
             "binding": ["scope": fields, "refresh": "first"], "unknown": "preserved",
         ])
     }

@@ -7,7 +7,7 @@
       view, transportKind: "wry", readOnly: false, modifier: "__MODIFIER__", throwOnError: true,
     });
     const place = value => desktop.request("place", {place: value});
-    __DRAFTS__
+    { __DRAFTS__ }
     await place("desktop-ready");
     __PROBE__
   };

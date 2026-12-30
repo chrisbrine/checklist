@@ -1,9 +1,11 @@
 import {noteAlias} from "./desktop-restored.js";
 /* The native store can retain only scoped text. Browser drafts stay in memory. */
-import {el} from "./dom.js";
+import {conflict, conflictNotice} from "./draft-conflicts.js";
 
 const drafts = () => globalThis.window?.checklistDrafts;
 const pending = new Map();
+const versions = new Map();
+const changed = "Another window changed this draft. Its saved version is protected. Compare the edits before sending.";
 
 export function requestKey({project_id, id, revision}, field) {
   return [field === undefined ? "note:" + project_id : project_id, id, String(revision), field ?? "note"];
@@ -21,8 +23,7 @@ export function draftWarning(key) {
   if (!drafts()) return null;
   const name = JSON.stringify(key);
   const text = problems.get(name) ?? "";
-  return el("p", {className: "form-status warning", text, attrs: {role: "alert", hidden: !text},
-    data: {draftWarning: name}});
+  return conflictNotice(name, text);
 }
 
 function report(name, message) {
@@ -30,18 +31,42 @@ function report(name, message) {
   else problems.delete(name);
   for (const node of globalThis.document?.querySelectorAll?.("[data-draft-warning]") ?? []) {
     if (node.dataset.draftWarning !== name) continue;
-    node.textContent = message;
-    node.hidden = !message;
+    conflictNotice(name, message, node);
   }
+}
+
+function showConflict(key, snapshot) {
+  const name = JSON.stringify(key);
+  conflict(name, snapshot, text => {
+    void enqueue(key, async () => {
+      const result = await drafts().resolve(key, text, snapshot);
+      for (const field of document.querySelectorAll("[data-draft-key]")) {
+        if (field.dataset.draftKey !== name) continue;
+        field.value = text;
+        field.dispatchEvent(new Event("input", {bubbles: true}));
+      }
+      return result;
+    }, "Could not resolve the conflict. Both versions are retained.");
+  });
+  report(name, changed);
 }
 
 function enqueue(key, update, failure) {
   const name = JSON.stringify(key);
   const prior = pending.get(name) ?? Promise.resolve();
-  const next = prior.then(update).then(result => {
-    report(name, "");
+  const next = prior.then(() => update(versions.get(name))).then(result => {
+    if (result?.draftVersion) versions.set(name, result.draftVersion);
+    if (result?.alternatives && Object.keys(result.alternatives).length) {
+      showConflict(key, result);
+    } else {
+      conflict(name, null);
+      report(name, "");
+    }
     return result;
-  }, () => report(name, failure)).finally(() => {
+  }, error => {
+    if (error?.conflict) showConflict(key, error.conflict);
+    else report(name, failure);
+  }).finally(() => {
     if (pending.get(name) === next) pending.delete(name);
   });
   pending.set(name, next);
@@ -53,9 +78,10 @@ export function draftEvents(key, read, write, alias) {
   let version = 0;
   return {
     async focus({currentTarget}) {
-      if (!store || read() || currentTarget.readOnly) return;
+      if (!store || read() || currentTarget.readOnly || version) return;
       const before = version;
-      const saved = await enqueue(key, async () => store.get(key, await alias?.()), "Could not restore this draft. Try focusing the field again.");
+      const record = await enqueue(key, async () => (store.read ?? store.get)(key, await alias?.()), "Could not restore this draft. Try focusing the field again.");
+      const saved = typeof record === "string" ? record : record?.text;
       if (!saved || version !== before || read() || !currentTarget.isConnected) return;
       if (currentTarget.dataset.draftKey === JSON.stringify(key)) write(saved);
     },
@@ -63,7 +89,7 @@ export function draftEvents(key, read, write, alias) {
       version++;
       const text = currentTarget.value;
       write(text);
-      if (store) return enqueue(key, () => store.set(key, text),
+      if (store) return enqueue(key, expected => store.set(key, text, expected),
         "Draft not saved on this device. Copy your text before leaving this page.");
     },
   };
@@ -72,7 +98,7 @@ export function draftEvents(key, read, write, alias) {
 function confirmed(key, text) {
   if (typeof text !== "string") return;
   const store = drafts();
-  if (store) void enqueue(key, () => store.clear(key, text), "Sent, but the saved draft could not be cleared.");
+  if (store) void enqueue(key, expected => store.clear(key, text, expected), "Sent, but the saved draft could not be cleared.");
   const detail = {key, revision: key[2]};
   globalThis.document?.dispatchEvent?.(new CustomEvent("checklist:draft-confirmed", {detail}));
 }

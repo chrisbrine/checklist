@@ -37,6 +37,7 @@ export function captureFiles(form, files) {
 
 export async function createWithFiles(work, {status, ...args}, project, files) {
   const created = await work.send("task_create", project, args);
+  await work.capture?.checkpoint();
   const {id, revision} = created.result;
   if (!id) throw new Error("The ticket was created but its ID could not be verified.");
   const result = status === "queue" ? created

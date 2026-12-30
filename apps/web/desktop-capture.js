@@ -1,3 +1,4 @@
+import {captureReceipt, showRecovery} from "./capture-recovery.js";
 import {floating, windowAction} from "./desktop-workspace.js";
 
 const key = ["capture", "floating", "1", "form"];
@@ -18,31 +19,53 @@ export function restoreFields(form, saved) {
   return true;
 }
 
-export function captureDraft(form, dialog, files) {
+export function captureDraft(form, dialog, files, work) {
   if (!floating()) return;
   const drafts = window.checklistDrafts;
   const warning = form.querySelector('[role="alert"]');
-  let saved = "", changed = false, sent = false, failed = false;
+  let saved = "", sent = false, failed = false, recovering = false;
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = true;
+  const fieldset = form.querySelector("fieldset");
+  fieldset.disabled = true;
   function problem() {
     failed = true;
     warning.textContent = "Could not save this capture. Copy your work before closing.";
   }
-  const restore = drafts.get(key).then(value => {
-    if (!value || changed) return;
-    if (!restoreFields(form, value)) {
-      warning.textContent = "The saved project is unavailable. Select an accessible project before creating a ticket.";
+  async function archive() {
+    const id = crypto.randomUUID();
+    await drafts.set(["capture", "receipt", "1", id], JSON.stringify(JSON.parse(saved).captureRecovery));
+    await drafts.clear(key, saved);
+    saved = "";
+    recovering = false;
+  }
+  async function restore() {
+    saved = await drafts.get(key);
+    if (saved && JSON.parse(saved).captureRecovery) {
+      recovering = true;
+      showRecovery(form, JSON.parse(saved), archive);
       return;
     }
-    saved = value;
-  }).catch(problem);
-  let pending = restore;
-  function save() {
-    changed = true;
-    const text = captureFields(form);
-    pending = pending.then(() => drafts.set(key, text)).then(() => {
+    if (saved && !restoreFields(form, saved)) {
+      warning.textContent = "The saved project is unavailable. Select an accessible project before creating a ticket.";
+    }
+    submit.disabled = fieldset.disabled = false;
+  }
+  let pending = restore().catch(problem);
+  function persist(text) {
+    const operation = pending.then(() => drafts.set(key, text)).then(() => {
       saved = text;
       failed = false;
-    }).catch(problem);
+    });
+    pending = operation.catch(problem);
+    return operation;
+  }
+  function save() {
+    if (!work.inFlight && !recovering && !fieldset.disabled) void persist(captureFields(form));
+  }
+  function checkpoint() {
+    const fields = JSON.parse(captureFields(form));
+    return persist(JSON.stringify({...fields, captureRecovery: captureReceipt(work, files)}));
   }
   form.addEventListener("input", save);
   form.addEventListener("change", save);
@@ -55,7 +78,8 @@ export function captureDraft(form, dialog, files) {
   dialog.addEventListener("checklist:sent", () => { sent = true; });
   function ready() {
     if (sent) return true;
-    if (form.querySelector("fieldset").disabled) return false;
+    if (work.inFlight) return false;
+    if (work.locked) return window.confirm("Keep the receipt and pending work and close? File selections will need to be made again.");
     if (failed || files.length) return window.confirm("Unsaved changes or attachments will be lost. Close anyway?");
     return true;
   }
@@ -71,7 +95,22 @@ export function captureDraft(form, dialog, files) {
   dialog.addEventListener("cancel", event => { event.preventDefault(); void window.checklistCloseCapture(); });
   dialog.addEventListener("close", async () => {
     await pending;
-    if (sent && saved) await drafts.clear(key, saved);
-    await windowAction(quit ? "finish-quit" : "close");
+    try {
+      if (sent && saved) await drafts.clear(key, saved);
+    } finally {
+      await windowAction(quit ? "finish-quit" : "close");
+    }
   }, {once: true});
+  return {
+    async begin() {
+      if (recovering) throw new Error("Check the previous ticket first.");
+      await checkpoint();
+    },
+    checkpoint,
+    async failed() {
+      if (recovering) return;
+      if (work.locked) await checkpoint().catch(problem);
+      else await persist(captureFields(form)).catch(problem);
+    },
+  };
 }

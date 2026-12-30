@@ -7,7 +7,7 @@ use checklist_desktop_core::{
 };
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::mpsc;
+
 use uuid::Uuid;
 use wry::{RequestAsyncResponder, WebView, http::Request};
 
@@ -117,7 +117,7 @@ pub struct Page {
     pub updater: crate::updater::Updater,
     pub bridge: DesktopBridge,
     pub state: Arc<State>,
-    pub worker: mpsc::Sender<(u64, crate::runtime::Job)>,
+    pub worker: crate::runtime::Queue,
     pub subscription: tokio::sync::watch::Sender<bool>,
     pub draft_buffer: crate::drafts::Buffer,
     pub windows: crate::window::Actions,

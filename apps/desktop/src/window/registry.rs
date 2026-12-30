@@ -179,9 +179,10 @@ impl Manager {
     }
 
     fn close(&mut self, id: WindowId) -> Result<bool> {
-        let Some(window) = self.windows.get(&id) else {
+        let Some(window) = self.windows.get_mut(&id) else {
             return Ok(false);
         };
+        window.gui.page.worker.close();
         if !window.capture {
             self.state
                 .store("last-workspace", &window.gui.page.windows.route)?;
@@ -247,6 +248,7 @@ impl Manager {
         match action {
             Some(Action::Close) if self.smoke => return self.advance(target, id),
             Some(Action::Close) => return self.close(id),
+            Some(Action::FinishQuit) if capture && self.smoke => return self.advance(target, id),
             Some(Action::FinishQuit) if capture => return Ok(true),
             Some(Action::Quit) => return self.quit(),
             Some(action) => self.create(target, action, None)?,

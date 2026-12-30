@@ -7,6 +7,7 @@ pub(in crate::window) struct Checks {
     phase: usize,
     primary: Option<WindowId>,
     report: Option<WindowState>,
+    loopback: bool,
 }
 
 impl Checks {
@@ -16,14 +17,35 @@ impl Checks {
 }
 
 impl Manager {
+    pub(in crate::window) fn seed(&mut self, probe: &Option<Probe>) -> Result<()> {
+        self.checks.loopback = probe.as_ref().is_some_and(|p| p.verified.is_some());
+        if self.checks.loopback {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let form =
+                "strip-note:task:51f50efac6b1b2b7b9ea1b463876fdee9895b9cdc869984d27cda0a25bb8030c";
+            let content = STANDARD.encode(br#"{"body":"Imported draft"}"#);
+            let fixture = json!({"commands":[],"drafts":[{"content":content,
+                "target":{"projectID":"desktop-smoke","form":form}}]});
+            crate::journal::legacy_mac::migrate(&self.state, || Ok(serde_json::to_vec(&fixture)?))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn verification(&self, script: String) -> String {
-        if self.checks.phase == 0 {
+        if !self.smoke {
             return script;
         }
-        let test = include_str!("checks.js").replace("__PHASE__", &self.checks.phase.to_string());
+        let compete =
+            include_str!("compete.js").replace("__PHASE__", &self.checks.phase.to_string());
+        if self.checks.phase == 0 {
+            return script.replace(r#"await place("smoke-receipt");"#, &compete);
+        }
+        let test = include_str!("checks.js")
+            .replace("__PHASE__", &self.checks.phase.to_string())
+            .replace("__LOOPBACK__", &self.checks.loopback.to_string());
         script.replace(
             "await place(\"desktop-ready\");",
-            &format!("await place(\"desktop-ready\");\n{test}"),
+            &format!("await place(\"desktop-ready\");\n{compete}\n{test}"),
         )
     }
 
@@ -44,7 +66,8 @@ impl Manager {
     }
 
     fn release_primary(&mut self, primary: WindowId) -> Result<()> {
-        let first = self.windows.remove(&primary).context("missing primary")?;
+        let mut first = self.windows.remove(&primary).context("missing primary")?;
+        first.gui.page.worker.close();
         self.checks.report = Some(first.gui);
         drop(first.web);
         drop(first.win);
@@ -60,6 +83,14 @@ impl Manager {
         Ok(())
     }
 
+    fn after_capture(&mut self, target: &Target) -> Result<bool> {
+        if !self.checks.loopback {
+            return self.finish_probe();
+        }
+        self.create(target, Action::Capture, None)?;
+        Ok(false)
+    }
+
     fn finish_probe(&mut self) -> Result<bool> {
         self.checks
             .report
@@ -69,24 +100,29 @@ impl Manager {
         Ok(true)
     }
 
-    pub(super) fn advance(&mut self, target: &Target, id: WindowId) -> Result<bool> {
+    fn close_secondary(&mut self, id: WindowId) -> Result<WindowId> {
         let primary = self.checks.primary.context("missing workspace probe")?;
         ensure!(id != primary, "unexpected primary close");
-        let phase = self.checks.phase;
         self.close(id)?;
+        Ok(primary)
+    }
+
+    pub(super) fn advance(&mut self, target: &Target, id: WindowId) -> Result<bool> {
+        let primary = self.close_secondary(id)?;
+        let phase = self.checks.phase;
         self.checks.phase += 1;
         match phase {
             1 => {
                 self.verify_primary(primary)?;
                 self.create(target, Action::Reopen, None)?;
             }
-            2 | 3 => {
-                if phase == 2 {
-                    self.release_primary(primary)?;
-                }
+            2 => {
+                self.release_primary(primary)?;
                 self.create(target, Action::Capture, None)?;
             }
-            4 => return self.finish_probe(),
+            3 => self.create(target, Action::Capture, None)?,
+            4 => return self.after_capture(target),
+            5 => return self.finish_probe(),
             _ => anyhow::bail!("unexpected window probe step"),
         }
         Ok(false)

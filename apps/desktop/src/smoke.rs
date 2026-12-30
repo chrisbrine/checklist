@@ -32,6 +32,8 @@ pub struct Fixture {
     pub roots: String,
     pub pair: Pair,
     pub verified: Arc<AtomicBool>,
+    #[cfg(test)]
+    pub admissions: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 struct Mock {
@@ -41,6 +43,8 @@ struct Mock {
     public: Option<PublicKey>,
     challenge: Option<Envelope>,
     verified: Arc<AtomicBool>,
+    #[cfg(test)]
+    admissions: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 pub async fn launch(server: Option<&str>) -> Result<Fixture> {
@@ -70,7 +74,11 @@ pub async fn launch(server: Option<&str>) -> Result<Fixture> {
         approval: Uuid::new_v4(),
         code: encode_secret(&[9; 32]).into(),
     };
+    #[cfg(test)]
+    let admissions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mock = Arc::new(Mutex::new(Mock {
+        #[cfg(test)]
+        admissions: admissions.clone(),
         origin: origin.clone(),
         server: pair.server_id,
         admission: Uuid::new_v4(),
@@ -84,6 +92,8 @@ pub async fn launch(server: Option<&str>) -> Result<Fixture> {
         }
     });
     Ok(Fixture {
+        #[cfg(test)]
+        admissions,
         origin,
         roots: cert.pem(),
         pair,
@@ -175,6 +185,8 @@ impl Mock {
                 "event_cursor":"smoke"})
             }
             "/v1/command-admissions" => {
+                #[cfg(test)]
+                self.admissions.fetch_add(1, Ordering::Release);
                 json!({"command_id":self.admission,"command_admission":"smoke-admission"})
             }
             "/v1/auth/owner/challenges" => self.issue(&v, false)?,

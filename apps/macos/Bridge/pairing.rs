@@ -108,7 +108,7 @@ pub(crate) fn migrate(state: &crate::state::State, fixture: bool) -> Result<()> 
             commands.as_object().is_some_and(|rows| rows.len() == 1),
             BAD
         );
-        ensure!(drafts.as_object().is_some_and(|rows| rows.len() == 2), BAD);
+        ensure!(drafts.as_object().is_some_and(|rows| rows.len() == 4), BAD);
         println!(
             "Swift journal imported once, pending command and capture retained, source unchanged"
         );

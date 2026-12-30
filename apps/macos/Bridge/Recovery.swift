@@ -33,11 +33,28 @@ extension Provisioning {
             return change
         }
         let record = try store.read(pin.account)
-        if let record, try JSONDecoder().decode(Device.self, from: record).key.publicKey == change.key.publicKey {
-            return nil
+        // An incomplete predecessor may be the reason for resetting. Match the
+        // exact bytes archived at confirmation before decoding any Device.
+        if change.pin == pin, record?.sha256 == change.previous {
+            if let hash = change.previous {
+                guard try store.read("previous-owner:" + hash) == record else {
+                    throw ClientError.credentialMismatch
+                }
+            }
+            return change
         }
-        guard change.pin == pin, record?.sha256 == change.previous else { throw ClientError.credentialMismatch }
-        return change
+        try verifyReplacement(change, pin, record)
+        return nil
+    }
+
+    private func verifyReplacement(_ change: Replacement, _ pin: Installation, _ record: Data?) throws {
+        guard change.pin == nil || change.pin == pin, let record,
+              let current = try? JSONDecoder().decode(Device.self, from: record),
+              current.binding.scope.installation == pin, current.preparedIssuer == nil,
+              current.key.publicKey == change.key.publicKey,
+              current.key.sealedReference == change.key.sealedReference else {
+            throw ClientError.credentialMismatch
+        }
     }
 
     func reset() throws {

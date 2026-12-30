@@ -27,15 +27,33 @@ if (phase === 1) {
   await place("window:close");
 } else {
   const title = await waitUntil(() => document.querySelector('dialog[open] form[data-owner="task_create"] input[name="title"]'));
-  if (window.checklistMacCapture && !window.checklistMacCapture([])) throw new Error("Capture focus failed");
   const brief = title.form.elements.namedItem("brief");
   const notes = "Notes 📘".repeat(2500);
-  if (phase === 3) {
+  const form = title.form;
+  const fieldset = form.querySelector("fieldset");
+  if (phase !== 5) {
+    await waitUntil(() => !fieldset.disabled);
+    if (window.checklistMacCapture && !window.checklistMacCapture([])) throw new Error("Capture focus failed");
+  }
+  if (phase === 5) {
+    await waitUntil(() => form.innerText.includes("smoke-ticket") && form.innerText.includes("capture.txt"));
+    if (!fieldset.disabled || !form.querySelector('[type="submit"]').disabled) throw new Error("Duplicate create enabled");
+  } else if (phase === 3) {
     brief.value = notes;
     title.value = "Unsent floating ticket";
     title.dispatchEvent(new Event("input", {bubbles: true}));
   } else {
     await waitUntil(() => title.value === "Unsent floating ticket" && brief.value === notes);
   }
-  await window.checklistCloseCapture();
+  if (phase === 4 && __LOOPBACK__) {
+    const paste = new Event("paste", {bubbles: true, cancelable: true});
+    Object.defineProperty(paste, "clipboardData", {value: {files: [new File(["receipt"], "capture.txt")]}});
+    form.dispatchEvent(paste);
+    form.elements.namedItem("epic_id").value = "epic";
+    brief.value = "Upload failure";
+    form.requestSubmit();
+    await waitUntil(() => form.innerText.includes("Ticket created.") && !form.querySelector('[type="submit"]').disabled);
+    window.confirm = () => true;
+    await place("window:quit");
+  } else await window.checklistCloseCapture();
 }

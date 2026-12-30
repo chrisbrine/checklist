@@ -1,16 +1,15 @@
+mod queue;
 use crate::window::Proxy;
 use crate::{auth::Session, events, ipc::Signal, journal::Intent, objects::Objects};
 use anyhow::{Context, Result, ensure};
 use checklist_desktop_core::{
     BridgeDispatch, BridgeReply, DesktopError, PageProject, TransportReply,
 };
+pub use queue::Queue;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use tokio::{
-    sync::{mpsc, watch},
-    task::JoinHandle,
-};
+use tokio::{sync::watch, task::JoinHandle};
 use uuid::Uuid;
 
 pub const BOOT: &str = "/v1/workspace/bootstrap";
@@ -75,8 +74,8 @@ pub fn start(
     proxy: Proxy,
     view: Uuid,
     subscription: watch::Receiver<bool>,
-) -> mpsc::Sender<(u64, Job)> {
-    let (tx, mut rx) = mpsc::channel(32);
+) -> Queue {
+    let (tx, mut rx) = Queue::open();
     let mut worker = Worker {
         current: shared.current.clone(),
         subscription,
@@ -96,7 +95,10 @@ pub fn start(
             let Some((number, dispatch)) = input else {
                 break;
             };
-            let result = match shared.access().await {
+            let Some(access) = queue::dispatch(&shared, &rx).await else {
+                break;
+            };
+            let result = match access {
                 Ok(session) => match dispatch {
                     Job::Request(message) => worker.execute(&session, *message).await,
                     Job::Verify(selected) => selected.verify(&session).await,

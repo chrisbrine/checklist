@@ -17,11 +17,11 @@ use uuid::Uuid;
 
 pub(super) const ORIGIN: &str = "https://example.org";
 
-pub(super) fn profile() -> Arc<Directory> {
+pub(crate) fn profile() -> Arc<Directory> {
     Arc::new(Directory::open(state::profile(true).unwrap()).unwrap())
 }
 
-pub(super) fn create(dir: Arc<Directory>, origin: &str) -> (Arc<State>, Keys) {
+pub(crate) fn create(dir: Arc<Directory>, origin: &str) -> (Arc<State>, Keys) {
     let (keys, key) = Keys::open(dir.clone(), origin, true).unwrap();
     let config = state::configure(&dir, Some(origin), None).unwrap();
     let lock = dir.lock().unwrap();
@@ -247,7 +247,14 @@ fn drafts_use_independent_fields_and_compare_before_clearing() {
     let (state, _) = create(dir.clone(), ORIGIN);
     let change = |state: &State, field: &str, text: Value, clear: bool| {
         let key = json!(["p", "request-1", "2", field]).to_string();
-        let data = json!({"key":key,"text":text,"clear":clear});
+        let mut current = BridgeReply::success(Uuid::new_v4(), 1, Default::default());
+        crate::ipc::draft(
+            state,
+            &json!({"key":key,"text":null}).to_string(),
+            &mut current,
+        )
+        .unwrap();
+        let data = json!({"key":key,"text":text,"clear":clear,"draftVersion":current.data["draftVersion"]});
         let mut reply = BridgeReply::success(Uuid::new_v4(), 1, Default::default());
         crate::ipc::draft(state, &data.to_string(), &mut reply).unwrap();
         reply.data.get("text").cloned().unwrap_or(Value::Null)

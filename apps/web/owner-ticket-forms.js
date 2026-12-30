@@ -77,7 +77,11 @@ export function capture(app, project, epic) {
     field("kind", "Kind", kinds), field("priority", "Priority", priorities), field("readiness", "Readiness", ["draft", "ready"]),
     field("status", "Status", ["queue", "defer", "block"]), tagsField(), acceptanceField(),
   ], ({project: _, ...input}) => input, {
-    prepare: (form, dialog) => { projectChoices(app, form); captureFiles(form, files); captureDraft(form, dialog, files); },
+    prepare: (form, dialog, work) => {
+      projectChoices(app, form);
+      captureFiles(form, files);
+      work.capture = captureDraft(form, dialog, files, work);
+    },
     run: (work, args, project) => createWithFiles(work, args, project, files),
   });
 }

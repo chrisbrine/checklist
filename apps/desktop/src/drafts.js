@@ -1,24 +1,35 @@
-// The form model supplies stable scope, request, revision and field identifiers.
-// Only the form can distinguish a confirmed send from an edit made while sending.
-async function captureParts(text, clear) {
-  // Split by Unicode scalar, so neither IPC nor JSON can cut a surrogate pair.
+// Tokens belong to this webview. Never adopt a newer revision on a rejected write.
+const observed = new Map();
+async function captureParts(text, clear, draftVersion) {
   const chars = Array.from(text);
   for (let offset = 0, index = 0; offset < chars.length; offset += 2400, index++) {
     const last = offset + 2400 >= chars.length;
     const part = chars.slice(offset, offset + 2400).join("");
-    await place("capture-part:" + JSON.stringify({index, text: part, last, clear}));
+    const reply = await place("capture-part:" + JSON.stringify({index, text: part, last, clear, draftVersion}));
+    if (last) return reply;
   }
 }
-const draft = (parts, text, clear = false, alias) => {
+function draftKey(parts, text) {
   if (!Array.isArray(parts) || parts.length !== 4 ||
       !parts.every(part => typeof part === "string" || Number.isSafeInteger(part)) ||
       (text !== null && typeof text !== "string")) throw new TypeError("Invalid draft");
-  const key = JSON.stringify(parts);
-  if (key === '["capture","floating","1","form"]' && text?.length > 2400) return captureParts(text, clear);
-  return place("draft:" + JSON.stringify({key, text, clear, alias}));
-};
+  return JSON.stringify(parts);
+}
+async function draft(parts, text, {clear = false, alias, expected, resolve} = {}) {
+  const key = draftKey(parts, text);
+  const draftVersion = expected ?? observed.get(key) ?? "0";
+  const reply = key === '["capture","floating","1","form"]' && text?.length > 2400
+    ? await captureParts(text, clear, draftVersion)
+    : await place("draft:" + JSON.stringify({key, text, clear, alias, draftVersion, resolve}));
+  if (reply.conflict) throw Object.assign(new Error("Another window changed this draft."), {conflict: reply});
+  if (typeof reply.draftVersion !== "string") throw new Error("Missing draft version.");
+  observed.set(key, reply.draftVersion);
+  return reply;
+}
 Object.defineProperty(window, "checklistDrafts", {value: Object.freeze({
-  get: async (key, alias) => (await draft(key, null, false, alias)).text ?? "",
-  set: (key, text) => draft(key, text),
-  clear: (key, confirmedText) => draft(key, confirmedText, true),
+  get: async (key, alias) => (await draft(key, null, {alias})).text ?? "",
+  read: (key, alias) => draft(key, null, {alias}),
+  set: (key, text, expected) => draft(key, text, {expected}),
+  clear: (key, confirmedText, expected) => draft(key, confirmedText, {clear: true, expected}),
+  resolve: (key, text, snapshot) => draft(key, text, {expected: snapshot.draftVersion, resolve: snapshot.generation}),
 })});

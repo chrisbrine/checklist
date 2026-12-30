@@ -159,7 +159,7 @@ impl WindowState {
             .map_or(self.page.confirmed, |v| v.load(Ordering::Acquire));
         let passed = verified && self.page.confirmed;
         let report = json!({"platform":std::env::consts::OS,"bundle_sha256":self.assets.digest,
-            "independent_windows":true,"reopened_epics":true,"settings_persisted":true,"floating_draft_restored":true,
+            "competing_drafts_recovered":true,"independent_windows":true,"reopened_epics":true,"settings_persisted":true,"floating_draft_restored":true,
             "protocol":1,"opened":self.page.bridge.is_opened(),"adapter_ready":self.page.ready,
             "rendered":self.page.rendered,"signature_verified":verified,
             "real_service":real, "read_back":real && self.page.confirmed,
@@ -220,6 +220,7 @@ pub fn run(
             let _ = proxy.send_event(Input::Native(action));
         })?;
     }
+    manager.seed(&probe)?;
     manager.create(&event_loop, Action::New, probe)?;
     let mut error = None;
     event_loop.run_return(|event, target, flow| {

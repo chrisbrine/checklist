@@ -90,12 +90,12 @@ fn incomplete_capture_parts_preserve_the_previous_complete_draft() {
     let (state, _) = create(profile(), ORIGIN);
     let mut parts = crate::drafts::Buffer::default();
     let mut send = |index, text, last| {
-        let part = json!({"index":index,"text":text,"last":last,"clear":false});
+        let part = json!({"draftVersion":if text == "saved" {"0"} else {"1"},"index":index,"text":text,"last":last,"clear":false});
         let mut reply = BridgeReply::success(Uuid::new_v4(), 1, Default::default());
         parts.push(&state, &part.to_string(), &mut reply)
     };
     let read = || {
-        state.load::<Value>("drafts").unwrap().unwrap()[r#"["capture","floating","1","form"]"#]
+        state.load::<Value>("drafts").unwrap().unwrap()[r#"["capture","floating","1","form"]"#]["text"]
             .clone()
     };
     send(0, "saved", true).unwrap();

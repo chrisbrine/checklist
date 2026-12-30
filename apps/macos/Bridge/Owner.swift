@@ -138,7 +138,9 @@ extension Owner {
             "commands": [["admission": ["command_id": id, "command_admission": "fixture"],
                           "intent": ["method": "task_create", "arguments": args, "idInBody": false,
                                      "target": ["form": "capture:" + UUID().uuidString, "projectID": "desktop-smoke"], "pathArgumentNames": []]]],
-            "drafts": [["target": ["form": "ticket-capture"], "content": capture]],
+            "drafts": [["target": ["form": "ticket-capture"], "content": capture],
+                       ["target": ["form": "strip-note:task:" + Data("cross-view".utf8).sha256, "projectID": "desktop-smoke"],
+                        "content": Data(#"{"body":"Imported draft"}"#.utf8).base64EncodedString()]],
         ])
     }
 
