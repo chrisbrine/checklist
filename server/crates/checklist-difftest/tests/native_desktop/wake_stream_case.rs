@@ -71,7 +71,7 @@ async fn http_hint_stream_preserves_legacy_clients_and_serves_opted_in_context()
     let case = container_case().await;
     let (wake_tx, wake_rx) = watch::channel(());
     let router = checklist_server::base::hint_router_for_fixture(
-        case.fixture.service.access_handle(),
+        case.fixture.service.clone(),
         wake_rx,
         None,
         CursorKey::new(1, [7; 32]),
@@ -171,7 +171,6 @@ async fn hints_sql_explain_uses_pk_index_lookups_for_wake_context() {
     let (_, start) = case
         .fixture
         .service
-        .access_handle()
         .delivery_hint_page(&case.machine.access_token, None)
         .await
         .unwrap();
@@ -214,7 +213,7 @@ async fn http_hint_stream_closes_cleanly_on_shutdown_and_rejects_new_connects() 
     let (_wake_tx, wake_rx) = watch::channel(());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let router = checklist_server::base::hint_router_for_fixture(
-        case.fixture.service.access_handle(),
+        case.fixture.service.clone(),
         wake_rx,
         Some(shutdown_rx),
         CursorKey::new(1, [9; 32]),

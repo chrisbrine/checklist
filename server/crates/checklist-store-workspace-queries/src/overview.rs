@@ -42,8 +42,8 @@ fn validate_surface_query(
     let all = surface == "overview";
     let bad_window = (all && (limit.is_some() || cursor.is_some()))
         || limit.is_some_and(|n| !(1..=50).contains(&n));
-    let bad_since =
-        (surface == "completed_since" && since.is_none()) || (!all && surface != "completed_since" && since.is_some());
+    let bad_since = (surface == "completed_since" && since.is_none())
+        || (!all && surface != "completed_since" && since.is_some());
     if !overview_surface(surface)
         || bad_window
         || bad_since
@@ -65,7 +65,9 @@ pub fn requested_surfaces(
     let all = surface == "overview";
     Ok(OVERVIEW_SURFACES
         .into_iter()
-        .filter(|(kind, _)| (all || *kind == surface) && (*kind != "completed_since" || since.is_some()))
+        .filter(|(kind, _)| {
+            (all || *kind == surface) && (*kind != "completed_since" || since.is_some())
+        })
         .map(|(kind, default_limit)| (kind.to_owned(), json!(limit.unwrap_or(default_limit))))
         .collect())
 }
@@ -80,7 +82,11 @@ pub async fn validate_since(db: &mut PgConnection, since: Option<&str>) -> Resul
             .bind(since)
             .fetch_one(db)
             .await?;
-    if valid { Ok(()) } else { Err(Error::InvalidInput) }
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput)
+    }
 }
 
 pub async fn scoped_projects(
@@ -93,7 +99,11 @@ pub async fn scoped_projects(
     if project.is_some_and(|id| !allowed.iter().any(|candidate| candidate == id)) {
         return Err(Error::Unauthorized);
     }
-    let archived_allowed = allow_archived && matches!(audience, SelectionAudience::Owner | SelectionAudience::Browser);
+    let archived_allowed = allow_archived
+        && matches!(
+            audience,
+            SelectionAudience::Owner | SelectionAudience::Browser
+        );
     Ok(sqlx::query_scalar(
         "SELECT id::text FROM checklist.projects WHERE id::text=ANY($1::text[])
          AND ($2::text IS NULL OR id=$2) AND (NOT archived OR ($2 IS NOT NULL AND $3)) ORDER BY id",

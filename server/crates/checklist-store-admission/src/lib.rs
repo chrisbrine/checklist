@@ -135,7 +135,7 @@ pub use operations::{
     Interruption, Operation, OperationRun, OperationState,
     restart::{UPLOAD_DRIVE_RENEWAL, commit_upload_drive, renew_upload_drive},
 };
-pub use proof::{Admission, CommandDigest, CommandId};
+pub use proof::{Admission, CommandDigest, CommandId, DirectionProof};
 
 use checklist_store_core as base;
 use checklist_store_events as events;

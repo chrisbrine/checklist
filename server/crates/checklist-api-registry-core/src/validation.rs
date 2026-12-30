@@ -1,5 +1,6 @@
+use crate::named_query::{matches_query_field, named_query};
 use axum::http::Uri;
-use checklist_api::base::{QueryJson, matches_query_field, named_query};
+use checklist_api_base::{QueryError, QueryJson};
 use checklist_domain::identity::identifier_valid;
 use checklist_store_core::Error;
 use checklist_store_projects::{Read, ReadError};
@@ -60,7 +61,7 @@ fn extra_schema_fields(method: &str) -> Option<&'static [&'static str]> {
         | "backup_retention_status"
         | "diagnostics_summary"
         | "media_navigation" => &[],
-        "delivery_host_status" => checklist_api::native_handoff::DELIVERY_STATUS_FIELDS,
+        "delivery_host_status" => checklist_api_catalog::DELIVERY_STATUS_FIELDS,
         "review_request_get" => &["review_request_id"],
         "media_round_header" => &["round_id"],
         "media_round_page" => &["type_id", "state", "offset"],
@@ -153,7 +154,10 @@ pub fn query_arguments(
         return Err(Error::InvalidInput.into());
     }
     let item_filter = matches!(method, "media_item_page" | "media_item_counts");
-    named_query(uri, &schema["properties"], item_filter, decoder)
+    named_query(uri, &schema["properties"], item_filter, decoder).map_err(|error| match error {
+        QueryError::InvalidInput => Error::InvalidInput.into(),
+        QueryError::Busy => ReadError::Rule("PROJECTION_BUSY", json!({})),
+    })
 }
 
 /// The arguments of a project read without the scope that its route carries.

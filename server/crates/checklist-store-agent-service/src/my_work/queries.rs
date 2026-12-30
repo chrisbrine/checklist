@@ -250,9 +250,7 @@ pub(super) async fn load_deliveries_scan(
             .as_ref()
             .map(|e| (r.project_id.as_str(), r.message_id.as_str(), e))
     });
-    let roles =
-        checklist_store_communication_service::communication::ReplyRoles::load(db, sid, g, reqs)
-            .await?;
+    let roles = checklist_store_routing::routing::ReplyRoles::load(db, sid, g, reqs).await?;
     rows.iter_mut()
         .for_each(|r| r.reply_role = roles.get(&r.project_id, &r.message_id));
     let (scanned_count, last_watermark) = (rows.len(), rows.last().map(DeliveryRow::watermark));

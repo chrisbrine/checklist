@@ -27,7 +27,7 @@ fn attachments(tools: &mut Vec<Tool>) {
         ),
         Tool::command("attachment_read", &["attachment_id"], &["expected_revision", "representation", "object_version", "offset", "length"]).with_actions(super::read_roles(super::worker_read("attachment_read"), ["worker", "reviewer"]))
             .property("representation", json!({"type":"string","enum":["metadata","preview","original"],"default":"metadata"}))
-            .property("length", json!({"type":"integer","minimum":1,"maximum":checklist_object_operations::versions::MAX_RANGE_BYTES})),
+            .property("length", json!({"type":"integer","minimum":1,"maximum":checklist_domain::MAX_RANGE_BYTES})),
         Tool::command("attachment_read_release", &["read_hold_id"], &[]).with_actions(
             read_roles(worker_action("attachment_read_release", Permission::Write), ["worker", "reviewer"])
                 .into_iter()
@@ -75,16 +75,16 @@ import_rollback|receipt_id expected_revision|";
 
 fn media(tools: &mut Vec<Tool>) {
     tools.extend(
-        checklist_api::media_authoring::worker_tools()
-            .map(|(method, schema)| Tool::new(method.name(), method.read(), schema)),
+        crate::media_schemas::authoring::worker_tools()
+            .map(|(name, read, schema)| Tool::new(name, read, schema)),
     );
     tools.extend(
-        checklist_api::media_intake::worker_tools().map(|(method, schema)| {
+        crate::media_schemas::intake::worker_tools().map(|(method, schema)| {
             Tool::new(method.name(), method.name() == "media_intake_get", schema)
         }),
     );
     tools.extend(
-        checklist_api::media_decisions::worker_tools()
+        crate::media_schemas::decisions::worker_tools()
             .map(|(method, schema)| Tool::new(method.name(), method.read(), schema)),
     );
 }

@@ -2,7 +2,7 @@ use super::Fault;
 use checklist_store_admission::TransactionWork;
 use checklist_store_core::{Error, lock_project_work};
 use checklist_store_events::EventDraft;
-use checklist_store_queues::{Job, enqueue_job};
+use checklist_store_core::queues::{Job, enqueue_job};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;

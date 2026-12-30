@@ -8,10 +8,10 @@ use axum::{
     http::{Extensions, HeaderValue, StatusCode, header},
     response::Response,
 };
-use checklist_api::base::mcp::reconciliation::{
+use checklist_api_base::mcp::reconciliation::{
     ReconciliationContext, is_lock_contention, store_receipt_refusal_response,
 };
-use checklist_api::base::receipt::{ReceiptFault, ReceiptKind};
+use checklist_api_base::receipt::{ReceiptFault, ReceiptKind};
 use checklist_store_admission::Receipt;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_runtime::identity::ReceiptAddress;

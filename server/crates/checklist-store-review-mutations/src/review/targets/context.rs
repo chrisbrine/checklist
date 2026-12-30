@@ -132,8 +132,8 @@ async fn context_for_actor(
         checklist_domain::acceptance::summarize_requirements(input(array(&work.ticket, "acceptance", 1_000))?);
     let source_relevance = manifest.details["evidence"]["source_capture"]
         .get("relevance").cloned().unwrap_or_else(|| json!({"mode":"whole"}));
-    let external_refs = checklist_integration_writeback::review_context_external_cards(db, p, &request.task)
-        .await.map_err(|_| Error::Conflict)?;
+    let external_refs: Vec<Value> = checklist_store_core::integration_hooks::review_context_external_cards(db, p, &request.task, false)
+        .await?.into_iter().map(|c| c.value).collect();
     Ok(json!({"task":work.ticket,"review_request":request.view(p),"target_manifest":manifest.view(p,&request.task)?,
         "acceptance_evidence":manifest.details["evidence"]["acceptance_evidence"],
         "acceptance_requirements":acceptance_requirements,"review_contract":contract,

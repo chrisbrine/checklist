@@ -5,12 +5,10 @@ use super::{
     lock_codex_thread, require_target, valid_item,
 };
 use super::{DesktopTransaction, NativePolicy};
-use checklist_store_communication_service::communication::{
-    NativeRefusalNotice, native_refusal_notice,
-};
+use checklist_store_communication::messages::{NativeRefusalNotice, native_refusal_notice};
 use checklist_store_core::{Error, mark_external};
 use checklist_store_events::{EventDraft, finish_transaction};
-use checklist_store_queues::{Job, enqueue_job};
+use checklist_store_core::queues::{Job, enqueue_job};
 use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};
 pub use container::container_result;
 pub(super) use result::delivery_event;

@@ -124,7 +124,7 @@ impl<'a> CommandScope<'a> {
         }
         let replacing = method == "orchestrator_designation_apply_answer"
             && matches!(access, Access::Command { .. });
-        let current = checklist_store_routing::designation::request_designation(
+        let current = checklist_store_core::routing_core::designation::request_designation(
             db, session, generation, method, replacing,
         )
         .await?;
@@ -138,7 +138,7 @@ impl<'a> CommandScope<'a> {
         }
         // Acknowledgment needs a live receiving grant as well as the write action.
         if method == "message_ack"
-            && checklist_store_routing::designation::request_designation(
+            && checklist_store_core::routing_core::designation::request_designation(
                 db,
                 session,
                 generation,

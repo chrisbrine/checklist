@@ -8,7 +8,7 @@ struct ReceiptScope {
     designation: Option<(Uuid, i64)>,
 }
 
-impl ReadContext<'_> {
+impl ServiceRead<'_> {
     pub async fn receipt_address(
         &self,
         access: &str,

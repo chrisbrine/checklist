@@ -8,7 +8,6 @@ rust-version.workspace = true
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-domain = { path = "../checklist-domain" }
 checklist-store-core = { path = "../checklist-store-core" }
-checklist-store-cursors = { path = "../checklist-store-cursors" }
 checklist-store-events = { path = "../checklist-store-events" }
 checklist-store-project-transfer = { path = "../checklist-store-project-transfer" }
 checklist-store-projects = { path = "../checklist-store-projects" }

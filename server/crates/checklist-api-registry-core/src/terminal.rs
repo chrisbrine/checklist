@@ -1,5 +1,5 @@
 use axum::http::StatusCode;
-use checklist_api::base::receipt::{ReceiptFault, ReceiptKind, explained_receipt};
+use checklist_api_base::receipt::{ReceiptFault, ReceiptKind, explained_receipt};
 use checklist_store_admission::{ReceiptBody, Terminal};
 use serde_json::{Value, json};
 

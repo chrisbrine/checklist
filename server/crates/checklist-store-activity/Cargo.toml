@@ -7,10 +7,10 @@ rust-version.workspace = true
 [dependencies]
 checklist-domain = { path = "../checklist-domain" }
 checklist-store-core = { path = "../checklist-store-core" }
-checklist-store-cursors = { path = "../checklist-store-cursors" }
 serde_json.workspace = true
 serde.workspace = true
 sqlx.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

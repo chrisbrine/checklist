@@ -8,8 +8,8 @@ use super::ProjectAccess;
 use checklist_domain::identity::BrowserCapability;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_identity_access::browser::{BrowserRead, BrowserRequest, coverage};
-pub use checklist_store_identity_service::activity::CursorKey;
-use checklist_store_identity_service::activity::prepare_covered_bootstrap;
+pub use checklist_store_identity_access::activity::CursorKey;
+use checklist_store_identity_access::activity::prepare_covered_bootstrap;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 

@@ -7,7 +7,7 @@ use crate::impact::model::{
     task_source_ref,
 };
 use crate::impact::paths::{PathSignals, TextMatch};
-use checklist_store_core::related_text::bound_excerpt;
+use checklist_store_workspace_queries::related_text::bound_excerpt;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 

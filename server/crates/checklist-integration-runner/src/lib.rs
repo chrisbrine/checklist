@@ -9,6 +9,7 @@ pub mod admission;
 pub mod admit;
 pub mod composite;
 pub mod diagnostics;
+mod diagnostics_hook;
 pub mod error;
 mod event_sink;
 mod health;
@@ -29,6 +30,7 @@ pub use diagnostics::{
     DiagnosticCheckRun, DiagnosticLinkStatus, DiagnosticsInput, IntegrationDiagnostics,
     build_integration_diagnostics,
 };
+pub use diagnostics_hook::{DIAGNOSTICS_HOOK, DiagnosticsHook};
 pub use error::RunnerError;
 pub use health::classify_edge_error;
 pub use object_storage::{ManagedObjectBackend, ObjectBackendFuture, build_managed_stores};

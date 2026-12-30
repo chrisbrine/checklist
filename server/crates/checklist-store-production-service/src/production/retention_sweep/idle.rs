@@ -1,10 +1,10 @@
 use super::{IdleCursor, RetentionSweep, scan_due_tickets, scan_due_tickets_loaded};
-use checklist_store_core::{Error, Lane, Primary};
-use checklist_store_operations::maintenance::{Sweep, load_sweep_record, project_page, save_sweep};
-use checklist_store_records_service::retention_records::{
+use crate::production::retention_lifecycle::{
     PreviewCheck, ProjectRetentionProbe, finish_preview_check, probe_project_retention,
     retire_cleanup_previews,
 };
+use checklist_store_core::{Error, Lane, Primary};
+use checklist_store_operations::maintenance::{Sweep, load_sweep_record, project_page, save_sweep};
 use checklist_store_retention::retention_records::DueTicket;
 use std::time::{Duration, Instant};
 

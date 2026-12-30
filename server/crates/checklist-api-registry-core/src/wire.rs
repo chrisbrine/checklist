@@ -2,9 +2,9 @@ mod response;
 
 use crate::{BOUNDED_RAW_BYTES, terminal::wire_terminal};
 use axum::{http::StatusCode, response::Response};
-use checklist_api::activity::StreamAuthority;
-pub use checklist_api::base::receipt::{bulk_wire, is_bulk_receipt};
-use checklist_api::base::{
+pub use checklist_api_base::receipt::{bulk_wire, is_bulk_receipt};
+use checklist_api_base::stream::StreamAuthority;
+use checklist_api_base::{
     mcp::reconciliation::{
         ReconciliationContext, addressed_error_json, decorate_receipt_wire,
         explained_receipt_response_with_reconciliation, explained_receipt_with_reconciliation,
@@ -32,7 +32,11 @@ pub struct AwaitedReceipt {
 
 /// The explained refusal for a receipt the store could not read.
 pub fn receipt_refusal(id: &str, cause: &Error) -> Response {
-    checklist_api::base::store_receipt_response(id, cause, ReceiptKind::Command)
+    checklist_api_base::store_receipt_response(
+        id,
+        (cause.code(), cause.sqlstate()),
+        ReceiptKind::Command,
+    )
 }
 
 pub fn admission_refusal(error: &ReadError) -> bool {

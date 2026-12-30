@@ -7,7 +7,7 @@ use checklist_integration_core::{ExternalScope, ScopePage, source::ScopeDiscover
 use checklist_integration_edge::{EdgeOperation, EdgeOperationResult};
 use checklist_integration_gitea::git_remote::{annotate_scopes, valid_owner};
 use checklist_store_core::Error as StoreError;
-use checklist_store_identity_service::assembly::authorization::grants;
+use checklist_store_identity_access::assembly::authorization::grants;
 use checklist_store_integrations::ConnectionRecord;
 use checklist_store_projects::{cursor_token, project as load_project, workspace};
 use serde::{Deserialize, Serialize};

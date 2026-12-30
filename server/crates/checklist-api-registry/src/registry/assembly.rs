@@ -105,7 +105,7 @@ impl Registry {
             self.core.clone(),
             self.dispatch.clone(),
         ))
-        .merge(checklist_api_reads_workflow::router(self.core.clone()))
+        .merge(checklist_api_reads::workflow_router(self.core.clone()))
         .merge(checklist_api_commands::router(
             self.core.clone(),
             self.dispatch.clone(),

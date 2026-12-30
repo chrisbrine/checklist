@@ -171,7 +171,7 @@ async fn finish_human_completion(
     manifest: &targets::Manifest,
     review: &str,
 ) -> Result<()> {
-    checklist_integration_writeback::enqueue_done_for_manifest(
+    checklist_store_core::integration_hooks::enqueue_done_for_manifest(
         db,
         work.project,
         work.task,
@@ -179,8 +179,7 @@ async fn finish_human_completion(
         &manifest.details,
         None,
     )
-    .await
-    .map_err(|_| Error::Conflict)?;
+    .await?;
     work.event(
         "task_completed",
         json!({"origin":"review_pass","review_id":review}),

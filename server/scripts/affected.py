@@ -11,8 +11,8 @@ from affected_inputs import TestInputs
 from affected_paths import git_changed_paths, owns_test_path, within, workspace_packages
 from affected_scripts import add_script_paths, only_script_commands, script_commands
 from affected_store import (
-    FULL_CATALOG_GATES, STORE_CORE, STORE_FACADE, STORE_FOUNDATION, STORE_MIGRATIONS, STORE_RUNTIME,
-    gate_dependents, is_store_area, register_store_gates, reverse_dependents,
+    CATALOG_TRIGGER_PACKAGES, FULL_CATALOG_GATES, STORE_CORE, STORE_FACADE, STORE_FOUNDATION, STORE_MIGRATIONS,
+    STORE_RUNTIME, gate_dependents, is_store_area, register_store_gates, reverse_dependents,
 )
 from affected_sql import register_sql_gates, sql_plan_gates
 from affected_web import DEV_FEATURES_FLAG, DEV_FEATURES_PKG, WEB_APP_ROOT, add_web_paths, register_web_gates, unified_cargo_command, web_commands
@@ -69,7 +69,7 @@ ASSEMBLED_EXTERNAL = tuple(
 # without ownership here runs when a Rust dependency of the harness changes.
 GATE_PACKAGES = {
     "client_protocol": {"checklist-cli", "checklist-cli-host", "checklist-client", "checklist-domain"},
-    "s3_backend": {"checklist-objects", EDGE_PACKAGE, "checklist-quality-compiler"},
+    "s3_backend": {EDGE_PACKAGE, "checklist-quality-compiler"},
     "server_base": {"checklist-api", "checklist-client", "checklist-server", *STORE_FOUNDATION},
 }
 GATE_PATHS = {
@@ -102,9 +102,9 @@ GATE_PATHS = {
     **dict.fromkeys(("object_retention", "backup_capture", "incremental_backups", "upload_reconcile"), (IDENTITY_FIXTURE, TRANSFER_QUALIFICATION)),
     "triages": (IDENTITY_FIXTURE,),
     **dict.fromkeys((
-        "activity", "backup_records", "communication", "harness", "media_decisions", "media_intake",
-        "native_desktop", "native_handoff", "owner_agents", "owner_inbox", "owner_slice",
-        "project_transfer", "retention_records", "review",
+        "activity", "backup_records", "cl1006_batch_and_keyset", "communication", "harness",
+        "media_decisions", "media_intake", "native_desktop", "native_handoff", "owner_agents",
+        "owner_inbox", "owner_slice", "project_transfer", "retention_records", "review",
     ), (IDENTITY_FIXTURE,)),
 }
 FIXTURE_GATES = {
@@ -169,7 +169,7 @@ SERVICE_GATES = {
     "owner_inbox": (DATABASE_URL,),
     "owner_agents": (DATABASE_URL,),
     "owner_slice": (DATABASE_URL,),
-    **dict.fromkeys(("project_transfer", "projects", "large_board", "review", "workflow_effort_compare", "job_wakeups", "reference_layout", "workload_budgets", "pass43_cl888"), (DATABASE_URL,)),
+    **dict.fromkeys(("cl1006_batch_and_keyset", "project_transfer", "projects", "large_board", "review", "workflow_effort_compare", "job_wakeups", "reference_layout", "workload_budgets", "pass43_cl888"), (DATABASE_URL,)),
     **dict.fromkeys(("s3_backend", "object_lifecycle", "object_retention", "backup_capture", "upload_reconcile"), (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR")),
     "incremental_backups": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR", "CHECKLIST_4B_PG_TOOLS"),
     "triages": (DATABASE_URL,),
@@ -258,7 +258,7 @@ class WorkspaceRoutes:
         if changed == DIFFTEST:
             return set(self.targets)
         mapped = self._mapped_gates(self.gate_package_dependents(changed))
-        if is_store_area(changed) and STORE_RUNTIME in full_affected:
+        if is_store_area(changed) and (CATALOG_TRIGGER_PACKAGES & full_affected):
             mapped = mapped or self._mapped_gates(full_affected)
             mapped |= FULL_CATALOG_GATES & self.targets.keys()
         if DIFFTEST in full_affected:

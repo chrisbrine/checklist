@@ -1,5 +1,6 @@
 [package]
 name = "checklist-store-core"
+build = "../../scripts/watch-sqlx.rs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +9,15 @@ rust-version.workspace = true
 difftest-fixture = []
 
 [dependencies]
+base64.workspace = true
 checklist-domain = { path = "../checklist-domain" }
-sqlx = { workspace = true, features = ["migrate", "macros", "uuid"] }
-uuid.workspace = true
-serde_json.workspace = true
+futures-util.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sqlx = { workspace = true, features = ["json", "macros", "migrate", "uuid"] }
 tokio.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

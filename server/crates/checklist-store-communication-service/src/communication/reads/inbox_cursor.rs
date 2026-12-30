@@ -85,7 +85,7 @@ impl<'a> Page<'a> {
         .to_string();
         let after = query
             .cursor
-            .map(|cursor| checklist_store_cursors::open_page(cursor, &binding, now, key))
+            .map(|cursor| checklist_store_core::cursors::open_page(cursor, &binding, now, key))
             .transpose()?
             .unwrap_or(0);
         Ok(Self {
@@ -99,6 +99,6 @@ impl<'a> Page<'a> {
     }
 
     pub(super) fn next(&self) -> Result<String, Error> {
-        checklist_store_cursors::seal_page(self.after, &self.binding, self.now, self.key)
+        checklist_store_core::cursors::seal_page(self.after, &self.binding, self.now, self.key)
     }
 }

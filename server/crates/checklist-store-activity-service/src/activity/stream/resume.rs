@@ -12,7 +12,7 @@ pub(super) async fn scan_resume(
     if !(window.floor..=window.head).contains(&after) {
         return Err(Error::CursorReset);
     }
-    if let Some(browser) = &coverage.browser {
+    if let Some(browser) = coverage.browser_coverage() {
         super::super::browser::scan(db, browser, cursor, after, window.head, replaying).await
     } else {
         scan_events(db, coverage, cursor, after, window.head, replaying).await

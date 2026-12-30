@@ -213,9 +213,12 @@ fn collect_clippy(
     if let Some(target) = target {
         command.args(["--target", target]);
     }
-    if assembled {
-        command.args(["--features", "checklist-difftest/assembled-3i"]);
-    }
+    let features = if assembled {
+        "checklist-dev-features/difftest-fixture,checklist-difftest/assembled-3i"
+    } else {
+        "checklist-dev-features/difftest-fixture"
+    };
+    command.args(["--features", features]);
     if strict {
         command.args(["--", "-D", "warnings"]);
     }

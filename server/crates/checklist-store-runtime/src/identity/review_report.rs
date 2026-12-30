@@ -2,7 +2,11 @@ use super::{AgentAction, IdentityService, Mutation};
 use crate::{admission::Receipt, projects::ReadError};
 use checklist_domain::identity::Permission;
 use checklist_object_operations::versions::Objects;
-use checklist_store_identity_service::assembly::source_archives::SourceArchiveInput;
+use checklist_store_identity_service::assembly::{
+    ReadContext,
+    review_report::{ReportMutation, ReportRequest, ReportService},
+    source_archives::SourceArchiveInput,
+};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -26,40 +30,23 @@ impl IdentityService {
         mutation: Mutation<'_>,
         objects: Arc<Objects>,
     ) -> Result<Receipt, ReadError> {
-        let archives = self
-            .prepare_source_archives(SourceArchiveInput {
-                access,
-                project,
-                method: METHOD,
-                args,
-                action: Some(ACTION),
-                command: Some(mutation.command_id.parse()?),
-            })
-            .await;
-        let service = checklist_store_identity_service::assembly::review_report::ReportService {
-            read: checklist_store_identity_service::assembly::ReadContext {
-                primary: &self.store.primary,
-                credentials: self.credentials(),
-            },
+        let input = SourceArchiveInput {
+            access, project, method: METHOD, args, action: Some(ACTION),
+            command: Some(mutation.command_id.parse()?),
+        };
+        let archives = self.prepare_source_archives(input).await;
+        let service = ReportService {
+            read: ReadContext { primary: &self.store.primary, credentials: self.credentials() },
             admission: &self.store.admission,
         };
-        let result = service
-            .write(
-                checklist_store_identity_service::assembly::review_report::ReportRequest {
-                    access,
-                    project,
-                    args,
-                    mutation:
-                        checklist_store_identity_service::assembly::review_report::ReportMutation {
-                            command_id: mutation.command_id,
-                            admission: mutation.admission,
-                            signature: mutation.signature,
-                        },
-                    objects,
-                    archives: &archives.verified,
-                },
-            )
-            .await;
+        let mutation = ReportMutation {
+            command_id: mutation.command_id, admission: mutation.admission,
+            signature: mutation.signature,
+        };
+        let request = ReportRequest {
+            access, project, args, mutation, objects, archives: &archives.verified,
+        };
+        let result = service.write(request).await;
         self.release_source_archives(archives).await;
         result
     }

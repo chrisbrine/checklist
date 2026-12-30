@@ -8,15 +8,11 @@ rust-version.workspace = true
 difftest-fixture = []
 
 [dependencies]
-checklist-api = { path = "../checklist-api-http" }
-checklist-api-integrations.workspace = true
 checklist-domain = { path = "../checklist-domain" }
-checklist-object-operations = { path = "../checklist-object-operations" }
-checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
-checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
-checklist-store-media-intake = { path = "../checklist-store-media-intake" }
-checklist-store-runtime = { path = "../checklist-store-runtime" }
 serde_json.workspace = true
+
+[dev-dependencies]
+checklist-api-base.workspace = true
 
 [lints]
 workspace = true

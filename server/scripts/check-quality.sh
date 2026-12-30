@@ -18,12 +18,17 @@ for flag do
         --clippy-target) explicit_target=true ;;
     esac
 done
+run_quality() {
+    cargo run --quiet --locked --bin checklist-quality \
+        --features checklist-dev-features/difftest-fixture -- "$@"
+}
 if [ -n "$mode" ] && "$strict" && ! "$explicit_target" && [ "$(uname -s)" = Darwin ]; then
     # The pinned macOS toolchain cannot build the Linux C dependencies.
     # Use the same lint collector and assembled features on a native gate slot.
     status=0
-    cargo run --locked -p checklist-quality --bin checklist-quality -- --root .. "$mode" "$@" || status=$?
+    run_quality --root .. "$mode" "$@" || status=$?
     ./scripts/service-gates.sh --linux-audit --strict-clippy || status=$?
     exit "$status"
 fi
-exec cargo run --locked -p checklist-quality --bin checklist-quality -- --root .. ${mode:+$mode} "$@"
+exec cargo run --quiet --locked --bin checklist-quality \
+    --features checklist-dev-features/difftest-fixture -- --root .. ${mode:+$mode} "$@"

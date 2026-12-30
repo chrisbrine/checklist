@@ -30,6 +30,7 @@ difftest-fixture = [
     "checklist-server/difftest-fixture",
     "checklist-store-project-service/difftest-fixture",
     "checklist-store-runtime/difftest-fixture",
+    "checklist-store-runtime/media-intake-test-support",
     "checklist-transfer-edge/difftest-fixture",
     # External dev, quality, gateway and client feature roots not covered above
     "hashbrown/allocator-api2",
@@ -40,6 +41,7 @@ difftest-fixture = [
     "num-traits/i128",
     "num-traits/std",
     "proc-macro2/span-locations",
+    "rcgen/default",
     "regex-automata/default",
     "regex-automata/dfa-build",
     "regex-automata/dfa-search",
@@ -75,6 +77,7 @@ checklist-transfer-edge = { path = "../checklist-transfer-edge", optional = true
 hashbrown = { version = "=0.17.2", optional = true }
 num-traits = { version = "=0.2.19", optional = true }
 proc-macro2 = { version = "=1.0.107", optional = true }
+rcgen = { workspace = true, optional = true }
 regex-automata = { version = "=0.4.19", optional = true }
 regex-syntax = { version = "=0.8.12", optional = true }
 reqwest = { workspace = true, optional = true }

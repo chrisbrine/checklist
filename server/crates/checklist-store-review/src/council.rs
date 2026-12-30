@@ -1,7 +1,7 @@
 //! Bind each pinned role to a verified original report publication.
 use crate::claim;
 use crate::evidence_attachment::{self, AttachmentScope};
-use checklist_domain::council;
+use checklist_council as council;
 use checklist_store_projects::Fault;
 use serde_json::{Value, json};
 use sqlx::PgConnection;

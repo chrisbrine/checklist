@@ -1,7 +1,7 @@
 //! Distinctive lexical signal extraction and text matching for `work_impact_preview`.
 
 use super::{ProposedPath, extract_crate_name};
-use checklist_store_core::related_text::tokenize_text;
+use checklist_store_workspace_queries::related_text::tokenize_text;
 use std::collections::BTreeSet;
 
 const MAX_FTS_TERMS: usize = 24;

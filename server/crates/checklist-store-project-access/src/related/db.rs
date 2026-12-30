@@ -2,7 +2,7 @@
 
 use super::input::RelatedQuery;
 use checklist_store_core::Error;
-use checklist_store_core::related_text::{CandidateInput, QueryTokens, SeedRel};
+use checklist_store_workspace_queries::related_text::{CandidateInput, QueryTokens, SeedRel};
 use checklist_store_projects::{ReadError, checkpoint::hidden_message_ids};
 use serde_json::{Value, json};
 use sqlx::PgConnection;

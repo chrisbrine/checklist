@@ -1,11 +1,7 @@
-use super::{ActivitySubject, Coverage, Cursor, PAGE_ROWS, stream::PageScan};
-use checklist_domain::identity::{
-    Audience, BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid,
-    identifier_valid,
-};
-use checklist_store_activity::ticket_deltas;
+use super::{Cursor, PAGE_ROWS, stream::PageScan};
+use checklist_domain::identity::BrowserCapability;
+use checklist_store_activity::{BrowserCoverage, ticket_deltas};
 use checklist_store_core::Error;
-use serde::Serialize;
 use sqlx::PgConnection;
 
 pub(super) struct BrowserChange<'a> {
@@ -14,60 +10,6 @@ pub(super) struct BrowserChange<'a> {
     pub projections: &'a [String],
     pub tickets: &'a [(String, Option<i64>)],
     pub reserved_bytes: usize,
-}
-
-type Project = (String, i64, Vec<BrowserCapability>);
-
-// Browser event coverage stays within the native coverage ceiling (CL-592).
-const _: () = assert!(BROWSER_PROJECT_LIMIT <= super::MAX_PROJECTS);
-
-/// The event scope plus every project the reader can see (`visible`, project
-/// and grant generation), so a change in the visible set, even among projects
-/// without `events_read`, changes the stream authority and resets the stream.
-#[derive(Clone, Serialize)]
-pub(super) struct BrowserCoverage {
-    projects: Vec<Project>,
-    selector: Option<String>,
-    visible: Vec<(String, i64)>,
-}
-
-impl Coverage {
-    pub fn browser(
-        subject: ActivitySubject,
-        mut projects: Vec<Project>,
-        selector: Option<&str>,
-        mut visible: Vec<(String, i64)>,
-    ) -> Result<Self, Error> {
-        projects.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        visible.sort_unstable();
-        if subject.audience() != Audience::Browser
-            || projects.len() > BROWSER_PROJECT_LIMIT
-            || visible.len() > BROWSER_PROJECT_LIMIT
-            || projects.windows(2).any(|pair| pair[0].0 == pair[1].0)
-            || projects.iter().any(|(id, generation, capabilities)| {
-                !identifier_valid(id)
-                    || *generation < 1
-                    || !browser_capabilities_valid(capabilities)
-                    || !capabilities.contains(&BrowserCapability::EventsRead)
-                    || selector.is_some_and(|selector| selector != id)
-            })
-        {
-            return Err(Error::Unauthorized);
-        }
-        Ok(Self {
-            subject,
-            projects: projects
-                .iter()
-                .map(|(id, generation, _)| (id.clone(), *generation))
-                .collect(),
-            designation: None,
-            browser: Some(BrowserCoverage {
-                projects,
-                selector: selector.map(str::to_owned),
-                visible,
-            }),
-        })
-    }
 }
 
 pub(super) async fn scan(
@@ -89,7 +31,7 @@ pub(super) async fn scan(
     };
     let ids = |capability| {
         scope
-            .projects
+            .projects()
             .iter()
             .filter(|(_, _, caps)| caps.contains(&capability))
             .map(|(id, _, _)| id.as_str())

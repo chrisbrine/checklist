@@ -6,7 +6,7 @@ mod scope;
 use crate::{AuthError, IdentityService};
 use checklist_domain::identity::{Audience, BrowserCapability};
 use checklist_store_core::{Error, Identity, Lane};
-use checklist_store_identity_service::activity::{ActivityRequest, AuthorizeActivity, Coverage};
+use crate::activity::{ActivityRequest, AuthorizeActivity, Coverage};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};

@@ -51,7 +51,7 @@ async fn a_revoked_wildcard_delivery_cannot_reappear_after_reenrollment() {
 async fn primary_grant_revocation_fences_sibling_and_wildcard_routes() {
     let case = Case::new("claude", true, true).await;
     let wildcard = case.http.create_project(&case.fixture).await;
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     let access = &case.machine.access_token;
     let (scope, before) = service.delivery_hint_page(access, None).await.unwrap();
     for project in [OTHER_PROJECT, &wildcard] {

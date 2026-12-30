@@ -227,18 +227,15 @@ fn revision(data: &Value, key: &str, default: i64) -> i64 {
 }
 
 async fn attach_external_refs(db: &mut PgConnection, project: &str, task: &str, result: &mut Value) -> Result<(), ReadError> {
+    let clear_planned = result["task"]["archived"] == true || result["task"]["trashed"] == true
+        || result["task"]["status_category"].as_str().is_some_and(checklist_domain::tickets::closing);
     let mut cards = if result["task"]["purged"] == true {
         Vec::new()
     } else {
-        checklist_integration_writeback::review_context_external_cards(db, project, task).await.map_err(|_| Error::Conflict)?
+        checklist_store_core::integration_hooks::review_context_external_cards(db, project, task, clear_planned).await?
     };
-    if result["task"]["archived"] == true || result["task"]["trashed"] == true
-        || result["task"]["status_category"].as_str().is_some_and(checklist_domain::tickets::closing)
-    {
-        cards.iter_mut().for_each(|card| card.item.planned = None);
-    }
     cards.truncate(50);
-    result["external_refs"] = json!(cards);
+    result["external_refs"] = json!(cards.into_iter().map(|c| c.value).collect::<Vec<_>>());
     Ok(())
 }
 

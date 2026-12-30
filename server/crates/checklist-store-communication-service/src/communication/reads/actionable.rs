@@ -75,9 +75,9 @@ fn build_actionable_payload(
     );
     let next_cursor = page
         .has_more
-        .then(|| checklist_store_cursors::seal_page(page.watermark, binding, now, key))
+        .then(|| checklist_store_core::cursors::seal_page(page.watermark, binding, now, key))
         .transpose()?;
-    let since_cursor = checklist_store_cursors::seal_page(page.watermark, binding, now, key)?;
+    let since_cursor = checklist_store_core::cursors::seal_page(page.watermark, binding, now, key)?;
     let recovery = if native_recovery.is_empty() {
         guidance.recovery_entries
     } else {

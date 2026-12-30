@@ -1,6 +1,6 @@
 mod policy;
 
-use super::{AgentAction, ReadContext, ReceiptAddress, audience, caller, receipts};
+use super::{AgentAction, ReceiptAddress, ServiceRead, audience, caller, receipts};
 use checklist_domain::identity::Audience;
 use checklist_store_admission::{
     BoundReceiptError, BoundReceiptQuery, BoundReceiptRead, CommandId, CommandScope, Receipt,
@@ -15,7 +15,7 @@ use policy::{InTxPolicy, read_agent_receipt};
 use serde_json::{Value, value::RawValue};
 use sqlx::{PgConnection, Postgres, Transaction};
 
-impl ReadContext<'_> {
+impl ServiceRead<'_> {
     /// Resolve, authorize, lock and hydrate one caller receipt inside a single authenticated transaction.
     pub async fn read_bound_receipt(
         &self,

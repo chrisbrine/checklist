@@ -29,9 +29,7 @@ pub use checklist_store_owner::request_detail::{
 pub use cursor::WorkspaceCursorKey;
 
 use checklist_domain::identity::{Audience, Digest};
-use checklist_store_activity_service::activity::{
-    ActivityRequest, ActivitySubject, AuthorizeActivity,
-};
+use checklist_store_activity::{ActivityRequest, ActivitySubject, AuthorizeActivity};
 use checklist_store_core::{AuthError, Error, Identity, Lane, Primary};
 use checklist_store_projects::ReadError;
 use ring::digest::{Context, SHA256};

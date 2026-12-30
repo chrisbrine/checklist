@@ -95,7 +95,7 @@ async fn enroll_peer(case: &Case, label: &str) -> checklist_store_identity::Cred
 }
 
 async fn drain_hints(case: &Case, after: i64) -> (i64, Vec<DeliveryHint>) {
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     let access = &case.machine.access_token;
     let (scope, _) = service.delivery_hint_page(access, None).await.unwrap();
     let mut cursor = after;
@@ -302,7 +302,6 @@ async fn container_wake_context_covers_all_routed_note_types_and_sanitizes_body(
     let (_, start) = case
         .fixture
         .service
-        .access_handle()
         .delivery_hint_page(&case.machine.access_token, None)
         .await
         .unwrap();
@@ -334,7 +333,6 @@ async fn container_wake_context_covers_all_routed_note_types_and_sanitizes_body(
     let (_, desktop_start) = desktop
         .fixture
         .service
-        .access_handle()
         .delivery_hint_page(&desktop.machine.access_token, None)
         .await
         .unwrap();

@@ -5,7 +5,7 @@ use crate::families::{self, Tool, find_tool};
 #[cfg(test)]
 use crate::schema;
 #[cfg(test)]
-use checklist_store_runtime::identity::AgentAction;
+use checklist_domain::agent_actions::AgentAction;
 #[cfg(test)]
 use serde_json::Value;
 use serde_json::json;

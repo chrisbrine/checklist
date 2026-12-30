@@ -54,8 +54,8 @@ pub(super) async fn fetch_scoped_events(
     }
     let viewer = Viewer {
         owner: coverage.owner(),
-        session: coverage.subject.issuer_id(),
-        generation: coverage.subject.generation(),
+        session: coverage.subject().issuer_id(),
+        generation: coverage.subject().generation(),
     };
     let rows = if active.len() == 1 && head_seq.saturating_sub(after_seq) <= raw_limit * 2 {
         let t = active[0];

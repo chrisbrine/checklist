@@ -93,7 +93,7 @@ impl MediaObjects {
 
     pub async fn verify_approval(
         &self,
-        attachment: &checklist_store_identity_service::assembly::attachment_sources::ApprovalAttachment,
+        attachment: &checklist_store_identity_access::assembly::attachment_sources::ApprovalAttachment,
     ) -> bool {
         self.inner
             .verify_approval(

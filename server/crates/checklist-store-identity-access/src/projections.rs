@@ -1,15 +1,12 @@
 use super::{AgentAction, AuthError, IdentityService, Subject};
-use checklist_domain::identity::Audience;
-use checklist_store_core::{Error, Lane, agent_actions::catalog_permissions_from};
-use checklist_store_identity_service::assembly::session_views::{
-    CursorKey, SessionPage, session_projection, session_rows,
-};
-use checklist_store_identity_service::assembly::{
-    BoundReceiptError, BoundReceiptQuery, BoundReceiptRead, ReceiptAddress, ReceiptLocator,
+use crate::assembly::session_views::{CursorKey, SessionPage, session_projection, session_rows};
+use crate::assembly::{
     attachment_sources::{self, ApprovalAttachment},
     audience,
     live_actions::{self, read_action},
 };
+use checklist_domain::identity::Audience;
+use checklist_store_core::{Error, Lane, agent_actions::catalog_permissions_from};
 use checklist_store_projects::{
     ReadError, ResourceView, compatibility_policy::preview_policy, resource_etag,
 };
@@ -51,11 +48,22 @@ impl IdentityService {
     }
 
     pub fn session_list<'a>(
-        &'a self, access: &'a str, project: &'a str, args: &'a Value, key: &'a CursorKey,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ReadError>> + Send + 'a>> {
+        &'a self,
+        access: &'a str,
+        project: &'a str,
+        args: &'a Value,
+        key: &'a CursorKey,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ReadError>> + Send + 'a>>
+    {
         Box::pin(self.session_list_inner(access, project, args, key))
     }
-    async fn session_list_inner(&self, access: &str, project: &str, args: &Value, key: &CursorKey) -> Result<Value, ReadError> {
+    async fn session_list_inner(
+        &self,
+        access: &str,
+        project: &str,
+        args: &Value,
+        key: &CursorKey,
+    ) -> Result<Value, ReadError> {
         let page = SessionPage::parse(args, key, access)?;
         let task = args
             .get("task_id")
@@ -81,11 +89,20 @@ impl IdentityService {
         session_projection(sessions, &page)
     }
     pub fn policy_preview<'a>(
-        &'a self, access: &'a str, project: &'a str, args: &'a Value,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ReadError>> + Send + 'a>> {
+        &'a self,
+        access: &'a str,
+        project: &'a str,
+        args: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ReadError>> + Send + 'a>>
+    {
         Box::pin(self.policy_preview_inner(access, project, args))
     }
-    async fn policy_preview_inner(&self, access: &str, project: &str, args: &Value) -> Result<Value, ReadError> {
+    async fn policy_preview_inner(
+        &self,
+        access: &str,
+        project: &str,
+        args: &Value,
+    ) -> Result<Value, ReadError> {
         let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
         bound_grants(
             &mut tx,
@@ -110,15 +127,26 @@ impl IdentityService {
     }
 
     pub fn my_work_with_cursor<'a>(
-        &'a self, access: &'a str, args: &'a Value, key: &'a [u8; 32], cursor: Option<&'a CursorKey>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ReadError>> + Send + 'a>> {
+        &'a self,
+        access: &'a str,
+        args: &'a Value,
+        key: &'a [u8; 32],
+        cursor: Option<&'a CursorKey>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ReadError>> + Send + 'a>>
+    {
         Box::pin(self.my_work_with_cursor_inner(access, args, key, cursor))
     }
-    async fn my_work_with_cursor_inner(&self, access: &str, args: &Value, key: &[u8; 32], cursor: Option<&CursorKey>) -> Result<Value, ReadError> {
-        use checklist_store_agent_service::my_work::{MyWorkCaller, MyWorkQuery, read_my_work};
-        use checklist_store_identity_service::activity::{
+    async fn my_work_with_cursor_inner(
+        &self,
+        access: &str,
+        args: &Value,
+        key: &[u8; 32],
+        cursor: Option<&CursorKey>,
+    ) -> Result<Value, ReadError> {
+        use crate::activity::{
             ChangesCursorOrigin, ChangesScopeTarget, mint_scoped_changes_continuation,
         };
+        use checklist_store_agent_service::my_work::{MyWorkCaller, MyWorkQuery, read_my_work};
         let query = MyWorkQuery::from_args(args)?;
         let aud = audience(access)?;
         let (mut tx, s) = self.scoped_snapshot(access, aud).await?;
@@ -235,67 +263,6 @@ impl IdentityService {
         tx.commit().await?;
         Ok(catalog_permissions_from(live.as_ref(), tools))
     }
-
-    /// Resolve only the caller's canonical journal row. The resulting
-    /// method and scope select the authorization used to read the receipt.
-    pub async fn receipt_address(
-        &self,
-        access: &str,
-        locator: ReceiptLocator,
-    ) -> Result<ReceiptAddress, AuthError> {
-        self.read_context().receipt_address(access, locator).await
-    }
-
-    pub async fn receipt_response_coverage(
-        &self,
-        access: &str,
-        address: &ReceiptAddress,
-        actions: Option<&[AgentAction]>,
-    ) -> Result<impl Eq + Send + Sync + use<>, AuthError> {
-        self.read_context()
-            .receipt_response_coverage(access, address, actions)
-            .await
-    }
-
-    pub async fn read_bound_receipt(
-        &self,
-        query: BoundReceiptQuery<'_>,
-        actions_for: impl FnOnce(&str) -> Vec<AgentAction>,
-        on_authorized: impl FnOnce(),
-    ) -> Result<BoundReceiptRead, BoundReceiptError> {
-        self.read_context()
-            .read_bound_receipt(query, actions_for, on_authorized)
-            .await
-    }
-    pub async fn raw_bound_message(
-        &self,
-        access: &str,
-        project: Option<&str>,
-        receipt: &checklist_store_admission::Receipt,
-    ) -> Result<Option<Box<serde_json::value::RawValue>>, AuthError> {
-        self.read_context()
-            .raw_bound_message(access, project, receipt)
-            .await
-    }
-    pub fn compatibility_read<'a>(
-        &'a self, access: &'a str, project: Option<&'a str>, method: &'static str, args: &'a Value,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, checklist_store_projects::ReadError>> + Send + 'a>> {
-        Box::pin(self.compatibility_read_inner(access, project, method, args))
-    }
-    async fn compatibility_read_inner(&self, access: &str, project: Option<&str>, method: &'static str, args: &Value) -> Result<Value, checklist_store_projects::ReadError> {
-        self.read_context()
-            .compatibility_read(access, project, method, args)
-            .await
-    }
-
-    pub(crate) fn read_context(
-        &self,
-    ) -> checklist_store_identity_service::assembly::ReadContext<'_> {
-        checklist_store_identity_service::assembly::ReadContext {
-            primary: &self.primary,
-            credentials: self.credentials(),
-        }
-    }
 }
 pub(crate) async fn bound_grants(
     db: &mut PgConnection,
@@ -303,7 +270,7 @@ pub(crate) async fn bound_grants(
     project: Option<&str>,
     action: Option<AgentAction>,
 ) -> Result<Vec<(String, i64)>, Error> {
-    checklist_store_identity_service::assembly::authorization::grants(
+    crate::assembly::authorization::grants(
         db,
         &super::owner::credential_identity(subject),
         project,

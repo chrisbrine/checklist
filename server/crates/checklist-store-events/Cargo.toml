@@ -8,7 +8,7 @@ rust-version.workspace = true
 [dependencies]
 checklist-store-core = { path = "../checklist-store-core" }
 serde_json.workspace = true
-sqlx = { workspace = true, features = ["json", "time"] }
+sqlx = { workspace = true, features = ["json", "macros", "time", "uuid"] }
 time.workspace = true
 uuid.workspace = true
 

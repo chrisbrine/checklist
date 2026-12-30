@@ -4,7 +4,7 @@ use super::db::{CandidateTicketRow, LoadedImpact};
 use super::input::ImpactQuery;
 use super::model::{PathHit, RelationSignal, TicketProfile};
 use super::paths::{PathSignals, ProposedPath, batch_scope_paths, match_stored_path};
-use checklist_store_core::related_text::acceptance_texts;
+use checklist_store_workspace_queries::related_text::acceptance_texts;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 

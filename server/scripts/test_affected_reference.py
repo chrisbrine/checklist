@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import affected
-from affected_reference_retired import active_selections, is_retired_path
+from affected_reference_retired import DECOUPLED, DECOUPLED_GATES, MERGED_SUCCESSORS, active_selections, is_retired_path
 from affected_store import STORE_CORE, STORE_FOUNDATION, is_store_area
 from test_affected_store import independent_required_gates
 
@@ -24,8 +24,6 @@ from test_affected_store import independent_required_gates
 REFERENCE = "efa9a1e9a6ceef390f5db3f1a14638fdcaee7772"
 MODES = ("build", "test", "check")
 STORE = "checklist-store"
-DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-operations", "checklist-object-recovery", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
-DECOUPLED_GATES = {"checklist-objects", "checklist-transfer-edge", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
 EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
 # object_lifecycle reads the same fixture file as the others. Until CL-822 a Cargo run of its own hid that.
 EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention", "object_lifecycle", "backup_capture", "incremental_backups", "upload_reconcile"}
@@ -162,6 +160,8 @@ def map_successors(selections, current_packages, core_dependents):
             if not store_successors:
                 raise AssertionError(f"No successor crates for {item[2]}")
             yield from ((item[0], item[1], name, *item[3:]) for name in store_successors)
+        elif item[2] in MERGED_SUCCESSORS:
+            yield from ((item[0], item[1], name, *item[3:]) for name in MERGED_SUCCESSORS[item[2]])
         else:
             raise AssertionError(f"No successor crates for {item[2]}")
 

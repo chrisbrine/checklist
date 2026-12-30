@@ -264,7 +264,7 @@ pub async fn apply_settings_patch(
             .await?;
     }
     if let Some(settings) = &patch.work_health_settings {
-        checklist_store_activity_service::activity::validate_settings(settings)?;
+        checklist_store_activity::health::validate_settings(settings)?;
         let new = sqlx::query(
             "UPDATE checklist.projects SET details=details || jsonb_build_object(
                'work_health_settings',$2::jsonb,'work_health_generation',settings_revision::text,
@@ -343,7 +343,7 @@ pub fn prepare(save: SettingsInput<'_>, patch: SettingsPatch) -> Result<Prepared
         args["ticket_cleanup"] = json!(policy);
     }
     if let Some(settings) = &patch.work_health_settings {
-        checklist_store_activity_service::activity::validate_settings(settings)?;
+        checklist_store_activity::health::validate_settings(settings)?;
         args["work_health_settings"] = settings.clone();
     }
     if let Some(tag) = save.if_match {

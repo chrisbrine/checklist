@@ -1,17 +1,16 @@
 //! Activity route metadata, bounded SSE and compatibility request shapes.
 
 mod history;
-mod stream;
 
-pub use checklist_api_base::stream::set_sse_transport_headers;
+pub use checklist_api_base::stream::{
+    HEARTBEAT, SEND_BUDGET, StreamAuthority, set_sse_transport_headers,
+};
 pub use history::history_response;
-pub use stream::{Events, HEARTBEAT, SEND_BUDGET, StreamAuthority};
 
 #[cfg(feature = "difftest-fixture")]
-use axum::http::HeaderMap;
 use axum::{
     Json,
-    http::StatusCode,
+    http::HeaderMap,
     response::{IntoResponse, Response},
 };
 use checklist_store_activity_service::activity::HistorySubject;
@@ -66,20 +65,6 @@ pub fn health_response(view: ResourceView, headers: &HeaderMap) -> Response {
     checklist_api_base::conditional_read(headers, &view.etag, true, || {
         Json(view.data).into_response()
     })
-}
-
-fn refused(error: Error) -> Response {
-    let (status, details) = match error {
-        Error::InvalidInput => (StatusCode::BAD_REQUEST, json!({})),
-        Error::Unauthorized => (StatusCode::FORBIDDEN, json!({})),
-        Error::CursorReset => (StatusCode::CONFLICT, json!({"reason":RESET})),
-        _ => (StatusCode::SERVICE_UNAVAILABLE, json!({})),
-    };
-    (
-        status,
-        Json(json!({"error":{"code":error.code(),"details":details}})),
-    )
-        .into_response()
 }
 
 #[cfg(feature = "difftest-fixture")]

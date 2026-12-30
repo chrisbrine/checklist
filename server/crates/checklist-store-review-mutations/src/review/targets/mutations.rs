@@ -32,7 +32,7 @@ pub(in crate::review) async fn submit(db: &mut PgConnection, work: &mut Review<'
     require_acceptance_revision(args, acceptance)?;
     directions::validate(db, work, args).await?;
     let (policy, gates) = resolve_submit_policy(work, &attempt)?;
-    let external_note = checklist_integration_writeback::parse_external_note_arg(args)
+    let external_note = checklist_store_core::integration_hooks::parse_external_note_arg(args)
         .map_err(|reason| Fault::Rule("INVALID_INPUT", json!({"field":"external_note","reason":reason})))?;
     let contributors = authority::implementation_contributors(db, work.project, work.task).await?;
     let evidence = evidence::submission(db, work, args, &attempt, &contributors, &policy).await?;

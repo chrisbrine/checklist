@@ -199,8 +199,8 @@ async fn scan_events(
         .bind(PAGE_ROWS)
         .bind(&projects)
         .bind(coverage.owner())
-        .bind(coverage.subject.issuer_id())
-        .bind(coverage.subject.generation())
+        .bind(coverage.subject().issuer_id())
+        .bind(coverage.subject().generation())
         .fetch(db);
     let mut scan = PageScan::new(after, false);
     let reserved_bytes = CONTROL_FRAME_BYTES * (1 + usize::from(replaying));

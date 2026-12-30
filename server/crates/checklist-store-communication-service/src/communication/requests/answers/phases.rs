@@ -140,20 +140,21 @@ pub(super) async fn gate(
     let complete = input.complete;
     let gate = if complete && request.details["review_request_id"].is_string() {
         let hooks = hooks.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-        let decision = checklist_store_review_mutations::review::apply_human_answer_with_context(
-            db,
-            work.project,
-            &request.id,
-            response,
-            owner,
-            checklist_store_review_mutations::review::HumanAnswerContext {
-                store: hooks.store,
-                args,
-                archives: &hooks.archives,
-            },
-        )
-        .await
-        .map_err(review_fault)?;
+        let decision = hooks
+            .gate
+            .apply_answer(
+                db,
+                HumanAnswerInput {
+                    project: work.project,
+                    request: &request.id,
+                    response,
+                    owner,
+                    store: hooks.store,
+                    args,
+                },
+            )
+            .await
+            .map_err(review_fault)?;
         work.events.extend(decision.events);
         Some(decision.outcome)
     } else {

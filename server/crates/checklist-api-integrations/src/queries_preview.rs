@@ -8,7 +8,7 @@ use checklist_integration_core::{
 };
 use checklist_integration_edge::{EdgeOperation, EdgeOperationResult};
 use checklist_store_core::{Error as StoreError, Lane};
-use checklist_store_identity_service::assembly::authorization::grants;
+use checklist_store_identity_access::assembly::authorization::grants;
 use checklist_store_integrations::{ConnectionRecord, items::lookup_latest_external_items};
 use checklist_store_routing::designation;
 use serde::Deserialize;

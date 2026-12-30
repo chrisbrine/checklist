@@ -1,4 +1,4 @@
-use super::{AgentAction, ReadContext, audience, authorization::grants};
+use super::{AgentAction, ReadContext, ServiceRead, audience, authorization::grants};
 use checklist_object_operations::backend::Maintenance;
 use checklist_store_admission::CommandId;
 use checklist_store_core::{Lane, Primary};
@@ -28,13 +28,13 @@ pub struct SourceArchiveInput<'a> {
     pub command: Option<CommandId>,
 }
 
-impl ReadContext<'_> {
+impl ServiceRead<'_> {
     pub async fn prepare_source_archives(
         &self,
         backend: Option<&Maintenance>,
         input: SourceArchiveInput<'_>,
     ) -> SourceArchives {
-        prepare_source_archives(self, backend, input).await
+        prepare_source_archives(&self.0, backend, input).await
     }
     pub async fn release_source_archives(&self, archives: SourceArchives) {
         release_source_archives(self.primary, archives).await

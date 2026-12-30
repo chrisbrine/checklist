@@ -96,13 +96,13 @@ pub async fn read(db: &mut PgConnection, request: Page<'_>) -> Result<Value, Err
     .to_string();
     let offset = args["cursor"]
         .as_str()
-        .map(|cursor| checklist_store_cursors::open_page(cursor, &binding, now, request.key))
+        .map(|cursor| checklist_store_core::cursors::open_page(cursor, &binding, now, request.key))
         .transpose()?
         .unwrap_or(0);
     let (entries, more) = read_entries(db, project, receipt, section, offset, limit).await?;
     let cursor = more
         .then(|| {
-            checklist_store_cursors::seal_page(
+            checklist_store_core::cursors::seal_page(
                 offset + entries.len() as i64,
                 &binding,
                 now,

@@ -7,8 +7,8 @@ use crate::{
     identity::{Subject, VerifiedOwner},
     projects::ReadError,
 };
+use checklist_store_admission::DirectionProof;
 use checklist_store_communication_service::communication as service;
-use checklist_store_review_mutations::review::DirectionProof;
 pub(crate) use messages::TerminalNotes;
 pub use messages::{ProtectedMessage, append_protected, pickup};
 use serde_json::Value;
@@ -77,21 +77,25 @@ pub(crate) async fn apply_with_approval(
         identity: approval.store.identity,
         admission_key: &approval.store.admission_key,
     });
-    let prepared = approval
-        .zip(direction.as_ref())
-        .map(|(approval, direction)| service::ApprovalContext {
-            store: direction,
-            archives: approval.archives.clone(),
-            inspected: approval
-                .inspected
-                .as_ref()
-                .map(|proof| InspectedAttachment {
-                    project: proof.project,
-                    task: proof.task,
-                    attachment: proof.attachment,
-                    digest: proof.digest,
-                }),
-        });
+    let gate = approval
+        .map(|approval| checklist_store_identity_service::ReviewHumanGate(&approval.archives));
+    let prepared =
+        approval
+            .zip(direction.as_ref())
+            .zip(gate.as_ref())
+            .map(|((approval, direction), gate)| service::ApprovalContext {
+                store: direction,
+                gate,
+                inspected: approval
+                    .inspected
+                    .as_ref()
+                    .map(|proof| InspectedAttachment {
+                        project: proof.project,
+                        task: proof.task,
+                        attachment: proof.attachment,
+                        digest: proof.digest,
+                    }),
+            });
     service::apply_with_approval(db, method, project, args, author, prepared.as_ref()).await
 }
 

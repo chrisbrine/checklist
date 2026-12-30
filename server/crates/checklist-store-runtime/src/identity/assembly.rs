@@ -4,7 +4,7 @@ mod activity;
 mod communication;
 mod workflow_reads;
 pub use activity::ActivityAuthority;
-pub use checklist_store_identity_access::CompatibilityRequest;
+pub use checklist_store_identity_service::CompatibilityRequest;
 
 use super::{AuthError, IdentityService, Subject};
 use crate::{

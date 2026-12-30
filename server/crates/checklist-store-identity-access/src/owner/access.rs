@@ -1,5 +1,5 @@
 use super::*;
-use checklist_store_identity_service::assembly::authorization as service;
+use crate::assembly::authorization as service;
 
 pub async fn project_generation(
     db: &mut PgConnection,

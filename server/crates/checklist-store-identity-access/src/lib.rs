@@ -1,14 +1,12 @@
 //! Credential-bound admission for store services scoped to a verified primary.
 
+pub mod assembly;
 pub mod broker;
 pub mod browser;
-mod compatibility;
 mod container_workspace;
 mod credential_routes;
-pub mod desktop_observations;
 mod inbox_snapshot;
 mod mcp_auth;
-pub mod native_handoff;
 pub mod owner;
 mod pending_notes;
 mod projections;
@@ -27,11 +25,72 @@ pub use checklist_store_identity::{
     ApprovedEnrollment, AuthError, Challenge, Credentials, OperatorAuthority, PairFinish,
     PairStart, ReauthenticateFinish, RefreshFinish,
 };
-pub use compatibility::CompatibilityRequest;
 pub use credential_routes::Subject;
 pub use owner::{
     AgentAction, AgentCommand, CommandFuture, Mutation, OwnerCommand, OwnerHeaders, VerifiedOwner,
+    WorkflowPrepare,
 };
+
+/// Snapshot and cursor types for credential-bound resource projections.
+pub mod activity {
+    use checklist_domain::identity::Audience;
+    use checklist_store_activity_service::activity::mint_changes_continuation;
+    pub use checklist_store_activity_service::activity::{
+        ActivityRequest, ActivitySubject, AuthorizeActivity, ChangesCursorOrigin,
+        ChangesScopeTarget, Coverage, Cursor, CursorKey, prepare_covered_bootstrap,
+    };
+    use checklist_store_core::Error;
+    use checklist_store_projects::ReadError;
+    use serde_json::{Value, json};
+    use sqlx::PgConnection;
+
+    pub async fn mint_scoped_changes_continuation(
+        ctx: &crate::assembly::ReadContext<'_>,
+        db: &mut PgConnection,
+        (access, aud): (&str, Audience),
+        key: &CursorKey,
+        (target, origin): (ChangesScopeTarget<'_>, ChangesCursorOrigin),
+    ) -> Result<Value, ReadError> {
+        let project = match target {
+            ChangesScopeTarget::Task { project_id, .. }
+            | ChangesScopeTarget::Triage { project_id, .. } => Some(project_id),
+            ChangesScopeTarget::MyWork { project_id, .. } => project_id,
+        };
+        let req = ActivityRequest {
+            method: "changes_list",
+            project,
+        };
+        let cov = match ctx.authorize_activity(db, access, aud, req).await {
+            Ok(c) if aud == Audience::Owner || !c.project_ids().is_empty() => Some(c),
+            Ok(_) | Err(Error::Unauthorized) => None,
+            Err(e) => return Err(e.into()),
+        };
+        mint_changes_continuation(
+            db,
+            cov.as_ref(),
+            ctx.primary.identity(),
+            key,
+            target,
+            origin,
+        )
+        .await
+    }
+
+    pub async fn workspace_projects(
+        db: &mut PgConnection,
+        projects: Vec<&str>,
+    ) -> Result<Value, Error> {
+        let rows: Vec<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('id',id,'project_id',id,'name',name,'revision',revision,
+             'key_prefix',key_prefix,'archived',archived,'context_revision',context_revision)
+         FROM checklist.projects WHERE id::text=ANY($1) AND NOT archived ORDER BY storage_order",
+        )
+        .bind(projects)
+        .fetch_all(db)
+        .await?;
+        Ok(json!({"projects":rows}))
+    }
+}
 
 pub struct IdentityService {
     primary: Arc<Primary>,
@@ -66,8 +125,27 @@ impl IdentityService {
         ))
     }
 
+    pub fn primary(&self) -> &Arc<Primary> {
+        &self.primary
+    }
+
+    pub fn admission(&self) -> &Arc<AdmissionStore> {
+        &self.admission
+    }
+
+    pub fn key_version(&self) -> i32 {
+        self.key_version
+    }
+
     pub fn credentials(&self) -> &CredentialsStore {
         &self.credentials
+    }
+
+    pub fn read_context(&self) -> assembly::ReadContext<'_> {
+        assembly::ReadContext {
+            primary: &self.primary,
+            credentials: self.credentials(),
+        }
     }
 
     pub async fn scoped_snapshot(
@@ -118,15 +196,14 @@ impl IdentityService {
         project: &str,
         actions: &[AgentAction],
     ) -> Result<(Subject, AgentAction, i64), AuthError> {
-        let (identity, action, generation) =
-            checklist_store_identity_service::assembly::mcp_auth::authorize_project_actions(
-                &self.read_context(),
-                self.primary_id(),
-                access,
-                project,
-                actions,
-            )
-            .await?;
+        let (identity, action, generation) = assembly::mcp_auth::authorize_project_actions(
+            &self.read_context(),
+            self.primary_id(),
+            access,
+            project,
+            actions,
+        )
+        .await?;
         Ok((Subject::from_credential(identity)?, action, generation))
     }
 }

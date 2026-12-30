@@ -1,9 +1,9 @@
 use checklist_store_core::Error;
+pub use checklist_store_core::payload::{read_raw_receipt_payload, read_receipt_payload};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-const MAX_RECEIPT_BYTES: usize = 16 * 1024 * 1024;
 const PART_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, PartialEq)]
@@ -19,54 +19,6 @@ impl ReceiptBody {
             Self::Payload(id) => (None, Some(*id)),
         }
     }
-}
-
-pub async fn read_receipt_payload(db: &mut PgConnection, id: Uuid) -> Result<Value, Error> {
-    let raw = read_raw_receipt_payload(db, id).await?;
-    serde_json::from_str(raw.get()).map_err(|_| Error::Conflict)
-}
-
-pub async fn read_raw_receipt_payload(
-    db: &mut PgConnection,
-    id: Uuid,
-) -> Result<Box<serde_json::value::RawValue>, Error> {
-    let (size, digest, count): (i64, Vec<u8>, i32) = sqlx::query_as(
-        "SELECT bytes::bigint,sha256::bytea,part_count FROM checklist.payloads WHERE id=$1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(Error::ResultExpired)?;
-    if !(1..=MAX_RECEIPT_BYTES as i64).contains(&size) || !(1..=64).contains(&count) {
-        return Err(Error::Conflict);
-    }
-    use futures_util::TryStreamExt;
-    let mut rows = sqlx::query_as::<_, (i32, Vec<u8>)>(
-        "SELECT ordinal,data FROM checklist.payload_parts
-        WHERE payload_id=$1 ORDER BY ordinal LIMIT $2",
-    )
-    .bind(id)
-    .bind(i64::from(count) + 1)
-    .fetch(db);
-    let mut ordinal = 0;
-    let mut bytes = Vec::with_capacity(size as usize);
-    while let Some((position, part)) = rows.try_next().await? {
-        if position != ordinal || bytes.len().saturating_add(part.len()) > size as usize {
-            return Err(Error::Conflict);
-        }
-        bytes.extend_from_slice(&part);
-        ordinal += 1;
-    }
-    if ordinal != count {
-        return Err(Error::Conflict);
-    }
-    if bytes.len() != size as usize
-        || ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref() != digest
-    {
-        return Err(Error::Conflict);
-    }
-    serde_json::value::RawValue::from_string(String::from_utf8(bytes).map_err(|_| Error::Conflict)?)
-        .map_err(|_| Error::Conflict)
 }
 
 /// Use the existing payload table for exact UTF-8 text and excess inline JSON.

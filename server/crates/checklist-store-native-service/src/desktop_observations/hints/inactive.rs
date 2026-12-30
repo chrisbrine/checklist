@@ -3,9 +3,7 @@ use super::super::{
     DesktopProvider, DesktopTransaction, NativePolicy, Target, container_scope,
     require_scoped_target,
 };
-use checklist_store_communication_service::communication::{
-    NativeRefusalNotice, native_refusal_notice,
-};
+use checklist_store_communication::messages::{NativeRefusalNotice, native_refusal_notice};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_events::finish_transaction;
 use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};

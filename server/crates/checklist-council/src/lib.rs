@@ -1,6 +1,5 @@
 //! Council state transitions on one implementation attempt. Never refresh a pinned roster.
 mod roster;
-pub use roster::profile;
 use serde_json::{Value, json};
 
 pub fn requirement(ticket: &Value) -> Option<&str> {

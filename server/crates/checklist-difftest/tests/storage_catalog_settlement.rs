@@ -4,7 +4,9 @@
 pub mod identity_fixture;
 
 use axum::{Router, extract::State, http::StatusCode, routing::head};
-use checklist_api_objects::object_routes::{AttachmentCommand, AttachmentCommandFailure, ObjectCommands};
+use checklist_api_objects::object_routes::{
+    AttachmentCommand, AttachmentCommandFailure, ObjectCommands,
+};
 use checklist_object_operations::{
     backend::{BucketNames, Maintenance, MaintenanceEndpoint},
     versions::Objects,
@@ -161,30 +163,35 @@ async fn historical_catalog_rejects_a_locator_changed_during_probe() {
     assert_eq!(h.settle(selection(2)).await.unwrap()["revision"], 2);
 }
 
-async fn assert_wrong_scope(h: &Harness, args: &Value) {
-    let foreign = sign_command(&h.fixture, SETTLE, Some(OTHER_PROJECT), args).await;
-    sqlx::query(
-        "UPDATE checklist.project_grants SET revoked_at=now() WHERE project_id=$1 AND issuer_id=$2",
-    )
-    .bind(OTHER_PROJECT)
-    .bind(OWNER_ID)
-    .execute(&h.fixture.pool)
-    .await
-    .unwrap();
-    let result = h
-        .commands
-        .attachment(
-            &h.fixture.owner.access_token,
-            OTHER_PROJECT,
-            AttachmentCommand::settle_storage(args.clone()).unwrap(),
-            foreign.mutation(),
+fn assert_wrong_scope<'a>(
+    h: &'a Harness,
+    args: &'a Value,
+) -> futures_util::future::BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let foreign = sign_command(&h.fixture, SETTLE, Some(OTHER_PROJECT), args).await;
+        sqlx::query(
+            "UPDATE checklist.project_grants SET revoked_at=now() WHERE project_id=$1 AND issuer_id=$2",
         )
-        .await;
-    assert!(matches!(
-        result.unwrap_err().status,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ));
-    assert_eq!(h.loss_count().await, 0);
+        .bind(OTHER_PROJECT)
+        .bind(OWNER_ID)
+        .execute(&h.fixture.pool)
+        .await
+        .unwrap();
+        let result = h
+            .commands
+            .attachment(
+                &h.fixture.owner.access_token,
+                OTHER_PROJECT,
+                AttachmentCommand::settle_storage(args.clone()).unwrap(),
+                foreign.mutation(),
+            )
+            .await;
+        assert!(matches!(
+            result.unwrap_err().status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ));
+        assert_eq!(h.loss_count().await, 0);
+    })
 }
 
 fn selection(revision: i64) -> Value {
@@ -235,19 +242,24 @@ impl Harness {
         }
     }
 
-    async fn settle(&self, args: Value) -> Result<Value, AttachmentCommandFailure> {
-        let proof = sign_command(&self.fixture, SETTLE, Some(PROJECT), &args).await;
-        let intent = AttachmentCommand::settle_storage(args)?;
-        let result = self
-            .commands
-            .attachment(
-                &self.fixture.owner.access_token,
-                PROJECT,
-                intent,
-                proof.mutation(),
-            )
-            .await?;
-        Ok(result["data"].clone())
+    fn settle<'a>(
+        &'a self,
+        args: Value,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AttachmentCommandFailure>> {
+        Box::pin(async move {
+            let proof = sign_command(&self.fixture, SETTLE, Some(PROJECT), &args).await;
+            let intent = AttachmentCommand::settle_storage(args)?;
+            let result = self
+                .commands
+                .attachment(
+                    &self.fixture.owner.access_token,
+                    PROJECT,
+                    intent,
+                    proof.mutation(),
+                )
+                .await?;
+            Ok(result["data"].clone())
+        })
     }
 
     async fn list(&self) -> Value {

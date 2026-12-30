@@ -11,8 +11,9 @@ use super::{
     retirement_safe, transition, validate_transition,
 };
 use checklist_domain::identity::Digest;
-use checklist_store_admission::{proof::CommandId, read_receipt_payload};
-use checklist_store_core::{Error, ticket_batch};
+use checklist_store_core::{
+    Error, command_id::CommandId, payload::read_receipt_payload, ticket_batch,
+};
 use checklist_store_projects::{Actor, CommandResult, Fault, epics, id, revision, string};
 use operation::perform;
 use serde_json::{Value, json};

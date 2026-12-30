@@ -1,7 +1,7 @@
 use super::super::retention::tests::refused;
 use super::state::{ActiveProjectScan, MAX_CACHED_PROJECTS, SweepState};
+use crate::production::retention_lifecycle::{PURGE_LIMIT, PurgeReceiptScan};
 use checklist_store_operations::maintenance::Sweep;
-use checklist_store_records_service::retention_records::{PURGE_LIMIT, PurgeReceiptScan};
 use std::ops::ControlFlow;
 use std::time::Duration;
 

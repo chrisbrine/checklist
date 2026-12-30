@@ -61,7 +61,7 @@ pub(in crate::review) async fn complete(
 ) -> Result<Value> {
     revision(args, work.revision()?)?;
     directions::validate(db, work, args).await?;
-    let external_note = checklist_integration_writeback::parse_external_note_arg(args)
+    let external_note = checklist_store_core::integration_hooks::parse_external_note_arg(args)
         .map_err(|reason| Fault::Rule("INVALID_INPUT", json!({"field":"external_note","reason":reason})))?;
     let manifest = targets::load_manifest(db, work, id(&args["current_manifest_id"])?).await?;
     if let Some(code) = completion_blocker(db, work, &manifest, false, None, false).await? {
@@ -105,9 +105,9 @@ pub(super) async fn finish_ticket(
         category: "done", attempt: None, manifest: Some(&manifest.id), details: &json!({"release_hold":null}), target_status: status,
     }).await?;
     work.reconcile(db, WorkEvent::Status).await?;
-    checklist_integration_writeback::enqueue_done_for_manifest(
+    checklist_store_core::integration_hooks::enqueue_done_for_manifest(
         db, work.project, work.task, work.revision()?, &manifest.details, external_note,
-    ).await.map_err(|_| Error::Conflict)?;
+    ).await?;
     work.event("task_completed", json!({"manifest_id":manifest.id}))?;
     Ok(())
 }

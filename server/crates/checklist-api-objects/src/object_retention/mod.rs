@@ -13,8 +13,7 @@ use checklist_store_admission::{
     CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
 };
 use checklist_store_backup_records::VerifiedBackup;
-use checklist_store_core::{AuthError, Error};
-use checklist_store_queues::{Job, enqueue_job};
+use checklist_store_core::{AuthError, Error, queues::{Job, enqueue_job}};
 use checklist_store_records_service::backup_records::publish_verified_backup;
 use checklist_store_runtime::identity::{IdentityService, Mutation, OwnerCommand};
 use serde::Deserialize;

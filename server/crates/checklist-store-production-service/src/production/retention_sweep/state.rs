@@ -1,8 +1,8 @@
-use checklist_store_core::{Error, Lane, Primary};
-use checklist_store_operations::maintenance::Sweep;
-use checklist_store_records_service::retention_records::{
+use crate::production::retention_lifecycle::{
     PURGE_LIMIT, PurgeReceiptScan, ReadyPurgeTicket, SharedPreviews,
 };
+use checklist_store_core::{Error, Lane, Primary};
+use checklist_store_operations::maintenance::Sweep;
 use checklist_store_retention::retention_records::DueTicket;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;

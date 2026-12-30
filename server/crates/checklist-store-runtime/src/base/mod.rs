@@ -12,12 +12,12 @@ use std::sync::Arc;
 
 use crate::admission::AdmissionKey;
 
+#[cfg(test)]
+pub(crate) use checklist_store_admission::promotion::CutoverProof;
 pub(crate) use checklist_store_core::Lane;
 pub use checklist_store_core::{
     Error, Identity, InitialMode, SqlState, lock_record_order, postgres,
 };
-#[cfg(test)]
-pub(crate) use checklist_store_admission::promotion::CutoverProof;
 
 pub struct Store {
     pub(crate) primary: Arc<Primary>,
@@ -62,6 +62,12 @@ impl Store {
         admission_key: AdmissionKey,
         integrations: IntegrationStore,
     ) -> Self {
+        checklist_store_core::integration_hooks::register_writeback(
+            &checklist_integration_writeback::RUNTIME_HOOKS,
+        );
+        checklist_store_core::integration_hooks::register_diagnostics(
+            &checklist_integration_runner::DIAGNOSTICS_HOOK,
+        );
         let (identity, primary, admission_key) = (
             primary.identity(),
             Arc::new(primary),

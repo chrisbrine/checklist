@@ -34,7 +34,6 @@ PACKAGES = [
     package("checklist-store", ["checklist-store-runtime"]),
     package("checklist-server", ["checklist-store"]),
     package("checklist-transfer-edge"),
-    package("checklist-objects", ["checklist-transfer-edge"]),
     package("checklist-difftest", ["checklist-server"], [
         ("server_base", "tests/server_base.rs"),
         ("store_admission", "tests/store_admission/main.rs"),
@@ -91,7 +90,7 @@ class AffectedTests(unittest.TestCase):
     def test_build_and_test_modes_keep_their_selected_cargo_operations(self):
         for mode in ("build", "test"):
             with self.subTest(mode=mode):
-                commands = self.planned("crates/checklist-objects/src/lib.rs", mode)
+                commands = self.planned("crates/checklist-transfer-edge/src/lib.rs", mode)
                 self.assertTrue(commands)
                 self.assertTrue(all(command[0] == "cargo" for command in commands))
 
@@ -293,7 +292,7 @@ class AffectedTests(unittest.TestCase):
         packages, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(
             "crates/checklist-transfer-edge/src/lib.rs", build_only=False,
         )
-        self.assertEqual(packages, {"checklist-transfer-edge", "checklist-objects"})
+        self.assertEqual(packages, {"checklist-transfer-edge"})
         self.assertEqual(gates, {"catalog", "object_lifecycle", "s3_backend", *PARITY_GATES})
 
     def test_retired_facade_ledger_path_does_not_route_as_a_live_sql_consumer(self):
@@ -341,7 +340,7 @@ class AffectedTests(unittest.TestCase):
         path = f"{directory}/cases/exact.rs"
         broad = {
             gate for gate in FIXTURE_TARGETS
-            if GATE_PACKAGES.get(gate, set()) & {"checklist-transfer-edge", "checklist-objects"}
+            if GATE_PACKAGES.get(gate, set()) & {"checklist-transfer-edge"}
         } | {"backup_capture", "incremental_backups", "object_retention", "upload_reconcile"}
         self.assertEqual(self.fixture_targets(path), broad)
         with patch.object(Path, "is_file", autospec=True, side_effect=lambda file: file == ROOT / path):

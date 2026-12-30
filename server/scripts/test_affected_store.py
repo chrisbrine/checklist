@@ -106,7 +106,7 @@ STORE_AREA_CASES = (
       "parity_projects", "parity_storage", "parity_workflow", "parity_media", "projects",
       "scenarios", "ticket_context_parity", "review_prepare_parity", "triages", "catalog"},
      {"backup_records", "media_authoring", "media_intake", "project_transfer", "owner_inbox"},
-     "checklist-store-tickets", 46),
+     "checklist-store-tickets", 47),
     ("checklist-store-native-service",
      {"automatic_machine_host", "native_capture", "native_cli", "native_desktop",
       "native_handoff", "native_container", "container_folder", "owner_agents", "owner_agent_roster",
@@ -136,7 +136,7 @@ STORE_AREA_CASES = (
       "review", "authority", "communication", "store_admission", "owner_inbox", "catalog"},
      {"backup_records", "owner_slice", "automatic_machine_host",
       "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 78),
+     "checklist-store-backup-records", 79),
 )
 
 
@@ -251,7 +251,7 @@ class AffectedStoreTests(unittest.TestCase):
 
     def test_external_browser_fixtures_reach_the_full_plan(self):
         readme = "deploy/nalgrove/README.md"
-        readers = {"browser_media_review", "browser_reader_m3", "incremental_backups", "native_container"}
+        readers = {"browser_media_review", "browser_owner_writes", "browser_reader_m3", "incremental_backups", "native_container"}
         shared = "apps/macos/Tests/Shared"
         cases = {
             readme: readers,
@@ -307,9 +307,20 @@ class AffectedStoreTests(unittest.TestCase):
         for crate, expected, max_gates in (
             ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 24),
             ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring", "triages"}, 29),
-            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 38),
+            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 42),
             ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 21),
             ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 30),
+            ("checklist-store-activity-service", {"activity", "parity_streams", "native_desktop", "catalog"}, 48),
+            ("checklist-store-identity-service", {"identity", "authority", "native_desktop", "catalog"}, 75),
+            ("checklist-council", {"review", "authority", "parity_workflow", "catalog"}, 62),
+            ("checklist-api-integrations", {"browser_owner_writes", "store_admission", "catalog"}, 40),
+            ("checklist-api-objects", {"object_lifecycle", "attachment_read_replay", "storage_catalog_settlement", "catalog"}, 45),
+            ("checklist-api-backup", {"object_retention", "backup_capture", "incremental_backups", "catalog"}, 32),
+            ("checklist-api-mcp", {"mcp_error_recovery", "media_schema_contract", "catalog"}, 58),
+            ("checklist-api-catalog", {"catalog_discovery", "media_schema_contract", "catalog"}, 65),
+            ("checklist-api-identity", {"identity", "browser_reader", "native_desktop", "catalog"}, 60),
+            ("checklist-api-commands", {"authority", "communication", "review", "catalog"}, 74),
+            ("checklist-api-reads", {"large_board", "browser_tickets", "compact_lists", "catalog"}, 82),
         ):
             _, _, crate_gates = self.routes.for_path(f"{self.crate_dirs[crate]}/src/lib.rs", build_only=False)
             self.assertLessEqual(expected, crate_gates, crate)

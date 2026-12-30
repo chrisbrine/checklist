@@ -22,7 +22,7 @@ pub(super) fn render(
     );
     let policy_blockers = collect_policy_blockers(&attempt.details);
     let council = attempt.details.get("council");
-    let profile = checklist_domain::council::requirement(ticket);
+    let profile = checklist_council::requirement(ticket);
     let ready = council.is_none() && profile.is_none() && is_ready_to_submit(assembled, blockers, &policy_blockers);
     let target = json!({
         "project_id": project, "task_id": task_id, "task_key": ticket["key"].as_str().unwrap_or_default(),

@@ -302,9 +302,9 @@ async fn publish(
     work.event(if verdict == Verdict::Reject { "review_reject" } else { "review_recorded" },
         json!({"review_id":review,"manifest_id":manifest.id,"gate":request.gate,"verdict":verdict.label()}))?;
     if details["completion"]["completed"] == true {
-        checklist_integration_writeback::enqueue_done_for_manifest(
+        checklist_store_core::integration_hooks::enqueue_done_for_manifest(
             db, work.project, work.task, work.revision()?, &manifest.details, None,
-        ).await.map_err(|_| Error::Conflict)?;
+        ).await?;
         work.event("task_completed", json!({"origin":"review_pass","review_id":review}))?;
         let viewer = work.actor.proof.is_none().then_some(work.actor.issuer.as_str());
         details["closeout"] = checklist_store_projects::closeout::load(db, work.project, work.task, "done", viewer).await?;

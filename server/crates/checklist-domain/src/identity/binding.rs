@@ -139,21 +139,7 @@ impl EnrollmentTarget {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Permission {
-    Read,
-    Write,
-}
-
-impl Permission {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Write => "write",
-        }
-    }
-}
+pub use checklist_wire::agent_actions::{FULL_AGENT_CAPABILITY, Permission};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -381,8 +367,6 @@ impl Envelope {
 pub fn identifier_valid(value: &str) -> bool {
     !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
 }
-
-pub const FULL_AGENT_CAPABILITY: &str = "full";
 
 pub fn capability_is_full(capabilities: &BTreeSet<String>) -> bool {
     capabilities.len() == 1 && capabilities.contains(FULL_AGENT_CAPABILITY)

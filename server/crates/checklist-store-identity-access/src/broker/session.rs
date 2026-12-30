@@ -2,7 +2,7 @@ use super::*;
 use checklist_store_triage::SessionAuthorityChange;
 type BoundSession = (String, i64, Option<SessionAuthorityChange>);
 
-pub(super) async fn bind_session(
+pub async fn bind_session(
     db: &mut PgConnection, machine: &str, machine_generation: i64,
     binding: &BrokerBinding, workspace: &Workspace, discovered: Option<&str>,
 ) -> Result<BoundSession, Error> {
@@ -79,7 +79,7 @@ async fn reenroll_session(
              WHERE id=$1",
             &session, generation,
         ).execute(&mut *db).await?;
-    checklist_store_identity_service::assembly::reenrollment::finish_reenrollment(db, &session, generation).await?;
+    crate::assembly::reenrollment::finish_reenrollment(db, &session, generation).await?;
     let change = SessionAuthorityChange::Reenrolled {
         prior_generation: issuer.generation, new_generation: generation, preserve_binding: same_authority,
     };

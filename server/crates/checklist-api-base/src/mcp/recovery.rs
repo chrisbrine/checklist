@@ -3,15 +3,11 @@
 mod actions;
 pub(super) mod builders;
 pub(super) mod reads;
-pub(super) mod targets;
+pub(super) use checklist_wire::mcp_recovery_targets as targets;
 
 use serde_json::{Value, json};
 
-pub struct CallHint<'a> {
-    pub tool: &'a str,
-    pub read_only: bool,
-    pub args: &'a Value,
-}
+pub use targets::CallHint;
 
 pub struct OutcomeSpec {
     pub code: String,

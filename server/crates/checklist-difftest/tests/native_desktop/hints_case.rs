@@ -13,7 +13,7 @@ async fn mac_delivery_hint_claims_only_its_exact_committed_note() {
     let case = Case::new(DesktopProvider::Codex, true).await;
     assert!(case.lease(json!({"action":"activate"})).await.is_null());
     let access = &case.machine.access_token;
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     let (scope, before) = service.delivery_hint_page(access, None).await.unwrap();
     assert!(
         service
@@ -74,7 +74,7 @@ async fn mac_delivery_hint_claims_only_its_exact_committed_note() {
 async fn transport_check_preserves_admission_token_revocation_and_primary_fences() {
     let case = Case::new(DesktopProvider::Codex, true).await;
     let access = &case.machine.access_token;
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     let (scope, before) = service.delivery_hint_page(access, None).await.unwrap();
     let _note = case.note(false).await;
     let (_, page) = service
@@ -144,7 +144,7 @@ async fn mac_inactive_hint_never_admits_a_provider_effect() {
     let note = case.note(false).await;
     let message = note["id"].as_str().unwrap().parse().unwrap();
     let session = case.target.session_id.parse().unwrap();
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     let access = &case.machine.access_token;
     assert!(
         service
@@ -186,7 +186,7 @@ async fn container_hint(provider: DesktopProvider, scope: &str, task: Option<&st
     };
     let case = Case::with_binding(provider, true, true, Key::new(), scoped).await;
     let access = &case.machine.access_token;
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     let (hint_scope, before) = service.delivery_hint_page(access, None).await.unwrap();
     let mut other_binding = native_binding();
     other_binding.workspace_id = "other-container-root".into();
@@ -228,7 +228,7 @@ async fn assert_container_inactive(case: &Case, note: &Value) {
     let session = case.target.session_id.parse().unwrap();
     let access = &case.machine.access_token;
     let agent = &case.agent.access_token;
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     service
         .inactive_delivery_hint(access, session, message)
         .await

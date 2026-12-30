@@ -1,8 +1,8 @@
 use super::{event, lock};
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
+use checklist_store_core::queues::{Job, enqueue_job};
 use checklist_store_events::EventDraft;
-use checklist_store_queues::{Job, enqueue_job};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;

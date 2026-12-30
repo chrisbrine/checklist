@@ -27,12 +27,18 @@ mod primary;
 
 pub use primary::Primary;
 
-pub mod agent_actions;
+pub use checklist_domain::agent_actions;
+pub mod command_id;
+pub mod cursors;
+pub mod events;
 pub mod evidence_mismatch;
+pub mod integration_hooks;
 pub mod media_round_refusal;
 pub mod next_actions;
-pub mod related_text;
+pub mod payload;
+pub mod queues;
 pub mod request_scope;
+pub mod routing_core;
 pub mod ticket_batch;
 
 mod cutover_marks;

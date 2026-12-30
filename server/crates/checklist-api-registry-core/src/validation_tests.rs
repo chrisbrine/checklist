@@ -1,6 +1,6 @@
 use super::validation::*;
 use axum::http::Extensions;
-use checklist_api::base::QueryJson;
+use checklist_api_base::QueryJson;
 use checklist_domain::{identity::encode_secret, media_authoring::canonical_query_filter};
 use checklist_store_projects::ReadError;
 use serde_json::{Value, json};

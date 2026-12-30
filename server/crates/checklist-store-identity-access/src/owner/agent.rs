@@ -1,5 +1,6 @@
 use super::*;
-use checklist_store_identity_service::assembly::live_actions::locked_project_actions;
+use crate::assembly::live_actions::locked_project_actions;
+const NATIVE_HANDOFF_WORKER_COMMANDS: &[&str] = &["codex_thread_start", "session_attach_task"];
 
 impl IdentityService {
     pub async fn submit_agent<'a, F>(
@@ -16,8 +17,9 @@ impl IdentityService {
         if command.mutation.signature.is_some() {
             return Err(Error::Unauthorized);
         }
-        self.submit_agent_with_preparation(access, command, None, apply)
-            .await
+        validate_args(command.args)?;
+        let (subject, scope) = self.subject_scope(access, Audience::Agent, Some(command.project)).await?;
+        self.submit_agent_scoped(access, command, None, (&subject, CommandScope::Ordinary(scope)), apply).await
     }
 
     pub fn submit_agent_boxed<'a, C, F>(
@@ -65,7 +67,7 @@ impl IdentityService {
     pub fn submit_prepared_agent_scoped_boxed<'a, C, F>(
         &'a self,
         (access, command): (&'a str, AgentCommand<'a>),
-        preparation: Option<&'a WorkflowPreparation>,
+        preparation: Option<&'a dyn WorkflowPrepare>,
         scoped: Option<(&'a Subject, Scope<'a>)>,
         mut context: C,
         mut apply: F,
@@ -82,7 +84,7 @@ impl IdentityService {
     async fn run_agent_with_optional_scope<F>(
         &self,
         (access, command): (&str, AgentCommand<'_>),
-        preparation: Option<&WorkflowPreparation>,
+        preparation: Option<&dyn WorkflowPrepare>,
         scoped: Option<(&Subject, Scope<'_>)>,
         apply: F,
     ) -> Result<Receipt, Error>
@@ -97,24 +99,11 @@ impl IdentityService {
         self.submit_agent_scoped(access, command, preparation, (&subject, CommandScope::Ordinary(scope)), apply).await
     }
 
-    pub(super) async fn submit_agent_with_preparation<'a, F>(
-        &'a self,
-        access: &'a str,
-        command: AgentCommand<'a>,
-        preparation: Option<&'a WorkflowPreparation>,
-        apply: F,
-    ) -> Result<Receipt, Error>
-    where
-        F: for<'db> AsyncFnMut(&'db mut PgConnection) -> Result<TransactionWork<CommandOutcome>, Error>,
-    {
-        self.run_agent_with_optional_scope((access, command), preparation, None, apply).await
-    }
-
     pub(super) async fn submit_agent_scoped<F>(
         &self,
         access: &str,
         command: AgentCommand<'_>,
-        preparation: Option<&WorkflowPreparation>,
+        preparation: Option<&dyn WorkflowPrepare>,
         (subject, scope): (&Subject, CommandScope<'_>),
         apply: F,
     ) -> Result<Receipt, Error>
@@ -128,7 +117,7 @@ impl IdentityService {
             authority: Authority::Agent(Some(action)),
             preparation: preparation.map(Preparation::Workflow).or_else(|| {
                 (action.method == checklist_store_native::source_capture::METHOD
-                    || checklist_store_native_service::native_handoff::WORKER_COMMANDS.contains(&action.method))
+                    || NATIVE_HANDOFF_WORKER_COMMANDS.contains(&action.method))
                 .then_some(Preparation::ProjectWork(project))
             }),
         };

@@ -1,8 +1,10 @@
 use super::{Actor, CommandResult, Fault, ReadState, id, new_id, revision, string};
 use checklist_domain::identity::Digest;
-use checklist_store_core::Error;
-use checklist_store_cursors::{open_page, seal_page};
-use checklist_store_events::{EPIC_DELETED, EventDraft};
+use checklist_store_core::{
+    Error,
+    cursors::{open_page, seal_page},
+    events::{EPIC_DELETED, EventDraft},
+};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::time::Instant;

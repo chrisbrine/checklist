@@ -19,14 +19,14 @@ mod compact_seed;
 mod delta;
 #[path = "identity_support/core.rs"]
 pub mod fixtures;
+#[path = "scenario_support/generic_plan.rs"]
+mod generic_plan;
 #[path = "browser_reader/net.rs"]
 pub mod net;
 #[path = "browser_reader/reader.rs"]
 pub mod reader;
 #[path = "browser_reader/seed.rs"]
 pub mod seed;
-#[path = "scenario_support/generic_plan.rs"]
-mod generic_plan;
 #[path = "large_board/wire_meter.rs"]
 mod wire_meter;
 
@@ -48,7 +48,7 @@ const CAPTURE_FENCE: &str = include_str!(
     "../../checklist-store-project-service/src/projects/ticket_page/capture_fence.sql"
 );
 const FAST_BOARD: &str =
-    include_str!("../../checklist-store-project-service/src/projects/ticket_page/fast_board.sql");
+    include_str!("../../checklist-store-workspace-queries/src/ticket_page/fast_board.sql");
 
 type CounterRow = (String, String, String, i64);
 

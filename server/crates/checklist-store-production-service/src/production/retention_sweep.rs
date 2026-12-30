@@ -10,11 +10,9 @@ pub(super) use idle::retention_scan_turn_inner;
 pub(super) use state::IdleCursor;
 pub use state::RetentionSweep;
 
+use super::retention_lifecycle::{ReadyPurgeTicket, due_tickets, precheck_purge_batch};
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_operations::maintenance::Sweep;
-use checklist_store_records_service::retention_records::{
-    ReadyPurgeTicket, due_tickets, precheck_purge_batch,
-};
 use checklist_store_retention::retention_records::DueTicket;
 use drive::{build_scan, run_no_scan, run_no_scan_prefix, run_with_scan, settle_scan_error};
 use state::{ActiveProjectScan, ScanStep, catch_up_scan, take_placeholder};

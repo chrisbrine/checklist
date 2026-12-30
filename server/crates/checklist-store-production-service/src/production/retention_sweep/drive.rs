@@ -1,12 +1,12 @@
 use super::Turn;
 use super::state::{ActiveProjectScan, TicketChoice, classify_ticket, take_placeholder};
-use checklist_store_core::Error;
-use checklist_store_operations::maintenance::Sweep;
-use checklist_store_records_service::retention_records::{
+use crate::production::retention_lifecycle::{
     ClosedScan, PURGE_LIMIT, PrecheckedBatch, PurgeReceiptScan, ReadyPurgeTicket, TicketTarget,
     closed_turn, closed_turn_prepared, narrow_shared_overflow, precheck_purge_batch,
     prescan_shared_previews, purge_lookahead_tickets,
 };
+use checklist_store_core::Error;
+use checklist_store_operations::maintenance::Sweep;
 use checklist_store_retention::retention_records::DueTicket;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;

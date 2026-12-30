@@ -6,6 +6,7 @@ mod changes_classify;
 mod changes_cursor;
 mod changes_guidance;
 mod changes_query;
+mod coverage;
 mod history;
 mod stream;
 
@@ -21,6 +22,9 @@ pub use changes_cursor::{
     decode_changes_cursor, encode_changes_cursor, mint_changes_cursor, mint_snapshot_continuation,
 };
 pub use changes_query::{build_changes_reply, next_cursor_seq, parse_changes_query};
+pub use coverage::{
+    ActivityRequest, ActivitySubject, AuthorizeActivity, BrowserCoverage, Coverage,
+};
 pub use history::{HistoryQuery, HistorySubject};
 pub use stream::{
     EventPage, ObservedEvents, PageBuffer, Start, StreamWakeScope, ticket_deltas,
@@ -29,7 +33,7 @@ pub use stream::{
 
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
-use checklist_store_cursors::CipherKey;
+use checklist_store_core::cursors::CipherKey;
 use serde_json::Value;
 
 /// The caller supplies a purpose-specific key from outside the database.

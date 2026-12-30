@@ -8,7 +8,7 @@ use checklist_domain::protocol::{
     dto::{Facet, TicketUnit},
 };
 use checklist_store_core::Error;
-use checklist_store_project_service::projects::ticket_page::{
+use checklist_store_workspace_queries::ticket_page::{
     BrowserUnits, KeyedUnit, TicketCursor, browser_ticket_counts, browser_ticket_units,
 };
 use serde_json::{Value, json};

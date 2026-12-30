@@ -25,40 +25,21 @@ pub use reads::{
     ReceivedQuery, attach_pending_notes, bounded_inbox, delivery_list, inbox, pending_notes,
     pending_notes_unavailable, received, received_body, request_get,
 };
-pub use requests::{ApprovalContext, InspectedAttachment, prepare_agent_request_view};
-pub use routing::{PICKUP_ROLES, ReplyGrant, ReplyRoles, check_delivery_recipient};
+pub use requests::{
+    ApprovalContext, HumanAnswerInput, HumanGate, InspectedAttachment, prepare_agent_request_view,
+};
+pub use routing::{
+    PICKUP_ROLES, ReplyGrant, ReplyRoles, check_delivery_recipient, recipient_generation,
+};
 
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
 use checklist_store_identity::{CredentialIdentity as Subject, owner::VerifiedOwner};
 use checklist_store_projects::Fault;
-use checklist_store_review_mutations::review::DirectionProof;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
-
-pub async fn recipient_generation(
-    db: &mut PgConnection,
-    project: &str,
-    session: &str,
-) -> Result<Option<i64>, Error> {
-    let active: bool =
-        sqlx::query_scalar("SELECT NOT archived FROM checklist.projects WHERE id=$1")
-            .bind(project)
-            .fetch_one(&mut *db)
-            .await?;
-    if !active {
-        return Ok(None);
-    }
-    routing::recipient(db, project, session)
-        .await
-        .map(|recipient| recipient.map(|recipient| recipient.generation))
-        .map_err(|error| match error {
-            Fault::Store(error) => error,
-            Fault::Rule(..) => Error::Conflict,
-        })
-}
 
 pub enum Author<'a> {
     Worker(&'a str),

@@ -2,9 +2,8 @@
 
 #[cfg(feature = "difftest-fixture")]
 mod page;
-mod retention;
 
-pub use retention::{
+pub use checklist_store_events::retention::{
     EventMonth, RetirementApproval, prepare_event_window, prepare_historical_month,
     retire_event_month,
 };

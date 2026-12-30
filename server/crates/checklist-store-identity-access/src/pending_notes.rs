@@ -1,11 +1,11 @@
 //! CL-410: observe pending notes on eligible replies to a native pickup session.
+use crate::assembly::{audience, mcp_auth::observe_pending_notes};
 use crate::{IdentityService, owner::credential_identity};
 use checklist_domain::identity::Audience;
 use checklist_store_communication_service::communication::{
     attach_pending_notes, pending_notes_unavailable,
 };
 use checklist_store_core::Error;
-use checklist_store_identity_service::assembly::{audience, mcp_auth::observe_pending_notes};
 use checklist_store_projects::ReadError;
 use serde_json::Value;
 

@@ -8,7 +8,7 @@ use checklist_domain::{
 };
 use checklist_store_core::Error;
 use checklist_store_identity_access::browser::BrowserRead;
-use checklist_store_identity_service::activity::{Cursor, CursorKey};
+use checklist_store_identity_access::activity::{Cursor, CursorKey};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;

@@ -48,7 +48,7 @@ pub(crate) async fn write(
 
 async fn enqueue_writeback_transitions(db: &mut PgConnection, project: &str, events: &[EventDraft]) -> Result<(), Fault> {
     let transitions: Vec<_> = events.iter().filter(|e| e.kind == "task_transitioned").filter_map(|e| {
-        Some(checklist_integration_writeback::StatusTransitionEvent {
+        Some(checklist_store_core::integration_hooks::StatusTransitionEvent {
             task_id: e.entity_id.as_deref()?,
             revision: e.entity_revision?,
             from_status_id: e.payload["from_status_id"].as_str()?,
@@ -56,8 +56,7 @@ async fn enqueue_writeback_transitions(db: &mut PgConnection, project: &str, eve
         })
     }).collect();
     if !transitions.is_empty() {
-        checklist_integration_writeback::enqueue_for_status_transitions(db, project, &transitions)
-            .await.map_err(|_| checklist_store_core::Error::Conflict)?;
+        checklist_store_core::integration_hooks::enqueue_for_status_transitions(db, project, &transitions).await?;
     }
     Ok(())
 }

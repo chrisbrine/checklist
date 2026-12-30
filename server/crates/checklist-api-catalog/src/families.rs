@@ -1,6 +1,5 @@
 use crate::schema::{input_schema, parse_wire_definitions};
-use checklist_domain::identity::Permission;
-use checklist_store_runtime::identity::AgentAction;
+use checklist_domain::{agent_actions::AgentAction, identity::Permission};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 

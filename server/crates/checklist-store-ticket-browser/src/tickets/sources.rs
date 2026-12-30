@@ -8,8 +8,8 @@ use checklist_domain::protocol::{
     like_pattern, view_query_input,
 };
 use checklist_store_core::Error;
-use checklist_store_project_service::projects::ticket_page::{
-    BrowserUnits, KeyedUnit, TicketCursor, owner_visible_message,
+use checklist_store_workspace_queries::ticket_page::{
+    BrowserUnits, KeyedUnit, TICKET_WINDOW_SQL, TicketCursor, owner_visible_message,
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -39,8 +39,6 @@ const SHARED_SOURCES_SQL: &str =
     include_str!("../../../checklist-store-tickets/src/projection/sources.sql");
 const SHARED_SOURCES_FACET_SQL: &str =
     include_str!("../../../checklist-store-tickets/src/projection/sources_facet.sql");
-const TICKET_WINDOW_SQL: &str =
-    include_str!("../../../checklist-store-project-service/src/projects/ticket_window.sql");
 const SOURCE_FILTER_CTES_SQL: &str = include_str!("source_filter_ctes.sql");
 const FACETS_ANCHOR: &str =
     "), facets AS (\n    SELECT f.* FROM surface f\n    WHERE CASE WHEN NOT $5::boolean THEN";
@@ -133,38 +131,32 @@ pub(super) async fn attach_detail_integrations(
     closed: bool,
     detail: &mut Value,
 ) -> Result<(), Error> {
-    let mut cards = checklist_integration_writeback::review_context_external_cards(db, p, t)
-        .await
-        .map_err(|_| Error::Conflict)?;
+    let mut cards =
+        checklist_store_core::integration_hooks::review_context_external_cards(db, p, t, closed)
+            .await?;
     if cards.is_empty() {
         return Ok(());
-    }
-    if closed {
-        cards.iter_mut().for_each(|c| c.item.planned = None);
     }
     cards.truncate(50);
     let mut seen = BTreeSet::new();
     let meta_map = registered_provider_meta();
     let providers: Vec<_> = cards
         .iter()
-        .filter(|c| seen.insert(c.item.provider_id.as_str()))
+        .filter(|c| seen.insert(c.provider_id.as_str()))
         .map(|c| {
-            if let Some(meta) = meta_map.get(&c.item.provider_id) {
+            if let Some(meta) = meta_map.get(&c.provider_id) {
                 DetailProviderDto::from_projection_meta(meta)
             } else {
-                let cat = serde_json::to_value(c.item.category)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned));
                 DetailProviderDto::from_card_fallback(
-                    &c.item.provider_id,
-                    &c.item.provider_name,
-                    cat.as_deref().unwrap_or("issue_tracker"),
+                    &c.provider_id,
+                    &c.provider_name,
+                    &c.category,
                     &c.host,
                 )
             }
         })
         .collect();
-    detail["external_refs"] = json!(cards);
+    detail["external_refs"] = json!(cards.into_iter().map(|c| c.value).collect::<Vec<_>>());
     detail["providers"] = json!(providers);
     Ok(())
 }

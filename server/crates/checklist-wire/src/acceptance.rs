@@ -41,7 +41,7 @@ pub fn parse_item(item: &Value, index: usize) -> Result<AcceptanceItem<'_>, (Str
                 required_proof,
                 required_council: obj
                     .get("required_council")
-                    .map(crate::council::profile)
+                    .map(council_profile)
                     .transpose()
                     .map_err(|e| {
                         (
@@ -154,6 +154,13 @@ fn normalize_one(item: &Value, index: usize) -> Result<Value, (String, String)> 
         out.insert("required_council".into(), json!(profile));
     }
     Ok(Value::Object(out))
+}
+
+fn council_profile(value: &Value) -> Result<&str, &'static str> {
+    match value.as_str() {
+        Some(name @ ("full" | "mini" | "small")) => Ok(name),
+        _ => Err("profile full, mini or small"),
+    }
 }
 
 fn parse_optional_id(raw: Option<&Value>, index: usize) -> Result<Option<&str>, (String, String)> {

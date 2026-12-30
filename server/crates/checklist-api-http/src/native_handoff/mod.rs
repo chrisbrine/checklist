@@ -7,14 +7,8 @@ use checklist_store_runtime::identity::{IdentityService, Mutation};
 use serde::Deserialize;
 use serde_json::Value;
 
+pub use checklist_api_catalog::DELIVERY_STATUS_FIELDS;
 pub use checklist_store_runtime::native_handoff::{PREPARE, WORKER_COMMANDS, agent_action};
-pub const DELIVERY_STATUS_FIELDS: &[&str] = &[
-    "task_id",
-    "session_id",
-    "installation",
-    "authorization_generation",
-    "expected_revision",
-];
 
 pub fn submit<'a>(
     service: &'a IdentityService,

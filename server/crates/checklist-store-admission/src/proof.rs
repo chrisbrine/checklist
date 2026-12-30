@@ -1,41 +1,18 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use checklist_domain::identity::Digest;
+pub use checklist_store_core::command_id::CommandId;
 use checklist_store_core::{Error, Identity};
 use ring::{hmac, rand};
 use serde_json::Value;
-use std::{fmt, str::FromStr};
-use uuid::Uuid;
 
 const PROOF_PREFIX: &str = "v1.";
 const PROOF_LIMIT: usize = 512;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CommandId(Uuid);
-
-impl CommandId {
-    pub fn as_uuid(self) -> Uuid {
-        self.0
-    }
-
-    pub fn generate() -> Self {
-        Self(Uuid::new_v4())
-    }
-}
-
-impl FromStr for CommandId {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Error> {
-        Uuid::parse_str(value)
-            .map(Self)
-            .map_err(|_| Error::InvalidInput)
-    }
-}
-
-impl fmt::Display for CommandId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.hyphenated().fmt(formatter)
-    }
+/// Admission proof context for issuing owner/orchestrator directions.
+#[derive(Clone, Copy)]
+pub struct DirectionProof<'a> {
+    pub identity: Identity,
+    pub admission_key: &'a AdmissionKey,
 }
 
 /// An independent secret for command admission, held outside the database.
@@ -80,7 +57,7 @@ impl AdmissionKey {
     }
 
     pub fn mint_observation(&self, identity: Identity, basis: &str) -> Admission {
-        self.mint_exact(identity, basis, CommandId(Uuid::nil()))
+        self.mint_exact(identity, basis, CommandId::nil())
     }
 
     pub fn verify(

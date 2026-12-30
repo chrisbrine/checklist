@@ -12,9 +12,11 @@ checklist-integration-intake.workspace = true
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-events = { path = "../checklist-store-events" }
 checklist-store-integrations.workspace = true
+futures-util.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "time", "uuid"] }
 time = { workspace = true, features = ["formatting", "parsing", "serde"] }
 tokio.workspace = true
 tracing.workspace = true

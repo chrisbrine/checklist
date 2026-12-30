@@ -16,31 +16,10 @@ pub const ALL_PROJECTS_INBOX: &str = "/v1/queries/session_inbox";
 pub const DELIVERIES: &str = "/v1/projects/{project_id}/messages/{message_id}/deliveries";
 pub const REQUEST: &str = "/v1/projects/{project_id}/requests/{request_id}";
 
-pub const WORKER_COMMANDS: &[&str] = &[
-    "message_mentions_prepare",
-    "wait_notice_prepare",
-    "wait_notice_send",
-    "message_send",
-    "message_ack",
-    "human_request_create",
-    "human_request_revise",
-    "human_request_snooze",
-    "human_request_cancel",
-    "direction_waive",
-    "orchestrator_designation_apply_answer",
-];
-pub const OWNER_COMMANDS: &[&str] = &[
-    "message_mentions_prepare",
-    "wait_notice_prepare",
-    "wait_notice_send",
-    "message_send",
-    "human_request_revise",
-    "human_request_snooze",
-    "human_request_cancel",
-    "human_request_answer",
-    "direction_waive",
-    "checklist_orchestrator_set",
-];
+pub use checklist_api_catalog::{
+    COMMUNICATION_OWNER_COMMANDS as OWNER_COMMANDS,
+    COMMUNICATION_WORKER_COMMANDS as WORKER_COMMANDS,
+};
 
 use checklist_api_base::communication_input::check_command_args;
 pub use checklist_api_base::communication_input::{CommandArgs, decode_command_args};

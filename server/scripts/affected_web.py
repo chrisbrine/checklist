@@ -74,6 +74,7 @@ def register_web_gates(assembled_packages, database_url, gate_packages, gate_pat
         gate_paths[gate] = shared_paths
         service_gates[gate] = (database_url,)
     gate_packages["browser_reader_m3"].add(TRANSFER_EDGE_PACKAGE)
+    gate_packages["browser_owner_writes"].add(TRANSFER_EDGE_PACKAGE)
     for gate in BROWSER_GATE_AREAS:
         gate_packages[gate] = (assembled_packages - {"checklist-client"}) | {WEB_GATEWAY_PACKAGE}
         service_gates[gate] = (database_url,)

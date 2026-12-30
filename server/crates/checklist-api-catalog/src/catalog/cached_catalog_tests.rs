@@ -2,7 +2,7 @@
 //! definition again on each call, for every grant scope.
 
 use super::*;
-use checklist_api::base::{
+use checklist_api_base::{
     limits::{MIB, encode_mcp_rpc},
     mcp::wire_format::{McpResultFormat, encode_mcp_output_budgeted},
 };

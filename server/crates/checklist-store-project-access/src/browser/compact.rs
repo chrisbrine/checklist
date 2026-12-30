@@ -2,7 +2,7 @@ use super::{BrowserBody, BrowserResponse, CursorKey, browser_protocol, not_modif
 use checklist_domain::identity::BrowserCapability;
 use checklist_store_core::Error;
 use checklist_store_identity_access::browser::BrowserRead;
-use checklist_store_identity_service::activity::Cursor;
+use checklist_store_identity_access::activity::Cursor;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 

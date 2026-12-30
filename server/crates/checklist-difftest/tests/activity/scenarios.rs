@@ -6,10 +6,8 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode},
     response::Response,
 };
-use checklist_api::{
-    activity::{Events, health_response, history_response},
-    base::limits::{MIB, PART_BYTES, TRANSIENT_BYTES},
-};
+use checklist_api::{activity::{health_response, history_response}, base::limits::{MIB, PART_BYTES, TRANSIENT_BYTES}};
+use checklist_api_registry::Events;
 use checklist_domain::identity::{Audience, EnrollmentPurpose, KeyPurpose, Permission};
 use checklist_store_activity::{CursorKey, EventPage, HistoryQuery, HistorySubject, Start};
 use checklist_store_activity_service::activity::{

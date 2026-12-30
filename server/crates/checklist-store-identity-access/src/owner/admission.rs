@@ -1,6 +1,6 @@
 use super::*;
 use checklist_domain::authority::{FileScopeBinding, FileScopeLookup, RequestedFile};
-use checklist_store_identity_service::assembly::file_scopes::claim_requests;
+use crate::assembly::file_scopes::claim_requests;
 
 impl IdentityService {
     pub async fn mint(&self, access: &str, audience: Audience) -> Result<Admission, AuthError> {

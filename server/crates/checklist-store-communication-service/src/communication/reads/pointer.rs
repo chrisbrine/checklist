@@ -66,7 +66,7 @@ pub(super) fn seal_notification_ref(
     payload: &NotificationRefPayload,
 ) -> Result<String, Error> {
     let bytes = serde_json::to_vec(payload).map_err(|_| Error::Conflict)?;
-    checklist_store_cursors::seal_payload(&bytes, &ref_binding(incarnation, session_id)?, now, key)
+    checklist_store_core::cursors::seal_payload(&bytes, &ref_binding(incarnation, session_id)?, now, key)
 }
 
 pub(super) async fn read_exact(
@@ -172,7 +172,7 @@ fn resolve_target(
     };
     if let Some(token) = req.notification_ref {
         let binding = ref_binding(incarnation, scope.caller.id.as_str())?;
-        let clear = checklist_store_cursors::open_payload(token, &binding, now, req.key)?;
+        let clear = checklist_store_core::cursors::open_payload(token, &binding, now, req.key)?;
         let opened: NotificationRefPayload = serde_json::from_slice(&clear)
             .map_err(|_| ReadError::Auth(AuthError::Store(Error::CursorReset)))?;
         return validate_opened_pointer(

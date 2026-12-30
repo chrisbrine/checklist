@@ -32,18 +32,19 @@ impl ProcessIdentity {
     }
 }
 
-pub(super) struct ProcessIdentityCache(OnceLock<ProcessIdentity>);
+#[derive(Default)]
+pub struct ProcessIdentityCache(OnceLock<ProcessIdentity>);
 
 impl ProcessIdentityCache {
-    pub(super) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self(OnceLock::new())
     }
 
-    pub(super) fn init_with(&self, resolver: impl FnOnce() -> ProcessIdentity) -> &ProcessIdentity {
+    pub fn init_with(&self, resolver: impl FnOnce() -> ProcessIdentity) -> &ProcessIdentity {
         self.0.get_or_init(resolver)
     }
 
-    pub(super) fn get(&self) -> Option<&ProcessIdentity> {
+    pub fn get(&self) -> Option<&ProcessIdentity> {
         self.0.get()
     }
 }
@@ -57,7 +58,7 @@ pub fn init_process_identity() -> &'static ProcessIdentity {
 
 /// Read the startup-cached process identity without hashing or touching the database.
 /// Returns `None` if neither server startup nor `IdentityService::new` initialized the cache.
-pub(super) fn cached_process_identity() -> Option<&'static ProcessIdentity> {
+pub fn cached_process_identity() -> Option<&'static ProcessIdentity> {
     PROCESS_IDENTITY.get()
 }
 

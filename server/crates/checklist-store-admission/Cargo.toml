@@ -10,10 +10,7 @@ difftest-fixture = ["checklist-store-core/difftest-fixture"]
 
 [dependencies]
 checklist-domain = { path = "../checklist-domain" }
-checklist-store-queues = { path = "../checklist-store-queues" }
-checklist-store-routing = { path = "../checklist-store-routing" }
 checklist-store-events = { path = "../checklist-store-events" }
-futures-util.workspace = true
 ring.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 checklist-store-core = { path = "../checklist-store-core" }

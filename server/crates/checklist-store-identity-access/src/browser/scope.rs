@@ -1,7 +1,7 @@
 use super::{BrowserProjectGrant, BrowserRead};
+use crate::activity::{ActivitySubject, Coverage};
 use checklist_domain::identity::{Audience, BROWSER_PROJECT_LIMIT, BrowserCapability};
 use checklist_store_core::{AuthError, Error};
-use checklist_store_identity_service::activity::{ActivitySubject, Coverage};
 use sqlx::PgConnection;
 
 type ProjectRow = (String, i64, i64, i64, bool);

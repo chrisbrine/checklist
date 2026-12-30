@@ -171,13 +171,13 @@ fn read_query(
     for (key, value) in pairs {
         let value = match key.as_str() {
             "filter" if compound.is_none() => {
-                compound = Some(decoder.compound(&value)?);
+                compound = Some(decoder.compound(&value).map_err(crate::base::query_read_error)?);
                 continue;
             }
             "filter" => return Err(Error::InvalidInput.into()),
             "limit" => json!(value.parse::<u32>().map_err(|_| Error::InvalidInput)?),
             "expanded" => json!(value.parse::<bool>().map_err(|_| Error::InvalidInput)?),
-            "examples" | "items" if value.len() <= 16384 => decoder.decode(value.as_bytes())?,
+            "examples" | "items" if value.len() <= 16384 => decoder.decode(value.as_bytes()).map_err(crate::base::query_read_error)?,
             _ => json!(value),
         };
         if map.insert(key, value).is_some() {

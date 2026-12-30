@@ -1,7 +1,6 @@
 mod access;
 mod admission;
 mod agent;
-mod connection;
 mod enrollment;
 mod grants;
 mod host;
@@ -26,7 +25,6 @@ use checklist_store_admission::{
     Receipt, ReceiptBody, ReceiptOutcome, RemovalScope, Scope, Terminal, TransactionWork,
 };
 use checklist_store_core::{Error, Lane, check_identity};
-use checklist_store_identity_service::assembly::workflow::Preparation as WorkflowPreparation;
 use checklist_store_triage as triages;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -38,8 +36,14 @@ pub use checklist_store_identity::owner::{
 };
 use checklist_store_identity::owner::{OwnerAttempt, OwnerExecution, OwnerPreparation};
 
-pub use checklist_store_identity_service::assembly::AgentAction;
-pub use checklist_store_identity_service::assembly::AgentScope;
+pub use crate::assembly::AgentAction;
+pub use crate::assembly::AgentScope;
+
+/// Preparation hook implemented by `checklist-store-identity-service` workflow plans (CL-1016).
+pub trait WorkflowPrepare: Send + Sync {
+    fn check_role<'a>(&'a self, db: &'a mut PgConnection, role: &'a str) -> futures_util::future::BoxFuture<'a, Result<(), Error>>;
+    fn prepare<'a>(&'a self, db: &'a mut PgConnection) -> futures_util::future::BoxFuture<'a, Result<(), Error>>;
+}
 
 pub struct AgentCommand<'a> {
     pub project: &'a str,
@@ -69,7 +73,7 @@ pub enum Preparation<'a> {
     ContainerProjectGrants,
     MachineGrants(&'a str),
     ProjectWork(&'a str),
-    Workflow(&'a WorkflowPreparation),
+    Workflow(&'a dyn WorkflowPrepare),
     RevokeIssuer(&'a str, &'a Mutex<Option<triages::SessionWorkFences>>),
 }
 
@@ -214,7 +218,7 @@ pub struct Mutation<'a> {
 }
 
 impl<'a> Mutation<'a> {
-    fn owner_command(&self, method: &'a str, args: &'a Value) -> OwnerCommand<'a> {
+    pub fn owner_command(&self, method: &'a str, args: &'a Value) -> OwnerCommand<'a> {
         OwnerCommand {
             method,
             project: None,

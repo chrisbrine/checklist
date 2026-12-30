@@ -65,7 +65,7 @@ sites must avoid a wildcard listener covering that IP and port. Provision
 and rotate the origin certificate at the Rust edge. The Caddy app accepts a
 literal IP and single port. It uses Caddy's listener lifecycle during reload.
 
-Build `cargo build --locked -p checklist-objects --bin checklist-transfer-edge`.
+Build `cargo build --locked -p checklist-transfer-edge --bin checklist-transfer-edge`.
 Supervise that binary separately from `checklist-server`. Configure it with the
 following environment variables. Use file mounts for credentials and keys.
 

@@ -200,7 +200,7 @@ pub(super) fn bind_identities(
     Ok((
         identity_service.with_t3_origin(t3_origin),
         Arc::new(worker_identity),
-        hint_identity.access_handle(),
+        Arc::new(hint_identity),
         operator,
     ))
 }

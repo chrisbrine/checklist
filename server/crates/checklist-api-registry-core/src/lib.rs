@@ -1,8 +1,10 @@
 //! Shared core state, HTTP framing helpers, receipt wire encoding, and dispatch traits
 //! for the parallel Checklist API registry crates.
 
+mod activity_stream;
 mod dispatch;
 mod input;
+mod named_query;
 mod query;
 mod receipt_wait;
 mod response;
@@ -30,9 +32,9 @@ pub use wire::{
     wait_duration, wire_receipt,
 };
 
+pub use activity_stream::Events;
 use axum::{Router, http::Extensions, response::Response};
-use checklist_api::{activity::Events, base::ReserveOutput};
-use checklist_api_base::ProjectResponse;
+use checklist_api_base::{ProjectResponse, ReserveOutput};
 use checklist_domain::identity::Origin;
 use checklist_object_operations::{backend::Maintenance, versions::Objects};
 use checklist_store_activity_service::activity::CursorKey;
@@ -100,7 +102,7 @@ pub struct Routers {
 
 pub type ProjectRaw = fn(&Extensions, String) -> Response;
 
-pub const BOUNDED_RAW_BYTES: usize = 16 * checklist_api::base::limits::MIB;
+pub const BOUNDED_RAW_BYTES: usize = 16 * checklist_api_base::limits::MIB;
 
 #[derive(Clone)]
 pub struct RegistryCore(Arc<CoreServices>);

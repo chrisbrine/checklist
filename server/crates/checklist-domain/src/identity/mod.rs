@@ -19,10 +19,10 @@ pub use browser::{
     BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid, browser_issuer_valid,
     browser_login_valid,
 };
-pub use route_conflict::{ConflictRoute, RouteConflictReport};
 pub use proof::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret, encode_secret};
+pub use route_conflict::{ConflictRoute, RouteConflictReport};
 
-pub const CODEX_HANDOFF_REPORT_CAPABILITY: &str = "codex_handoff_report";
+pub use checklist_wire::agent_actions::CODEX_HANDOFF_REPORT_CAPABILITY;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidIdentity;

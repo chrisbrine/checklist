@@ -19,7 +19,7 @@ use checklist_store_identity_access::{
     VerifiedOwner,
     owner::{credential_identity, project_generation},
 };
-use checklist_store_identity_service::assembly::{audience as request_audience, authorization};
+use checklist_store_identity_access::assembly::{audience as request_audience, authorization};
 use checklist_store_project_service::projects::{self, ProjectHooks};
 use checklist_store_projects::{Actor, Read, ReadError, ReadState, ResourceView};
 use serde_json::{Value, json};

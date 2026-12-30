@@ -1,6 +1,6 @@
 use super::page_fence::{PageTags, fence, prepare_tags};
 use super::*;
-use checklist_store_identity_service::activity::Cursor;
+use checklist_store_identity_access::activity::Cursor;
 use checklist_store_ticket_browser::{PageRows, PageWindow};
 
 pub(super) struct Window {

@@ -231,7 +231,7 @@ async fn read_window(
         .transpose()
         .map_err(|_| Error::Conflict)?;
     let backward = cursor.is_some_and(|c| c.backward);
-    let window = sqlx::query_as(include_str!("../ticket_window.sql"))
+    let window = sqlx::query_as(checklist_store_workspace_queries::ticket_page::TICKET_WINDOW_SQL)
         .bind(ids)
         .bind(query_input)
         .bind(pattern)

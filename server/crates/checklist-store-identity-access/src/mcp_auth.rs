@@ -1,8 +1,8 @@
+use crate::assembly::mcp_auth::{self, McpEntry};
 use crate::{IdentityService, Subject, owner::AgentScope};
 use checklist_domain::identity::Audience;
 use checklist_store_admission::Scope;
 use checklist_store_core::{AuthError, request_scope};
-use checklist_store_identity_service::assembly::mcp_auth::{self, McpEntry};
 use std::{any::Any, future::Future, sync::Arc};
 
 impl IdentityService {

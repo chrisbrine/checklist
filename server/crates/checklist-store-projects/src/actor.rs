@@ -1,5 +1,4 @@
-use checklist_store_core::Error;
-use checklist_store_events::EventDraft;
+use checklist_store_core::{Error, events::EventDraft};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;

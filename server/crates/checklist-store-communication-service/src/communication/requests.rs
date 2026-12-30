@@ -1,38 +1,18 @@
 mod agent_read;
 use checklist_domain::communication::answer_content;
 mod forms;
+mod gate;
 mod revision;
 pub(super) use agent_read::agent_view;
 pub use answer_content::prepare_agent_request_view;
 use forms::{build_form, covered_answers, form_identity};
+pub use gate::{ApprovalContext, HumanAnswerInput, HumanGate, InspectedAttachment};
+use gate::review_fault;
 mod answers;
 use super::{messages, *};
 use answers::answer;
 use checklist_domain::{communication::ProtectedNotice, identity::Digest};
-use checklist_store_projects::ReadError;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Prepared evidence for the exact approval target.
-pub struct ApprovalContext<'a> {
-    pub store: &'a DirectionProof<'a>,
-    pub inspected: Option<InspectedAttachment<'a>>,
-    pub archives: checklist_store_review_mutations::review::Archives,
-}
-
-/// Internal proof from the trusted exact-object preparation path.
-pub struct InspectedAttachment<'a> {
-    pub project: &'a str,
-    pub task: &'a str,
-    pub attachment: &'a str,
-    pub digest: &'a [u8],
-}
-
-fn review_fault(error: ReadError) -> Fault {
-    match error {
-        ReadError::Rule(code, details) => Fault::Rule(code, details),
-        ReadError::Auth(error) => Fault::Store(error.into()),
-    }
-}
 
 #[derive(Default, sqlx::FromRow)]
 struct Target {
@@ -81,15 +61,11 @@ impl Target {
     ) -> Result<(), Fault> {
         if let Some(review) = &self.review {
             let approval = approval.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-            checklist_store_review_mutations::review::bind_human_gate_with_archives(
-                db,
-                project,
-                request,
-                review,
-                &approval.archives,
-            )
-            .await
-            .map_err(review_fault)?;
+            approval
+                .gate
+                .bind(db, project, request, review)
+                .await
+                .map_err(review_fault)?;
         }
         Ok(())
     }
@@ -102,8 +78,10 @@ async fn release(
     approval: Option<&ApprovalContext<'_>>,
 ) -> Result<(), Fault> {
     if request.details["review_request_id"].is_string() {
-        approval.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-        checklist_store_review_mutations::review::cancel_human_gate(db, project, &request.id)
+        let approval = approval.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
+        approval
+            .gate
+            .cancel(db, project, &request.id)
             .await
             .map_err(review_fault)?;
     }

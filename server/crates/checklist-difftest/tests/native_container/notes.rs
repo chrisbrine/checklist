@@ -11,7 +11,7 @@ pub(super) struct Note {
 }
 
 pub(super) async fn send_project(case: &Case, project: &str) -> Vec<Note> {
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     let access = &case.machine.access_token;
     let (scope, before) = service.delivery_hint_page(access, None).await.unwrap();
     let mut notes = Vec::new();

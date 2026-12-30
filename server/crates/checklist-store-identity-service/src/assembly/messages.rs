@@ -1,6 +1,6 @@
 use super::*;
 
-impl ReadContext<'_> {
+impl ServiceRead<'_> {
     pub async fn raw_bound_message(
         &self,
         access: &str,
@@ -40,7 +40,7 @@ impl ReadContext<'_> {
             command_id,
         )
         .await?;
-        role_grants(
+        checklist_store_identity_access::assembly::authorization::role_grants(
             &mut tx,
             &subject,
             Some(project),
@@ -69,21 +69,4 @@ impl ReadContext<'_> {
         tx.commit().await?;
         Ok(body)
     }
-}
-
-pub(super) async fn role_grants(
-    db: &mut PgConnection,
-    subject: &CredentialIdentity,
-    project: Option<&str>,
-    action: AgentAction,
-    roles: &[&'static str],
-) -> Result<Vec<(String, i64)>, Error> {
-    if subject.audience == Audience::Owner {
-        return grants(db, subject, project, Some(action)).await;
-    }
-    Ok(
-        super::authorization::verified_agent_role_grants(db, &subject.id, project, action, roles)
-            .await?
-            .0,
-    )
 }

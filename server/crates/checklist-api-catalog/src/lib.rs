@@ -3,11 +3,14 @@
 mod actions;
 mod catalog;
 mod families;
+pub mod media_schemas;
 mod schema;
 
-pub use actions::{COMPATIBILITY_COMMANDS, PROJECT_COMMANDS, agent_actions};
+pub use actions::{
+    COMMUNICATION_OWNER_COMMANDS, COMMUNICATION_WORKER_COMMANDS, COMPATIBILITY_COMMANDS,
+    DELIVERY_STATUS_FIELDS, PROJECT_COMMANDS, agent_actions,
+};
 pub use catalog::{catalog_capabilities, catalog_result_shared, known_agent_capability};
-pub use checklist_api_integrations::registry::{edge_client_for_store, shared_provider_registry};
 #[cfg(feature = "difftest-fixture")]
 pub fn tools() -> &'static [Tool] {
     families::tools()

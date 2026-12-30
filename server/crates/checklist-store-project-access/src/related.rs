@@ -4,7 +4,7 @@ mod db;
 mod format;
 mod input;
 
-use checklist_store_core::related_text::{CandidateInput, RankedDecision, SeedRel, rank_candidates, rank_decisions};
+use checklist_store_workspace_queries::related_text::{CandidateInput, RankedDecision, SeedRel, rank_candidates, rank_decisions};
 use checklist_store_projects::{
     ReadError,
     cursor_token::{open_offset, seal_offset},
@@ -43,7 +43,7 @@ pub async fn find_related(
 async fn finish_page(
     db: &mut PgConnection,
     (caller, project, cursor_key, scope, offset): (RelatedCaller<'_>, &str, &[u8; 32], &Value, usize),
-    (header, query, seed, signals, loaded): (&db::ProjectHeader, &input::RelatedQuery, Option<&db::SeedTaskRow>, &checklist_store_core::related_text::QueryTokens, &db::LoadedCandidates),
+    (header, query, seed, signals, loaded): (&db::ProjectHeader, &input::RelatedQuery, Option<&db::SeedTaskRow>, &checklist_store_workspace_queries::related_text::QueryTokens, &db::LoadedCandidates),
 ) -> Result<Value, ReadError> {
     let eff_epic = query.epic_id.as_deref().or_else(|| seed.and_then(|s| s.epic_id.as_deref()));
     let inputs: Vec<CandidateInput<'_>> = loaded.rows.iter().map(db::CandidateRow::as_input).collect();
@@ -66,8 +66,8 @@ async fn finish_page(
 
 fn score_pinned(
     header: &db::ProjectHeader,
-    signals: &checklist_store_core::related_text::QueryTokens,
-    ranked: &[checklist_store_core::related_text::RankedMatch],
+    signals: &checklist_store_workspace_queries::related_text::QueryTokens,
+    ranked: &[checklist_store_workspace_queries::related_text::RankedMatch],
     rows: &[db::CandidateRow],
     seed: Option<&db::SeedTaskRow>,
 ) -> Vec<RankedDecision> {

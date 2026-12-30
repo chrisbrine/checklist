@@ -1,18 +1,22 @@
 pub use checklist_api_base::target;
 use serde_json::{Value, json};
 
-mod query_json;
-pub use query_json::{QueryJson, QueryReserve};
-mod named_query;
-pub use named_query::{matches_query_field, named_query};
-
 use axum::response::Response;
 pub use checklist_api_base::{
-    BoundedRawOutput, JsonSyntax, ReserveOutput, explained_receipt_response, framing, headers,
-    limits, mcp, projected_receipt_response, receipt, receipt_refusal_response, stream,
+    BoundedRawOutput, JsonSyntax, QueryError, QueryJson, QueryReserve, ReserveOutput,
+    apply_item_filter, explained_receipt_response, framing, headers, limits, mcp,
+    projected_receipt_response, receipt, receipt_refusal_response, stream,
 };
 use checklist_store_core::{AuthError, Error};
+use checklist_store_projects::ReadError;
 use receipt::ReceiptKind;
+
+pub(crate) fn query_read_error(error: QueryError) -> ReadError {
+    match error {
+        QueryError::InvalidInput => Error::InvalidInput.into(),
+        QueryError::Busy => ReadError::Rule("PROJECTION_BUSY", json!({})),
+    }
+}
 
 /// The explained refusal for a receipt the store could not read.
 pub fn store_receipt_response(id: &str, cause: &Error, kind: ReceiptKind) -> Response {

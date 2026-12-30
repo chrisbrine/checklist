@@ -69,7 +69,7 @@ impl Net {
     pub(crate) async fn start(fixture: &Fixture) -> Self {
         let (wake, changes) = watch::channel(());
         let hints = checklist_server::base::hint_router_for_fixture(
-            fixture.service.access_handle(),
+            fixture.service.clone(),
             changes,
             None,
             CursorKey::new(1, [36; 32]),

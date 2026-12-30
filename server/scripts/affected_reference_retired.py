@@ -18,9 +18,31 @@ RETIRED_PREFIXES = (
     "crates/checklist-difftest/fixtures/7A",
     "crates/checklist-difftest/src/move_verify/",
     "crates/checklist-object-recovery/src/backups/move_requests.rs",
+    "crates/checklist-object-operations/src/backups/root/disk.rs",
+    "crates/checklist-objects/",
     "crates/checklist-quality/src/legacy_swift.rs",
 )
 CLI_BIN = ("build", "package", "checklist-cli", "bin", "checklist")
+DECOUPLED = {
+    "checklist-transfer-edge", "checklist-object-operations", "checklist-object-recovery",
+    "checklist-council",
+    "checklist-api-identity", "checklist-api-objects", "checklist-api-backup",
+    "checklist-api-catalog", "checklist-api-commands", "checklist-api-reads",
+    "checklist-api-mcp", "checklist-api-integrations",
+}
+DECOUPLED_GATES = {
+    "checklist-transfer-edge", "checklist-council",
+    "checklist-api-identity", "checklist-api-objects", "checklist-api-backup",
+    "checklist-api-catalog", "checklist-api-commands", "checklist-api-reads",
+    "checklist-api-mcp", "checklist-api-integrations",
+}
+MERGED_SUCCESSORS = {
+    "checklist-objects": ("checklist-transfer-edge",),
+    "checklist-api-commands-work": ("checklist-api-commands",),
+    "checklist-api-reads-workflow": ("checklist-api-reads",),
+    "checklist-store-queues": ("checklist-store-core",),
+    "checklist-store-cursors": ("checklist-store-core",),
+}
 
 
 def is_retired_path(path):

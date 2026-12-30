@@ -169,7 +169,7 @@ async fn mac_hint_open_associates_only_a_current_machine_credential() {
         .identity
         .agent(&machine.key, &machine.credentials, &machine.binding)
         .await;
-    let service = fixture.identity.service.access_handle();
+    let service = &fixture.identity.service;
     let computer_id = Uuid::new_v4();
     let report = MachineHost {
         computer_id,
@@ -210,7 +210,7 @@ async fn unchanged_host_report_avoids_physical_host_row_lock_while_conflicts_and
         .identity
         .agent(&machine.key, &machine.credentials, &machine.binding)
         .await;
-    let service = fixture.identity.service.access_handle();
+    let service = &fixture.identity.service;
     let access = &machine.credentials.access_token;
     let computer_id = Uuid::new_v4();
     let report = MachineHost {
@@ -240,7 +240,7 @@ async fn unchanged_host_report_avoids_physical_host_row_lock_while_conflicts_and
     .await
     .expect("unchanged host report must not block on roster_physical_hosts FOR NO KEY UPDATE")
     .unwrap();
-    assert_host_conflicts(&service, access, &report).await;
+    assert_host_conflicts(service, access, &report).await;
     lock_tx.rollback().await.unwrap();
 
     let renamed = MachineHost {

@@ -38,22 +38,18 @@ struct Input {
     http_summary: Option<String>,
 }
 
-mod browser;
-pub use browser::{
-    BrowserUnits, browser_ticket_counts, browser_ticket_units, owner_visible_message,
+pub use checklist_store_workspace_queries::ticket_page::{
+    BrowserUnits, KeyedUnit, TicketCursor, browser_ticket_counts, browser_ticket_units,
+    fast, owner_visible_message,
 };
 
 mod capture;
 mod counts;
 mod etag;
-mod fast;
-mod keyset;
 mod projection;
 mod query;
 mod scope;
 mod summary;
-
-pub use keyset::{KeyedUnit, TicketCursor};
 
 struct QueryContext<'a> {
     input: &'a Input,

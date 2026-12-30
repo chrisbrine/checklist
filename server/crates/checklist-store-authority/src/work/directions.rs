@@ -2,18 +2,13 @@
 //! and work round. The storage server keeps the signing key outside SQL.
 
 use checklist_domain::identity::Digest;
-use checklist_store_core::{Error, Identity};
+pub use checklist_store_admission::DirectionProof;
+use checklist_store_core::Error;
 use checklist_store_projects::{Actor, Fault, context};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 type Result<T> = std::result::Result<T, Fault>;
-
-#[derive(Clone, Copy)]
-pub struct DirectionProof<'a> {
-    pub identity: Identity,
-    pub admission_key: &'a checklist_store_admission::proof::AdmissionKey,
-}
 
 pub struct DirectionScope<'a> {
     pub project: &'a str,

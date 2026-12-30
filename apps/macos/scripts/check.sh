@@ -3,17 +3,13 @@ set -euo pipefail
 
 app="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$app/../.." && pwd)"
-manifest="$repo/quality/checklist-quality/Cargo.toml"
-if [[ ! -f "$manifest" ]]; then
-    manifest="$repo/server/crates/checklist-quality/Cargo.toml"
-fi
 
 cd "$repo"
 status=0
 audit="$(
-    CARGO_TARGET_DIR="$repo/server/target/lane-Q-swift" CARGO_BUILD_JOBS=4 \
-        python3 "$app/scripts/bounded.py" 600 nice -n 10 \
-        cargo run --offline --locked --manifest-path "$manifest" -- --root "$repo"
+    CARGO_BUILD_JOBS=4 python3 "$app/scripts/bounded.py" 600 nice -n 10 \
+        cargo run --offline --locked --manifest-path "$repo/server/Cargo.toml" \
+        --bin checklist-quality --features checklist-dev-features/difftest-fixture -- --root "$repo"
 )" || status=$?
 
 # The checker returns 1 both for findings and for an audit that could not run.

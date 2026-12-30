@@ -12,8 +12,8 @@ use serde_json::{Map, Value, json};
 const COMMUNICATION_FAST_LIMIT: usize = 256 * 1024;
 
 pub fn is_communication(method: &str) -> bool {
-    checklist_api::communication::OWNER_COMMANDS.contains(&method)
-        || checklist_api::communication::WORKER_COMMANDS.contains(&method)
+    checklist_api_catalog::COMMUNICATION_OWNER_COMMANDS.contains(&method)
+        || checklist_api_catalog::COMMUNICATION_WORKER_COMMANDS.contains(&method)
 }
 
 pub struct Input {

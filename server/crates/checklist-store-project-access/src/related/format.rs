@@ -5,7 +5,7 @@ use super::db::{
     ManifestRow, ProjectHeader, ReviewRow, TaskRelationRow,
 };
 use super::input::RelatedQuery;
-use checklist_store_core::related_text::{QueryTokens, RankedDecision, RankedMatch, bound_excerpt};
+use checklist_store_workspace_queries::related_text::{QueryTokens, RankedDecision, RankedMatch, bound_excerpt};
 use serde_json::{Value, json};
 
 const BRIEF_EXCERPT_CHARS: usize = 280;

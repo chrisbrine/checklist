@@ -144,7 +144,11 @@ fn query(
         let decoded = match key.as_str() {
             "limit" | "offset" => json!(value.parse::<i64>().map_err(|_| Error::InvalidInput)?),
             "filter" if matches!(method, Method::ItemPage | Method::ItemCounts) => {
-                Value::Object(decoder.compound(&value)?)
+                Value::Object(
+                    decoder
+                        .compound(&value)
+                        .map_err(crate::base::query_read_error)?,
+                )
             }
             "filter" | "list" => return Err(Error::InvalidInput.into()),
             _ => json!(value),
@@ -153,24 +157,8 @@ fn query(
             return Err(Error::InvalidInput.into());
         }
     }
-    apply_item_filter(&mut args)?;
+    crate::base::apply_item_filter(&mut args)?;
     Ok(args)
-}
-
-/// Normalize the item-list filter shared by the direct and named GET handlers.
-pub(crate) fn apply_item_filter(args: &mut Map<String, Value>) -> Result<(), Error> {
-    if let Some(Value::Object(filter)) = args.get_mut("filter")
-        && let Some(list) = filter.remove("list")
-    {
-        if !list.is_object() {
-            return Err(Error::InvalidInput);
-        }
-        if filter.is_empty() {
-            args.remove("filter");
-        }
-        args.insert("list".into(), list);
-    }
-    Ok(())
 }
 
 async fn command(routes: Routes, method: Method, request: Request) -> Response {

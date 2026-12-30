@@ -1,6 +1,5 @@
 use checklist_store_core::Error;
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
 
 /// Return `[min(occurred_at), max(occurred_at)]` covering `seq IN (after, head]`
 /// via `event_ids_seq_key` so callers can prune monthly `events` partitions.
@@ -27,40 +26,6 @@ pub async fn event_time_bounds(
     .fetch_one(db)
     .await?;
     Ok(min_at.zip(max_at))
-}
-
-/// Decrement retained event counts after deleting events for one project (e.g. Epic deletion),
-/// while keeping sequence watermarks monotonic so deleted history never revives stale cursors.
-pub async fn decrement_event_counts(
-    db: &mut PgConnection,
-    project: &str,
-    deleted_kinds: &[Option<String>],
-) -> Result<(), Error> {
-    let total = i64::try_from(deleted_kinds.len()).map_err(|_| Error::InvalidInput)?;
-    if total == 0 {
-        return Ok(());
-    }
-    let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
-    counts.insert("", total);
-    for kind in deleted_kinds.iter().flatten() {
-        if !kind.is_empty() {
-            *counts.entry(kind.as_str()).or_insert(0) += 1;
-        }
-    }
-    let families: Vec<&str> = counts.keys().copied().collect();
-    let deltas: Vec<i64> = counts.values().copied().collect();
-    sqlx::query(
-        "UPDATE checklist.event_fence_counters c
-         SET event_count = GREATEST(c.event_count - d.delta, 0)
-         FROM unnest($2::text[], $3::bigint[]) AS d(family, delta)
-         WHERE c.project_id = $1 AND c.family = d.family COLLATE \"C\"",
-    )
-    .bind(project)
-    .bind(&families)
-    .bind(&deltas)
-    .execute(db)
-    .await?;
-    Ok(())
 }
 
 /// Recompute retained `event_count` values after retiring a historical event partition.

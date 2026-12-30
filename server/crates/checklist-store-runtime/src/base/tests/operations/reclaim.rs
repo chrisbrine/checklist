@@ -129,7 +129,10 @@ async fn stopped_batch_verdicts_and_unleased_reports_settle_and_startup_reclaims
             .await
             .unwrap(),
     );
-    assert_eq!((replay.id, replay.state), (abandoned, OperationState::Queued));
+    assert_eq!(
+        (replay.id, replay.state),
+        (abandoned, OperationState::Queued)
+    );
     let lease = claim_method(&fixture, abandoned, BATCH).await;
     store
         .admission

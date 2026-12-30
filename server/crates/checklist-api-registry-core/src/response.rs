@@ -4,7 +4,7 @@ use axum::{
     http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use checklist_api::base::BoundedRawOutput;
+use checklist_api_base::BoundedRawOutput;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::{ReadError, ResourceView};
 use checklist_store_runtime::identity::{CommunicationProjection, CommunicationRead, Mutation};
@@ -41,7 +41,7 @@ pub fn held_response(
 }
 
 fn next_raw_page(mut remaining: Bytes) -> Option<(Result<Bytes, std::convert::Infallible>, Bytes)> {
-    use checklist_api::base::limits::PART_BYTES;
+    use checklist_api_base::limits::PART_BYTES;
     if remaining.is_empty() {
         return None;
     }
@@ -67,7 +67,7 @@ fn raw_stream(value: String, permit: OwnedSemaphorePermit) -> Response {
 }
 
 fn raw_kind(value: &str) -> Result<bool, Response> {
-    use checklist_api::base::limits::ORDINARY_OUTPUT_BYTES;
+    use checklist_api_base::limits::ORDINARY_OUTPUT_BYTES;
     if value.len() > BOUNDED_RAW_BYTES {
         return Err(StatusCode::PAYLOAD_TOO_LARGE.into_response());
     }
@@ -135,10 +135,10 @@ impl RegistryCore {
         }
         let contention = matches!(
             &error,
-            AuthError::Store(e) if checklist_api::base::mcp::reconciliation::is_lock_contention(e.sqlstate())
+            AuthError::Store(e) if checklist_api_base::mcp::reconciliation::is_lock_contention(e.sqlstate())
         );
         let details = if contention {
-            checklist_api::base::mcp::reconciliation::lock_contention_details()
+            checklist_api_base::mcp::reconciliation::lock_contention_details()
         } else {
             json!({})
         };
@@ -157,7 +157,7 @@ impl RegistryCore {
         headers: &HeaderMap,
         view: ResourceView,
     ) -> Response {
-        let no_store = checklist_api::projects::cursor_bearing(&view.data);
+        let no_store = checklist_api_base::cursor_bearing(&view.data);
         if no_store {
             let mut response = (self.respond())(extensions, &json!({"data":view.data}));
             response

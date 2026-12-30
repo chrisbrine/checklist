@@ -35,7 +35,7 @@ class AffectedSqlPlanTests(unittest.TestCase):
 
     def test_sqlx_rust_file_selects_sql_plans_while_non_sqlx_does_not(self):
         sqlx_file = "crates/checklist-store-review/src/claim.rs"
-        non_sqlx_file = "crates/checklist-objects/src/lib.rs"
+        non_sqlx_file = "crates/checklist-council/src/lib.rs"
         _, _, sqlx_gates = plan(self.real_root, {sqlx_file}, "test", routes=self.routes)
         _, _, plain_gates = plan(self.real_root, {non_sqlx_file}, "test", routes=self.routes)
         self.assertIn("sql_plans", sqlx_gates)

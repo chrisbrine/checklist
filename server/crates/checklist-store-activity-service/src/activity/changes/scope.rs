@@ -175,9 +175,9 @@ async fn resolve_my_work_scope(
             .map(str::to_owned)
             .collect(),
     };
-    let session = coverage.subject.issuer_id();
+    let session = coverage.subject().issuer_id();
     let per_project =
-        collect_session_targets_batch(db, &project_ids, session, coverage.subject.generation())
+        collect_session_targets_batch(db, &project_ids, session, coverage.subject().generation())
             .await?;
     Ok(ResolvedScope {
         mode: "my_work",

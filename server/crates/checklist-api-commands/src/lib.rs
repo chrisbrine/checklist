@@ -3,6 +3,9 @@
 mod dispatch;
 mod receipt;
 mod routes;
+mod work;
+
+pub use work::dispatch_work;
 
 use axum::{
     Router,

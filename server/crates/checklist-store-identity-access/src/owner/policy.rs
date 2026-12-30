@@ -1,5 +1,5 @@
 use super::*;
-use checklist_store_identity_service::assembly::authorization::check_verified_agent_project as check_verified;
+use crate::assembly::authorization::check_verified_agent_project as check_verified;
 
 fn owner_work_project<'a>(authority: &Authority<'a>) -> Option<&'a str> {
     match authority {
@@ -58,30 +58,14 @@ impl Authorize for Policy<'_> {
         scope: Scope<'_>,
         access: Access<'_>,
     ) -> Result<(), Error> {
-        let Caller::Issuer {
-            id,
-            principal,
-            generation,
-            authority_epoch,
-            ..
-        } = caller
-        else {
-            return Err(Error::Unauthorized);
-        };
         let audience = match self.authority {
             Authority::Owner { .. } => Audience::Owner,
             Authority::Agent(_) => Audience::Agent,
         };
         let subject = self
             .service
-            .check_access(db, self.access, audience, authority_epoch)
+            .verify_issuer_caller(db, self.access, audience, caller)
             .await?;
-        if subject.issuer_id() != id
-            || subject.principal() != principal
-            || subject.generation() != generation
-        {
-            return Err(Error::Unauthorized);
-        }
         match (self.authority, access) {
             (_, Access::Mint) if scope == Scope::Installation => Ok(()),
             (
@@ -115,8 +99,18 @@ impl Authorize for Policy<'_> {
     }
 }
 
-impl Preparation<'_> {
-    async fn prepare(self, db: &mut PgConnection) -> Result<(), Error> {
+impl<'p> Preparation<'p> {
+    fn prepare<'a>(self, db: &'a mut PgConnection) -> futures_util::future::BoxFuture<'a, Result<(), Error>>
+    where
+        'p: 'a,
+    {
+        match self {
+            Self::Workflow(preparation) => preparation.prepare(db),
+            other => Box::pin(other.prepare_builtin(db)),
+        }
+    }
+
+    async fn prepare_builtin(self, db: &mut PgConnection) -> Result<(), Error> {
         match self {
             Self::ContainerProjectGrants => {
                 checklist_store_identity::broker::lock_container_project_grants(db).await
@@ -125,7 +119,7 @@ impl Preparation<'_> {
             Self::ProjectWork(project) => {
                 checklist_store_core::lock_project_work(db, project).await
             }
-            Self::Workflow(preparation) => preparation.prepare(db).await,
+            Self::Workflow(_) => unreachable!(),
             Self::RevokeIssuer(issuer, prepared) => {
                 let fences = triages::lock_session_work(db, issuer, None).await?;
                 *prepared.lock().map_err(|_| Error::Conflict)? = Some(fences);
@@ -179,5 +173,37 @@ impl OwnerPreparation for OwnerHooks<'_> {
             preparation: self.preparation,
         };
         Authorize::reserved_command_id(&policy, db).await
+    }
+}
+
+impl IdentityService {
+    /// Verify that a command's issuer caller matches the presented bearer access credential.
+    pub async fn verify_issuer_caller(
+        &self,
+        db: &mut PgConnection,
+        access: &str,
+        audience: Audience,
+        caller: Caller<'_>,
+    ) -> Result<Subject, Error> {
+        let Caller::Issuer {
+            id,
+            principal,
+            generation,
+            authority_epoch,
+            ..
+        } = caller
+        else {
+            return Err(Error::Unauthorized);
+        };
+        let subject = self
+            .check_access(db, access, audience, authority_epoch)
+            .await?;
+        if subject.issuer_id() != id
+            || subject.principal() != principal
+            || subject.generation() != generation
+        {
+            return Err(Error::Unauthorized);
+        }
+        Ok(subject)
     }
 }

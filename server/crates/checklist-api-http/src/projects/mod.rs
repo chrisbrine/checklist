@@ -149,12 +149,7 @@ pub(crate) async fn read(routes: Routes, read: Read<'_>, request: Request) -> Re
     })
 }
 
-pub fn cursor_bearing(data: &Value) -> bool {
-    data.as_object()
-        .into_iter()
-        .flatten()
-        .any(|(key, value)| (key == "cursor" || key.ends_with("_cursor")) && value.is_string())
-}
+pub use checklist_api_base::cursor_bearing;
 
 fn read_arguments(parts: &Parts, read: Read<'_>) -> Result<Value, ReadError> {
     let mut decoder = QueryJson::new(&parts.extensions);
@@ -203,7 +198,9 @@ fn query_field(
 ) -> Result<(String, Value), ReadError> {
     let projected = match (key.as_str(), tickets) {
         ("filter", true) => return Ok(("view".to_owned(), decode_filter(&value, decoder)?)),
-        ("view" | "fields" | "keys" | "status_ids", _) => decoder.decode(value.as_bytes())?,
+        ("view" | "fields" | "keys" | "status_ids", _) => decoder
+            .decode(value.as_bytes())
+            .map_err(crate::base::query_read_error)?,
         ("ids", true) => json!(value.split(',').collect::<Vec<_>>()),
         ("archived" | "include_archived", _) => json!(parse_scalar::<bool>(&value)?),
         ("limit" | "revision", _) => json!(parse_scalar::<i64>(&value)?),
@@ -213,7 +210,9 @@ fn query_field(
 }
 
 fn decode_filter(value: &str, decoder: &mut QueryJson<'_>) -> Result<Value, ReadError> {
-    let mut fields = decoder.compound(value)?;
+    let mut fields = decoder
+        .compound(value)
+        .map_err(crate::base::query_read_error)?;
     let view = fields
         .remove("view")
         .filter(|v| v.is_object() && fields.is_empty());

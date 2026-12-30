@@ -111,7 +111,7 @@ pub async fn received(
         .to_string();
     let after = query
         .cursor
-        .map(|c| checklist_store_cursors::open_page(c, &cursor_binding, now, cursor_key))
+        .map(|c| checklist_store_core::cursors::open_page(c, &cursor_binding, now, cursor_key))
         .transpose()
         .map_err(|_| ReadError::Rule("CURSOR_RESET", json!({})))?
         .unwrap_or(0);
@@ -203,7 +203,7 @@ fn received_next(
     rows.last()
         .filter(|_| more)
         .map(|(position, _, _, _)| {
-            checklist_store_cursors::seal_page(*position, cursor_binding, now, cursor_key)
+            checklist_store_core::cursors::seal_page(*position, cursor_binding, now, cursor_key)
         })
         .transpose()
 }

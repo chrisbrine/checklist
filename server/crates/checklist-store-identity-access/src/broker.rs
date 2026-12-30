@@ -1,8 +1,8 @@
 mod conversation_proof;
 mod session;
-mod setup;
 use conversation_proof::{admit_report, lock_reported_uuid, record_location};
-use session::{EnrollmentDiscovery, bind_session, discover_enrollment};
+pub use session::bind_session;
+use session::{EnrollmentDiscovery, discover_enrollment};
 
 use super::{AuthError, Challenge, Credentials, IdentityService};
 use checklist_domain::identity::{
@@ -33,7 +33,7 @@ async fn challenge_workspace(
     machine_workspace(db, machine, binding).await
 }
 
-fn machine_identity(subject: &super::Subject) -> MachineIdentity<'_> {
+pub fn machine_identity(subject: &super::Subject) -> MachineIdentity<'_> {
     MachineIdentity {
         id: subject.issuer_id(),
         generation: subject.generation(),
@@ -319,7 +319,7 @@ struct VerifiedEnrollment<'a> {
     host: Option<&'a MachineHost>,
 }
 
-async fn finish_broker_host(
+pub async fn finish_broker_host(
     db: &mut PgConnection,
     machine: &super::Subject,
     host: Option<&MachineHost>,

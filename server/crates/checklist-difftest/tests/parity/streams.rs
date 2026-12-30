@@ -292,7 +292,7 @@ async fn revoke_stream(server: &Assembly, name: &str, project: Option<&str>) -> 
     ignore = "requires a disposable identity and event journal"
 )]
 async fn replay_rechecks_authority_before_the_prepared_body_is_polled() {
-    use checklist_api::activity::{Events, StreamAuthority};
+    use checklist_api::activity::StreamAuthority; use checklist_api_registry::Events;
     use checklist_store_activity::CursorKey;
     use checklist_store_runtime::identity::ActivityAuthority;
 

@@ -2,7 +2,7 @@ use super::{Lease, finish_lease, lock_lease, require_live_lease};
 use crate::AdmissionStore;
 use crate::base::{Error, Identity, Lane, mark_external};
 use crate::{Access, Authorize, Caller, IssuerKind, Scope, check_caller};
-use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};
+use checklist_store_core::routing_core::{ReplyGrant, check_delivery_recipient};
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgConnection;

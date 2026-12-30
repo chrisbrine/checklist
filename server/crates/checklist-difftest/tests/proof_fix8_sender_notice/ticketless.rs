@@ -10,7 +10,7 @@ fn direct(to: &Endpoint) -> Value {
 }
 
 async fn head(case: &Case, endpoint: &Endpoint) -> i64 {
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     let (_, page) = service
         .delivery_hint_page(&endpoint.machine.access_token, None)
         .await
@@ -20,7 +20,7 @@ async fn head(case: &Case, endpoint: &Endpoint) -> i64 {
 
 /// Every message hinted to the machine of `endpoint` after event `before`.
 async fn hinted(case: &Case, endpoint: &Endpoint, before: i64) -> Vec<String> {
-    let service = case.fixture.service.access_handle();
+    let service = &case.fixture.service;
     let access = &endpoint.machine.access_token;
     let (scope, _) = service.delivery_hint_page(access, None).await.unwrap();
     let (mut after, mut messages) = (before, Vec::new());
@@ -107,7 +107,6 @@ async fn ticketless_reply_and_old_direct_note_do_not_wake() {
 async fn report_inactive(case: &Case, note: &Value) {
     case.fixture
         .service
-        .access_handle()
         .inactive_delivery_hint(
             &case.recipient.machine.access_token,
             case.recipient.target.session_id.parse().unwrap(),

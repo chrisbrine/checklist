@@ -3,7 +3,7 @@
 use super::RelatedCaller;
 use super::db::SeedTaskRow;
 use checklist_domain::identity::{Digest, identifier_valid};
-use checklist_store_core::related_text::{
+use checklist_store_workspace_queries::related_text::{
     QueryTokens, acceptance_texts, build_fts_or, extract_keys_from, normalize_title,
     tokenize_paths, tokenize_text,
 };

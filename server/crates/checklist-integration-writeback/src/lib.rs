@@ -12,7 +12,10 @@ pub mod hooks;
 pub mod note;
 pub mod planner;
 pub mod projection;
+mod runtime_hooks;
 pub mod worker;
+
+pub use runtime_hooks::{RUNTIME_HOOKS, RuntimeHooks};
 
 pub use config::{CommentStyle, WriteBackConfig};
 pub use error::WritebackError;

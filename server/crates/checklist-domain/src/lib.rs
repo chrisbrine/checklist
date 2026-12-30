@@ -1,13 +1,14 @@
 //! Checklist domain rules and types.
 
 pub use checklist_wire::{
-    acceptance, browser_media, browser_selector, browser_write, error_recovery, evidence_wire,
-    json_input, my_work_cursor, protocol, review_findings, source_capture,
+    acceptance, agent_actions, browser_media, browser_selector, browser_write, error_recovery,
+    evidence_wire, json_input, my_work_cursor, protocol, review_findings, source_capture,
 };
 #[cfg(feature = "native")]
 pub mod catalog_rules;
 pub mod mcp_result_format;
-pub use checklist_wire::council;
+/// Maximum byte range length for managed object reads (8 MiB).
+pub const MAX_RANGE_BYTES: u64 = 8 * 1024 * 1024;
 #[cfg(feature = "native")]
 pub mod identity;
 #[cfg(feature = "native")]

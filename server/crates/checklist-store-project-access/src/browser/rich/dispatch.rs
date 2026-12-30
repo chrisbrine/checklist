@@ -2,7 +2,7 @@ use super::{
     pages::{Rows, Window},
     *,
 };
-use checklist_store_identity_service::activity::Cursor;
+use checklist_store_identity_access::activity::Cursor;
 use checklist_store_ticket_browser::{PageWindow, groups::GroupRequest, tickets::SectionRequest};
 use checklist_store_workspace_overview::{OverviewScope, OverviewSlices};
 use checklist_store_workspace_people::{ActivityCursorCodec, PeopleScope, PeopleWindow};

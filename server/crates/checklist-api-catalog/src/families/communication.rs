@@ -1,7 +1,20 @@
 use super::{Tool, Value, json, read_roles, worker_read};
-use checklist_store_runtime::communication::pickup_actions;
+use checklist_domain::{agent_actions::AgentAction, identity::Permission};
 
 const PICKUP_ROLES: [&str; 3] = ["worker", "reviewer", "orchestrator"];
+
+fn pickup_actions(method: &'static str) -> [AgentAction; 3] {
+    PICKUP_ROLES.map(|role| AgentAction {
+        method,
+        capability: method,
+        role,
+        permission: if method == "session_inbox" {
+            Permission::Read
+        } else {
+            Permission::Write
+        },
+    })
+}
 
 pub(super) fn extend(tools: &mut Vec<Tool>) {
     messages(tools);

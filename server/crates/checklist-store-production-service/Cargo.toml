@@ -14,8 +14,8 @@ checklist-store-events = { path = "../checklist-store-events" }
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
 checklist-store-operations = { path = "../checklist-store-operations" }
 checklist-store-projects = { path = "../checklist-store-projects" }
-checklist-store-records-service = { path = "../checklist-store-records-service" }
 checklist-store-retention = { path = "../checklist-store-retention" }
+checklist-store-retention-effects = { path = "../checklist-store-retention-effects" }
 futures-util.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["json", "macros", "time", "uuid"] }

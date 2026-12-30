@@ -5,13 +5,12 @@ use super::{
 };
 use super::{DesktopTransaction, NativePolicy};
 use checklist_domain::identity::Digest;
-use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal};
 use checklist_store_authority::{ClosureBasis, NativeClosure, prepare_closure, reconcile_closure};
-use checklist_store_communication_service::communication::{self, Author};
+use checklist_store_communication::{messages, write::{Actor, Write}};
 use checklist_store_core::{Error, mark_external, mark_semantic};
 use checklist_store_events::finish_transaction;
-use checklist_store_projects::ReadError;
-use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};
+use checklist_store_projects::{Fault, ReadError};
+use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient, live_session};
 use closure::desktop_closure;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -366,23 +365,22 @@ async fn claude_reply(
     }
     // The normal reply command validates the allowance and consumes it once.
     // Its actor is the verified recipient. A reply never runs message_ack.
-    let reply = communication::apply(
-        db,
-        "message_send",
-        &target.project_id,
-        &args,
-        Author::Worker(&target.session_id),
-    )
-    .await?;
-    match reply.outcome {
-        CommandOutcome::Complete(Terminal::Success(ReceiptBody::Inline(value))) => {
-            Ok((value, reply.events))
-        }
-        CommandOutcome::Complete(Terminal::Failure { code, .. }) if code == "INVALID_INPUT" => {
-            Err(Error::InvalidInput)
-        }
-        _ => Err(Error::Unauthorized),
-    }
+    send_worker_reply(db, &target.project_id, &target.session_id, &args).await
+}
+
+async fn send_worker_reply(
+    db: &mut PgConnection, project: &str, session: &str, args: &Value,
+) -> Result<(Value, Vec<checklist_store_events::EventDraft>), Error> {
+    checklist_store_core::lock_project_work(db, project).await?;
+    let archived: bool = sqlx::query_scalar("SELECT archived FROM checklist.projects WHERE id=$1")
+        .bind(project).fetch_one(&mut *db).await?;
+    if archived { return Err(Error::Unauthorized); }
+    let map = |f: Fault| match f { Fault::Rule("INVALID_INPUT", _) => Error::InvalidInput, Fault::Store(e) => e, _ => Error::Unauthorized };
+    let live = live_session(db, project, session, None).await.map_err(map)?.ok_or(Error::Unauthorized)?;
+    let resolved = checklist_store_projects::keys::resolve_args(db, project, args).await.map_err(map)?;
+    let actor = Actor { grant: Some(live.grant()), principal: live.principal, session: Some(live.session_id), generation: Some(live.generation), proof: None, kind: "worker" };
+    let mut write = Write { project, actor, events: Vec::new() };
+    Ok((messages::send(db, &mut write, &resolved).await.map_err(map)?, write.events))
 }
 
 async fn require_observation_effect(

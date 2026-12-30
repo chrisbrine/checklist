@@ -190,7 +190,7 @@ impl IdentityService {
                         removal_scope: RemovalScope::Project,
                         removes_content: false,
                     },
-                    Some(crate::identity::owner::Preparation::Workflow(prep)),
+                    Some(crate::identity::owner::Preparation::Workflow(prep.as_ref())),
                     move |db, proof| Box::pin(run.clone().apply(db, Some(proof))),
                 )
                 .await?);
@@ -202,7 +202,7 @@ impl IdentityService {
         let command_scope = crate::admission::Scope::Project { id: project, grant_generation: scope.grant };
         let command = AgentCommand { project, action: scope.action, mutation, args };
         Ok(self
-            .submit_prepared_agent_scoped_boxed((access, command), Some(prep), Some((&subject, command_scope)), run, |db, run| {
+            .submit_prepared_agent_scoped_boxed((access, command), Some(prep.as_ref()), Some((&subject, command_scope)), run, |db, run| {
                 Box::pin(run.clone().apply(db, None))
             })
             .await?)

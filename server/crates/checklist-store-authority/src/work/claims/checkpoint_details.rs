@@ -30,7 +30,7 @@ pub(super) fn prepare_report(
         }
         let raw = args["council"].to_string();
         checkpoint::reject_credentials_with_token(&raw, "council", args["claim_token"].as_str())?;
-        let round = checklist_domain::council::pin(
+        let round = checklist_council::pin(
             ticket,
             &attempt.details["council"],
             &args["council"],

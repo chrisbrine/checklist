@@ -1,6 +1,6 @@
 use super::fence_families::{agent_families, push_unique, validator_families};
 use super::*;
-use checklist_store_identity_service::activity::Cursor;
+use checklist_store_identity_access::activity::Cursor;
 
 pub(super) use super::fence_families::event_families;
 

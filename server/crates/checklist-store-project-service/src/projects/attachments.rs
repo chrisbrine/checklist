@@ -1,7 +1,7 @@
 use super::{Fault, ReadState};
 use checklist_domain::identity::{Digest, identifier_valid};
 use checklist_store_core::Error;
-use checklist_store_cursors::{open_page, seal_page};
+use checklist_store_core::cursors::{open_page, seal_page};
 use checklist_store_projects::{
     keys::{KeyKind, check_ident, resolve_id},
     workspace,

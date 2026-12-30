@@ -18,8 +18,7 @@ use uuid::Uuid;
 const LEASE_LIMIT: u8 = 16;
 pub(crate) const MAX_ATTEMPTS: i32 = 4;
 
-pub use checklist_store_queues::queue_operation;
-pub use checklist_store_queues::{Job, enqueue_job};
+pub use checklist_store_core::queues::{Job, enqueue_job, queue_operation};
 
 pub struct WorkerLane<'a> {
     pub kind: &'a str,

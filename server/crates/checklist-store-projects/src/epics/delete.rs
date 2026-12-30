@@ -94,7 +94,7 @@ async fn delete_history_events(
     if deleted.len() != expected {
         return Err(Fault::code("EPIC_HISTORY_UNPROVEN"));
     }
-    checklist_store_events::decrement_event_counts(db, p, &deleted).await?;
+    checklist_store_core::events::decrement_event_counts(db, p, &deleted).await?;
     Ok(())
 }
 async fn require_empty(

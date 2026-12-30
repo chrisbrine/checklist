@@ -8,7 +8,7 @@ pub use media_wait::{find_import_blocker, park_waiting_operation};
 pub use private::{PrivateBinding, private_binding};
 
 use checklist_store_core::Error;
-use checklist_store_queues::{Job, enqueue_job};
+use checklist_store_core::queues::{Job, enqueue_job};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;

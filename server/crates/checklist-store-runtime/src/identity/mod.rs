@@ -50,7 +50,7 @@ pub use checklist_store_identity_service::assembly::process_identity::init_proce
 /// The token and code verifier key is purpose-specific and stays outside SQL.
 pub struct IdentityService {
     pub(crate) store: Arc<Store>,
-    access: Arc<checklist_store_identity_access::IdentityService>,
+    access: checklist_store_identity_service::ServiceIdentity,
     t3_origin: Option<Origin>,
     source_maintenance: Option<Arc<checklist_object_operations::backend::Maintenance>>,
     key_version: i32,
@@ -75,17 +75,13 @@ impl IdentityService {
         Ok((
             Self {
                 store,
-                access: Arc::new(access),
+                access: checklist_store_identity_service::ServiceIdentity::new(Arc::new(access)),
                 t3_origin: None,
                 source_maintenance: None,
                 key_version,
             },
             authority,
         ))
-    }
-
-    pub fn access_handle(&self) -> Arc<checklist_store_identity_access::IdentityService> {
-        self.access.clone()
     }
 
     /// Store key for shared sealed `context_versions` (CL-640, CL-719).
@@ -102,9 +98,14 @@ impl IdentityService {
         request: SetupFinish,
         host: Option<&checklist_domain::identity::MachineHost>,
     ) -> Result<serde_json::Value, AuthError> {
-        self.access
-            .finish_project_setup(access, request, &crate::projects::Hooks, host)
-            .await
+        checklist_store_identity_service::broker_setup::finish_project_setup(
+            &self.access,
+            access,
+            request,
+            &crate::projects::Hooks,
+            host,
+        )
+        .await
     }
 
     pub fn with_t3_origin(mut self, origin: Option<Origin>) -> Self {
@@ -135,7 +136,7 @@ impl IdentityService {
 pub use checklist_store_identity_access::Subject;
 
 impl std::ops::Deref for IdentityService {
-    type Target = checklist_store_identity_access::IdentityService;
+    type Target = checklist_store_identity_service::ServiceIdentity;
 
     fn deref(&self) -> &Self::Target {
         &self.access

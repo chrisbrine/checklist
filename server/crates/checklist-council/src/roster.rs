@@ -21,11 +21,6 @@ fn signature(profile: &str) -> Checked<&'static [&'static str]> {
     }
 }
 
-pub fn profile(value: &Value) -> Checked<&str> {
-    let name = value.as_str().unwrap_or_default();
-    signature(name).map(|_| name)
-}
-
 fn only(value: &Value, keys: &[&str]) -> Checked<()> {
     if value
         .as_object()

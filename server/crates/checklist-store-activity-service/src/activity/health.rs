@@ -102,7 +102,7 @@ pub async fn health_get(
         )
         .await?;
     coverage.check_subject(installation.authority_epoch)?;
-    if !coverage.includes(project) || coverage.subject.audience() == Audience::Machine {
+    if !coverage.includes(project) || coverage.subject().audience() == Audience::Machine {
         return Err(Error::Unauthorized.into());
     }
     let (task_id, row) = lookup::resolve_and_load(&mut tx, project, task, false).await?;

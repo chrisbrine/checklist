@@ -13,13 +13,11 @@ checklist-api = { path = "../checklist-api-http" }
 checklist-api-base.workspace = true
 checklist-api-catalog.workspace = true
 checklist-api-commands.workspace = true
-checklist-api-commands-work.workspace = true
 checklist-api-identity.workspace = true
 checklist-api-integrations.workspace = true
 checklist-api-mcp.workspace = true
 checklist-api-objects.workspace = true
 checklist-api-reads.workspace = true
-checklist-api-reads-workflow.workspace = true
 checklist-api-registry-core.workspace = true
 checklist-domain = { path = "../checklist-domain" }
 checklist-integration-core.workspace = true

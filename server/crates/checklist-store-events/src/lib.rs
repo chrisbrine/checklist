@@ -2,20 +2,22 @@
 
 mod fences;
 mod publication;
+pub mod retention;
 
+pub use checklist_store_core::events::{EPIC_DELETED, EventDraft, decrement_event_counts};
+pub use fences::{event_time_bounds, recount_event_fences};
 pub use publication::{PublishError, finish_transaction};
-
-pub use fences::{decrement_event_counts, event_time_bounds, recount_event_fences};
+pub use retention::{
+    EventMonth, RetirementApproval, prepare_event_window, prepare_historical_month,
+    retire_event_month,
+};
 
 use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
-use uuid::Uuid;
 
 const WRITE_PAGE_ROWS: usize = 200;
-
-pub const EPIC_DELETED: &str = "epic_deleted";
 
 pub fn auto_archived_triages(events: &[EventDraft]) -> std::collections::BTreeMap<&str, i64> {
     let mut archived = std::collections::BTreeMap::new();
@@ -30,39 +32,6 @@ pub fn auto_archived_triages(events: &[EventDraft]) -> std::collections::BTreeMa
         }
     }
     archived
-}
-
-pub struct EventDraft {
-    pub id: Uuid,
-    pub project_id: Option<String>,
-    pub entity_id: Option<String>,
-    pub actor: String,
-    pub kind: String,
-    pub entity_kind: Option<String>,
-    pub entity_revision: Option<i64>,
-    pub visibility: String,
-    pub visibility_key: Option<String>,
-    pub owner_proof_id: Option<Uuid>,
-    pub payload: Value,
-}
-
-impl EventDraft {
-    /// A managed original stops being readable at admission, before the sweep.
-    pub fn object_removal(project: &str, object: Uuid) -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            project_id: Some(project.to_owned()),
-            entity_id: Some(object.to_string()),
-            entity_kind: Some("object".into()),
-            entity_revision: None,
-            actor: "system".into(),
-            kind: "object_removal_admitted".into(),
-            visibility: "owner".into(),
-            visibility_key: None,
-            owner_proof_id: None,
-            payload: json!({}),
-        }
-    }
 }
 
 macro_rules! write_events {

@@ -5,7 +5,7 @@ use checklist_domain::identity::{Audience as A, Permission};
 use checklist_integration_core::IntegrationRefusalCode as R;
 use checklist_store_core::{Error as StoreError, Lane};
 use checklist_store_identity::CredentialIdentity;
-use checklist_store_identity_service::assembly::authorization::grants;
+use checklist_store_identity_access::assembly::authorization::grants;
 use checklist_store_integrations::{ConnectionRecord, links};
 use checklist_store_projects::project as load_project;
 use checklist_store_routing::designation;

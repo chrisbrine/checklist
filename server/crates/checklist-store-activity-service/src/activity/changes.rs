@@ -89,7 +89,7 @@ pub async fn activity_changes_anchored(
         )
         .await?;
     coverage.check_subject(installation.authority_epoch)?;
-    if coverage.subject.audience() == Audience::Machine {
+    if coverage.subject().audience() == Audience::Machine {
         return Err(Error::Unauthorized.into());
     }
     if let Some(project) = parsed.project
@@ -170,7 +170,7 @@ fn seal_page_reply(
         raw_rows,
         &resolved.subjects,
         &hydrated,
-        coverage.subject.issuer_id(),
+        coverage.subject().issuer_id(),
         coverage.owner(),
         limit as usize,
     );

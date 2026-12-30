@@ -5,12 +5,14 @@ pub mod framing;
 pub mod headers;
 pub mod limits;
 pub mod mcp;
+mod query_json;
 pub mod read_errors;
 pub mod receipt;
 pub mod stream;
 mod strict_json;
 pub mod target;
 
+pub use query_json::{QueryError, QueryJson, QueryReserve, apply_item_filter};
 pub use strict_json::StrictJson;
 
 use axum::{
@@ -31,6 +33,13 @@ pub type ReserveOutput =
 
 #[derive(Clone, Copy)]
 pub struct BoundedRawOutput;
+
+pub fn cursor_bearing(data: &Value) -> bool {
+    data.as_object()
+        .into_iter()
+        .flatten()
+        .any(|(key, value)| (key == "cursor" || key.ends_with("_cursor")) && value.is_string())
+}
 
 /// True when any comma-separated tag in a single `If-None-Match` value matches `etag`
 /// (rejecting wildcard `*` because a scoped validator is required).

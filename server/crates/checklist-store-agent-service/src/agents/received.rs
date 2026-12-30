@@ -59,10 +59,7 @@ pub(super) async fn received_page(
     let limit = page::limit(query.limit)?;
     let send_target = if let Some(project) = project {
         let generation =
-            checklist_store_communication_service::communication::recipient_generation(
-                db, project, session,
-            )
-            .await?;
+            checklist_store_routing::routing::recipient_generation(db, project, session).await?;
         Some(generation.map_or(
             Value::Null,
             |generation| json!({"recipient_generation":generation.to_string()}),

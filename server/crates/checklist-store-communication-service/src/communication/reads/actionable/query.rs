@@ -107,7 +107,7 @@ pub(super) fn open_after_order(
 ) -> Result<i64, ReadError> {
     let mut after = 0i64;
     for tok in [query.since_cursor, query.cursor].into_iter().flatten() {
-        after = after.max(checklist_store_cursors::open_page(tok, binding, now, key)?);
+        after = after.max(checklist_store_core::cursors::open_page(tok, binding, now, key)?);
     }
     Ok(after)
 }

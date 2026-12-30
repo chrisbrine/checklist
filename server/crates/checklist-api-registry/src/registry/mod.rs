@@ -20,11 +20,10 @@ pub use checklist_api_registry_core::{
 pub use routes::{Access, Route, deployment_routes};
 
 use axum::Router;
-use checklist_api::{activity::Events, base::ReserveOutput};
-use checklist_api_base::ProjectResponse;
+use checklist_api_base::{ProjectResponse, ReserveOutput};
 use checklist_api_mcp::McpService;
 use checklist_api_registry_core::{
-    AwaitedReceipt, Input, ProjectRaw, RegistryCore, RegistryDispatch,
+    AwaitedReceipt, Events, Input, ProjectRaw, RegistryCore, RegistryDispatch,
 };
 use checklist_store_admission::Receipt;
 use checklist_store_core::AuthError;
@@ -96,7 +95,7 @@ async fn run_dispatch_command(
     mutation: Mutation<'_>,
 ) -> Result<Receipt, ReadError> {
     if let Some(receipt) =
-        checklist_api_commands_work::dispatch_work(core, access, method, input, mutation).await?
+        checklist_api_commands::dispatch_work(core, access, method, input, mutation).await?
     {
         return Ok(receipt);
     }
@@ -110,9 +109,7 @@ async fn run_read_named(
     args: &Value,
 ) -> Result<Value, ReadError> {
     checklist_api_registry_core::validation::validate(method, args)?;
-    if let Some(value) =
-        checklist_api_reads_workflow::read_named(core, access, method, args).await?
-    {
+    if let Some(value) = checklist_api_reads::read_workflow(core, access, method, args).await? {
         return Ok(value);
     }
     checklist_api_reads::read_named(core, access, method, args).await

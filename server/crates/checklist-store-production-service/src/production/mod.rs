@@ -6,6 +6,7 @@ mod media_wait;
 mod operations;
 mod private_operations;
 mod retention;
+pub mod retention_lifecycle;
 mod retention_sweep;
 mod service_backup;
 pub use auth_tokens::prune_expired_auth_tokens;

@@ -1,3 +1,4 @@
+use super::retention_lifecycle::{closed_turn_bound, requeue_backup_waiters};
 use super::retention_sweep::{RetentionSweep, retention_scan_turn_inner};
 use checklist_store_admission::{
     AdmissionStore,
@@ -5,9 +6,6 @@ use checklist_store_admission::{
 };
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_operations::maintenance::{Sweep, automatic_clear, newest_backup_proof};
-use checklist_store_records_service::retention_records::{
-    closed_turn_bound, requeue_backup_waiters,
-};
 use uuid::Uuid;
 
 pub const CLOSED_EVIDENCE: &str = "closed_evidence";

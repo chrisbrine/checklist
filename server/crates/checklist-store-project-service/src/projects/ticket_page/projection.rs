@@ -1,5 +1,5 @@
 use super::*;
-use checklist_store_cursors::seal_page;
+use checklist_store_core::cursors::seal_page;
 use checklist_store_tickets::{ProjectionFields, projected_many};
 use std::collections::{BTreeMap, HashMap};
 

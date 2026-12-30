@@ -1,10 +1,5 @@
-use axum::{
-    Router,
-    extract::{Query, Request, State},
-    response::Response,
-    routing::get,
-};
-use checklist_api::activity::{EVENTS_PATH, Events, SEND_BUDGET};
+use axum::{Router, extract::{Query, Request, State}, response::Response, routing::get};
+use checklist_api::activity::{EVENTS_PATH, SEND_BUDGET};
 use checklist_api_identity::browser::{BrowserApi, harden, reject};
 use checklist_store_core::Error;
 use serde::Deserialize;
@@ -13,13 +8,13 @@ use tokio::sync::watch;
 #[derive(Clone)]
 struct StateData {
     api: BrowserApi,
-    events: Events,
+    events: checklist_api_registry::Events,
     wakes: watch::Receiver<Option<u64>>,
 }
 
 pub(super) fn router(
     api: BrowserApi,
-    events: Events,
+    events: checklist_api_registry::Events,
     wakes: watch::Receiver<Option<u64>>,
 ) -> Router {
     Router::new()

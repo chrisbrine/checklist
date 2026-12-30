@@ -7,8 +7,10 @@ rust-version.workspace = true
 [dependencies]
 axum.workspace = true
 checklist-api = { path = "../checklist-api-http" }
+checklist-api-base.workspace = true
 checklist-api-integrations.workspace = true
 checklist-api-registry-core.workspace = true
+checklist-domain = { path = "../checklist-domain" }
 checklist-integration-intake.workspace = true
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }
 checklist-store-communication-service = { path = "../checklist-store-communication-service" }
@@ -22,6 +24,7 @@ checklist-store-runtime = { path = "../checklist-store-runtime" }
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sqlx = { workspace = true, features = ["uuid"] }
 
 [dev-dependencies]
 checklist-api-registry-core = { path = "../checklist-api-registry-core", features = ["difftest-fixture"] }

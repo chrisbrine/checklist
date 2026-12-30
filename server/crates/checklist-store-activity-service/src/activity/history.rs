@@ -57,7 +57,7 @@ pub async fn activity_history(
         )
         .await?;
     coverage.check_subject(installation.authority_epoch)?;
-    if !coverage.includes(query.project) || coverage.subject.audience() == Audience::Machine {
+    if !coverage.includes(query.project) || coverage.subject().audience() == Audience::Machine {
         return Err(Error::Unauthorized.into());
     }
     write_history(&mut tx, &coverage, primary.identity(), key, query, output).await?;
@@ -151,8 +151,8 @@ async fn write_events(
     .bind(limit + 1)
     .bind(query.mode)
     .bind(coverage.owner())
-    .bind(coverage.subject.issuer_id())
-    .bind(coverage.subject.generation())
+    .bind(coverage.subject().issuer_id())
+    .bind(coverage.subject().generation())
     .fetch(db);
     while let Some((seq, event, message, reply)) = rows.try_next().await? {
         if event_count == limit {
@@ -208,8 +208,8 @@ async fn subject(
                    AND ($3 OR EXISTS (SELECT FROM checklist.conversation_participants p
                      WHERE p.project_id=c.project_id AND p.conversation_id=c.id
                        AND p.session_id=$4 AND p.generation=$5))",
-            ).bind(project).bind(id).bind(coverage.owner()).bind(coverage.subject.issuer_id())
-                .bind(coverage.subject.generation()).fetch_optional(db).await?;
+            ).bind(project).bind(id).bind(coverage.owner()).bind(coverage.subject().issuer_id())
+                .bind(coverage.subject().generation()).fetch_optional(db).await?;
             if result.is_none() && !coverage.owner() {
                 return Err(Error::Unauthorized);
             }

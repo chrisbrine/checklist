@@ -2,7 +2,7 @@ use super::process_identity::{self, ProcessIdentity};
 use super::*;
 use checklist_store_projects::ReadError;
 
-impl ReadContext<'_> {
+impl ServiceRead<'_> {
     pub async fn compatibility_read(
         &self,
         access: &str,
@@ -209,55 +209,7 @@ async fn diagnostics(
 }
 
 async fn load_integrations(db: &mut PgConnection, project: Option<&str>) -> Result<Value, Error> {
-    use checklist_integration_runner::{DiagnosticsInput, build_integration_diagnostics};
-    use checklist_store_integrations as si;
-    let map = si::IntegrationStoreError::into_store_error;
-    let (settings, connections) = (
-        si::get_installation_settings(db).await.map_err(map)?,
-        si::list_connections(db, None, None, 200)
-            .await
-            .map_err(map)?,
-    );
-    let (links, scope) = match project {
-        Some(p) => (
-            si::list_links_for_project(db, p).await.map_err(map)?,
-            si::CheckRunScopeKind::Project,
-        ),
-        None => (
-            si::list_all_non_removed_links(db).await.map_err(map)?,
-            si::CheckRunScopeKind::Global,
-        ),
-    };
-    let latest = si::latest_check_run(db, scope, project)
-        .await
-        .map_err(map)?;
-    let (last_run, active_run) = match latest {
-        Some(r)
-            if !matches!(
-                r.state,
-                si::CheckRunState::Succeeded | si::CheckRunState::Failed
-            ) =>
-        {
-            (
-                si::latest_finished_check_run(db, scope, project)
-                    .await
-                    .map_err(map)?,
-                Some(r),
-            )
-        }
-        other => (other, None),
-    };
-    let diag = build_integration_diagnostics(
-        &DiagnosticsInput {
-            settings,
-            last_run,
-            active_run,
-            links,
-            connections,
-        },
-        time::OffsetDateTime::now_utc(),
-    );
-    serde_json::to_value(diag).map_err(|_| Error::Conflict)
+    checklist_store_core::integration_hooks::load_integration_diagnostics(db, project).await
 }
 
 fn build_diagnostics_response(

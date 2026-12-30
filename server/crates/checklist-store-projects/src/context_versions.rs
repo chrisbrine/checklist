@@ -6,7 +6,7 @@ mod tests;
 use crate::Fault;
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
-use checklist_store_cursors::{open_page, seal_stable_page};
+use checklist_store_core::cursors::{open_page, seal_stable_page};
 use serde_json::{Map, Value, json};
 
 pub const BLOCKS: [(&str, &str); 3] = [
