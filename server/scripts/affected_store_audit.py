@@ -9,9 +9,9 @@ from affected_store import (
 )
 from affected_store_audit_rules import (
     API_ONLY_MODULE_STORES, ASYNC_OPERATION_RE, CRATE_TOKEN_RE, DIRECT_USE_RE,
-    GROUPED_USE_RE, INCLUDE_STR_RE, LIVE_SERVER_RE, LIVE_SERVER_SURFACES,
-    MODULE_STORES, NON_STORE_TARGETS, OWNER_TASK_CONTEXT_RE, RUNTIME_DELEGATIONS,
-    SUB_HARNESS_ENTRIES,
+    GROUPED_USE_RE, INCLUDE_STR_RE, LIVE_REGISTRY_RE, LIVE_REGISTRY_SURFACES,
+    LIVE_SERVER_RE, LIVE_SERVER_SURFACES, MODULE_STORES, NON_STORE_TARGETS,
+    OWNER_TASK_CONTEXT_RE, RUNTIME_DELEGATIONS, SUB_HARNESS_ENTRIES,
 )
 
 _ITEM_STOP = frozenset({"fn", "struct", "enum", "trait", "impl", "const", "static", "type", "use", ";"})
@@ -192,15 +192,20 @@ def _propagate_non_umbrella_deps(required, dependencies):
                     changed = True
 
 
-def _record_live_server_requirements(dependencies, target, merged, required):
-    if not LIVE_SERVER_RE.search(merged):
-        return
-    for surface in LIVE_SERVER_SURFACES:
+def _add_surfaces(dependencies, target, surfaces, required):
+    for surface in surfaces:
         if surface in dependencies:
             required[surface].add(target)
-    if ASYNC_OPERATION_RE.search(merged):
-        required["checklist-store-production-service"].add(target)
-        required["checklist-store-operations"].add(target)
+
+
+def _record_live_server_requirements(dependencies, target, merged, required):
+    if LIVE_SERVER_RE.search(merged):
+        _add_surfaces(dependencies, target, LIVE_SERVER_SURFACES, required)
+        if ASYNC_OPERATION_RE.search(merged):
+            required["checklist-store-production-service"].add(target)
+            required["checklist-store-operations"].add(target)
+    if LIVE_REGISTRY_RE.search(merged):
+        _add_surfaces(dependencies, target, LIVE_REGISTRY_SURFACES, required)
 
 
 def independent_required_gates(root, routes):

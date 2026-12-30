@@ -46,8 +46,8 @@ STORE_GATE_SPECS = {
         "project-service", "project-access", "owner-service",
         "backup-records", "records-service",
     )),
-    "pass31": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "authority", "activity", "agent-service", "project-service", "owner-service", "communication-service")),
-    "pass32": ("registry", ("checklist-client",), ("routing", "communication", "communication-service", "activity", "agent-service", "native-service", "owner-service", "project-service")),
+    "pass31": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "authority", "activity", "activity-service", "agent-service", "project-service", "owner-service", "communication-service")),
+    "pass32": ("registry", ("checklist-client",), ("routing", "communication", "communication-service", "activity", "activity-service", "agent-service", "native-service", "owner-service", "project-service")),
     "pass33": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "routing", "communication", "communication-service", "agent-service", "authority", "owner-service", "project-service", "review-mutations")),
     "pass34": ("registry", ("checklist-client", "object_operations", "edge"), ("projects", "tickets", "triage", "authority", "review", "review-mutations", "communication", "communication-service", "agent-service", "owner-service", "project-service", "project-access", "records-service", "retention", "retention-effects", "operations", "production-service", "media-intake", "media-service")),
     "pass35": ("assembled", ("checklist-api-base", "checklist-api-objects", "object_operations", "checklist-client-transport", "checklist-cli-container-relay", "edge"), ("admission", "authority", "communication-service", "identity-service", "identity-access", "media-intake", "media-service", "native", "owner", "production-service", "project-access", "retention", "retention-effects", "records-service", "review", "review-mutations", "tickets", "triage", "project-service", "activity-service")),
@@ -69,11 +69,11 @@ STORE_GATE_SPECS = {
     )),
     "parity_workflow": ("asm_native", (), (
         "tickets", "triage", "authority", "review", "review-mutations",
-        "communication", "communication-service", "project-access", "owner-service",
+        "communication", "communication-service", "activity-service", "project-access", "owner-service",
         "agent-service", "operations",
     )),
     "parity_communication": ("asm_native", (), (
-        "communication", "communication-service", "activity",
+        "communication", "communication-service", "activity", "activity-service",
         "project-access", "owner-service", "agent-service", "native-service",
     )),
     "parity_media": ("asm_native", (), (

@@ -310,14 +310,14 @@ class AffectedStoreTests(unittest.TestCase):
             ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 42),
             ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 21),
             ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 30),
-            ("checklist-store-activity-service", {"activity", "parity_streams", "native_desktop", "catalog"}, 48),
-            ("checklist-store-identity-service", {"identity", "authority", "native_desktop", "catalog"}, 75),
+            ("checklist-store-activity-service", {"activity", "parity_streams", "native_desktop", "catalog"}, 55),
+            ("checklist-store-identity-service", {"identity", "authority", "native_desktop", "catalog"}, 81),
             ("checklist-council", {"review", "authority", "parity_workflow", "catalog"}, 62),
             ("checklist-api-integrations", {"browser_owner_writes", "store_admission", "catalog"}, 40),
             ("checklist-api-objects", {"object_lifecycle", "attachment_read_replay", "storage_catalog_settlement", "catalog"}, 45),
             ("checklist-api-backup", {"object_retention", "backup_capture", "incremental_backups", "catalog"}, 32),
-            ("checklist-api-mcp", {"mcp_error_recovery", "media_schema_contract", "catalog"}, 58),
-            ("checklist-api-catalog", {"catalog_discovery", "media_schema_contract", "catalog"}, 65),
+            ("checklist-api-mcp", {"mcp_error_recovery", "media_authoring", "media_schema_contract", "catalog"}, 58),
+            ("checklist-api-catalog", {"catalog_discovery", "media_schema_contract", "pass33", "pass34", "catalog"}, 70),
             ("checklist-api-identity", {"identity", "browser_reader", "native_desktop", "catalog"}, 60),
             ("checklist-api-commands", {"authority", "communication", "review", "catalog"}, 74),
             ("checklist-api-reads", {"large_board", "browser_tickets", "compact_lists", "catalog"}, 82),
@@ -326,78 +326,66 @@ class AffectedStoreTests(unittest.TestCase):
             self.assertLessEqual(expected, crate_gates, crate)
             self.assertLessEqual(len(crate_gates), max_gates, crate)
 
+    def test_cl1016_activity_and_identity_service_routing_soundness(self):
+        cases = (
+            ("checklist-store-activity-service",
+             {"pass31", "pass32", "pass40_cl730", "pass40_cl731", "pass40_cl806",
+              "parity_communication", "parity_workflow"},
+             {"media_authoring", "media_intake", "media_decisions", "object_lifecycle",
+              "project_transfer", "automatic_machine_host", "owner_inbox",
+              "upload_reconcile", "pass40_cl845", "s3_backend", "server_base"}),
+            ("checklist-store-identity-service",
+             {"automatic_machine_host", "pass33", "pass34", "pass39_cl722", "pass39_cl725",
+              "pass39_cl726", "pass40_cl730", "pass40_cl806", "pass40_cl821", "pass40_cl839"},
+             {"backup_attention_parity", "storage_incomplete_retirement", "retention_records",
+              "object_lifecycle", "s3_backend", "server_base", "deployed_edge", "mac_supervisor"}),
+        )
+        for crate, required, excluded in cases:
+            _, _, gates = self.routes.for_path(f"{self.crate_dirs[crate]}/src/lib.rs", build_only=False)
+            self.assertLessEqual(required, gates, crate)
+            self.assertEqual(excluded & gates, set(), crate)
+
     def test_pass34_gate_registers_evidence_and_review_store_areas(self):
         self.assertIn("pass34", GATE_PACKAGES)
         expected = {
-            "checklist-client",
-            "checklist-object-operations",
-            "checklist-store-tickets",
-            "checklist-store-authority",
-            "checklist-store-review",
-            "checklist-store-review-mutations",
-            "checklist-store-records-service",
-            "checklist-store-retention",
-            "checklist-store-retention-effects",
-            "checklist-store-owner-service",
-            "checklist-store-agent-service",
-            "checklist-store-project-service",
+            "checklist-client", "checklist-object-operations", "checklist-store-tickets",
+            "checklist-store-authority", "checklist-store-review", "checklist-store-review-mutations",
+            "checklist-store-records-service", "checklist-store-retention",
+            "checklist-store-retention-effects", "checklist-store-owner-service",
+            "checklist-store-agent-service", "checklist-store-project-service",
         }
         self.assertLessEqual(expected, GATE_PACKAGES["pass34"])
 
     def test_pass35_gate_registers_recovery_and_bulk_store_areas(self):
         self.assertIn("pass35", GATE_PACKAGES)
         expected = {
-            "checklist-api-base",
-            "checklist-api-registry",
-            "checklist-api-objects",
-            "checklist-object-operations",
-            "checklist-client",
-            "checklist-client-transport",
-            "checklist-cli-container-relay",
-            "checklist-transfer-edge",
-            "checklist-store-admission",
-            "checklist-store-identity-service",
-            "checklist-store-identity-access",
-            "checklist-store-production-service",
-            "checklist-store-retention",
-            "checklist-store-retention-effects",
-            "checklist-store-records-service",
-            "checklist-store-tickets",
-            "checklist-store-triage",
-            "checklist-store-project-service",
-            "checklist-store-activity-service",
-            "checklist-server",
+            "checklist-api-base", "checklist-api-registry", "checklist-api-objects",
+            "checklist-object-operations", "checklist-client", "checklist-client-transport",
+            "checklist-cli-container-relay", "checklist-transfer-edge", "checklist-store-admission",
+            "checklist-store-identity-service", "checklist-store-identity-access",
+            "checklist-store-production-service", "checklist-store-retention",
+            "checklist-store-retention-effects", "checklist-store-records-service",
+            "checklist-store-tickets", "checklist-store-triage", "checklist-store-project-service",
+            "checklist-store-activity-service", "checklist-server",
         }
         self.assertLessEqual(expected, GATE_PACKAGES["pass35"])
 
     def test_pass36_gates_register_daily_workflow_store_areas(self):
         for gate in (
-            "pass36_skill_catalog",
-            "pass36_worker_resume",
-            "pass36_host_delivery",
-            "pass36_triage_handoff",
-            "workflow_effort_compare",
+            "pass36_skill_catalog", "pass36_worker_resume", "pass36_host_delivery",
+            "pass36_triage_handoff", "workflow_effort_compare",
         ):
             self.assertIn(gate, GATE_PACKAGES)
         self.assertLessEqual(
-            {
-                "checklist-client",
-                "checklist-client-transport",
-                "checklist-object-operations",
-                "checklist-store-agent-service",
-                "checklist-store-tickets",
-            },
+            {"checklist-client", "checklist-client-transport", "checklist-object-operations",
+             "checklist-store-agent-service", "checklist-store-tickets"},
             GATE_PACKAGES["pass36_skill_catalog"],
         )
         self.assertIn("checklist-store-agent-service", GATE_PACKAGES["pass36_worker_resume"])
         self.assertIn("checklist-store-agent-service", GATE_PACKAGES["pass36_triage_handoff"])
         self.assertLessEqual(
-            {
-                "checklist-client",
-                "checklist-store-agent-service",
-                "checklist-store-native-service",
-                "checklist-store-communication-service",
-            },
+            {"checklist-client", "checklist-store-agent-service",
+             "checklist-store-native-service", "checklist-store-communication-service"},
             GATE_PACKAGES["pass36_host_delivery"],
         )
 

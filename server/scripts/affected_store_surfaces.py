@@ -48,6 +48,14 @@ _WORKFLOW_TAIL = (
     "storage_projection_parity", "ticket_context_parity", "ticket_search", "triages",
     "workflow_effort", "workflow_effort_compare",
 )
+_API_MCP_COMMAND_GATES = (
+    "assembly", "authority", "browser_media_review", "browser_owner_writes", "browser_reader",
+    "browser_tickets", "catalog_discovery", "client_protocol", "communication", "compact_lists",
+    "container_folder", "conversation_proof", "harness", "mcp_error_recovery", *_MEDIA_API,
+    "native_cli", "native_container", "native_desktop", "native_handoff",
+    "owner_attempt_policy_parity", "owner_slice", "owner_workspace_binding", *_PARITY,
+    *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_MCP, *_WORKFLOW_TAIL,
+)
 
 SURFACE_GATES = {
     "checklist-api-backup": (
@@ -56,22 +64,8 @@ SURFACE_GATES = {
         "pass36_skill_catalog", "pass39_cl723", "pass40_cl806", "project_transfer", "projects",
         "retention_job_scope", "scenarios", "store_admission", "triages", "workload_budgets",
     ),
-    "checklist-api-catalog": (
-        "assembly", "authority", "browser_media_review", "browser_owner_writes", "browser_reader",
-        "browser_tickets", "catalog_discovery", "client_protocol", "communication", "compact_lists",
-        "container_folder", "conversation_proof", "harness", "mcp_error_recovery", *_MEDIA_API,
-        "native_cli", "native_container", "native_handoff", "owner_attempt_policy_parity",
-        "owner_slice", "owner_workspace_binding", *_PARITY, "pass31", "pass35", *_PASS_36,
-        *_PASS_39_CORE, *_PASS_40_CORE, *_WORKFLOW_TAIL,
-    ),
-    "checklist-api-commands": (
-        "assembly", "authority", "browser_media_review", "browser_owner_writes", "browser_reader",
-        "browser_tickets", "catalog_discovery", "client_protocol", "communication", "compact_lists",
-        "container_folder", "conversation_proof", "harness", "mcp_error_recovery", *_MEDIA_API,
-        "native_cli", "native_container", "native_desktop", "native_handoff",
-        "owner_attempt_policy_parity", "owner_slice", "owner_workspace_binding", *_PARITY,
-        *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_MCP, *_WORKFLOW_TAIL,
-    ),
+    "checklist-api-catalog": _API_MCP_COMMAND_GATES,
+    "checklist-api-commands": _API_MCP_COMMAND_GATES,
     "checklist-api-identity": (
         "activity", "assembly", "authority", "automatic_machine_host", "backup_records",
         *_BROWSER_READERS, "client_protocol", "communication", "container_folder",
@@ -93,10 +87,10 @@ SURFACE_GATES = {
     "checklist-api-mcp": (
         "authority", "browser_owner_writes", "catalog_discovery", "client_protocol",
         "communication", "compact_lists", "container_folder", "conversation_proof", "harness",
-        "mcp_error_recovery", "media_schema_contract", "native_cli", "native_container",
-        "native_desktop", "native_handoff", *_PARITY, *_PASS_31_35, *_PASS_36, *_PASS_39_ALL,
-        *_PASS_40_MCP, "projects", "scenarios", "ticket_context_parity", "ticket_search",
-        "triages", "workflow_effort", "workflow_effort_compare",
+        "mcp_error_recovery", "media_authoring", "media_schema_contract", "native_cli",
+        "native_container", "native_desktop", "native_handoff", *_PARITY, *_PASS_31_35, *_PASS_36,
+        *_PASS_39_ALL, *_PASS_40_MCP, "projects", "scenarios", "ticket_context_parity",
+        "ticket_search", "triages", "workflow_effort", "workflow_effort_compare",
     ),
     "checklist-api-objects": (
         "attachment_read_replay", "backup_capture", "browser_owner_writes", "browser_reader_m2",
@@ -140,15 +134,14 @@ SURFACE_GATES = {
         "workspace_projection_parity", "workspace_routes", *_WORKFLOW_TAIL,
     ),
     "checklist-store-identity-service": (
-        "activity", "assembly", "authority", "backup_capture", "browser_media_review",
-        "browser_owner_writes", "browser_reader", "browser_reader_m2", "browser_requests",
-        "browser_tickets", "catalog_discovery", "cl1006_batch_and_keyset", "communication",
-        "compact_lists", "container_folder", "conversation_proof", "harness", "identity",
-        "mcp_error_recovery", *_MEDIA_API, "native_capture", "native_cli", "native_container",
-        "native_desktop", "native_handoff", "owner_agents", "owner_attempt_policy_parity",
-        "owner_inbox", "owner_slice", "owner_workspace_binding", *_PARITY, "pass31", "pass32",
-        "pass35", *_PASS_36, "pass39_cl719", "pass39_cl720", "pass39_cl723", "pass39_cl724",
-        "pass40_cl731", "proof_fix8_machine_fence", "proof_fix8_sender_notice",
-        "workload_budgets", *_WORKFLOW_TAIL,
+        "activity", "assembly", "authority", "automatic_machine_host", "backup_capture",
+        "browser_media_review", "browser_owner_writes", "browser_reader", "browser_reader_m2",
+        "browser_requests", "browser_tickets", "catalog_discovery", "cl1006_batch_and_keyset",
+        "communication", "compact_lists", "container_folder", "conversation_proof", "harness",
+        "identity", "mcp_error_recovery", *_MEDIA_API, "native_capture", "native_cli",
+        "native_container", "native_desktop", "native_handoff", "owner_agents",
+        "owner_attempt_policy_parity", "owner_inbox", "owner_slice", "owner_workspace_binding",
+        *_PARITY, *_PASS_31_35, *_PASS_36, *_PASS_39_ALL, *_PASS_40_MCP,
+        "proof_fix8_machine_fence", "proof_fix8_sender_notice", "workload_budgets", *_WORKFLOW_TAIL,
     ),
 }

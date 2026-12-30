@@ -28,6 +28,18 @@ MODULE_STORES = {
     "source_capture": ("native",), "tickets": ("project-access", "tickets"), "triages": ("project-service", "triage"),
 }
 API_ONLY_MODULE_STORES = {"triages": ("project-access", "project-service", "triage")}
+_MCP_CALL_ARG = r"\s*,\s*(?:&?\s*json!|substitute_placeholders\b|serde_json::|Value::|args\b)"
+_ACTIVITY_MCP_CALL = (
+    r'"(?:changes_list|history_list|work_health_get|work_health_respond)"' + _MCP_CALL_ARG
+)
+_IDENTITY_MCP_CALL = (
+    r'"(?:policy_(?:apply|propose|acknowledge)|session_update|project_icon_clear|'
+    r"service_info|diagnostics_summary|session_attach_task|codex_thread_start|"
+    r"work_(?:claim|submit|checkpoint|release|recover|scope_adjust|takeover|"
+    r"handoff(?:_offer|_accept|_prepare)?|delegate|child_accept)|"
+    r'review_(?:record|request|prepare|draft_save|draft_submit|evidence_add))"'
+    + _MCP_CALL_ARG
+)
 RUNTIME_DELEGATIONS = tuple(
     (crate, re.compile(pattern), store_only) for crate, pattern, store_only in (
         ("checklist-api-registry", r"\.registry(?:_with_objects|_with_config)?\s*\(|Registry::new", False),
@@ -58,7 +70,9 @@ RUNTIME_DELEGATIONS = tuple(
          r'/v1/host/(?:deliveries/(?:lease|[^"\']+/result)|observations|delivery-hints)|'
          r"/v1/commands/(?:task_handoff_prepare|session_attach_task|codex_thread_start)", True),
         ("checklist-store-activity-service",
-         r"\b(?:activity_events|WakeListener)\b|/v1/workspace/bootstrap", True),
+         r"\b(?:activity_events|WakeListener)\b|/v1/workspace/bootstrap|/v1/events\b|"
+         r'/tickets/[^"\'\n]*/health|/v1/(?:queries/(?:changes_list|history_list|work_health_get)|'
+         r"commands/work_health_respond)|" + _ACTIVITY_MCP_CALL, True),
         ("checklist-store-communication-service",
          r"\b(?:with_pending_notes|record_route_conflict|bounded_inbox|communication_read|communication_write|"
          r"service_status)\b|context_notes::turn|/v1/commands/(?:message_send|message_ack|human_request_)", True),
@@ -84,8 +98,10 @@ RUNTIME_DELEGATIONS = tuple(
         ("checklist-store-identity-service",
          r"\b(?:compatibility_write|compatibility_read|connection_access|project_setup_challenge|"
          r"finish_project_setup|desktop_lease|desktop_result|host_delivery_result|desktop_observation|"
-         r"delivery_hint|native_handoff_|read_bound_receipt|raw_bound_message|receipt_address|"
-         r"receipt_response_coverage)\b|\.workflow_read\s*\(|/v1/(?:commands|queries|host)/|/mcp\b", True),
+         r"open_delivery_hints|delivery_hint(?:s|_page)?|inactive_delivery_hint|"
+         r"check_delivery_hint_transport|native_handoff_(?:worker|prepare|observe)|"
+         r"read_bound_receipt|raw_bound_message|receipt_address|receipt_response_coverage)\b|"
+         r"\.workflow_read\s*\(|/v1/(?:commands|queries|host)/|/mcp\b|" + _IDENTITY_MCP_CALL, True),
         ("checklist-api-mcp",
          r"\b(?:McpClient|mcp_call)\b|/mcp\b|tools/(?:call|list)|jsonrpc", False),
         ("checklist-api-commands", r"/v1/commands/|/mcp\b|tools/call", False),
@@ -114,11 +130,19 @@ LIVE_SERVER_SURFACES = (
     "checklist-api-catalog", "checklist-api-identity", "checklist-api-objects",
     "checklist-api-backup", "checklist-api-integrations",
 )
+LIVE_REGISTRY_SURFACES = (
+    "checklist-store-identity-service", "checklist-store-identity-access",
+    "checklist-api-mcp", "checklist-api-commands", "checklist-api-reads",
+    "checklist-api-catalog",
+)
 OWNER_TASK_CONTEXT_RE = re.compile(
     r'(?:workflow_read\s*\(\s*&[^,]*owner\.access_token[^)]*"task_context"|'
     r'/v1/queries/task_context[^;]{0,200}owner\.access_token|owner_full_ticket_context)', re.DOTALL,
 )
 LIVE_SERVER_RE = re.compile(r"\b(?:Assembly::start|Server::start|start_server)\b")
+LIVE_REGISTRY_RE = re.compile(
+    r"\b(?:server::start|spawn_https|start_https|bind_rustls|from_tcp_rustls)\b"
+)
 ASYNC_OPERATION_RE = re.compile(
     r'"(?:media_round_delete|task_purge|task_purge_preview|import_commit|backup_create|'
     r'backup_prune|restore_create|restore_preview|operation_wait|operation_get)"|'
