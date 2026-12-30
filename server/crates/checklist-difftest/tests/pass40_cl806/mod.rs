@@ -18,7 +18,7 @@ mod setup;
 use checklist_api_registry::registry::catalog_capabilities;
 use std::path::Path;
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn cl806_offline_reviewer_catalog_parity_and_skill_guidance() {
     let reviewer = catalog_capabilities("reviewer");
     let worker = catalog_capabilities("worker");

@@ -91,7 +91,7 @@ fn check_set_membership_and_discovery_effort() {
 
 /// Offline verification of shared instruction length/suppression, broker tool hygiene,
 /// role visibility boundaries, and eager vs lazy discovery effort (no PG 19 required).
-#[checklist_test_pg::pg_test]
+#[test]
 fn cl723_offline_instruction_hygiene_role_visibility_and_discovery_effort() {
     check_instruction_and_source_hygiene();
     check_role_capability_boundaries();

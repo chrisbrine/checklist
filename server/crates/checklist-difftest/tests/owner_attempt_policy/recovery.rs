@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 const RECOVER_CLAIM: &str = "work_claim_recover";
 const RECOVER_WORK: &str = "work_recover";
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn owner_claim_recovery_is_registered_as_a_client_command() {
     assert!(deployment_routes().unwrap().iter().any(|route| {
         route.path == "/v1/commands/work_claim_recover"
@@ -18,7 +18,7 @@ fn owner_claim_recovery_is_registered_as_a_client_command() {
     }));
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn same_device_claim_recovery_rotates_and_names_the_new_attempt() {
     let scenario = Scenario::new().await;
     let (claim, original) = claim(&scenario, 1).await;

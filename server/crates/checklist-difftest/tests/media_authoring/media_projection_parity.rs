@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 const BASIS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const STAMP: &str = "2026-12-06T00:00:00Z";
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn owner_media_projections_use_existing_generated_routes() {
     let routes = deployment_routes().unwrap();
     for (method, path) in [

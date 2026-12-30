@@ -66,7 +66,7 @@ fn pending(response: Value) -> PendingConversationProof {
         .unwrap()
 }
 
-#[checklist_test_pg::pg_test]
+#[tokio::test]
 async fn conversation_proof_local_exact_recipient_and_separate_receipt() {
     let envelope = test_envelope();
     let proof = pending(proof_response(envelope.clone()));
@@ -93,7 +93,7 @@ async fn conversation_proof_local_exact_recipient_and_separate_receipt() {
     assert!(matches!(denied, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
 }
 
-#[checklist_test_pg::pg_test]
+#[tokio::test]
 async fn conversation_proof_local_copied_challenge_refuses_sibling_and_other_attempts() {
     let target = proof_response(test_envelope());
     let copied = target["sealed_challenge"].as_str().unwrap();
@@ -113,7 +113,7 @@ async fn conversation_proof_local_copied_challenge_refuses_sibling_and_other_att
     assert!(denied.is_err());
 }
 
-#[checklist_test_pg::pg_test]
+#[tokio::test]
 async fn conversation_proof_local_expiry_eof_and_fixed_reply_schema() {
     let response = proof_response(test_envelope());
     let sealed = response["sealed_challenge"].as_str().unwrap();
@@ -175,7 +175,7 @@ fn target(worker_generation: Uuid) -> ConversationProofTarget {
     }
 }
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn conversation_proof_local_bad_route_or_grant_and_reported_location_is_display_only() {
     let binding = claude_binding();
     let target = target(worker_generation(1));
@@ -311,7 +311,7 @@ fn signed_enrollment(key: &Key, binding: &BrokerBinding, envelope: &Envelope) ->
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn conversation_proof_l2_exact_recipient_and_expiry_replay_race() {
     let f = Fixture::new().await;
     let (key, machine, binding) = desktop_machine(&f).await;

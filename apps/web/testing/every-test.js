@@ -1,7 +1,7 @@
 /* Test-only: runs the given web tests for a check that decides, such as the last one before a release. There a skipped test counts as failed.
  * `node --test` alone passes when tests are skipped. Supports `--subset` for affected-graph routing and shares one Chromium pool (CL-1017). */
-import {existsSync, readdirSync} from "node:fs";
-import {resolve} from "node:path";
+import {existsSync, readFileSync, readdirSync} from "node:fs";
+import {dirname, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {run} from "node:test";
 import {spec} from "node:test/reporters";
@@ -39,8 +39,29 @@ function testFiles(argv) {
   return files.length ? files : discovered;
 }
 
+const BROWSER_HELPER = fileURLToPath(new URL("./browser.js", import.meta.url));
+const RELATIVE_IMPORT_RE = /\bfrom\s*["'](\.[^"']+)["']|\bimport\s*(?:\(\s*)?["'](\.[^"']+)["']/g;
+
+function usesBrowser(file, memo = new Map(), visiting = new Set()) {
+  if (memo.has(file)) return memo.get(file);
+  if (file === BROWSER_HELPER) return true;
+  if (visiting.has(file) || !existsSync(file)) return false;
+  visiting.add(file);
+  const dir = dirname(file);
+  let found = false;
+  for (const [, fromSpec, directSpec] of readFileSync(file, "utf8").matchAll(RELATIVE_IMPORT_RE)) {
+    if (usesBrowser(resolve(dir, fromSpec || directSpec), memo, visiting)) {
+      found = true;
+      break;
+    }
+  }
+  memo.set(file, found);
+  return found;
+}
+
 const files = testFiles(process.argv.slice(2));
-const browserFiles = files.filter(path => path.endsWith("-browser.test.js"));
+const browserMemo = new Map();
+const browserFiles = files.filter(path => path.endsWith("-browser.test.js") || usesBrowser(path, browserMemo));
 const browser = browserFiles.length ? findBrowser() : null;
 const pool = browser ? await startManagedPool(browser, Math.min(4, browserFiles.length)) : null;
 if (pool) {

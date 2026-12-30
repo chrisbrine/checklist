@@ -23,7 +23,7 @@ mod seed;
 /// Always runs (no PG 19 needed): audits the packaged `recovery*.md` decision trees,
 /// budgets, links, anchors, JSON examples, stale `tool_catalog` drift/reconnect
 /// guidance, and server `recovery`/`reconciliation` precedence without secret leaks.
-#[checklist_test_pg::pg_test]
+#[test]
 fn cl731_packaged_recovery_trees_and_offline_contracts() {
     let calls = packaged::audit_packaged_recovery_docs();
     assert!(calls.len() >= 10, "expected packaged tool call examples");

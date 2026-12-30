@@ -170,7 +170,7 @@ fn tool_payload(structured: &Value) -> &Value {
     structured.get("data").unwrap_or(structured)
 }
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn mcp_fixture_reads_context_and_command_receipts() {
     let context = json!({
         "target_manifest":{"evidence":{"source_capture":{"capture_id":"capture"}}},
@@ -182,7 +182,7 @@ fn mcp_fixture_reads_context_and_command_receipts() {
     assert_eq!(tool_payload(&receipt), &claim);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn attested_cli_scope_claims_over_mcp_and_submits_over_http() {
     let fixture = Fixture::new().await;
     seed_project(&fixture).await;

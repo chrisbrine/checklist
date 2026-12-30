@@ -153,7 +153,7 @@ async fn run_cli_stdin(h: &TestHarness, stdin_text: String, target: StdinTarget)
         .expect("cli stdin with automatic /v1/command-admissions minting")
 }
 
-#[checklist_test_pg::integration_test]
+#[test]
 fn read_token_from_reader_trims_redacts_and_enforces_bounds() {
     let mut cur = Cursor::new(b"ghp_sampleTokenValue1234567890\r\n".to_vec());
     let sec = read_token_from_reader(&mut cur).unwrap();
@@ -195,7 +195,7 @@ fn assert_rows_lack_secrets(sql: &str, rows: &[String], secrets: &[&str]) {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::integration_test]
 async fn agent_setup_rights_cannot_start_or_poll_owner_oauth() {
     use checklist_api_integrations::http::ROUTE_STAGE_CREDENTIAL;
     let h = TestHarness::open().await;

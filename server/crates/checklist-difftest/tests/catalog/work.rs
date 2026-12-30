@@ -41,7 +41,7 @@ const WORK_TOOLS: &[(&str, bool, bool)] = &[
     ("release_set_complete", true, false),
 ];
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn work_family_explicit_grants_cover_every_route() {
     for (role, column) in [("worker", 1), ("reviewer", 2), ("assistant", 3)] {
         let capabilities = checklist_api_registry::registry::catalog_capabilities(role);
@@ -60,7 +60,7 @@ fn work_family_explicit_grants_cover_every_route() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires assembled scoped calls"

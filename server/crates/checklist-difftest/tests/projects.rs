@@ -98,7 +98,7 @@ postgres_case!(guards, 10);
 postgres_case!(reads_and_import, 11);
 postgres_case!(worker_authority, 12);
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn paired_gate_expects_rust_key_lookup_details() {
     let (_, script) = CASES[11];
     let swift = serde_json::json!({"code":"NOT_FOUND","details":{}});
@@ -113,7 +113,7 @@ fn paired_gate_expects_rust_key_lookup_details() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn authority_and_conditionals() {
     scenarios::authority_and_conditionals().await;
 }

@@ -18,7 +18,7 @@ use tokio::{
 
 const ROUTE: &str = "/v1/queries/media_bulk_selection";
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn bulk_selection_is_registered_as_client_get() {
     let routes = deployment_routes().unwrap();
     assert!(
@@ -28,7 +28,7 @@ fn bulk_selection_is_registered_as_client_get() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn assembled_bulk_selection_uses_exact_scoped_snapshot() {
     let fixture = Fixture::new().await;
     fixture.store.prepare_event_window().await.unwrap();

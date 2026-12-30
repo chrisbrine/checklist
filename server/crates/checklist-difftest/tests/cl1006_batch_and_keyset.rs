@@ -129,7 +129,7 @@ async fn cl1006_new_and_modified_sql_plans_are_index_backed() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl1006_ac1_media_authoring_pending_notes_and_inbox_batched() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();

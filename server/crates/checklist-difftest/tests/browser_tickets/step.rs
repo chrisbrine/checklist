@@ -221,14 +221,14 @@ async fn verify_frozen_empty_gates(http: &Http, f: &Fixture, reader: &reader::Re
     assert_eq!(step["can_complete"], false);
 }
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn shared_next_step_fixture_is_populated() {
     let raw = include_str!("../../../../../apps/macos/Tests/Shared/next-step.json");
     let fixture: Value = serde_json::from_str(raw).unwrap();
     assert!(fixture["cases"].as_array().unwrap().len() >= 25);
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn ticket_list_and_detail_have_fixed_statement_counts() {
     let m = Measured::new().await;
     seed::seed_tickets(&m.f).await;

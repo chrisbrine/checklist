@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 
 const TASK: &str = "context-ticket";
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn owner_full_ticket_context_uses_existing_deployment_routes() {
     let routes = deployment_routes().unwrap();
     for path in [
@@ -48,7 +48,7 @@ fn owner_full_ticket_context_uses_existing_deployment_routes() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_request_response_links_require_unique_exact_retained_notes() {
     let fixture = Fixture::new().await;
     seed_ticket(&fixture, PROJECT).await;

@@ -22,7 +22,7 @@ const TASK: &str = "workspace-ticket";
 const REQUEST: &str = "workspace-file-question";
 const QUESTION: &str = "proposed-evidence";
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn owner_workspace_file_commands_are_in_the_client_manifest() {
     let routes = deployment_routes().unwrap();
     for method in [BIND, SAVE, REVEAL] {
@@ -34,7 +34,7 @@ fn owner_workspace_file_commands_are_in_the_client_manifest() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_workspace_bind_replay_and_live_scope() {
     let h = Harness::new().await;
     let (machine, reader) = h.machine_with_reader().await;

@@ -28,7 +28,7 @@ use pass36_skill_catalog::{
 
 /// Standalone packaged-skill, app-prompt, and negative-fixture verification.
 /// Always runs even when `CHECKLIST_TEST_DATABASE_URL` is unset (no PG 19 needed).
-#[checklist_test_pg::pg_test]
+#[test]
 fn cl662_packaged_skill_app_prompts_and_negative_fixtures_offline() {
     fixtures::run_standalone_clean_audit();
 }

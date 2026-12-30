@@ -24,7 +24,7 @@ const CONTENT: &[u8] = b"retained winning original";
 const TARGET: &str = "published-target";
 const DECISION: &str = "accepted-decision";
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn media_readers_are_registered_once_as_client_posts() {
     let routes = deployment_routes().unwrap();
     for path in ["/v1/commands/media_original_read", LEASE, RELEASE] {
@@ -40,7 +40,7 @@ fn media_readers_are_registered_once_as_client_posts() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn accepted_winner_lease_and_caller_bound_release() {
     let h = Harness::new().await;
     let mut losing = h.arguments();

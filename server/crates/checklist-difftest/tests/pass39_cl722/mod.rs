@@ -18,12 +18,12 @@ mod scenarios;
 #[path = "schema.rs"]
 mod schema;
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn cl_722_offline_contract_and_secret_hygiene() {
     offline::run();
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn cl_722_linked_reply_and_owner_direction_preserve_route_and_open_before_ack() {
     scenarios::run_linked_reply_and_owner_direction().await;
 }

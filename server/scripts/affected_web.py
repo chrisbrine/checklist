@@ -23,6 +23,7 @@ FULL_SUITE_WEB_FILES = frozenset({
     "main.js",
     "manifest.webmanifest",
     "style.css",
+    "tokens.css",
     "testing/browser-pool-host.js",
     "testing/browser-pool.js",
     "testing/browser.js",
@@ -30,11 +31,23 @@ FULL_SUITE_WEB_FILES = frozenset({
     "testing/web-core.js",
 })
 
-_JS_EDGE_RE = re.compile(
-    r"""(?:(?:import|export)\s+(?:[^'"\n;]*?\s+from\s+)?|import\s*\(|new\s+URL\s*\(\s*)['"](\.[^'"]+)['"]"""
+_JS_COMMENT_RE = re.compile(
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*[\s\S]*?\*/"""
 )
-_CSS_IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?['"](\.[^'"]+)['"]""")
-_HTML_ASSET_RE = re.compile(r"""(?:src|href)\s*=\s*['"](\.?/?[^'"#?]+\.(?:js|mjs|css))['"]""")
+_JS_IDENT = r"[A-Za-z_$][\w$]*"
+_JS_CLAUSE = rf"(?:\{{[^}}]*\}}|\*(?:\s+as\s+{_JS_IDENT})?|{_JS_IDENT})"
+_JS_IMPORT_FROM_RE = re.compile(
+    rf"""\b(?:import|export)\s+(?:type\s+)?{_JS_CLAUSE}(?:\s*,\s*{_JS_CLAUSE})?\s+from\s*['"]([./][^'"]+)['"]""",
+    re.DOTALL,
+)
+_JS_DIRECT_RE = re.compile(r"""\b(?:import\s*(?:\(\s*)?|new\s+URL\s*\(\s*)['"]([./][^'"]+)['"]""")
+_CSS_IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?['"](\.?/?[^'"#?]+\.css)['"]""")
+_HTML_ASSET_RE = re.compile(r"""\b(?:src|href)\s*=\s*['"](\.?/?[^'"#?]+\.(?:js|mjs|css|html))['"]""")
+_PROD_ASSET_RE = re.compile(r"""['"`\}]((?:\.?\.?/)?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:css|html))['"`]""")
+_TEST_ASSET_RE = re.compile(r"""['"`\}]((?:\.?\.?/)?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:js|mjs|css|html))['"`]""")
+_LOAD_LIST_RE = re.compile(r"""\bload\s*\(\s*\[([^\]]+)\]""", re.DOTALL)
+_QUOTED_STEM_RE = re.compile(r"""['"]([A-Za-z0-9_.-]+)['"]""")
+_REPO_JS_INVARIANT_TESTS = ("asset-manifest.test.js", "requests.test.js")
 
 # These browser and owner-web reads use the server ingress fixture and the
 # gateway contract. TestInputs follows their individual #[path] helpers.
@@ -72,16 +85,35 @@ def web_tests(folder=WEB_FOLDER):
     return names
 
 
-def _resolve_relative_asset(folder, source, spec):
+def _resolve_relative_asset(folder, source, spec, *, allow_root_bare=False):
     clean = spec.split("?", 1)[0].split("#", 1)[0]
     if not clean or clean.startswith(("http:", "https:", "data:")):
         return None
-    base = folder if clean.startswith("/") else (folder / source).parent
-    candidate = (base / clean.lstrip("/")).resolve()
     root = folder.resolve()
-    if candidate.is_relative_to(root) and candidate.is_file():
-        return candidate.relative_to(root).as_posix()
+    bases = [folder] if clean.startswith("/") else [(folder / source).parent]
+    if allow_root_bare and not clean.startswith((".", "/")):
+        bases.append(folder)
+    for base in bases:
+        candidate = (base / clean.lstrip("/")).resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            return candidate.relative_to(root).as_posix()
     return None
+
+
+def _js_specs(rel, text):
+    clean = _JS_COMMENT_RE.sub(lambda m: m.group(1) or " ", text)
+    specs = [
+        *_JS_IMPORT_FROM_RE.findall(clean),
+        *_JS_DIRECT_RE.findall(clean),
+        *_HTML_ASSET_RE.findall(text),
+    ]
+    if rel.endswith(".test.js") or rel.startswith("testing/"):
+        specs.extend(_TEST_ASSET_RE.findall(text))
+        for block in _LOAD_LIST_RE.findall(clean):
+            specs.extend(f"/{stem}.js" for stem in _QUOTED_STEM_RE.findall(block))
+    else:
+        specs.extend(_PROD_ASSET_RE.findall(text))
+    return specs
 
 
 def _file_dependencies(folder, rel):
@@ -91,17 +123,19 @@ def _file_dependencies(folder, rel):
     text = path.read_text(encoding="utf-8", errors="ignore")
     suffix = path.suffix.lower()
     if suffix in (".js", ".mjs"):
-        specs = _JS_EDGE_RE.findall(text)
+        specs, allow_bare = _js_specs(rel, text), True
     elif suffix == ".css":
-        specs = _CSS_IMPORT_RE.findall(text)
+        specs, allow_bare = _CSS_IMPORT_RE.findall(text), False
     elif suffix == ".html":
-        specs = _HTML_ASSET_RE.findall(text)
+        specs, allow_bare = _HTML_ASSET_RE.findall(text), True
     else:
         return set()
     return {
         resolved
         for spec in specs
-        if (resolved := _resolve_relative_asset(folder, rel, spec)) is not None
+        if (resolved := _resolve_relative_asset(folder, rel, spec, allow_root_bare=allow_bare))
+        is not None
+        and resolved != rel
     }
 
 
@@ -143,7 +177,13 @@ def _matching_browser_tests(affected_files, browser_tests):
     return matched
 
 
-def _tests_for_web_file(rel, rdeps, browser_tests):
+def _repo_invariant_tests(rel, folder):
+    if not (rel.endswith(".js") and "/" not in rel):
+        return ()
+    return tuple(name for name in _REPO_JS_INVARIANT_TESTS if (folder / name).is_file())
+
+
+def _tests_for_web_file(rel, folder, rdeps, browser_tests):
     if rel.endswith(".test.js"):
         return {node for node in _reverse_closure(rel, rdeps) if node.endswith(".test.js")}
     if Path(rel).suffix.lower() not in (".js", ".mjs", ".css", ".html") and rel not in rdeps:
@@ -151,10 +191,13 @@ def _tests_for_web_file(rel, rdeps, browser_tests):
     closure = _reverse_closure(rel, rdeps)
     hits = {node for node in closure if node.endswith(".test.js")}
     hits.update(_matching_browser_tests(closure, browser_tests))
-    return hits or None
+    if not hits:
+        return None
+    hits.update(_repo_invariant_tests(rel, folder))
+    return hits
 
 
-def affected_web_tests(changed_paths, folder=WEB_FOLDER):
+def affected_web_tests(changed_paths, folder=WEB_FOLDER, *, rdeps=None):
     """Return `(is_full_suite, sorted_test_paths)` for changed paths under `apps/web`."""
     all_tests = web_tests(folder)
     browser_tests = [name for name in all_tests if name.endswith("-browser.test.js")]
@@ -163,10 +206,11 @@ def affected_web_tests(changed_paths, folder=WEB_FOLDER):
     if not rels or any(rel in FULL_SUITE_WEB_FILES or not (folder / rel).is_file() for rel in rels):
         return True, all_tests
 
-    rdeps = _web_reverse_graph(folder)
+    if rdeps is None:
+        rdeps = _web_reverse_graph(folder)
     selected = set()
     for rel in rels:
-        hits = _tests_for_web_file(rel, rdeps, browser_tests)
+        hits = _tests_for_web_file(rel, folder, rdeps, browser_tests)
         if hits is None:
             return True, all_tests
         selected.update(hits)

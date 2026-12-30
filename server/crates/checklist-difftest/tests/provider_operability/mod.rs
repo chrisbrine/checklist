@@ -12,7 +12,7 @@ use reqwest::StatusCode;
 use scenario::{Scenario, TASK};
 use serde_json::{Value, json};
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn provider_operability_routes_are_registered_for_clients() {
     let routes = deployment_routes().unwrap();
     for (method, path) in [
@@ -28,7 +28,7 @@ fn provider_operability_routes_are_registered_for_clients() {
     }
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn owner_provider_status_is_scoped_and_redacts_host_evidence() {
     let h = Scenario::with_scope("codex_desktop").await;
     h.seed_delivery().await;

@@ -26,6 +26,7 @@ const socketPath = args.socket;
 const lockPath = args.lock || "";
 const managed = args.managed === "1";
 const idleMs = Number(args["idle-ms"] || (managed ? 0 : 1200));
+const bootGraceMs = Number(args["boot-grace-ms"] || (managed ? 0 : 15_000));
 
 if (!browser || !socketPath || !Number.isInteger(parentPid) || parentPid <= 1) {
   process.exit(2);
@@ -38,10 +39,25 @@ let shuttingDown = false;
 let activeLeases = 0;
 let everLeased = false;
 let idleTimer = null;
+let bootTimer = null;
 
 function safeUnlink(file) {
   if (!file) return;
   try { unlinkSync(file); } catch {}
+}
+
+function clearBootTimer() {
+  if (bootTimer) { clearTimeout(bootTimer); bootTimer = null; }
+}
+
+function armBootTimer() {
+  clearBootTimer();
+  if (!managed && bootGraceMs > 0 && !everLeased) {
+    bootTimer = setTimeout(() => {
+      if (!everLeased && activeLeases === 0) void shutdown(0);
+    }, bootGraceMs);
+    bootTimer.unref();
+  }
 }
 
 function resetIdleTimer() {
@@ -58,6 +74,7 @@ async function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(watchdog);
+  clearBootTimer();
   if (idleTimer) clearTimeout(idleTimer);
   if (server) { try { server.close(); } catch {} }
   safeUnlink(socketPath);
@@ -138,6 +155,7 @@ server = createServer(conn => {
     } else if (cmd === "LEASE") {
       leased = true;
       everLeased = true;
+      clearBootTimer();
       activeLeases += 1;
       resetIdleTimer();
       conn.write(`${JSON.stringify({wsUrl, browser, pid: child.pid})}\n`);
@@ -148,4 +166,4 @@ server = createServer(conn => {
 });
 
 server.on("error", () => { void shutdown(1); });
-server.listen(socketPath);
+server.listen(socketPath, armBootTimer);

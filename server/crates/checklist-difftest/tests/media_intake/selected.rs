@@ -44,6 +44,10 @@ fn has_selected_env() -> bool {
         return false;
     }
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        assert!(
+            std::env::var_os("CHECKLIST_GATE_RUN_DIR").is_none(),
+            "media_intake::selected requires CHECKLIST_TEST_S3_ADDR inside service gate"
+        );
         eprintln!("media_intake::selected skipped: CHECKLIST_TEST_S3_ADDR unset");
         return false;
     }

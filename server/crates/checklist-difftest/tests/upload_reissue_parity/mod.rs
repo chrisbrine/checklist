@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 const ROUTE: &str = "/v1/projects/{project_id}/uploads/{upload_id}/reissue";
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn upload_reissue_is_a_client_post_in_the_deployment_manifest() {
     let matches = deployment_routes()
         .unwrap()
@@ -47,7 +47,7 @@ fn upload_reissue_is_a_client_post_in_the_deployment_manifest() {
     );
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn upload_reissue_uses_original_reservation_and_rejects_foreign_scope() {
     let h = Harness::start().await;
     let first = h.reserve_owner().await;

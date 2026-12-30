@@ -17,7 +17,7 @@ use net::Http;
 use reader::Reader;
 use serde_json::json;
 
-#[checklist_test_pg::pg_test]
+#[test]
 fn workspace_routes_register_once_for_browser_and_owner_web() {
     let paths = [
         ("/v1/workspace/activity", ReadKind::WorkspaceActivity),
@@ -134,7 +134,7 @@ fn workspace_examples_decode_through_wire_and_web_core_boundaries() {
     assert!(checklist_web_core::decode_project_detail(info, &foreign).is_err());
 }
 
-#[tokio::test]
+#[checklist_test_pg::pg_test]
 async fn live_workspace_routes_preserve_moved_reads_and_enforce_f_boundaries() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
