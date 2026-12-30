@@ -6,6 +6,7 @@ import {conflict, conflictNotice} from "./draft-conflicts.js";
 
 const drafts = () => globalThis.window?.checklistDrafts;
 const pending = new Map();
+const superseded = Symbol("superseded");
 const versions = new Map();
 const bindings = new WeakMap();
 const changed = "Another window changed this draft. Its saved version is protected. Compare the edits before sending.";
@@ -38,27 +39,60 @@ function report(name, message) {
   }
 }
 
+function historyFor(name) {
+  if (!versions.has(name)) versions.set(name, {base: "0", edits: 0});
+  return versions.get(name);
+}
+
+function controls(name) {
+  return [...document.querySelectorAll("[data-draft-key]")].filter(field => field.dataset.draftKey === name);
+}
+
 function showConflict(key, snapshot) {
   const name = JSON.stringify(key);
   conflict(name, snapshot, text => {
+    const history = historyFor(name);
+    const {edits, base} = history;
+    const local = controls(name)[0]?.value;
     void enqueue(key, async () => {
       const result = await drafts().resolve(key, text, snapshot);
-      for (const field of document.querySelectorAll("[data-draft-key]")) {
-        if (field.dataset.draftKey !== name) continue;
-        bindings.get(field)?.apply(text);
+      if (history.edits !== edits) {
+        // The accepted choice cleared the alternatives. A stale empty save
+        // cannot recreate one, so retain the displaced text before Backspace.
+        const other = local === text ? snapshot.text : local;
+        if (history.erased && other && other !== text) await drafts().set(key, other, await base);
+        return superseded;
       }
+      history.base = result.draftVersion;
+      for (const field of controls(name)) bindings.get(field)?.apply(text);
       return result;
     }, "Could not resolve the conflict. Both versions are retained.");
   });
   report(name, changed);
 }
 
+// Capture the revision at the event, including only preceding local writes.
+// A later focus read or choice cannot change the base of a queued keystroke.
+function save(key, text, store, clear = false) {
+  const history = historyFor(JSON.stringify(key));
+  const {base} = history;
+  // A send receipt can arrive after Backspace. It has a place in the write
+  // queue, but it says nothing about the text now visible in this field.
+  if (!clear) {
+    history.edits++;
+    history.erased = !text;
+  }
+  const next = enqueue(key, async () => clear ? store.clear(key, text, await base) : store.set(key, text, await base),
+    clear ? "Sent, but the saved draft could not be cleared." : "Draft not saved on this device. Copy your text before leaving this page.");
+  history.base = next.then(result => result?.draftVersion ?? base);
+  return next;
+}
+
 function enqueue(key, update, failure) {
   const name = JSON.stringify(key);
   const prior = pending.get(name) ?? Promise.resolve();
-  // A bridge read may have observed a revision that never reached this field.
-  const next = prior.then(() => update(versions.get(name) ?? "0")).then(result => {
-    if (result?.draftVersion) versions.set(name, result.draftVersion);
+  const next = prior.then(() => update()).then(result => {
+    if (result === superseded) return;
     if (result?.alternatives && Object.keys(result.alternatives).length) {
       showConflict(key, result);
     } else {
@@ -94,11 +128,14 @@ export function draftEvents(key, read, write, alias) {
     const state = bindings.get(currentTarget) ?? bind(currentTarget);
     if (!store || read() || currentTarget.readOnly || state.edits) return;
     const {generation, edits} = state;
+    const history = historyFor(JSON.stringify(key));
+    const {base} = history;
     await enqueue(key, async () => {
       const record = await (store.read ?? store.get)(key, await alias?.());
-      if (state.generation !== generation || state.edits !== edits || read() || !currentTarget.isConnected ||
-          currentTarget.dataset.draftKey !== JSON.stringify(key)) return;
+      if (history.base !== base || state.generation !== generation || state.edits !== edits || read() || !currentTarget.isConnected ||
+          currentTarget.dataset.draftKey !== JSON.stringify(key)) return superseded;
       const saved = typeof record === "string" ? record : record?.text;
+      if (record?.draftVersion) history.base = record.draftVersion;
       if (saved) state.apply(saved);
       return record;
     }, "Could not restore this draft. Try focusing the field again.");
@@ -110,9 +147,9 @@ export function draftEvents(key, read, write, alias) {
       const state = bindings.get(currentTarget) ?? bind(currentTarget);
       state.edits++;
       const text = currentTarget.value;
+      const saving = store && save(key, text, store);
       write(text, currentTarget);
-      if (store) return enqueue(key, expected => store.set(key, text, expected),
-        "Draft not saved on this device. Copy your text before leaving this page.");
+      return saving;
     },
   };
 }
@@ -120,7 +157,7 @@ export function draftEvents(key, read, write, alias) {
 function confirmed(key, text) {
   if (typeof text !== "string") return;
   const store = drafts();
-  if (store) void enqueue(key, expected => store.clear(key, text, expected), "Sent, but the saved draft could not be cleared.");
+  if (store) void save(key, text, store, true);
   const detail = {key, revision: key[2]};
   globalThis.document?.dispatchEvent?.(new CustomEvent("checklist:draft-confirmed", {detail}));
 }
