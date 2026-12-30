@@ -8,6 +8,7 @@ import {actionOf, browserActions, commandFor, isFileField, isOpen, missingLabels
 import {ownerAllowed} from "./owner-actions.js";
 import {bindEvidence} from "./owner-request-files.js";
 import {Popover, menuRow} from "./popover.js";
+import {draftEvents, requestKey} from "./owner-drafts.js";
 import {formStatus, unresolvedNotice} from "./write-view.js";
 
 const modeWords = {
@@ -177,7 +178,10 @@ export class PageCommands {
 
 /** The one text beside the answers. Its label says what it is for. */
 function noteField(pane, label, isLarge = false) {
-  const area = textField("textarea", {className: isLarge ? "ask-text large" : "ask-text", attrs: {id: "ask-note", rows: isLarge ? 3 : 2, readonly: pane.commands.isBusy}, data: {key: "note"}, on: {input: event => pane.writeNote(event.currentTarget.value)}}, () => pane.draft.note);
+  const draft = requestKey(pane.summary);
+  const read = () => pane.draft.note;
+  const area = textField("textarea", {className: isLarge ? "ask-text large" : "ask-text", attrs: {id: "ask-note", rows: isLarge ? 3 : 2, readonly: pane.commands.isBusy},
+    data: {key: "note", draftKey: JSON.stringify(draft)}, on: draftEvents(draft, read, text => pane.writeNote(text))}, read);
   return el("div", {className: "ask-note"}, el("label", {text: label, attrs: {for: "ask-note"}}), area);
 }
 

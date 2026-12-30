@@ -1,6 +1,7 @@
 /* The form of a request: one part for each question, with its choices or its text. In a desktop app each part also says whether the text is safe. */
 import {button, el, note} from "./dom.js";
 import {inspection, requestPicker} from "./owner-request-files.js";
+import {draftEvents, requestKey} from "./owner-drafts.js";
 import {choiceField, textField} from "./needs-you-fields.js";
 import {isEqualText, isFileField, optionsOf, sizeText} from "./needs-you-model.js";
 import {commandWords, plain} from "./needs-you-text.js";
@@ -19,9 +20,10 @@ function safety(pane, field, id) {
 }
 
 function textArea(pane, field, {label, rows, describedBy}) {
+  const draft = requestKey(pane.summary, field.id);
+  const read = () => pane.draft.text(field.id);
   return textField("textarea", {className: "ask-text", attrs: {rows, "aria-label": label, "aria-describedby": describedBy, readonly: !pane.draft.isReady || pane.commands.isBusy || Boolean(pane.newer)},
-    data: {key: `field:${field.id}:text`}, on: {input: event => pane.write(field.id, {text: event.currentTarget.value})}},
-  () => pane.draft.text(field.id));
+    data: {key: `field:${field.id}:text`, draftKey: JSON.stringify(draft)}, on: draftEvents(draft, read, text => pane.write(field.id, {text}))}, read);
 }
 
 function pick(pane, field, value, isOn) {

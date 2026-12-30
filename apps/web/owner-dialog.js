@@ -15,17 +15,23 @@ function option(entry) {
   return el("option", {text, attrs: {value}});
 }
 
-function control({name, label, type, value, required}) {
+function control({name, label, type, value, required, min = 0, max, step}) {
   const attrs = {name, required, autocomplete: "off"};
   let input;
   if (Array.isArray(type)) input = el("select", {attrs}, ...type.map(option));
   else if (["area", "json", "lines"].includes(type)) input = el("textarea", {attrs: {...attrs, rows: 4}});
-  else input = el("input", {attrs: {...attrs, type: type === "list" ? "text" : type, min: type === "number" ? 0 : null}});
+  else input = el("input", {attrs: {...attrs, type: type === "list" ? "text" : type, min: type === "number" ? min : null, max, step}});
   if (type === "checkbox") input.checked = Boolean(value);
   else if (value != null) input.value = type === "json" ? JSON.stringify(value, null, 2) : value;
   const hint = {list: "Separate with commas", lines: "One per line", json: "JSON"}[type];
   return el("label", {className: type === "checkbox" ? "owner-check" : "owner-field"},
     el("span", {text: label + (required ? " *" : "")}), input, hint ? note(hint, "small quiet") : null);
+}
+
+function numeric(raw, spec) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < (spec.min ?? 0) || value > spec.max) throw new Error("Check " + spec.label + ".");
+  return value;
 }
 
 export function valueOf(input, spec) {
@@ -35,7 +41,7 @@ export function valueOf(input, spec) {
   if (spec.required && !raw) throw new Error("Enter " + spec.label.toLowerCase() + ".");
   if (spec.type === "list" || spec.type === "lines") return raw.split(spec.type === "list" ? "," : "\n").map(v => v.trim()).filter(Boolean);
   if (!raw) return undefined;
-  if (spec.type === "number") return Number(raw);
+  if (spec.type === "number") return numeric(raw, spec);
   if (spec.type === "json") {
     try { return JSON.parse(raw); } catch { throw new Error("Check the JSON in " + spec.label + "."); }
   }
@@ -76,17 +82,27 @@ function finishForm(view, spec, result) {
   else view.dialog.close();
 }
 
+async function execute(view, spec, work, input, project) {
+  const {dialog} = view;
+  const args = spec.build ? spec.build({...input}) : {...input};
+  if (spec.next) {
+    const next = await spec.next(work, args, project);
+    if (dialog.open) showForm({...view, project}, next);
+    return;
+  }
+  const result = spec.run ? await spec.run(work, args, project)
+    : await work.send(spec.method, spec.global ? null : project, args, spec.http);
+  if (dialog.open) finishForm(view, spec, result);
+}
+
 async function runForm(view, spec, controls, work, input) {
   const {status, submit, fieldset} = controls;
   const project = input.project ?? view.project;
   const {dialog} = view;
   submit.disabled = fieldset.disabled = view.close.disabled = true;
-  status.textContent = spec.inspect ? "Loading…" : "Saving…";
+  status.textContent = spec.inspect || spec.next ? "Loading…" : "Saving…";
   try {
-    const args = spec.build ? spec.build({...input}) : {...input};
-    const result = spec.run ? await spec.run(work, args, project)
-      : await work.send(spec.method, spec.global ? null : project, args, spec.http);
-    if (dialog.open) finishForm(view, spec, result);
+    await execute(view, spec, work, input, project);
   } catch (error) {
     if (!dialog.open) return;
     status.textContent = error.message || "Could not save this change.";
@@ -117,7 +133,7 @@ function showForm(view, spec) {
     } catch (error) { status.textContent = error.message; }
   });
   view.body.replaceChildren(form);
-  spec.prepare?.(form);
+  spec.prepare?.(form, view.dialog);
   form.querySelector("input,select,textarea,button")?.focus();
   if (spec.inspect) form.requestSubmit();
 }

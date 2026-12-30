@@ -70,7 +70,12 @@ function scaled(value) {
 /** The few things that the app may ask of the page: to move, to play and to read again. None of them decides anything. */
 export function offerPage(scope, {refresh, move, select, playAll}) {
   scope.__checklistPage = Object.freeze({version: contract, refresh, move, select, playAll, setTextScale: scaled});
-  if (desktop(scope).can("chrome")) document.documentElement.dataset.chrome = transport().capabilities?.chrome ?? "host";
+  if (!desktop(scope).can("chrome")) return;
+  const caps = transport().capabilities;
+  const root = document.documentElement.dataset;
+  root.chrome = caps?.chrome ?? "host";
+  // Legacy page-only ports supply their own navigation. A workspace transport always has its own shell.
+  root.workspace = !caps || caps.readOnly ? "embedded" : "full";
 }
 
 /** The pictures of a clip that only the app can decode, as the shared player wants them. */

@@ -128,6 +128,7 @@ test("a failed PUT reissues only the grant and ticket attachment consumes the re
     const body = JSON.parse(init.body);
     if (url === path) return ok(body, {...body.args, transfer, upload_id: uploadId, object_version: 1});
     if (url.endsWith("/reissue")) {
+      assert.notEqual(body.command_id, body.args.reservation_command_id);
       assert.equal(body.args.reservation_command_id, work.completed.get("upload_reserve").command_id);
       return Response.json({data: {transfer: {...transfer, upload_token: "second"}}});
     }
@@ -188,4 +189,20 @@ test("portable export uses the scoped HTTP write and excludes arbitrary backup s
   const receipt = await work.send("backup_export", project, {format_version: 1}, {backup_id});
   assert.equal(receipt.result.export_id, "ready");
   assert.throws(() => createHost().httpWrite({path: "/v1/backups/" + backup_id + "/restore", csrf: "A".repeat(43)}));
+});
+
+test("reissue uses the server reservation even when the adapter receipt has a different ID", async () => {
+  const reservation_command_id = crypto.randomUUID();
+  const transfer = {path: put, method: "PUT", upload_token: "replacement"};
+  const work = fixture((url, init) => {
+    assert.equal(url, path + "/" + uploadId + "/reissue");
+    const body = JSON.parse(init.body);
+    assert.notEqual(body.command_id, reservation_command_id);
+    assert.equal(body.args.reservation_command_id, reservation_command_id);
+    return Response.json({data: {transfer}});
+  });
+  const upload = {upload_id: uploadId, object_version: 1, sha256: "b".repeat(64), reservation_command_id};
+  work.completed.set("upload_reserve", {command_id: crypto.randomUUID(), result: upload});
+  assert.deepEqual(await work.reissue(project, upload), transfer);
+  await assert.rejects(work.reissue(project, {...upload, upload_id: "different"}), /changed/);
 });

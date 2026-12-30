@@ -5,6 +5,7 @@
  */
 import {button, el, note} from "./dom.js";
 import {host, isOwnerCommandMethod} from "./host.js";
+import {composerKey, confirmDrafts, draftEvents} from "./owner-drafts.js";
 import {Lane} from "./loader.js";
 import {AccessRequired, CapabilityRefused, ReadRefused, TemporaryReadFailure, writeText} from "./read.js";
 
@@ -98,16 +99,17 @@ export class OwnerWrites {
     const row = this.app.state.projects.find(item => item.id === projectId);
     const actions = row?.writable_actions;
     const caps = host().capabilities;
+    if (caps?.readOnly || caps?.actions?.length === 0) return false;
     if (row && caps?.chrome === "app" && caps.actions?.includes("*")) return true;
     return Boolean(actions?.includes("*") || actions?.includes(action));
   }
 
   /** The retained intent for `key` when it is the same command; otherwise a new intent with a new ID. */
-  #intent(key, method, projectId, args, path) {
+  #intent(key, method, projectId, args, path, reservedId) {
     const body = JSON.stringify(args);
     const known = this.#intents.get(key);
     if (known && (known.path ?? null) === path && known.method === method && known.projectId === projectId && known.body === body) return known;
-    const intent = {method, projectId, args, body, ...(path ? {path} : {}), commandId: commandId()};
+    const intent = {method, projectId, args, body, ...(path ? {path} : {}), commandId: reservedId ?? commandId()};
     this.#intents.set(key, intent);
     return intent;
   }
@@ -134,9 +136,12 @@ export class OwnerWrites {
    * Submit one owner command for form `key`. Resolves the decoded receipt on success and null otherwise;
    * `render()` repaints the form after each state change. An access refusal wipes the page instead.
    */
-  async submit(key, method, projectId, args, render, path = null) {
+  async submit(key, method, projectId, args, render, path = null, reservedId) {
+    if (reservedId !== undefined && (method !== "media_bulk_apply" || path || !uuidFormat.test(reservedId))) {
+      throw new Error("Invalid reserved command.");
+    }
     if (this.form(key).busy || (!path && !isOwnerCommandMethod(method))) return null;
-    return this.#run(key, this.#intent(key, method, projectId, args, path), render);
+    return this.#run(key, this.#intent(key, method, projectId, args, path, reservedId), render);
   }
 
   /** The retained intent for form `key` whose outcome Checklist has not confirmed, or null. */
@@ -169,6 +174,7 @@ export class OwnerWrites {
       const receipt = await this.#send(intent, lane);
       this.#intents.delete(key);
       Object.assign(state, {draft: {}, busy: false, retry: false, validation: false, tone: "done", message: receiptText(method, receipt.result, args)});
+      confirmDrafts(intent, key);
       return receipt;
     } catch (error) {
       if (error instanceof AccessRequired) return null;
@@ -194,12 +200,14 @@ export function formStatus(state, key) {
 /** A labeled textarea whose value lives in the form draft, so re-renders keep it. */
 export function textArea(state, field, label, {key, rows = 3, hint, onInput, onKeydown, ref} = {}) {
   const id = `${key}-${field}`;
-  const listeners = {input: event => {
-    state.draft[field] = event.currentTarget.value;
-    onInput?.(event.currentTarget.value, event.currentTarget);
-  }};
+  const draftKey = composerKey(key);
+  const listeners = draftEvents(draftKey, () => state.draft[field], text => {
+    state.draft[field] = text;
+    input.value = text;
+    onInput?.(text, input);
+  });
   if (onKeydown) listeners.keydown = onKeydown;
-  const input = el("textarea", {className: "field-input", attrs: {id, rows, disabled: state.busy}, data: {key: id},
+  const input = el("textarea", {className: "field-input", attrs: {id, rows, disabled: state.busy}, data: {key: id, draftKey: JSON.stringify(draftKey)},
     on: listeners});
   input.value = state.draft[field] ?? "";
   ref?.(input);

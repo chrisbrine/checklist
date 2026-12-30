@@ -138,7 +138,7 @@
 @container page (min-width: 48rem) {
   .shell[data-surface="inbox"] { --ask-list: 18rem; height: 100dvh; grid-template: "rail bar bar" auto "rail head head" auto "rail list request" minmax(0, 1fr) / 3.4rem var(--ask-list) minmax(0, 1fr); }
   /* In the window of the Mac app there is neither a rail nor a bar. media.css says so for every page, with one area for all. */
-  :root[data-chrome="host"] .shell[data-surface="inbox"] { grid-template: "head head" auto "list request" minmax(0, 1fr) / var(--ask-list) minmax(0, 1fr); }
+  :root[data-workspace="embedded"] .shell[data-surface="inbox"] { grid-template: "head head" auto "list request" minmax(0, 1fr) / var(--ask-list) minmax(0, 1fr); }
   .shell[data-surface="inbox"][data-view] .list-pane { grid-area: head / list / list / request; display: grid; grid-template: subgrid / subgrid; padding: 0; overflow: visible; }
   .shell[data-surface="inbox"] .list-pane > .pane-head { grid-area: 1 / 1 / 2 / 3; padding: var(--s5) var(--s5) var(--s4); border-bottom: 1px solid var(--line); }
   .shell[data-surface="inbox"] #list { grid-area: 2 / 1; min-height: 0; border-right: 1px solid var(--line); }

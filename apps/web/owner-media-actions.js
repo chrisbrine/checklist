@@ -1,65 +1,33 @@
 import {button, el} from "./dom.js";
 import {ownerAllowed} from "./owner-actions.js";
 import {action, field, openActions, read, required, revision} from "./owner-dialog.js";
+import {decisionBasis, decisionForm} from "./owner-media-inspection.js";
+import {lifecycleForms, linkAction} from "./owner-media-lifecycle.js";
+import {bound, changed} from "./owner-media-snapshot.js";
 
-const changed = "The review changed. Refresh and inspect the current item.";
 const id = required("round_id", "Round ID");
 const type = required("type_id", "Review type ID");
 const title = required("title", "Title");
 const plan = [required("intake_id", "Intake ID"), revision()];
-const note = field("note", "Note", "area");
-
-function target(item) {
-  const {id: target_id, review_basis_signature} = item.target;
-  if (!target_id || !review_basis_signature) throw new Error(changed);
-  return {item_id: item.id, expected_revision: Number(item.revision), target_id, review_basis_signature};
-}
-
-function bound(round) {
-  return {round_id: round.id, expected_revision: Number(round.revision),
-    observed_context_token: round.observed_context_token, manifest_id: round.manifest?.id, manifest_digest: round.manifest?.digest};
-}
-
-function currentRound(round, row, header) {
-  return Boolean(round.observed_context_token) && round.project_id === row.project_id && round.id === header.id && round.id === row.round_id &&
-    String(round.revision) === String(header.revision) && round.state === "open" && !round.attention?.length;
-}
-
-export async function decisionBasis(work, header, row) {
-  const params = {project_id: row.project_id, round_id: row.round_id};
-  const round = await work.readOwner("media_round_header", params);
-  const item = await work.readOwner("media_item_get", {...params, item_id: row.id});
-  if (!currentRound(round, row, header) || round.id !== item.round_id) throw new Error(changed);
-  if (item.project_id !== row.project_id || item.id !== row.id || item.target?.id !== row.target_id ||
-      String(item.revision) !== String(row.revision) || !round.manifest?.id || item.target.manifest_id !== round.manifest.id) {
-    throw new Error(changed);
-  }
-  return {args: {...bound(round), items: [target(item)]}, candidates: item.target.candidate_ids};
-}
-
-function decision(label, method, fields, header, row) {
-  return action(label, method, fields, undefined, {hint: row.title, run: async (work, values, project) => {
-    const {args, candidates} = await decisionBasis(work, header, row);
-    if (method === "media_suggestion_dismiss") return work.send(method, project, {round_id: row.round_id, ...values});
-    if (values.disposition === "accepted") {
-      const winner = candidates[Number(values.take ?? 1) - 1];
-      if (!winner) throw new Error("Choose a take on this item.");
-      values.winner_id = winner;
-    }
-    if (values.disposition === "changes_requested" && candidates.length > 1) values.none_fit = true;
-    delete values.take;
-    return work.send(method, project, {...args, ...values});
-  }});
-}
 
 function decisionForms(header, row) {
-  const suggestion = required("suggestion_id", "Suggestion ID");
-  const choose = field("disposition", "Decision", ["accepted", "changes_requested", "needs_look", "excluded"]);
   return [
-    decision("Record decision", "media_decide", [choose, field("take", "Winning take number", "number", 1), note], header, row),
-    decision("Adopt suggestion", "media_adopt_suggestion", [suggestion], header, row),
-    decision("Dismiss suggestion", "media_suggestion_dismiss", [suggestion], header, row),
-    decision("Withdraw decision", "media_decision_withdraw", [], header, row),
+    decisionForm(header, row),
+    decisionForm(header, row, true),
+    action("Dismiss suggestion", "media_suggestion_dismiss", [required("suggestion_id", "Suggestion ID")], undefined, {
+      async run(work, values, project) {
+        const {item} = await decisionBasis(work, header, row);
+        if (!item.agent_suggestions.some(entry => entry.id === values.suggestion_id)) throw new Error(changed);
+        return work.send("media_suggestion_dismiss", project, {round_id: row.round_id, ...values});
+      },
+    }),
+    action("Withdraw decision", "media_decision_withdraw", [], undefined, {
+      async run(work, _, project) {
+        const {args} = await decisionBasis(work, header, row);
+        return work.send("media_decision_withdraw", project, args);
+      },
+    }),
+    linkAction(header, row),
   ];
 }
 
@@ -73,6 +41,9 @@ export function decisionStrip(app, rounds) {
   }
   return el("div", {className: "owner-strip"},
     rounds.header?.summary.state === "open" ? button("Decide selected item", decide, {className: "primary"}) : null,
+    rounds.header?.summary.state === "draft" ? button("Link or unlink item", () => {
+      if (rounds.current) openActions(app, rounds.project, "Ticket link", [linkAction(rounds.header.summary, rounds.current)]);
+    }) : null,
     button("Manage rounds", () => app.owner.admin("rounds")),
     button("Types and intake", () => app.owner.admin("intake")));
 }
@@ -146,6 +117,7 @@ export function roundForms(project_id, summary) {
     action("Add item", "media_item_create", [id, title]),
     lifecycle("media_round_publish", "Publish round", round),
     lifecycle("media_round_finish", "Finish round", round),
+    ...lifecycleForms(summary),
     action("Link ticket", "media_round_link_task", [...round, required("task_id", "Ticket")]),
     action("Send round result", "media_round_send_result", round),
     action("Cancel round", "media_round_cancel", [...round, reason]),

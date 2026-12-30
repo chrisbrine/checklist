@@ -7,7 +7,8 @@ import {deviceForms} from "./owner-devices.js";
 import {valueOf} from "./owner-dialog.js";
 import {groupForms, newGroup} from "./owner-group-forms.js";
 import {integrationForms} from "./owner-integrations-forms.js";
-import {publication, decisionBasis, intakeForms, roundForms} from "./owner-media-actions.js";
+import {decisionBasis} from "./owner-media-inspection.js";
+import {publication, intakeForms, roundForms} from "./owner-media-actions.js";
 import {projectForms} from "./owner-project-forms.js";
 import {fileAnswers} from "./owner-request-files.js";
 import {storageForms} from "./owner-storage-actions.js";
@@ -36,7 +37,8 @@ test("capture separates project scope and status from the ticket input, edits re
 test("group and message targets are explicit, including Triage transitions and corrections", () => {
   assert.equal(newGroup("epic").method, "epic_create");
   const forms = groupForms("triage", {id: "g", revision: 2}, [summary]);
-  assert.deepEqual(forms.status.fields[1].value, {t: 4});
+  assert.equal(forms.status.method, "triage_transition");
+  assert.equal(forms.status.inspect, true);
   assert.equal(forms.note.build({body: "hello"}).triage_id, "g");
   const args = messageForm({task_id: "t", message_id: "m"}).build({body: "Do this", session: "s", requires_action: true});
   assert.equal(args.requires_action, true);
@@ -92,10 +94,11 @@ test("Needs You keeps staged references only for the current form", () => {
 });
 
 test("a changed media target cannot receive a decision", async () => {
-  const header = {id: "r", project_id: "p", revision: "1", state: "open", observed_context_token: "ctx", manifest: {id: "m", digest: "d"}};
+  const header = {id: "r", project_id: "p", revision: 1, state: "open", attention: [], context_attention: false,
+    observed_context_token: "ctx", manifest: {id: "m", digest: "d".repeat(64)}};
   const row = {...summary, round_id: "r", target_id: "a"};
-  const target = {id: "a", manifest_id: "m", review_basis_signature: "basis"};
-  const work = {readOwner: name => name === "media_item_get" ? {...row, target} : header};
+  const target = {id: "a", manifest_id: "m", candidate_ids: [], review_basis_signature: "a".repeat(64)};
+  const work = {readOwner: name => name === "media_item_get" ? {...row, revision: 4, candidates: [], published: true, target} : header};
   assert.equal((await decisionBasis(work, header, row)).args.items[0].target_id, "a");
   target.id = "b";
   await assert.rejects(decisionBasis(work, header, row), /changed/);

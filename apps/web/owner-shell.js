@@ -179,6 +179,6 @@ class OwnerShell {
 }
 
 export function mountOwnerShell(app, release, workspace) {
-  if (host().capabilities?.chrome === "host" || document.documentElement.dataset.chrome === "host") return;
+  if (document.documentElement.dataset.workspace === "embedded") return;
   app.owner = new OwnerShell(app, release, workspace);
 }

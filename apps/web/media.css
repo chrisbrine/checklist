@@ -102,8 +102,8 @@
 .keys { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .5rem 1.2rem; margin: 1rem 0 1.4rem; font-size: .9rem; }
 .keys dd { margin: 0; }
 
-:root[data-chrome="host"] :is(.topbar, .rail) { display: none !important; }
-:root[data-chrome="host"] .shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main"; grid-template-rows: minmax(0, 1fr); }
+:root[data-workspace="embedded"] :is(.topbar, .rail) { display: none !important; }
+:root[data-workspace="embedded"] .shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main"; grid-template-rows: minmax(0, 1fr); }
 
 /* Media review gets the room. Details opens beside the page or over it, and only when asked for. */
 @container page (min-width: 48rem) {
@@ -118,7 +118,7 @@
   .shell[data-surface="media"] { grid-template: "rail bar" auto "rail main" minmax(0, 1fr) / 13rem minmax(0, 1fr); }
   .shell[data-surface="media"][data-view="list"] .detail-pane { display: none; }
   .shell[data-surface="media"][data-view="detail"] { grid-template: "rail bar bar" auto "rail main detail" minmax(0, 1fr) / 13rem minmax(0, 1fr) 20rem; }
-  :root[data-chrome="host"] .shell[data-surface="media"][data-view="detail"] { grid-template: "main detail" minmax(0, 1fr) / minmax(0, 1fr) 20rem; }
+  :root[data-workspace="embedded"] .shell[data-surface="media"][data-view="detail"] { grid-template: "main detail" minmax(0, 1fr) / minmax(0, 1fr) 20rem; }
   .shell[data-surface="media"][data-view="detail"] .detail-pane { grid-area: detail; justify-self: stretch; width: auto; box-shadow: none; }
   .shell[data-surface="media"][data-view] .list-pane { --side-room: var(--s6); }
 }

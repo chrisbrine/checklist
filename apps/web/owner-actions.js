@@ -1,7 +1,7 @@
 /* Shared write and read boundary. Form drafts, file grants and command receipts live only for this view. */
 import {applicationFetch, host} from "./host.js";
 import {Lane} from "./loader.js";
-import {writeText} from "./read.js";
+import {readPage, writeText} from "./read.js";
 import {projectSelector} from "./routes.js";
 
 function fullGrant(row, caps) {
@@ -97,7 +97,7 @@ export class OwnerActions {
     return !this.closed && (restore || ownerAllowed(this.app, projectId));
   }
 
-  async send(method, projectId, args, params, step = method) {
+  async send(method, projectId, args, params, step = method, reservedId) {
     if (!this.canSend(method, projectId, args)) throw new Error("This project is read-only.");
     if (this.completed.has(step)) return this.completed.get(step);
     const {writes} = this.app, key = this.key + ":" + step;
@@ -105,17 +105,28 @@ export class OwnerActions {
     const endpoint = params ? ownerEndpoint(method, projectId, params) : null;
     const render = () => this.render(writes.form(key));
     const receipt = writes.unresolved(key) ? await writes.retry(key, render)
-      : await writes.submit(key, endpoint?.method ?? method, projectId, args, render, endpoint?.path);
+      : await writes.submit(key, endpoint?.method ?? method, projectId, args, render, endpoint?.path, reservedId);
     if (!receipt) throw new Error(writes.forms.get(key)?.message || "The change was interrupted.");
     this.completed.set(step, receipt);
     return receipt;
+  }
+
+  async page(path) {
+    if (this.locked && this.#basis.has(path)) return this.#basis.get(path);
+    const data = await this.app.run(this.lane, async signal => JSON.parse(await readPage(path, signal)).data);
+    this.#basis.set(path, data);
+    return data;
+  }
+
+  readFresh(name, params) {
+    return ownerQuery(this.app, name, params, this.lane);
   }
 
   async readOwner(name, params) {
     // A retry must reach the original command, even if that command already changed the read model.
     const key = JSON.stringify([name, params]);
     if (this.locked && this.#basis.has(key)) return this.#basis.get(key);
-    const data = await ownerQuery(this.app, name, params, this.lane);
+    const data = await this.readFresh(name, params);
     this.#basis.set(key, data);
     return data;
   }
@@ -123,10 +134,12 @@ export class OwnerActions {
   async reissue(projectId, upload) {
     const {upload_id, object_version, sha256} = upload;
     const {path} = ownerEndpoint("upload_reissue", projectId, {upload_id});
-    const reservation_command_id = this.completed.get("upload_reserve").command_id;
+    const reservation = this.completed.get("upload_reserve");
+    if (!reservation?.command_id || reservation.result.upload_id !== upload_id) throw new Error("The upload reservation changed.");
+    const reservation_command_id = reservation.result.reservation_command_id ?? reservation.command_id;
     const args = {reservation_command_id, object_version, sha256};
     return this.app.run(this.lane, async signal => {
-      const response = await host().httpWrite({path, projectId, args, signal, csrf: this.app.session.csrfToken});
+      const response = await host().httpWrite({path, projectId, args, signal, commandId: crypto.randomUUID(), csrf: this.app.session.csrfToken});
       return JSON.parse(await writeText(response, path, signal)).data.transfer;
     });
   }

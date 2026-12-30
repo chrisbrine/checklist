@@ -1,5 +1,6 @@
 import {action, field, reason, required} from "./owner-dialog.js";
 import {messageForm, moveEpic} from "./owner-ticket-forms.js";
+import {transitionForm} from "./owner-triage.js";
 
 function content(group, record) {
   const property = group === "epic" ? "description" : "purpose";
@@ -28,9 +29,7 @@ export function groupForms(group, record, members = []) {
     forms.delete = action("Delete unused Epic", "epic_delete", [], () => bind({}));
     return forms;
   }
-  const revisions = Object.fromEntries(members.map(row => [row.id, Number(row.revision)]));
-  forms.status = action("Transition Triage", "triage_transition", [required("target_status_id", "New status"),
-    required("expected_member_revisions", "Current ticket revisions", "json", revisions), reason], bind);
+  forms.status = transitionForm(record, members);
   forms.orchestrate = action("Orchestrate", "triage_orchestrate", [field("action", "Action",
     ["start", "checkpoint", "resume", "takeover", "finish"]), field("progress", "Progress", "area"), reason], bind);
   forms.finish = action("Finish orchestration", "triage_orchestrate", [required("reason", "Reason", "area")],
