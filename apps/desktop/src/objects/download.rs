@@ -162,6 +162,47 @@ impl Target {
             "reference_id":reference,"representation":"lease","seconds":180});
         let request = session.authorized(session.post("/v1/commands/media_original_read"));
         let lease: Value = read_success(with_json(request, &args)?).await?;
+        self.consume_media(
+            reference,
+            lease,
+            async |full| Objects::signed(session, full).await,
+            async |path, body| {
+                read_success(with_json(session.authorized(session.post(path)), body)?)
+                    .await
+                    .map_err(Into::into)
+            },
+        )
+        .await
+    }
+
+    async fn consume_media(
+        &self,
+        reference: &str,
+        lease: Value,
+        fetch: impl AsyncFnOnce(&Value) -> Result<Value>,
+        post: impl AsyncFnOnce(&str, &Value) -> Result<Value>,
+    ) -> Result<Value> {
+        let id = lease["lease_id"]
+            .as_str()
+            .context("missing media lease ID")?;
+        canonical_id(id)?;
+        // Keep selection and transfer errors until the acquired reader is closed.
+        let result = match self.media_selection(reference, &lease) {
+            Ok(full) => fetch(&full).await,
+            Err(error) => Err(error),
+        };
+        let body = json!({"project_id":self.project,"lease_id":id});
+        let receipt = post("/v1/commands/media_example_read_release", &body).await?;
+        ensure!(
+            receipt["lease_id"] == id
+                && receipt["closed"] == true
+                && matches!(receipt["state"].as_str(), Some("active" | "released")),
+            "unconfirmed media lease closure"
+        );
+        result
+    }
+
+    fn media_selection(&self, reference: &str, lease: &Value) -> Result<Value> {
         let file = &lease["attachment"];
         self.check(file)?;
         ensure!(
@@ -170,9 +211,10 @@ impl Target {
                 && lease["expires_at"] == lease["transfer"]["expires_at"],
             "wrong media lease"
         );
-        let full = json!({"transfer":lease["transfer"],"offset":0,"length":file["size"],
-            "size":file["size"],"sha256":self.digest});
-        Objects::signed(session, &full).await
+        Ok(
+            json!({"transfer":lease["transfer"],"offset":0,"length":file["size"],
+            "size":file["size"],"sha256":self.digest}),
+        )
     }
 }
 
@@ -239,5 +281,97 @@ mod tests {
         file["object_version"] = json!(2);
         file["sha256"] = json!("b".repeat(64));
         assert!(target.check(&file).is_err());
+    }
+    const HOLD: &str = "50c51bb2-7566-4faf-a901-f54fbd545ad3";
+    const REFERENCE: &str = "dba02ff2-02cd-4f9f-ac3b-04098019c7a5";
+
+    fn media_fixture() -> (Target, Value, Value) {
+        let target = Target {
+            project: "example".into(),
+            version: 2,
+            digest: Digest::hash(b"test").to_string(),
+        };
+        let lease = json!({"lease_id":HOLD,"reference_id":REFERENCE,"expires_at":"expiry",
+            "attachment":{"id":REFERENCE,"size":4,"object_version":2,"sha256":target.digest},
+            "transfer":{"expires_at":"expiry"}});
+        let receipt = json!({"lease_id":HOLD,"closed":true,"state":"released"});
+        (target, lease, receipt)
+    }
+
+    async fn run_media(
+        lease: Value,
+        receipt: Value,
+        bad_transfer: bool,
+        expected_gets: usize,
+    ) -> Result<Value> {
+        let (target, _, _) = media_fixture();
+        let mut gets = 0;
+        let mut closes = 0;
+        let result = target
+            .consume_media(
+                REFERENCE,
+                lease,
+                async |full| {
+                    gets += 1;
+                    let bytes = if bad_transfer { b"oops" } else { b"test" };
+                    super::super::verify_bytes(full, None, bytes)?;
+                    Ok(super::super::payload(200, "text/plain", bytes))
+                },
+                async |path, body| {
+                    closes += 1;
+                    assert_eq!(path, "/v1/commands/media_example_read_release");
+                    assert_eq!(body, &json!({"project_id":"example","lease_id":HOLD}));
+                    Ok(receipt)
+                },
+            )
+            .await;
+        assert_eq!((gets, closes), (expected_gets, 1));
+        result
+    }
+
+    #[tokio::test]
+    async fn media_releases_after_download_or_failed_transfer() {
+        let (_, lease, mut receipt) = media_fixture();
+        let data = run_media(lease.clone(), receipt.clone(), false, 1)
+            .await
+            .unwrap();
+        assert_eq!(data["bytes_base64"], "dGVzdA==");
+        assert!(
+            run_media(lease.clone(), receipt.clone(), true, 1)
+                .await
+                .is_err()
+        );
+        // A closed hold can remain active while an admitted transfer drains.
+        receipt["state"] = json!("active");
+        run_media(lease, receipt, false, 1).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn media_releases_without_get_on_digest_or_selection_mismatch() {
+        let (_, lease, receipt) = media_fixture();
+        for (field, wrong) in [
+            ("sha256", json!("0".repeat(64))),
+            ("object_version", json!(3)),
+            ("id", json!(HOLD)),
+        ] {
+            let mut changed = lease.clone();
+            changed["attachment"][field] = wrong;
+            assert!(run_media(changed, receipt.clone(), false, 0).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn media_withholds_verified_bytes_without_matching_closed_receipt() {
+        let (_, lease, receipt) = media_fixture();
+        for (field, wrong) in [
+            ("lease_id", json!(REFERENCE)),
+            ("closed", json!(false)),
+            ("closed", Value::Null),
+            ("state", json!("unknown")),
+        ] {
+            let mut changed = receipt.clone();
+            changed[field] = wrong;
+            assert!(run_media(lease.clone(), changed, false, 1).await.is_err());
+        }
     }
 }
