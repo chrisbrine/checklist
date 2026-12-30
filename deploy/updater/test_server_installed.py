@@ -1,21 +1,22 @@
 """Signed, isolated channel updates with installed processes, a real store and HTTP probes."""
 import hashlib
 import json
+import os
 import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
-import tarfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from channel_client import manifest
-from bundles import SERVER, web_files
-from installed_fixture import Supervisor, sha
-from server_adapter import ServerAdapter, fetch
+from channel_client import REPO, manifest
+from bundles import SERVER, web_files, write_tar
+from installed_fixture import Supervisor, build_server, closed, install_readers, sha
+from server_adapter import ServerAdapter, fetch, read_pages, web_identity
 from test_support import SignedCase
 
 
@@ -28,6 +29,7 @@ def port():
 @unittest.skipUnless(sys.platform == "linux", "requires Linux /proc and ELF")
 class Installed(SignedCase):
     def bind_services(self):
+        self.enterContext(patch.dict(os.environ, CREDENTIALS_DIRECTORY=""))
         self.host(manifest.LINUX)
         self.prior = self.layout.previous()
         self.slot = self.root / "slots" / self.doc["commit_sha"]
@@ -40,25 +42,48 @@ class Installed(SignedCase):
     def package(self):
         build = self.root / "build"
         build.mkdir()
-        web = self.stage / "web-bundle/any"
-        shutil.copytree(web, self.prior / "web-bundle")
+        self.web_stage = self.stage / "web-bundle/any"
+        decoder = self.web_stage / "checklist_web_core.js"
+        decoder.write_text("""
+export function initSync({module}) { new WebAssembly.Module(module); }
+export function ticket(value) {
+    const {id, title} = JSON.parse(value).data;
+    if (!id || !title) throw Error("missing fields");
+}
+""")
+        self.refresh(self.web_stage, decoder)
+        shutil.copytree(self.web_stage, self.prior / "web-bundle")
         old = self.prior / "web-bundle/index.html"
         old.write_bytes(b"prior")
-        inventory = self.prior / "web-bundle/asset-manifest.json"
-        data = json.loads(inventory.read_bytes())
-        next(row for row in data["files"] if row["path"] == old.name).update(bytes=5, sha256=sha(old))
-        inventory.write_text(json.dumps(data))
-        archive = self.out / "server-bundle-linux-amd64.tar.gz"
-        archive.rename(self.out / "synthetic.tar.gz")
-        with tarfile.open(archive, "w:gz", compresslevel=1) as output:
-            for name in SERVER:
+        self.refresh(old.parent, old)
+        for name in SERVER:
+            shutil.copy(sys.executable, self.prior / name)
+            if name != "checklist-server":
                 shutil.copy(sys.executable, build / name)
-                shutil.copy(sys.executable, self.prior / name)
-                output.add(build / name, arcname=name)
-            for name, path in web_files(web).items():
-                output.add(path, arcname="web-bundle/" + name)
-        self.doc["artifacts"]["server-bundle"][manifest.LINUX] = manifest.describe(archive)
+        build_server(build)
+        self.pack("synthetic")
+        standalone = self.out / "web-bundle-any.tar.gz"
+        standalone.rename(self.out / "synthetic-web.tar.gz")
+        with standalone.open("xb") as output:
+            write_tar(output, web_files(self.web_stage), set())
+        self.doc["artifacts"]["web-bundle"]["any"] = manifest.describe(standalone)
         self.publish()
+
+    def refresh(self, web, asset):
+        inventory = web / "asset-manifest.json"
+        data = json.loads(inventory.read_bytes())
+        row = next(row for row in data["files"] if row["path"] == asset.name)
+        row.update(bytes=asset.stat().st_size, sha256=sha(asset))
+        inventory.write_text(json.dumps(data))
+
+    def pack(self, previous):
+        archive = self.out / "server-bundle-linux-amd64.tar.gz"
+        archive.rename(self.out / (previous + ".tar.gz"))
+        files = {name: self.root / "build" / name for name in SERVER}
+        files.update({"web-bundle/" + name: path for name, path in web_files(self.web_stage).items()})
+        with archive.open("xb") as output:
+            write_tar(output, files, set(SERVER))
+        self.doc["artifacts"]["server-bundle"][manifest.LINUX] = manifest.describe(archive)
 
     def prepare_slot(self):
         (self.prior / "slot").mkdir()
@@ -75,21 +100,31 @@ class Installed(SignedCase):
         ledger = hashlib.sha256(b"70269:abcd:true\n").hexdigest()
         plan = dict(before_sha="0" * 64, target_sha=ledger, upcoming_rows=["70269:abcd:true"])
         (self.slot / "migration-plan.json").write_text(json.dumps(plan))
-        (self.slot / "server.toml").write_text("CREATE TABLE ledger(version); INSERT INTO ledger VALUES(70269);")
-        (self.root / "answer.json").write_text('{"id":"one","title":"A ticket"}')
+        (self.slot / "server.toml").write_text("CREATE TABLE IF NOT EXISTS ledger(version); INSERT INTO ledger VALUES(70269);")
+        install_readers(self.root, self.web_stage, self.slot)
+        names = json.loads((REPO / "apps/macos/Tests/Shared/page-names.json").read_bytes())
+        suites = {r["suite"] for page in names["pages"].values() for r in page["reads"]}
+        plan = self.slot / "page-probes.json"
+        probe = json.loads(plan.read_bytes())[0]
+        plan.write_text(json.dumps([dict(probe, suite=name) for name in sorted(suites)]))
 
     def install(self):
-        for script in ("deploy_runner.py", "deploy_migrate.py"):
-            shutil.copy(self.fixture, self.root / script)
+        shutil.copy(self.fixture, self.root / "deploy_migrate.py")
+        mac = SimpleNamespace(KEPT="mac-apps", in_use=lambda _: ({"fingerprint": "installed"}, None),
+                              readable=lambda _: None)
+        self.enterContext(patch.dict(sys.modules, mac_app=mac, page_check=SimpleNamespace(closed=closed)))
         (self.root / "manage.sh").write_text('test "$1" = check-backup && test -s "$(dirname "$0")/protected-backup"')
-        ports = {"checklist-server": port(), "checklist-web-gateway": port()}
+        ports = {}
+        for name in ("checklist-server", "checklist-web-gateway", "probe"):
+            while (number := port()) in ports.values():
+                continue
+            ports[name] = number
         units = {name: name + ".service" for name in SERVER}
         self.web = f"http://127.0.0.1:{ports['checklist-web-gateway']}"
-        while ports["checklist-web-gateway"] == ports["checklist-server"]:
-            ports["checklist-web-gateway"] = port()
         self.config.pop("hook")
         self.config["server"] = dict(
             units=units, ingress="admission.service", deploy=str(self.root), state=str(self.root),
+            probe_unit="probe@.service", probe_url=f"http://127.0.0.1:{ports['probe']}",
             slots=str(self.slot.parent), migration_prefix=[sys.executable, "-IB", str(self.fixture)],
             ready_url=f"http://127.0.0.1:{ports['checklist-server']}/readyz", web_url=self.web)
         self.supervisor = Supervisor(self.layout.root, ports)
@@ -109,7 +144,7 @@ class Installed(SignedCase):
         with self.assertRaisesRegex(ValueError, "backup readback"):
             self.tick()
         self.backup.write_bytes(proof)
-        pages = self.root / "answer.json"
+        pages = self.slot / "answer.json"
         pages.write_text('{"id":"one"}')
         with self.assertRaisesRegex(ValueError, "incompatible page"):
             self.tick()
@@ -126,6 +161,57 @@ class Installed(SignedCase):
         self.assertEqual(self.floor(), 6)
         self.confirm(self.layout.previous())
         self.assertEqual(fetch(self.web + "/index.html"), b"index.html")
+
+    def test_signed_pair_mismatch_before_service_changes(self):
+        with (self.root / "build/checklist-transfer-edge").open("ab") as edge:
+            edge.write(b"different executable")
+        self.pack("coherent")
+        self.publish()
+        self.supervisor.actions.clear()
+        with self.assertRaisesRegex(ValueError, "transfer edge digest"):
+            self.tick()
+        self.assertFalse(self.supervisor.actions)
+        self.unchanged()
+        self.confirm(self.prior)
+
+    def test_installed_reader_requires_positive_full_identity(self):
+        installed = web_identity(self.prior / "web-bundle")
+        candidate = web_identity(self.web_stage)
+        self.assertNotEqual(installed, candidate)
+
+        def altered(*args):
+            pages = read_pages(*args)
+            web = pages["apps"]["web"]
+            self.assertEqual(web.pop("release"), installed)
+            self.assertEqual(pages["apps"]["candidate"]["release"], candidate)
+            web.update(evidence)
+            return pages
+
+        for evidence in ({}, {"release": "not checked: unreadable"}, {"release": candidate},
+                         {"release": installed[:12]}, {"release": installed, "read": 0}):
+            with self.subTest(evidence=evidence), patch("server_adapter.read_pages", altered):
+                with self.assertRaisesRegex(ValueError, "web identity|missing reader"):
+                    self.tick()
+                self.unchanged()
+                self.confirm(self.prior)
+        self.assertEqual(self.tick()["status"], "updated")
+        self.confirm(self.layout.previous())
+
+    def test_probe_cannot_read_from_prior_server(self):
+        settings = self.config["server"]
+        settings["probe_url"] = settings["ready_url"].removesuffix("/readyz")
+        with self.assertRaisesRegex(ValueError, "does not belong to candidate"):
+            self.tick()
+        self.unchanged()
+        self.confirm(self.prior)
+
+    def test_unreadable_installed_decoder_stops_preparation(self):
+        (self.prior / "web-bundle/checklist_web_core.js").write_bytes(b"damaged")
+        self.supervisor.actions.clear()
+        with self.assertRaisesRegex(ValueError, "web inventory"):
+            self.tick()
+        self.assertFalse(self.supervisor.actions)
+        self.unchanged()
 
     def test_rollback_when_gateway_serves_wrong_inventory(self):
         (self.slot / "stale-web").touch()

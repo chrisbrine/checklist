@@ -1,8 +1,8 @@
 """Isolated supervisors, page/ledger checks and a disposable store for the server install test."""
-import argparse
 import hashlib
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -16,23 +16,60 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare(root):
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--prepare", action="store_true", required=True)
-    parser.add_argument("--commit")
-    parser.add_argument("--run-id")
-    parser.add_argument("--state-dir", type=Path)
-    args = parser.parse_args()
-    folder = args.state_dir / "prepares" / args.run_id
-    folder.mkdir(parents=True)
-    # The two installed readers require the id and title of a ticket.
-    answer = json.loads((root / "answer.json").read_bytes())
-    refused = [] if all(isinstance(answer.get(k), str) for k in ("id", "title")) else ["ticket"]
-    pages = dict(result="passed", answers=1, apps=dict(mac={}, web=dict(cannot_read=refused)))
-    receipt = dict(commit=args.commit, run_id=args.run_id, kind="prepare", state="succeeded",
-                   release_sha256=sha(root / "build/checklist-server"),
-                   edge_sha256=sha(root / "build/checklist-transfer-edge"), page_check=pages)
-    (folder / "status.json").write_text(json.dumps(receipt))
+# A stand-alone ELF with an embedded transfer pin. Its HTTP response is
+# supplied by the isolated supervisor, never by a release rebuild.
+SERVER_SOURCE = r"""
+#include <arpa/inet.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--transfer-edge-sha256")) {
+        puts(EDGE);
+        return 0;
+    }
+    if (argc != 3) return 1;
+    int fd = socket(AF_INET, SOCK_STREAM, 0), on = 1;
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(atoi(argv[1])),
+                               .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    if (bind(fd, (void *)&addr, sizeof(addr)) || listen(fd, 4)) return 2;
+    for (;;) {
+        int client = accept(fd, NULL, NULL);
+        char buf[1024];
+        if (client < 0) return 3;
+        if (read(client, buf, sizeof(buf)) > 0)
+            dprintf(client, "HTTP/1.0 200 OK\r\nContent-Length: %zu\r\n\r\n%s", strlen(argv[2]), argv[2]);
+        close(client);
+    }
+}
+"""
+
+
+def build_server(folder):
+    edge = sha(folder / "checklist-transfer-edge")
+    subprocess.run(["cc", "-x", "c", f'-DEDGE="{edge}"', "-", "-o", folder / "checklist-server"],
+                   input=SERVER_SOURCE, text=True, check=True)
+
+
+def closed(folder, node, program, root):
+    assert (node, program, root) == ("node", "/in/program/read.js", "/in")
+    return subprocess.check_output([node, folder / "program/read.js", folder], text=True)
+
+
+def install_readers(root, web, slot):
+    app = root / "mac-apps/installed"
+    shutil.copytree(web, app / "page")
+    lists = app / "app/lists"
+    lists.mkdir(parents=True)
+    read = dict(path="tickets", example="tickets", query=[], suite="browser_tickets")
+    pages = dict(ticket=dict(fields=["id", "title"], reads=[read]))
+    (lists / "ticket.json").write_text(json.dumps(dict(pages=pages)))
+    probe = dict(address="tickets", decoder="ticket", scope={}, suite=read["suite"])
+    (slot / "page-probes.json").write_text(json.dumps([probe]))
+    (slot / "answer.json").write_text('{"id":"one","title":"A ticket"}')
 
 
 def protect(action, folder, forward, name, before, after):
@@ -87,8 +124,10 @@ class Supervisor:
         self.ports = ports
         self.processes = {}
         self.open = True
+        self.actions = []
 
     def control(self, action, *args):
+        self.actions.append((action, args))
         if args[-1] == "admission.service":
             if action == "show":
                 return b"active" if self.open else b"inactive"
@@ -103,7 +142,7 @@ class Supervisor:
         elif action == "start":
             self.start(args)
         elif action == "stop":
-            self.close()
+            self.close(args)
         else:
             raise ValueError(action)
 
@@ -112,24 +151,28 @@ class Supervisor:
         for unit in units:
             role = unit.removesuffix(".service")
             command = [folder / role, "-IB", __file__, folder, role, str(self.ports.get(role, 0))]
+            if role.startswith("probe@"):
+                candidate = self.root / role.split("@")[1]
+                data = json.loads((candidate / "slot/answer.json").read_bytes())
+                command = [candidate / "checklist-server", str(self.ports["probe"]), json.dumps(dict(data=data))]
+            elif role == "checklist-server" and folder.name != "release-old":
+                command = [folder / role, str(self.ports[role]), "ready"]
             self.processes[unit] = subprocess.Popen(command, stdin=subprocess.DEVNULL)
 
-    def close(self):
-        for proc in self.processes.values():
+    def close(self, units=None):
+        for unit in set(units or self.processes) & self.processes.keys():
+            proc = self.processes.pop(unit)
             proc.terminate()
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-        self.processes.clear()
 
 
 if __name__ == "__main__":
     script = Path(__file__)
-    if script.name == "deploy_runner.py":
-        prepare(script.parent)
-    elif script.name == "deploy_migrate.py":
+    if script.name == "deploy_migrate.py":
         protect(*sys.argv[1:])
     elif sys.argv[-1] == "--migrate-only":
         migrate(*sys.argv[1:])

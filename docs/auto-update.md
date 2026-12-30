@@ -102,6 +102,8 @@ authorized deployment route until a separate channel layout is provisioned.
     "state": "/var/lib/checklist-deploy",
     "slots": "/var/lib/checklist-channel/qualified",
     "ingress": "checklist-channel-admission.service",
+    "probe_unit": "checklist-channel-probe@.service",
+    "probe_url": "http://127.0.0.1:8281",
     "units": {
       "checklist-server": "checklist-channel-server.service",
       "checklist-web-gateway": "checklist-channel-web.service",
@@ -114,7 +116,7 @@ authorized deployment route until a separate channel layout is provisioned.
 }
 ```
 
-Each unit must execute its binary directly under `ROOT/current`. Point
+Each of the four serving units executes its binary directly under `ROOT/current`. Point
 the gateway's private assets listener at `current/web-bundle`. Keep
 `current/slot` bound to the matching protected settings and owned store.
 The admission unit must drain writers and streams on stop, keep them
@@ -131,27 +133,77 @@ Keep its control and the probe listeners private.
    mounts. Never point the candidate at the active database. The operator
    must ensure the prepared store reflects the fenced source, including
    writes since the snapshot. Do not enable the timer without that guarantee.
-2. Before closing admission, the adapter calls Fleet's
-   `deploy_runner.py --prepare` for that commit. It checks the returned
-   run, server and transfer-edge hashes, nonempty answer suite, and Mac
-   and web compatibility. An open or waived result stops the poll.
+2. Before closing admission, the adapter runs the extracted
+   `checklist-server --transfer-edge-sha256`. Its output must equal the
+   SHA-256 of the extracted `checklist-transfer-edge` in that same signed
+   archive. A missing pin, failed command or mismatch stops preparation
+   before any service action. The adapter validates both web inventories
+   and retains the full SHA-256 of each `asset-manifest.json`.
+   [Release staging](../scripts/release/stage.py) builds the host Cargo
+   programs together and does not set `CHECKLIST_TRANSFER_EDGE_SHA256`
+   itself. The publisher must supply the digest of the final edge bytes
+   when compiling the server and verify the pair before signing. The
+   updater never rebuilds binaries or compares them with a Fleet build.
 3. Under the fence the adapter runs `manage.sh check-backup`, hashes the
    protected backup and invokes `deploy_migrate.py protect` for ledger
    transitions. It runs the staged server with `--migrate-only` and
    `CHECKLIST_SERVER_CONFIG` pointing into the new slot. An optional
    `migration_prefix` argv array can enter the installation's private
    migration context. The exact ledger must hash to the qualified target
-   and meet the signed schema floor. The page receipt is checked again.
-4. One pointer rename selects all four executables, web files and slot.
+   and meet the signed schema floor.
+4. Start a private instance of the candidate server against an isolated
+   qualification store. Run the page probes below and stop that instance.
+   Check the returned answers with the installed Mac reader, the installed
+   web reader and the downloaded web reader. Any missing, unreadable,
+   unjudged or incompatible result stops the switch. A failed qualification
+   leaves the original services selected and the sequence floor unchanged.
+5. One pointer rename selects all four executables, web files and slot.
    The adapter verifies each systemd MainPID's executable inode, HTTP
    readiness and the length and SHA-256 of every served web asset.
    A failure before the durable decision restores the prior selection,
    including its unmigrated store, and checks it before reopening.
 
+### Private answer probes
+
+Provision the systemd template `probe_unit` with `Type=exec`,
+`ExecStart=ROOT/%i/checklist-server` and
+`Environment=CHECKLIST_SERVER_CONFIG=ROOT/%i/slot/probe.toml`. Substitute
+the absolute root. The adapter supplies the staged release directory name
+as the instance. Use the local HTTP profile on a dedicated IPv4 loopback
+port with a disposable, schema-matched fixture store and no production
+egress, workers or live writes. Keep the probe account and data separate
+from the serving installation. The updater needs procfs visibility of this
+unit's executable and sockets. Each GET checks the accepted connection
+against the candidate MainPID before sending anything. For authenticated
+reads provision a short-lived fixture-only bearer through the updater
+unit's systemd credential named `page-probe`. No redirect is followed.
+
+The protected slot's `page-probes.json` is a nonempty array. Each row
+supplies `suite`, `address` (the path and query after `/v1/`), `decoder`
+and `scope` from a matching browser suite. Use synthetic IDs and cover
+every suite in `apps/macos/Tests/Shared/page-names.json` and every installed
+Mac read. The adapter collects fresh answers from the candidate. Only the
+probe plan comes from the slot. Keep Fleet's Mac identity and cached
+reader current under `state`. The adapter requires Fleet's `mac_app` and
+`page_check` modules in `deploy`, its closed runner image, and the trusted
+updater tree's `apps/web/testing/answers` and page names.
+
+The closed runner runs Checklist's `read.js` with copies of the two explicit
+web directories and the Mac reader. Each web reader must decode every
+answer and the Mac must report positive coverage. The adapter verifies
+each copy's inventory and matches its full manifest digest to the
+corresponding package under `current/web-bundle` or the staged release.
+It rechecks both packages before switching. A general Fleet preparation
+status, a short release ID or a separate `web-intent` cannot satisfy this
+gate.
+
 The [isolated installation test](../deploy/updater/test_server_installed.py)
-uses real processes, HTTP, a disposable SQLite migration and fixture Fleet
-commands. It substitutes a local supervisor for systemd. It never starts
-the production stack or touches production data.
+needs Linux x86-64, a C compiler and Node.js. It packages an ELF fixture
+with a compiled edge pin, serves loopback answers and runs the real
+Checklist answer reader with fixture decoders. It uses a local supervisor,
+a disposable SQLite migration and substitutes for Fleet's private commands
+and container. It never starts the production stack or touches production
+data.
 
 ## Custom host gate contract
 
