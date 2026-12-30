@@ -6,11 +6,11 @@ export function workForms(row) {
   const attempt = required("attempt_id", "Attempt", "text", row.active_attempt_id ?? row.attempt_id);
   const finding = [required("finding_id", "Finding"), revision(), required("reason", "Reason", "area")];
   return [
-    action("Claim work", "work_claim", [field("phase", "Phase", ["implementation", "review"]),
-      field("review_request_id", "Review request"), field("target_manifest_id", "Review package"), field("gate", "Gate")], ticket, {show: receipt => "Claim recorded. Attempt " + receipt.result.id}),
+    action("Claim work", "work_claim", [required("phase", "Phase", ["implementation"])], ticket,
+      {hint: "Independent review claims belong to a separate non-contributor reviewer session.", show: receipt => "Claim recorded. Attempt " + receipt.result.id}),
     action("Save checkpoint", "work_checkpoint", [attempt, required("progress", "Progress", "area"), field("next_step", "Next step")]),
     action("Release work", "work_release", [attempt, reason, field("continuation", "Return to", ["queue", "blocked", "changes_requested", "review"])]),
-    action("Submit work", "work_submit", [attempt, required("acceptance_revision", "Acceptance revision", "number", row.acceptance_revision), required("final_report", "Report", "area"),
+    action("Submit work", "work_submit", [attempt, required("acceptance_revision", "Acceptance revision", "number", row.acceptance_revision),
       required("evidence_manifest", "Evidence manifest", "json"), required("acceptance_evidence", "Proof for each acceptance item", "json")],
     ticket),
     action("Recover stopped work", "work_recover", [attempt, required("reason", "Why this work stopped", "area"),

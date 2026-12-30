@@ -158,15 +158,18 @@ test("note-cases.json carries note bodies, exact recipients, owner direction, Tr
   }
 });
 
-test("owner submission, waiver, independent review claim, release and completion bind current identifiers and reasons", () => {
+test("owner submission, waiver, implementation claim, release and completion bind current identifiers and reasons", () => {
   const find = method => byMethod(workForms(summary), method);
-  const review = {phase: "review", target_manifest_id: "package", gate: "independent", review_request_id: "request"};
-  assert.deepEqual(find("work_claim").build(review), {...bound, ...review});
+  const claim = find("work_claim");
+  assert.deepEqual(claim.fields.map(item => item.name), ["phase"]);
+  assert.deepEqual(claim.fields[0].type, ["implementation"]);
+  assert.deepEqual(claim.build({phase: "implementation"}), {...bound, phase: "implementation"});
   assert.equal(find("work_release").fields[0].value, "current");
   assert.ok(find("work_release").fields.at(-1).type.includes("review"));
   const submit = find("work_submit");
   assert.equal(submit.fields[1].value, 2);
-  const input = {attempt_id: "current", acceptance_revision: 2, final_report: "Done",
+  assert.equal(submit.fields.some(item => item.name === "final_report"), false);
+  const input = {attempt_id: "current", acceptance_revision: 2,
     evidence_manifest: {source: "capture"}, acceptance_evidence: [{id: "criterion"}]};
   assert.deepEqual(submit.build(input), {...bound, ...input});
   const waive = find("finding_waive");

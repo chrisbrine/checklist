@@ -61,19 +61,20 @@ test("Chromium binds stopped work recovery to observations, file checks and the 
   assert.deepEqual(args.file_state_refs, ["check"]);
 });
 
-test("Chromium submits acceptance evidence, requests review and releases the review claim without a verdict", {skip}, async t => {
+test("Chromium submits acceptance evidence without final_report, requests review and omits owner review claims", {skip}, async t => {
   const session = await ticket(t);
   const submitted = await perform(session, "Submit work", "work_submit", {attempt_id: "impl", acceptance_revision: 4,
-    final_report: "Ready", evidence_manifest: '{"source":"src"}', acceptance_evidence: '[{"id":"item"}]'});
+    evidence_manifest: '{"source":"src"}', acceptance_evidence: '[{"id":"item"}]'});
   assert.equal(submitted.task_id, "ticket-one");
   assert.equal(submitted.acceptance_revision, 4);
+  assert.equal("final_report" in submitted, false);
   assert.deepEqual(submitted.acceptance_evidence, [{id: "item"}]);
   const target = {target_manifest_id: "package", gate: "review"};
   const review = await perform(session, "Request review", "review_request", target);
   assert.equal(review.expected_revision, submitted.expected_revision);
   assert.equal(review.target_manifest_id, target.target_manifest_id);
-  const claimed = await perform(session, "Claim work", "work_claim", {...target, phase: "review", review_request_id: "request"}, true);
-  assert.equal(claimed.review_request_id, "request");
+  const claim = await perform(session, "Claim work", "work_claim", {phase: "implementation"}, true);
+  assert.equal(claim.phase, "implementation");
   const release = {attempt_id: "created", reason: "Conflict", continuation: "review"};
   assert.deepEqual(await perform(session, "Release work", "work_release", release), release);
   assert.ok(!session.sent.some(row => row.url.includes("review_record")));
