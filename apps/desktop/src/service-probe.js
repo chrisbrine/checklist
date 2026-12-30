@@ -6,10 +6,11 @@ const waitFor = async check => {
     if (result) return result;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  throw new Error("Form did not reach the expected state");
+  throw new DOMException("Form did not reach the expected state", "TimeoutError");
 };
 await waitFor(() => document.getElementById("projects")?.textContent.includes("Native smoke"));
 await place("smoke-rendered");
+smokeStage = "ticket";
 const title = "Native verification __COMMAND__";
 const projectId = "desktop-smoke";
 const project = "/v1/projects/p1_6465736b746f702d736d6f6b65";
@@ -27,6 +28,7 @@ await waitFor(() => !form.closest("dialog")?.open);
 const page = await host.fetch(project + "/tickets");
 if (!page.ok || !(await page.text()).includes(title)) throw new Error("Missing persisted ticket");
 
+smokeStage = "upload";
 const write = async (suffix, args) => {
   const response = await host.httpWrite({
     path: project + "/uploads" + suffix, projectId, args, commandId: crypto.randomUUID(),
@@ -49,6 +51,7 @@ const {result} = await write("/" + upload_id + "/commit", {});
 if (result.state !== "published" || result.sha256 !== sha256) throw new Error("Publish failed");
 const binding = await import(new URL("./checklist_web_core.js", location.href).href);
 
+smokeStage = "inbox";
 const observed = new Set();
 addEventListener("checklistChange", ({detail}) => {
   if (detail.project === projectId && detail.kind === "request" && detail.classes.includes("needs_you")) {
@@ -58,10 +61,17 @@ addEventListener("checklistChange", ({detail}) => {
 const nav = document.querySelector('[data-key="nav:inbox"]');
 nav.click();
 for (const [id, count] of [["answer", "1"], ["cancel", "2"]]) {
-  await waitFor(() => observed.has(id) && document.body.textContent.includes("Native inbox " + id)
-    && nav.querySelector(".owner-count")?.textContent === count);
+  await waitFor(() => {
+    smokeStage = id + " event";
+    if (!observed.has(id)) return false;
+    smokeStage = id + " row";
+    if (!document.body.textContent.includes("Native inbox " + id)) return false;
+    smokeStage = id + " count";
+    return nav.querySelector(".owner-count")?.textContent === count;
+  });
 }
 
+smokeStage = "request receipts";
 const checkRequest = async (suffix, id, rev, expected, extra = {}) => {
   const method = "human_request_" + suffix;
   const commandId = crypto.randomUUID();
@@ -81,6 +91,7 @@ await checkRequest("answer", "answer", 1, "answered");
 const requests = await host.fetch(project + "/requests/answer");
 if (!requests.ok || !(await requests.text()).includes('"answered"')) throw new Error("Missing answer");
 
+smokeStage = "composer";
 // Drive the packaged composer through its normal input, persistence and submit listeners.
 document.querySelector('[data-key="nav:all"]').click();
 const ticket = await waitFor(() => {
@@ -128,3 +139,4 @@ for (let attempt = 0; attempt < 2; attempt++) {
   }
   original = receipt.result.message_id;
 }
+smokeStage = "workspace checks";

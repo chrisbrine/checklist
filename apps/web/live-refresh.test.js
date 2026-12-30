@@ -218,3 +218,41 @@ for (const failure of ["none", "bootstrap", "list"]) {
     assert.deepEqual(calls, expected);
   });
 }
+
+test("only an opted-in desktop keeps its event stream when the window is covered", async t => {
+  const doc = Object.assign(new EventTarget(), {hidden: false});
+  const previous = {document: globalThis.document, window: globalThis.window};
+  const prior = host();
+  Object.assign(globalThis, {document: doc, window: new EventTarget()});
+  t.after(() => { useHost(prior); Object.assign(globalThis, previous); });
+
+  for (const [kind, backgroundEvents, keep] of [["web", true, false], ["desktop", false, false], ["desktop", true, true]]) {
+    const signals = [];
+    const capabilities = Object.freeze({capabilities: backgroundEvents ? ["background_events"] : []});
+    useHost({kind, capabilities, fetch: (_, {signal}) => new Promise((_, reject) => {
+      signals.push(signal);
+      signal.addEventListener("abort", () => reject(signal.reason), {once: true});
+    })});
+    doc.hidden = true;
+    const connection = new LiveConnection({
+      app: {session: {protect: (_, run) => run()}}, frontier: {applied: "safe"},
+    });
+    try {
+      connection.resume();
+      assert.equal(signals.length, Number(keep));
+      doc.hidden = false;
+      doc.dispatchEvent(new Event("visibilitychange"));
+      connection.resume();
+      assert.equal(signals.length, 1);
+      doc.hidden = true;
+      doc.dispatchEvent(new Event("visibilitychange"));
+      assert.equal(signals[0].aborted, !keep);
+      assert.equal(connection.suspended, !keep);
+      window.dispatchEvent(new Event("offline"));
+      assert.equal(signals[0].aborted, true);
+    } finally {
+      connection.stop();
+      await setImmediate();
+    }
+  }
+});

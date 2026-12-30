@@ -32,6 +32,7 @@ impl Manager {
     }
 
     pub(super) fn verification(&self, script: String) -> String {
+        let script = script.replace("__SMOKE__", &self.smoke.to_string());
         if !self.smoke {
             return script;
         }
@@ -130,3 +131,52 @@ impl Manager {
 }
 
 use anyhow::Context;
+
+pub(super) fn check_failure(smoke: bool, signal: &Signal) -> Result<()> {
+    let (true, Signal::Message(raw)) = (smoke, signal) else {
+        return Ok(());
+    };
+    if let Some(stage) = raw.strip_prefix("smoke-timeout:") {
+        anyhow::bail!(
+            "desktop smoke timed out waiting for {}",
+            smoke_reason(stage)
+        );
+    }
+    if let Some(stage) = raw.strip_prefix("smoke-error:") {
+        anyhow::bail!("desktop smoke failed at {}", smoke_reason(stage));
+    }
+    Ok(())
+}
+
+fn smoke_reason(stage: &str) -> &str {
+    match stage {
+        "adapter" | "workspace" | "ticket" | "upload" | "inbox" | "request receipts"
+        | "composer" | "workspace checks" => stage,
+        "answer event" | "answer row" | "answer count" | "cancel event" | "cancel row"
+        | "cancel count" => stage,
+        _ => "unknown step",
+    }
+}
+
+#[test]
+fn probe_reports_only_known_steps() {
+    assert!(check_failure(true, &Signal::Message("ordinary message".into())).is_ok());
+    for (input, expected) in [
+        (
+            "smoke-timeout:answer event",
+            "desktop smoke timed out waiting for answer event",
+        ),
+        ("smoke-error:upload", "desktop smoke failed at upload"),
+        (
+            "smoke-error:upload:private",
+            "desktop smoke failed at unknown step",
+        ),
+    ] {
+        let signal = Signal::Message(input.into());
+        assert!(check_failure(false, &signal).is_ok());
+        assert_eq!(
+            check_failure(true, &signal).unwrap_err().to_string(),
+            expected
+        );
+    }
+}

@@ -62,9 +62,12 @@ export class LiveConnection {
     this.workspace = workspace;
     const {signal} = this.#lifetime;
     const doc = globalThis.document;
-    this.#hidden = Boolean(doc?.hidden);
+    // The isolated desktop probe must observe real changes even when its window is covered.
+    const transport = host();
+    const background = transport.kind === "desktop" && transport.capabilities?.capabilities?.includes("background_events") === true;
+    this.#hidden = !background && Boolean(doc?.hidden);
     doc?.addEventListener?.("visibilitychange", () => {
-      this.#hidden = doc.hidden;
+      this.#hidden = !background && doc.hidden;
       if (this.#hidden) this.#disconnect();
       // main.js requests the visible read on return.
     }, {signal, capture: true});

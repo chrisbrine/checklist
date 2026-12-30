@@ -149,6 +149,9 @@ impl Manager {
         hooks.views = self.views.clone();
         let mut caps = ipc::capabilities();
         caps.start = route.clone();
+        if self.smoke {
+            caps.capabilities.push("background_events".into());
+        }
         if capture {
             caps.place = "capture".into();
         }
@@ -227,6 +230,7 @@ impl Manager {
         if w.gui.page.bridge.view() != view {
             return Ok(false);
         }
+        checks::check_failure(self.smoke, &signal)?;
         if let Signal::Scope(ref projects) = signal {
             self.scope.replace_projects(projects.clone())?;
         }

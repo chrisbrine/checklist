@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {Script} from "node:vm";
@@ -13,4 +14,22 @@ test("desktop drafts compose with loopback, signed service and secondary view pr
     new Script(bootstrap.replace("__PROBE__", script));
   }
   new Script(bootstrap.replace("__PROBE__", read("service-probe.js") + mac + compete));
+});
+
+test("only smoke views send sanitized failure details", async () => {
+  for (const smoke of [false, true]) {
+    const calls = [];
+    const host = Object.freeze({});
+    const desktop = {async request(operation) { calls.push(operation); }};
+    const window = {checklistDesktop: desktop, ipc: {postMessage: message => calls.push(message)}};
+    const code = bootstrap.replaceAll("__SMOKE__", String(smoke))
+      .replace(/const module = await import.*;/, "const module = adapter;")
+      .replace("__PROBE__", 'smokeStage = "answer event"; throw new DOMException("private", "TimeoutError");');
+    new Script(code).runInNewContext({
+      window, top: window, location: {href: "__DOCUMENT__"}, DOMException,
+      adapter: {installDesktopAdapter: () => ({desktop, host})},
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ["place", smoke ? "smoke-timeout:answer event" : "failed"]);
+  }
 });
