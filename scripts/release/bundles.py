@@ -14,7 +14,7 @@ SERVER = ("checklist-server", "checklist-web-gateway", "checklist-transfer-edge"
           "checklist-integration-edge")
 PROGRAM = {"cli": "checklist", "relay": "checklist-relay", "desktop": "checklist-desktop"}
 APP = "Checklist.app/Contents/"
-MAC_BINARY = APP + "MacOS/Checklist"
+MAC_BINARY = APP + "MacOS/ChecklistApp"
 
 
 def inventory(folder):

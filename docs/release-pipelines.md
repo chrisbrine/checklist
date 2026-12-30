@@ -77,7 +77,7 @@ The packager expects `STAGE/component/target/` with these contents.
 | server-bundle | linux-amd64 | `checklist-server`, `checklist-web-gateway`, `checklist-transfer-edge`, `checklist-integration-edge`. Packaging adds the complete `web-bundle/` tree. |
 | web-bundle | any | Output directory from `./apps/web/build.sh --target web` including Wasm. Archive the validated `asset-manifest.json` as `manifest.json`. Restore its original name when using the existing web inventory checker. |
 | cli, relay | linux-amd64-musl, darwin-universal, windows-amd64 | `checklist` and `checklist-relay` respectively, with `.exe` on Windows |
-| desktop | linux-amd64, windows-amd64, darwin-universal | `checklist-desktop`, `checklist-desktop.exe`, signed `Checklist.app` with `Contents/MacOS/Checklist` |
+| desktop | linux-amd64, windows-amd64, darwin-universal | `checklist-desktop`, `checklist-desktop.exe`, signed `Checklist.app` with `Contents/MacOS/ChecklistApp` |
 
 All eleven archives are mandatory. Names are `component-target.tar.gz` except
 Windows `component-target.zip`. Entries are sorted regular files with no
