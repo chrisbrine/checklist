@@ -93,18 +93,27 @@ final class TicketPageMountTests: XCTestCase {
     func makeMinimalWebPackage() throws -> WebPackage {
         let dir = FileManager.default.temporaryDirectory.appending(path: "cl913-web-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        let assets: [(String, String, Data)] = [
+        addTeardownBlock { try FileManager.default.trashItem(at: dir, resultingItemURL: nil) }
+        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let release = package.appending(path: "WebApp")
+        let web = FileManager.default.fileExists(atPath: release.path) ? release : package.deletingLastPathComponent().appending(path: "web")
+        var assets: [(String, String, Data)] = [
             ("checklist_web_core.js", "text/javascript; charset=utf-8", Data("export default async function() {}".utf8)),
             ("checklist_web_core_bg.wasm", "application/wasm", Data([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])),
-            ("host.js", "text/javascript; charset=utf-8", Data("export const useHost = host => host;".utf8)),
+            ("desktop-adapter.js", "text/javascript; charset=utf-8", try Data(contentsOf: web.appending(path: "desktop-adapter.js"))),
+            ("host.js", "text/javascript; charset=utf-8", try Data(contentsOf: web.appending(path: "host.js"))),
             ("index.html", "text/html; charset=utf-8", Data("<!doctype html><html><body></body></html>".utf8)),
             ("main.js", "text/javascript; charset=utf-8", Data("export {};".utf8)),
             ("manifest.webmanifest", "application/manifest+json; charset=utf-8", Data("{}".utf8)),
             ("style.css", "text/css; charset=utf-8", Data("body{}".utf8)),
         ]
+        let bytes = web.appending(path: "desktop-bytes.js")
+        if FileManager.default.fileExists(atPath: bytes.path) {
+            assets.append(("desktop-bytes.js", "text/javascript; charset=utf-8", try Data(contentsOf: bytes)))
+        }
         var manifestFiles: [[String: Any]] = []
-        for (name, type, data) in assets {
+        for (name, type, data) in assets.sorted(by: { $0.0 < $1.0 }) {
             try data.write(to: dir.appending(path: name))
             manifestFiles.append(["path": name, "media_type": type, "bytes": data.count, "sha256": data.sha256])
         }
