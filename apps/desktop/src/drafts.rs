@@ -70,7 +70,8 @@ impl Field {
         Ok(())
     }
 
-    fn update(&mut self, change: &Value, reply: &mut BridgeReply) -> Result<()> {
+    // Return whether the caller should persist the field.
+    fn update(&mut self, change: &Value, reply: &mut BridgeReply) -> Result<bool> {
         let text = change["text"].as_str().context("invalid draft")?;
         let version = change["draftVersion"]
             .as_str()
@@ -81,9 +82,16 @@ impl Field {
             || resolving.is_some_and(|g| g != self.generation.to_string())
             || (clear && self.text.as_deref() != Some(text))
         {
+            // A rejected choice is never a new edit from this view. It may
+            // refer to an alternative already superseded by the next input.
+            if resolving.is_some() {
+                reply.data.insert("conflict".into(), json!(true));
+                self.respond(reply);
+                return Ok(false);
+            }
             self.conflicted(clear, text, reply)?;
             self.respond(reply);
-            return Ok(());
+            return Ok(true);
         }
         if resolving.is_some() {
             self.alternatives.clear();
@@ -94,7 +102,7 @@ impl Field {
             .checked_add(1)
             .context("draft version limit")?;
         self.respond(reply);
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -110,10 +118,13 @@ pub(crate) fn draft(state: &State, raw: &str, reply: &mut BridgeReply) -> Result
         drafts.get(key).unwrap_or(&Field::default()).respond(reply);
         return Ok(());
     }
-    drafts
+    if !drafts
         .entry(key.into())
         .or_default()
-        .update(&change, reply)?;
+        .update(&change, reply)?
+    {
+        return Ok(());
+    }
     let live = drafts
         .values()
         .filter(|v| v.text.is_some() || !v.alternatives.is_empty())

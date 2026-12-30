@@ -75,3 +75,37 @@ fn tombstone_rejects_aba_and_conflict_resolution_checks_alternative_generation()
     assert_eq!(attempt["alternatives"][b.to_string()], "second");
     assert_eq!(attempt["conflict"], true);
 }
+
+#[test]
+fn stale_choice_from_same_view_leaves_newer_alternative_and_saved_bytes_untouched() {
+    let dir = profile();
+    let (state, _) = create(dir.clone(), ORIGIN);
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    edit(&state, a, json!({"text":"A","draftVersion":"0"}));
+    let displayed = edit(&state, b, json!({"text":"B1","draftVersion":"0"}));
+    let latest = edit(&state, b, json!({"text":"B2","draftVersion":"0"}));
+    let bytes = dir.read("drafts").unwrap().unwrap();
+
+    for (version, generation) in [
+        ("1", &displayed["generation"]),
+        ("0", &latest["generation"]),
+    ] {
+        let rejected = edit(
+            &state,
+            b,
+            json!({"text":"B1","draftVersion":version,"resolve":generation}),
+        );
+        assert_eq!(rejected, latest);
+        assert_eq!(dir.read("drafts").unwrap().unwrap(), bytes);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let state = {
+        drop(state);
+        create(dir, ORIGIN).0
+    };
+    let reopened = edit(&state, Uuid::new_v4(), json!({"text":null}));
+    assert_eq!(reopened["text"], "A");
+    assert_eq!(reopened["alternatives"][b.to_string()], "B2");
+    assert_eq!(reopened["generation"], latest["generation"]);
+}

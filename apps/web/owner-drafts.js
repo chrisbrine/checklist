@@ -54,7 +54,8 @@ function showConflict(key, snapshot) {
 function enqueue(key, update, failure) {
   const name = JSON.stringify(key);
   const prior = pending.get(name) ?? Promise.resolve();
-  const next = prior.then(() => update(versions.get(name))).then(result => {
+  // A bridge read may have observed a revision that never reached this field.
+  const next = prior.then(() => update(versions.get(name) ?? "0")).then(result => {
     if (result?.draftVersion) versions.set(name, result.draftVersion);
     if (result?.alternatives && Object.keys(result.alternatives).length) {
       showConflict(key, result);
@@ -80,10 +81,14 @@ export function draftEvents(key, read, write, alias) {
     async focus({currentTarget}) {
       if (!store || read() || currentTarget.readOnly || version) return;
       const before = version;
-      const record = await enqueue(key, async () => (store.read ?? store.get)(key, await alias?.()), "Could not restore this draft. Try focusing the field again.");
-      const saved = typeof record === "string" ? record : record?.text;
-      if (!saved || version !== before || read() || !currentTarget.isConnected) return;
-      if (currentTarget.dataset.draftKey === JSON.stringify(key)) write(saved);
+      await enqueue(key, async () => {
+        const record = await (store.read ?? store.get)(key, await alias?.());
+        if (version !== before || read() || !currentTarget.isConnected ||
+            currentTarget.dataset.draftKey !== JSON.stringify(key)) return;
+        const saved = typeof record === "string" ? record : record?.text;
+        if (saved) write(saved);
+        return record;
+      }, "Could not restore this draft. Try focusing the field again.");
     },
     input({currentTarget}) {
       version++;
