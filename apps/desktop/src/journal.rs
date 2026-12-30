@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+mod retention;
+
 const JOURNAL: &str = "commands";
 #[derive(Serialize, Deserialize, PartialEq)]
 pub struct Intent {
@@ -28,7 +30,7 @@ struct Pending {
 type Records = BTreeMap<Uuid, Pending>;
 
 impl Intent {
-    fn method(&self) -> Result<&str> {
+    pub(crate) fn method(&self) -> Result<&str> {
         if self.route.starts_with('/') {
             Ok(owner_http_write_method(&self.route)
                 .context("unknown route")?
@@ -48,7 +50,35 @@ impl Intent {
         })
     }
 
-    pub async fn submit(self, session: &Session, id: Uuid) -> Result<TransportReply> {
+    fn normalize(&mut self) -> Result<()> {
+        ensure!(
+            !self
+                .args
+                .as_object()
+                .is_some_and(|a| a.contains_key("secret_payload")),
+            "secret payload requires transient staging"
+        );
+        match self.method()? {
+            "integration_credential_stage" | "integration_app_flow_start" | "upload_reissue" => {
+                anyhow::bail!("operation must not be journaled")
+            }
+            "upload_commit" => {
+                let upload = self.route.rsplit('/').nth(1).context("missing upload ID")?;
+                checklist_client_transport::command::canonical_id(upload)?;
+                let normalized = json!({"upload_id":upload});
+                ensure!(
+                    self.args == json!({}) || self.args == normalized,
+                    "wrong upload"
+                );
+                self.args = normalized;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub async fn submit(mut self, session: &Session, id: Uuid) -> Result<TransportReply> {
+        self.normalize()?;
         let mut records: Records = session.state.load(JOURNAL)?.unwrap_or_default();
         if let Some(row) = records.get(&id) {
             ensure!(
@@ -59,16 +89,16 @@ impl Intent {
                 return Ok(reply.clone());
             }
         } else {
-            ensure!(records.len() < 8192, "action journal full");
+            retention::check(&session.state, id)?;
             records.insert(id, self.reserve(session).await?);
-            session.state.store(JOURNAL, &records)?;
+            retention::save(&session.state, &mut records, id)?;
         }
         let row = records.get_mut(&id).context("missing action")?;
         let reply = row.execute(session, id).await?;
         if reply.status != 202 {
             row.receipt = Some(reply.clone());
             row.admission.clear();
-            session.state.store(JOURNAL, &records)?;
+            retention::save(&session.state, &mut records, id)?;
         }
         Ok(reply)
     }
@@ -142,6 +172,10 @@ impl Pending {
         }
         if let Some(revision) = result["revision"].as_u64() {
             result["revision"] = json!(revision.to_string())
+        }
+        if self.intent.method()? == "upload_reserve" && status == "succeeded" {
+            ensure!(result.is_object(), "missing reservation");
+            result["reservation_command_id"] = json!(self.command);
         }
         let page = if status == "failed" {
             json!({"error":{"code":value["error"]["code"]}})

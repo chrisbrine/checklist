@@ -177,3 +177,68 @@ fn signed_download_requires_exact_digest_length_and_range() {
     assert!(verify_bytes(&lease, Some("bytes=1-3"), b"abc").is_err());
     verify_bytes(&lease, Some("bytes=2-4"), b"abc").unwrap();
 }
+
+#[test]
+fn reload_is_denied_with_a_read_outstanding_but_hash_changes_survive() {
+    let nav = ipc::Navigation::default();
+    assert!(nav.allow(DOCUMENT));
+    let mut b = bridge();
+    open(&mut b);
+    let raw = json!({"operation":"read","view":b.view(),"version":"1","number":"2",
+        "path":"/v1/projects/p1_70/tickets","validator":""});
+    let outstanding = b.prepare_request(&raw.to_string()).unwrap();
+    assert!(!nav.allow(DOCUMENT));
+    let fragment = format!("{DOCUMENT}#tickets");
+    assert!(nav.allow(&fragment));
+    assert!(!nav.allow(&fragment));
+    assert!(nav.allow(&format!("{DOCUMENT}#epics")));
+    assert!(matches!(
+        outstanding,
+        BridgeDispatch::HttpRead { number: 2, .. }
+    ));
+    assert!(b.is_opened());
+}
+
+#[test]
+fn oversized_fields_fail_once_and_never_echo_payloads() {
+    let mut b = bridge();
+    open(&mut b);
+    let mut raw = json!({"operation":"place","version":"1","view":b.view(),"number":"2",
+        "place":"x".repeat(16385)});
+    let message = raw.to_string();
+    assert!(checklist_desktop_core::BridgeRequest::parse(&message, b.view(), 1).is_err());
+    let reply = b.reject_invalid(&message).unwrap();
+    assert_eq!(reply.number, "2");
+    assert!(!reply.ok);
+    assert!(serde_json::to_string(&reply).unwrap().len() < 256);
+    assert!(b.reject_invalid(&message).is_none());
+    raw["number"] = json!("3");
+    raw["place"] = json!("small");
+    assert!(b.dispatch_sync(&raw.to_string()).ok);
+    raw["number"] = json!("4");
+    raw["view"] = json!(Uuid::new_v4());
+    assert!(b.reject_invalid(&raw.to_string()).is_none());
+}
+
+#[test]
+fn reissue_requires_the_right_project_and_real_reservation() {
+    let mut b = bridge();
+    open(&mut b);
+    let upload = Uuid::new_v4();
+    let selector =
+        json!({"reservation_command_id":Uuid::new_v4(),"object_version":1,"sha256":"a".repeat(64)});
+    let mut request = json!({"operation":"httpWrite","version":"1","view":b.view(),"number":"2",
+        "project_id":"p","path":format!("/v1/projects/p1_70/uploads/{upload}/reissue"),
+        "command_id":Uuid::new_v4(),"body":selector.to_string()});
+    assert!(matches!(
+        b.prepare_request(&request.to_string()),
+        Ok(BridgeDispatch::HttpWrite { .. })
+    ));
+    request["number"] = json!("3");
+    request["project_id"] = json!("q");
+    assert!(b.prepare_request(&request.to_string()).is_err());
+    request["number"] = json!("4");
+    request["project_id"] = json!("p");
+    request["body"] = json!("{}");
+    assert!(b.prepare_request(&request.to_string()).is_err());
+}

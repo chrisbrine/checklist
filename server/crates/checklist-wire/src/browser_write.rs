@@ -179,8 +179,17 @@ impl CommandReceipt {
     }
 
     pub fn matches_method(&self, project: Option<&str>, method: &str) -> bool {
+        self.matches_method_with_proof(project, method, ProofKind::BrowserAutheliaSession)
+    }
+
+    pub fn matches_method_with_proof(
+        &self,
+        project: Option<&str>,
+        method: &str,
+        proof: ProofKind,
+    ) -> bool {
         use crate::browser_selector::identifier_valid;
-        if self.proof_kind != ProofKind::BrowserAutheliaSession
+        if self.proof_kind != proof
             || !canonical_command_id(&self.command_id)
             || !is_owner_challenge_method(method)
             || project.is_some_and(|id| !identifier_valid(id))

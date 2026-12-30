@@ -1,21 +1,14 @@
-// Restore explicit, identifiable text areas only. Never capture password or credential fields.
-const draftKey = field => {
-  if (!(field instanceof HTMLTextAreaElement) || field.autocomplete === "off") return null;
-  const name = field.id || field.name || field.getAttribute("aria-label");
-  if (!name || /password|secret|token|credential|private.key/i.test(name)) return null;
-  return JSON.stringify([location.hash, name]);
+// The form model supplies stable scope, request, revision and field identifiers.
+// Only the form can distinguish a confirmed send from an edit made while sending.
+const draft = (parts, text, clear = false) => {
+  if (!Array.isArray(parts) || parts.length !== 4 ||
+      !parts.every(part => typeof part === "string" || Number.isSafeInteger(part)) ||
+      (text !== null && typeof text !== "string")) throw new TypeError("Invalid draft");
+  const key = JSON.stringify(parts);
+  return place("draft:" + JSON.stringify({key, text, clear}));
 };
-const draft = (key, text) => place("draft:" + JSON.stringify({key, text}));
-document.addEventListener("input", event => {
-  const key = draftKey(event.target);
-  if (key && event.isTrusted) void draft(key, event.target.value).catch(() => {});
-}, true);
-document.addEventListener("focusin", async event => {
-  const field = event.target;
-  const key = draftKey(field);
-  if (!key || field.value) return;
-  const saved = await draft(key, null).catch(() => null);
-  if (!saved?.text || field.value || key !== draftKey(field)) return;
-  field.value = saved.text;
-  field.dispatchEvent(new Event("input", {bubbles: true}));
-}, true);
+Object.defineProperty(window, "checklistDrafts", {value: Object.freeze({
+  get: async key => (await draft(key, null)).text ?? "",
+  set: (key, text) => draft(key, text),
+  clear: (key, confirmedText) => draft(key, confirmedText, true),
+})});

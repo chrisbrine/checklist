@@ -1,3 +1,4 @@
+mod approval;
 mod assets;
 mod auth;
 mod events;
@@ -8,6 +9,7 @@ mod platform;
 mod runtime;
 mod smoke;
 mod state;
+mod transient;
 mod window;
 
 use anyhow::{Context, Result, ensure};
@@ -23,7 +25,7 @@ struct Args {
     #[arg(long)]
     bundle: PathBuf,
     #[arg(long)]
-    bundle_sha256: Option<String>,
+    bundle_sha256: String,
     #[arg(long)]
     server: Option<String>,
     #[arg(long)]
@@ -38,6 +40,8 @@ struct Args {
     smoke_test: bool,
     #[arg(long, requires = "smoke_test")]
     smoke_output: Option<PathBuf>,
+    #[arg(long, requires = "smoke_test", conflicts_with = "server")]
+    fixture_ca: Option<PathBuf>,
     #[arg(long,conflicts_with_all=["retry","fingerprint","smoke_test","approval_id"])]
     pending: bool,
     #[arg(long,conflicts_with_all=["fingerprint","smoke_test","approval_id"])]
@@ -64,17 +68,54 @@ fn pairing(args: &Args) -> Result<Option<Pair>> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let assets = assets::Assets::load(&args.bundle, args.bundle_sha256.as_deref())?;
+    let assets = assets::Assets::load(&args.bundle, Some(&args.bundle_sha256))?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(4)
         .build()?;
     let _guard = rt.enter();
-    let (origin, roots, pair, probe) = if args.smoke_test {
-        let fixture = rt.block_on(smoke::launch(args.server.as_deref()))?;
+    let (origin, roots, pair, probe) = rt.block_on(launch(&args))?;
+    let Some((mut session, profile)) = prepare(&args, origin, roots)? else {
+        return Ok(());
+    };
+    let pair = if args.fixture_ca.is_some() {
+        Some(rt.block_on(approval::approval(&session))?)
+    } else {
+        pair
+    };
+    rt.block_on(session.connect(pair))
+        .context("owner authentication failed")?;
+    let scope = rt.block_on(workspace(&session))?;
+    if args.pending || args.retry.is_some() {
+        return rt.block_on(journal::recover(&session, &scope, args.retry));
+    }
+    window::run(session, scope, assets, profile, probe)
+}
+
+async fn launch(
+    args: &Args,
+) -> Result<(
+    Option<String>,
+    Option<String>,
+    Option<Pair>,
+    Option<window::Probe>,
+)> {
+    Ok(if let Some(ca) = &args.fixture_ca {
         let probe = window::Probe {
-            verified: fixture.verified,
+            verified: None,
+            output: args.smoke_output.clone(),
+        };
+        (
+            Some(approval::SERVICE.to_owned()),
+            Some(std::fs::read_to_string(ca)?),
+            None,
+            Some(probe),
+        )
+    } else if args.smoke_test {
+        let fixture = smoke::launch(args.server.as_deref()).await?;
+        let probe = window::Probe {
+            verified: Some(fixture.verified),
             output: args.smoke_output.clone(),
         };
         (
@@ -84,19 +125,9 @@ fn main() -> Result<()> {
             Some(probe),
         )
     } else {
-        let pair = pairing(&args)?;
+        let pair = pairing(args)?;
         (args.server.clone(), None, pair, None)
-    };
-    let Some((mut session, profile)) = prepare(&args, origin, roots)? else {
-        return Ok(());
-    };
-    rt.block_on(session.connect(pair))
-        .context("owner authentication failed")?;
-    let scope = rt.block_on(workspace(&session))?;
-    if args.pending || args.retry.is_some() {
-        return rt.block_on(journal::recover(&session, &scope, args.retry));
-    }
-    window::run(session, scope, assets, profile, probe)
+    })
 }
 
 async fn workspace(session: &Session) -> Result<DesktopScope> {

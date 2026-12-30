@@ -105,7 +105,7 @@ impl Assets {
         ensure!(ordinary(&meta) && meta.is_dir(), "unsafe bundle directory");
         let raw = read_file(&root.join(MANIFEST))?;
         let digest = Digest::hash(&raw).to_string();
-        ensure!(pin.is_none_or(|p| p == digest), "incorrect manifest digest");
+        ensure!(pin == Some(digest.as_str()), "incorrect manifest digest");
         let manifest: Manifest = serde_json::from_slice(&raw)?;
         ensure!(
             manifest.schema_version == 1 && manifest.files.len() <= 256,

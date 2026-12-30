@@ -124,6 +124,13 @@ test("wry IPC binding correlates JSON string requests, ignores foreign replies, 
   let installedHost = null;
   const result = await installDesktopAdapter({view: VIEW, scope, useHost: h => { installedHost = h; return h; }});
   assert.equal(result.desktop.transportKind, "wry");
+  const original = Object.freeze({method: "task_create", proof_kind: "browser_authelia_session"});
+  const core = {decodeCommandReceipt(text, policy) {
+    assert.equal(text, "receipt");
+    assert.deepEqual(JSON.parse(policy), {method: original.method, proof_kind: "owner_device"});
+    return '{"ok":true}';
+  }};
+  assert.deepEqual(installedHost.decodeReceipt(core, "receipt", original), {ok: true});
   assert.equal(scope.__checklistHost.modifier, "Ctrl");
   assert.deepEqual(scope.hashes, ["#project=p1&surface=tickets"]);
   assert.equal(installedHost.capabilities.chrome, "app");

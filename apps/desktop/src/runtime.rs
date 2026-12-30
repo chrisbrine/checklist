@@ -126,7 +126,7 @@ impl Worker {
                     project: project_id.clone(),
                     args,
                 };
-                let reply = intent.submit(&self.session, command_id).await?;
+                let reply = write(&self.session, intent, command_id).await?;
                 self.objects.project(reply, project_id.as_deref())?
             }
             BridgeDispatch::HttpTransfer { request, .. } => {
@@ -141,7 +141,12 @@ impl Worker {
         if matches!(path, BOOT | "/v1/projects") {
             return self.projects(path == BOOT).await;
         }
-        let path = native_path(path)?;
+        let resource = path.split('?').next().unwrap_or_default();
+        let path = if checklist_wire::browser_write::is_owner_read_path(resource) {
+            native_path(path)?
+        } else {
+            format!("/v1/owner/web{path}")
+        };
         self.session
             .transport
             .read(&path, Some(validator))
@@ -184,6 +189,16 @@ impl Worker {
     }
 }
 
+pub(crate) async fn write(session: &Session, intent: Intent, id: Uuid) -> Result<TransportReply> {
+    match intent.method()? {
+        "integration_credential_stage" | "integration_app_flow_start" => {
+            crate::transient::stage(session, intent, id).await
+        }
+        "upload_reissue" => crate::transient::reissue(session, &intent).await,
+        _ => intent.submit(session, id).await,
+    }
+}
+
 pub fn native_path(path: &str) -> Result<String> {
     let Some(rest) = path.strip_prefix("/v1/projects/") else {
         return Ok(path.into());
@@ -217,7 +232,8 @@ pub fn check_public(data: &Value) -> Result<()> {
                 ensure!(
                     !matches!(
                         name.to_ascii_lowercase().as_str(),
-                        "authorization"
+                        "secret_payload"
+                            | "authorization"
                             | "access_token"
                             | "refresh_token"
                             | "command_admission"

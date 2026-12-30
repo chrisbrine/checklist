@@ -7,9 +7,9 @@
       view, transportKind: "wry", readOnly: false, modifier: "__MODIFIER__", throwOnError: true,
     });
     const place = value => desktop.request("place", {place: value});
+    __DRAFTS__
     await place("desktop-ready");
     __PROBE__
-    __DRAFTS__
   };
   run().catch(() => {
     if (window.checklistDesktop) void window.checklistDesktop.request("failed").catch(() => {});

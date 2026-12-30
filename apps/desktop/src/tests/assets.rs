@@ -36,22 +36,41 @@ fn bundle() -> PathBuf {
     dir
 }
 
+fn pinned(dir: &Path) -> anyhow::Result<Assets> {
+    let digest = Digest::hash(&fs::read(dir.join("asset-manifest.json"))?).to_string();
+    Assets::load(dir, Some(&digest))
+}
+
+#[test]
+fn trusted_pin_covers_the_raw_manifest() {
+    let dir = bundle();
+    let assets = pinned(&dir).unwrap();
+    assert!(Assets::load(&dir, None).is_err());
+    assert!(Assets::load(&dir, Some(&"0".repeat(64))).is_err());
+    let file = dir.join("asset-manifest.json");
+    let mut raw = fs::read(&file).unwrap();
+    raw.push(b' ');
+    fs::write(file, raw).unwrap();
+    assert!(Assets::load(&dir, Some(&assets.digest)).is_err());
+    assert!(pinned(&dir).is_ok());
+}
+
 fn corrupt(dir: &Path, change: impl FnOnce(&mut Value)) {
     let file = dir.join("asset-manifest.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     change(&mut manifest["files"]);
     fs::write(file, manifest.to_string()).unwrap();
-    assert!(Assets::load(dir, None).is_err());
+    assert!(pinned(dir).is_err());
 }
 
 #[test]
 fn every_byte_is_checked_before_serving() {
     let dir = bundle();
-    let assets = Assets::load(&dir, None).unwrap();
+    let assets = pinned(&dir).unwrap();
     assert!(Assets::load(&dir, Some(&assets.digest)).is_ok());
     assert!(Assets::load(&dir, Some("incorrect")).is_err());
     fs::write(dir.join("main.js"), "evil.js").unwrap();
-    assert!(Assets::load(&dir, None).is_err());
+    assert!(pinned(&dir).is_err());
     let request = Request::get("checklist-app://localhost/main.js")
         .body(vec![])
         .unwrap();
@@ -75,10 +94,10 @@ fn every_byte_is_checked_before_serving() {
 fn rejects_extra_missing_and_repeated_files() {
     let dir = bundle();
     fs::write(dir.join("extra.js"), "unexpected").unwrap();
-    assert!(Assets::load(&dir, None).is_err());
+    assert!(pinned(&dir).is_err());
     let dir = bundle();
     fs::rename(dir.join("style.css"), dir.with_extension("css")).unwrap();
-    assert!(Assets::load(&dir, None).is_err());
+    assert!(pinned(&dir).is_err());
     corrupt(&bundle(), |v| v[1] = v[0].clone());
 }
 
@@ -97,17 +116,17 @@ fn rejects_symlinks_even_to_identical_bytes() {
     let dir = bundle();
     let link = dir.with_extension("link");
     std::os::unix::fs::symlink(&dir, &link).unwrap();
-    assert!(Assets::load(&link, None).is_err());
+    assert!(pinned(&link).is_err());
     let original = dir.join("host.js");
     let target = dir.with_extension("js");
     fs::rename(&original, &target).unwrap();
     std::os::unix::fs::symlink(target, original).unwrap();
-    assert!(Assets::load(&dir, None).is_err());
+    assert!(pinned(&dir).is_err());
 }
 
 #[test]
 fn refuses_remote_traversal_query_and_non_get() {
-    let assets = Assets::load(&bundle(), None).unwrap();
+    let assets = pinned(&bundle()).unwrap();
     for uri in [
         "https://localhost/main.js",
         "checklist-app://remote/main.js",

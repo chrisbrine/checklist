@@ -19,26 +19,63 @@ pub async fn listen(
         tokio::select! {
             changed=subscription.changed()=>if changed.is_err(){return},
             changed=current.changed()=>if changed.is_err(){return},
-            _=follow(transport,&mut cursor,&proxy)=>tokio::time::sleep(Duration::from_secs(2)).await,
+            result=follow(transport,&mut cursor,|f|proxy.send_event(Signal::Frame(f)).is_ok())=>{
+                if result == Outcome::Revoked {
+                    let _ = proxy.send_event(Signal::Scope(Vec::new()));
+                    return;
+                }
+                if result == Outcome::Retry {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            },
         }
     }
 }
 
-async fn follow(
+#[derive(Debug, PartialEq)]
+pub(crate) enum Outcome {
+    Retry,
+    Reset,
+    Revoked,
+}
+
+pub(crate) async fn follow(
     transport: DesktopTransport,
     cursor: &mut Option<String>,
-    proxy: &EventLoopProxy<Signal>,
-) {
-    if let Ok(mut sse) = transport.connect_events(cursor.as_deref()).await {
-        while let Ok(Some(frame)) = sse.next().await {
-            if let Some(id) = &frame.id {
-                *cursor = Some(id.clone())
-            }
-            if proxy.send_event(Signal::Frame(frame)).is_err() {
-                return;
-            }
+    mut send: impl FnMut(Frame) -> bool,
+) -> Outcome {
+    use checklist_client_transport::Error::Http;
+    use checklist_desktop_core::DesktopError::Transport;
+    use reqwest::StatusCode;
+    let mut sse = match transport.connect_events(cursor.as_deref()).await {
+        Ok(stream) => stream,
+        Err(Transport(Http(StatusCode::CONFLICT))) if cursor.is_some() => {
+            *cursor = None;
+            let mut reset = Frame::default();
+            reset.event = "reset".into();
+            send(reset);
+            return Outcome::Reset;
+        }
+        Err(Transport(Http(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN))) => {
+            *cursor = None;
+            return Outcome::Revoked;
+        }
+        Err(_) => return Outcome::Retry,
+    };
+    while let Ok(Some(frame)) = sse.next().await {
+        if frame.event == "reset" {
+            *cursor = None;
+            send(frame);
+            return Outcome::Reset;
+        }
+        if let Some(id) = &frame.id {
+            *cursor = Some(id.clone());
+        }
+        if !send(frame) {
+            break;
         }
     }
+    Outcome::Retry
 }
 
 pub fn project(bridge: &mut DesktopBridge, frame: Frame) -> Option<BridgeEvent> {

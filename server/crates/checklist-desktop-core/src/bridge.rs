@@ -72,7 +72,9 @@ impl DesktopBridge {
         hooks: Arc<dyn DesktopHostHooks>,
     ) -> DesktopResult<Self> {
         if view.is_nil() {
-            return Err(DesktopError::InvalidConfig("desktop view UUID cannot be nil"));
+            return Err(DesktopError::InvalidConfig(
+                "desktop view UUID cannot be nil",
+            ));
         }
         capabilities.validate()?;
         Ok(Self {
@@ -95,6 +97,30 @@ impl DesktopBridge {
 
     pub fn transport(&self) -> &DesktopTransport {
         &self.transport
+    }
+
+    /// Correlate a malformed message only when the envelope identifies a new request.
+    /// Consume its sequence number so it cannot later be replayed as a valid action.
+    pub fn reject_invalid(&mut self, raw: &str) -> Option<BridgeReply> {
+        #[derive(serde::Deserialize)]
+        struct Correlation<'a> {
+            version: &'a str,
+            view: &'a str,
+            number: &'a str,
+        }
+        let header: Correlation<'_> = serde_json::from_str(raw).ok()?;
+        let number = header.number.parse::<u64>().ok()?;
+        if header.version != crate::PROTOCOL_VERSION
+            || header.view != self.view.to_string()
+            || number.to_string() != header.number
+            || number <= self.last_number
+            || number > crate::MAX_REQUEST_NUMBER
+        {
+            return None;
+        }
+        self.last_number = number;
+        let error = DesktopError::InvalidProtocol("invalid or oversized desktop request");
+        Some(BridgeReply::failure(self.view, number, &error))
     }
 
     /// Parse and route one IPC message while always preserving the parsed request number on error.
@@ -142,7 +168,9 @@ impl DesktopBridge {
         let data = value
             .as_object()
             .cloned()
-            .ok_or(DesktopError::InvalidProtocol("capabilities must encode as object"))?;
+            .ok_or(DesktopError::InvalidProtocol(
+                "capabilities must encode as object",
+            ))?;
         Ok(BridgeDispatch::Reply(BridgeReply::success(
             self.view, number, data,
         )))
@@ -169,9 +197,9 @@ impl DesktopBridge {
             | BridgeOperation::HostUpdateStatus
             | BridgeOperation::HostUpdateAction
             | BridgeOperation::HostWindowGeometry => handle_host_hook(self, req),
-            BridgeOperation::Open | BridgeOperation::Failed => {
-                Err(DesktopError::InvalidProtocol("unexpected lifecycle operation"))
-            }
+            BridgeOperation::Open | BridgeOperation::Failed => Err(DesktopError::InvalidProtocol(
+                "unexpected lifecycle operation",
+            )),
         }
     }
 
@@ -202,9 +230,15 @@ impl DesktopBridge {
         self.scope
             .allows_admin_request(req.field("area"), req.field("schema"))?;
         let mut data = Map::new();
-        data.insert("area".to_owned(), Value::String(req.field("area").to_owned()));
+        data.insert(
+            "area".to_owned(),
+            Value::String(req.field("area").to_owned()),
+        );
         data.insert("schema".to_owned(), Value::String("1".to_owned()));
-        data.insert("epoch".to_owned(), Value::String(self.scope.epoch().to_string()));
+        data.insert(
+            "epoch".to_owned(),
+            Value::String(self.scope.epoch().to_string()),
+        );
         Ok(BridgeDispatch::Reply(BridgeReply::success(
             self.view, req.number, data,
         )))

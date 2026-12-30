@@ -27,7 +27,7 @@ use uuid::Uuid;
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
 pub struct Probe {
-    pub verified: Arc<AtomicBool>,
+    pub verified: Option<Arc<AtomicBool>>,
     pub output: Option<PathBuf>,
 }
 
@@ -67,22 +67,32 @@ fn mount(
     script: String,
 ) -> Result<WebView> {
     let gate = proxy.clone();
+    let navigation = ipc::Navigation::default();
+    let served = AtomicBool::new(false);
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_devtools(false)
         .with_incognito(true)
-        .with_navigation_handler(|url| ipc::document(&url))
+        .with_navigation_handler(move |url| navigation.allow(&url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false)
         .with_asynchronous_custom_protocol(SCHEME.into(), move |_, req, responder| {
-            if req.uri().path() == "/main.js" {
+            // Fragment navigation never fetches the document. Refuse any second fetch,
+            // including reloads where WebKit omits the navigation callback.
+            if req.uri().path() == "/index.html" && served.swap(true, Ordering::AcqRel) {
+                responder.respond(
+                    wry::http::Response::builder()
+                        .status(403)
+                        .body(Vec::new())
+                        .unwrap(),
+                );
+            } else if req.uri().path() == "/main.js" {
                 let _ = gate.send_event(Signal::Entry(responder, req));
             } else {
                 responder.respond(assets.serve(&req))
             }
         })
         .with_ipc_handler(move |request| {
-            if ipc::document(&request.uri().to_string()) && request.body().len() <= 96 * 1024 * 1024
-            {
+            if ipc::document(&request.uri().to_string()) {
                 let _ = proxy.send_event(Signal::Message(request.into_body()));
             }
         })
@@ -135,12 +145,18 @@ impl WindowState {
         let Some(probe) = &self.probe else {
             return Ok(());
         };
-        let verified = probe.verified.load(Ordering::Acquire);
+        let real = probe.verified.is_none();
+        let verified = probe
+            .verified
+            .as_ref()
+            .map_or(self.page.confirmed, |v| v.load(Ordering::Acquire));
         let passed = verified && self.page.confirmed;
         let report = json!({"platform":std::env::consts::OS,"bundle_sha256":self.assets.digest,
             "protocol":1,"opened":self.page.bridge.is_opened(),"adapter_ready":self.page.ready,
             "rendered":self.page.rendered,"signature_verified":verified,
-            "event_received":self.page.confirmed,"receipt_verified":self.page.confirmed,"passed":passed});
+            "real_service":real, "read_back":real && self.page.confirmed,
+            "upload_published":real && self.page.confirmed,
+            "event_received":!real && self.page.confirmed,"receipt_verified":self.page.confirmed,"passed":passed});
         println!("{report}");
         if let Some(path) = &probe.output {
             use std::io::Write;
@@ -183,7 +199,7 @@ pub fn run(
         confirmed: false,
     };
     let assets = Arc::new(assets);
-    let script = ipc::bootstrap(view, probe.is_some());
+    let script = ipc::bootstrap(view, probe.as_ref());
     let mut context = WebContext::new(Some(profile.join("webview")));
     let web = mount(&win, &mut context, assets.clone(), proxy.clone(), script)?;
     if probe.is_some() {

@@ -106,10 +106,18 @@ async fn serve(socket: TcpStream, acceptor: TlsAcceptor, mock: Arc<Mutex<Mock>>)
                 .map(|b| b.to_bytes())
                 .unwrap_or_default();
             let fields = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let conflict = parts
+                .headers
+                .get("last-event-id")
+                .is_some_and(|id| id == "expired");
             let reply = mock.lock().expect("fixture").route(parts, fields);
             let mut builder = Response::builder().header("Cache-Control", "no-store");
             let (mime, body) = match reply {
                 Ok(Some(value)) => ("application/json", value.to_string()),
+                Ok(None) if conflict => {
+                    builder = builder.status(409);
+                    ("application/json", r#"{"error":{"code":"CURSOR_RESET"}}"#.into())
+                }
                 Ok(None) => (
                     "text/event-stream",
                     concat!("event: ready\nid: smoke\ndata: {}\n\n",
@@ -152,6 +160,11 @@ impl Mock {
         if path.starts_with("/v1/auth/owner/pair/") {
             return self.pair(path, &v).map(Some);
         }
+        self.authorized(req, v)
+    }
+
+    fn authorized(&mut self, req: hyper::http::request::Parts, v: Value) -> Result<Option<Value>> {
+        let path = req.uri.path();
         ensure!(
             req.headers["authorization"] == format!("Bearer {}", token("access")),
             "missing owner"
@@ -166,10 +179,30 @@ impl Mock {
             }
             "/v1/auth/owner/challenges" => self.issue(&v, false)?,
             "/v1/commands/task_create" => self.write(req.headers, &v)?,
+            "/v1/integrations/credentials/stage" => self.stage(&req.headers, &v)?,
+            "/v1/events"
+                if req
+                    .headers
+                    .get("last-event-id")
+                    .is_some_and(|id| id == "revoked") =>
+            {
+                anyhow::bail!("revoked")
+            }
             "/v1/events" => return Ok(None),
             _ => json!({"data":{"items":[],"has_more":false}}),
         };
         Ok(Some(reply))
+    }
+
+    fn stage(&mut self, headers: &hyper::HeaderMap, v: &Value) -> Result<Value> {
+        let e = self.challenge.take().context("missing challenge")?;
+        self.verify(&e, headers["checklist-signature"].to_str()?)?;
+        ensure!(
+            e.payload_sha256 == Digest::command_payload("integration_credential_stage", None, v)?,
+            "wrong digest"
+        );
+        ensure!(v["provider_id"] == "github", "stage refused");
+        Ok(json!({"data":{"credential_handle":"one-use"}}))
     }
 
     fn pair(&mut self, path: &str, v: &Value) -> Result<Value> {

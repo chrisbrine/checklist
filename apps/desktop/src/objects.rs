@@ -22,13 +22,18 @@ impl Objects {
     ) -> Result<TransportReply> {
         let mut body: Value =
             serde_json::from_str(reply.body.as_deref().context("missing transfer reply")?)?;
-        if !body["result"]["transfer"].is_object() {
+        let field = if body["data"]["transfer"].is_object() {
+            "data"
+        } else {
+            "result"
+        };
+        if !body[field]["transfer"].is_object() {
             return Ok(reply);
         }
         let selector = project
             .and_then(checklist_wire::browser_selector::encode)
             .context("missing project")?;
-        let result = &mut body["result"];
+        let result = &mut body[field];
         let upload = result["upload_id"].as_str().context("missing upload ID")?;
         ensure!(
             checklist_wire::browser_write::canonical_command_id(upload),
@@ -37,6 +42,7 @@ impl Objects {
         let path = format!("/v1/web/projects/{selector}/uploads/{upload}");
         let raw = result["transfer"].take();
         let token = Uuid::new_v4().to_string();
+        self.grants.retain(|_, (old, _)| *old != path);
         ensure!(self.grants.len() < 32, "too many pending uploads");
         result["transfer"] = json!({"method":"PUT","path":path,"upload_token":token,
             "expires_at":raw["expires_at"],"size":raw["headers"]["content-length"]});

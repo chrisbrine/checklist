@@ -33,7 +33,8 @@ impl DesktopBridge {
         }
         let project_id =
             (!req.field("project_id").is_empty()).then(|| req.field("project_id").to_owned());
-        self.scope.allows_owner_command(&method, project_id.as_deref())?;
+        self.scope
+            .allows_owner_command(&method, project_id.as_deref())?;
         let command_id = parse_canonical_uuid(req.field("command_id"))?;
         let args: Value = serde_json::from_str(req.field("body"))
             .map_err(|_| DesktopError::InvalidProtocol("command body must be valid JSON"))?;
@@ -65,12 +66,15 @@ impl DesktopBridge {
         let path = req.field("path").to_owned();
         let requested_project =
             (!req.field("project_id").is_empty()).then(|| req.field("project_id").to_owned());
-        let (_wire_method, project_id) = self
+        let (wire_method, project_id) = self
             .scope
             .allows_http_write(&path, requested_project.as_deref())?;
         let command_id = parse_canonical_uuid(req.field("command_id"))?;
         let args: Value = serde_json::from_str(req.field("body"))
             .map_err(|_| DesktopError::InvalidProtocol("httpWrite body must be valid JSON"))?;
+        if wire_method == "upload_reissue" {
+            validate_reissue(&path, project_id.as_deref(), &args)?;
+        }
         let input = OwnerHttpWriteInput {
             path: &path,
             command_id,
@@ -92,7 +96,9 @@ impl DesktopBridge {
 
     pub(crate) fn prepare_upload_bytes(&self, req: BridgeRequest) -> DesktopResult<BridgeDispatch> {
         if !self.capabilities.allows_action("*") {
-            return Err(DesktopError::ScopeDenied("uploads require write capability"));
+            return Err(DesktopError::ScopeDenied(
+                "uploads require write capability",
+            ));
         }
         let path = req.field("path");
         let Some((selector, _upload_id)) = browser_upload_put(path) else {
@@ -112,7 +118,10 @@ impl DesktopBridge {
         })
     }
 
-    pub(crate) fn prepare_download_bytes(&self, req: BridgeRequest) -> DesktopResult<BridgeDispatch> {
+    pub(crate) fn prepare_download_bytes(
+        &self,
+        req: BridgeRequest,
+    ) -> DesktopResult<BridgeDispatch> {
         let path = req.field("path");
         self.scope.allows_read_path(path)?;
         let range = (!req.field("range").is_empty()).then(|| req.field("range"));
@@ -128,7 +137,20 @@ fn parse_canonical_uuid(raw: &str) -> DesktopResult<Uuid> {
     let parsed = Uuid::parse_str(raw)
         .map_err(|_| DesktopError::InvalidProtocol("invalid canonical command_id"))?;
     if parsed.is_nil() || parsed.to_string() != raw {
-        return Err(DesktopError::InvalidProtocol("invalid canonical command_id"));
+        return Err(DesktopError::InvalidProtocol(
+            "invalid canonical command_id",
+        ));
     }
     Ok(parsed)
+}
+
+fn validate_reissue(path: &str, project_id: Option<&str>, args: &Value) -> DesktopResult<()> {
+    parse_canonical_uuid(path.rsplit('/').nth(1).unwrap_or_default())?;
+    parse_canonical_uuid(args["reservation_command_id"].as_str().unwrap_or_default())?;
+    if project_id.is_none() || args.as_object().is_none_or(|fields| fields.len() != 3) {
+        return Err(DesktopError::InvalidProtocol(
+            "invalid upload reissue selector",
+        ));
+    }
+    Ok(())
 }

@@ -1,5 +1,5 @@
 use checklist_domain::{
-    browser_write::{CommandReceipt, is_owner_challenge_method},
+    browser_write::{CommandReceipt, ProofKind, is_owner_challenge_method},
     json_input,
 };
 use serde::Deserialize;
@@ -13,6 +13,12 @@ struct Scope {
     project_id: Option<String>,
     method: String,
     command_id: Option<String>,
+    #[serde(default = "browser_proof")]
+    proof_kind: ProofKind,
+}
+
+fn browser_proof() -> ProofKind {
+    ProofKind::BrowserAutheliaSession
 }
 
 pub(super) fn decode(body: &str, scope: &str) -> Result<String, &'static str> {
@@ -24,8 +30,11 @@ pub(super) fn decode(body: &str, scope: &str) -> Result<String, &'static str> {
         return Err(INVALID);
     }
     let result: CommandReceipt = json_input::decode_unique(body.as_bytes()).map_err(|_| INVALID)?;
-    if !result.matches_method(scope.project_id.as_deref(), &scope.method)
-        || scope.command_id.is_some_and(|id| id != result.command_id)
+    if !result.matches_method_with_proof(
+        scope.project_id.as_deref(),
+        &scope.method,
+        scope.proof_kind,
+    ) || scope.command_id.is_some_and(|id| id != result.command_id)
     {
         return Err(INVALID);
     }
@@ -36,6 +45,21 @@ pub(super) fn decode(body: &str, scope: &str) -> Result<String, &'static str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn desktop_proof_requires_explicit_policy_and_never_accepts_browser_receipts() {
+        let id = "11000000-0000-4000-8000-000000000001";
+        let mut scope = json!({"method":"task_create","project_id":"p","command_id":id});
+        let mut body = json!({"command_id":id,"status":"succeeded","proof_kind":"owner_device",
+            "result":{"project_id":"p","id":"t1"}});
+        let receipt: CommandReceipt = serde_json::from_value(body.clone()).unwrap();
+        assert!(!receipt.matches_method(Some("p"), "task_create"));
+        assert!(decode(&body.to_string(), &scope.to_string()).is_err());
+        scope["proof_kind"] = json!("owner_device");
+        assert!(decode(&body.to_string(), &scope.to_string()).is_ok());
+        body["proof_kind"] = json!("browser_authelia_session");
+        assert!(decode(&body.to_string(), &scope.to_string()).is_err());
+    }
 
     #[test]
     fn receipt_checks_exact_scope_and_rejects_private_fields() {

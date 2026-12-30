@@ -307,7 +307,7 @@ function createDesktopHost(request, stream, getActions) {
   return {
     kind: "desktop",
     openSession: async () => null,
-    decodeReceipt: (core, text, scope) => JSON.parse(core.decodeCommandReceipt(text, JSON.stringify(scope))),
+    decodeReceipt: (core, text, scope) => JSON.parse(core.decodeCommandReceipt(text, JSON.stringify({...scope, proof_kind: "owner_device"}))),
     fetch: desktopFetch, write, httpWrite, uploadBytes,
     ownerQuery(name, params, signal) {
       if (typeof name !== "string" || !queryNameFormat.test(name)) throw new Error("Unsupported Checklist owner query");
