@@ -1,11 +1,11 @@
 use crate::{assets::DOCUMENT, events, state::State};
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use checklist_client_transport::sse::Frame;
 use checklist_desktop_core::{
     BridgeCapabilities, BridgeDispatch, BridgeOperation, BridgeReply, BridgeRequest, DesktopBridge,
     DesktopError, DesktopRuntime, PageProject,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -35,7 +35,15 @@ pub fn capabilities() -> BridgeCapabilities {
     BridgeCapabilities {
         chrome: "app".into(),
         actions: vec!["*".into()],
-        capabilities: requests.clone(),
+        capabilities: [
+            requests.clone(),
+            vec![
+                "workspaces".into(),
+                "desktop_settings".into(),
+                "verify_workspace".into(),
+            ],
+        ]
+        .concat(),
         requests,
         start: BTreeMap::new(),
         place: String::new(),
@@ -109,8 +117,10 @@ pub struct Page {
     pub updater: crate::updater::Updater,
     pub bridge: DesktopBridge,
     pub state: Arc<State>,
-    pub worker: mpsc::Sender<(u64, BridgeDispatch)>,
+    pub worker: mpsc::Sender<(u64, crate::runtime::Job)>,
     pub subscription: tokio::sync::watch::Sender<bool>,
+    pub draft_buffer: crate::drafts::Buffer,
+    pub windows: crate::window::Actions,
     pub ready: bool,
     pub rendered: bool,
     pub confirmed: bool,
@@ -146,7 +156,10 @@ impl Page {
         };
         let reply = match self.bridge.prepare_request(raw) {
             Ok(BridgeDispatch::Reply(mut reply)) => {
-                if self.local(&req, &mut reply).is_err() {
+                if let Some(project) = self.folder_request(&req, reply.ok) {
+                    return self.verify_folder(web, project, reply, req.number);
+                }
+                if reply.ok && self.local(&req, &mut reply).is_err() {
                     reply = BridgeReply::failure(
                         view,
                         req.number,
@@ -156,7 +169,11 @@ impl Page {
                 reply
             }
             Ok(dispatch) => {
-                if self.worker.try_send((req.number, dispatch)).is_ok() {
+                if self
+                    .worker
+                    .try_send((req.number, crate::runtime::Job::Request(Box::new(dispatch))))
+                    .is_ok()
+                {
                     return Ok(());
                 }
                 BridgeReply::failure(view, req.number, &DesktopError::HostHook("busy"))
@@ -164,6 +181,49 @@ impl Page {
             Err(err) => BridgeReply::failure(view, req.number, &err),
         };
         deliver(web, "reply", &reply)
+    }
+
+    fn folder_request<'a>(&self, req: &'a BridgeRequest, ok: bool) -> Option<&'a str> {
+        if !ok || !self.ready || req.operation != BridgeOperation::Place {
+            return None;
+        }
+        req.field("place").strip_prefix("verify-folder:")
+    }
+
+    fn verify_folder(
+        &self,
+        web: &WebView,
+        project: &str,
+        mut reply: BridgeReply,
+        number: u64,
+    ) -> Result<()> {
+        if self.bridge.scope().allows_project(Some(project)) {
+            match crate::workspace::Selection::pick(project) {
+                Ok(None) => {
+                    reply.data.insert("cancelled".into(), json!(true));
+                    return deliver(web, "reply", &reply);
+                }
+                Ok(Some(selection)) => {
+                    if self
+                        .worker
+                        .try_send((number, crate::runtime::Job::Verify(selection)))
+                        .is_ok()
+                    {
+                        return Ok(());
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        deliver(
+            web,
+            "reply",
+            &BridgeReply::failure(
+                self.bridge.view(),
+                number,
+                &DesktopError::HostHook("workspace unavailable"),
+            ),
+        )
     }
 
     fn local(&mut self, req: &BridgeRequest, reply: &mut BridgeReply) -> Result<()> {
@@ -202,43 +262,29 @@ impl Page {
     fn place(&mut self, value: &str, reply: &mut BridgeReply) -> Result<()> {
         match value {
             "desktop-ready" => self.ready = true,
-            v if self.ready && v.starts_with("update:") => self.update_place(v, reply)?,
             "smoke-rendered" => self.rendered = self.ready,
             "smoke-receipt" => self.confirmed = self.rendered,
-            v if v.starts_with("draft:") => draft(&self.state, &v[6..], reply)?,
+            _ if self.ready => return self.desktop(value, reply),
             _ => {}
         }
         Ok(())
     }
+    fn desktop(&mut self, value: &str, reply: &mut BridgeReply) -> Result<()> {
+        let Some((kind, raw)) = value.split_once(':') else {
+            return Ok(());
+        };
+        match kind {
+            "capture-part" => self.draft_buffer.push(&self.state, raw, reply),
+            "draft" => draft(&self.state, raw, reply),
+            "window" => self.windows.receive(raw),
+            "settings" => crate::settings::handle(&self.state, raw, reply),
+            "update" => self.update_place(value, reply),
+            _ => Ok(()),
+        }
+    }
 }
 
-pub(crate) fn draft(state: &State, raw: &str, reply: &mut BridgeReply) -> Result<()> {
-    let change: Value = serde_json::from_str(raw)?;
-    let key = change["key"].as_str().context("missing field")?;
-    ensure!(key.len() <= 2048, "invalid field");
-    let mut drafts: BTreeMap<String, String> = state.load("drafts")?.unwrap_or_default();
-    match &change["text"] {
-        Value::Null => {
-            reply.data.insert("text".into(), json!(drafts.get(key)));
-            return Ok(());
-        }
-        Value::String(s) if change["clear"] == true => {
-            if drafts.get(key) != Some(s) {
-                return Ok(());
-            }
-            drafts.remove(key);
-        }
-        Value::String(s) if s.is_empty() => {
-            drafts.remove(key);
-        }
-        Value::String(s) => {
-            drafts.insert(key.into(), s.clone());
-        }
-        _ => anyhow::bail!("invalid draft"),
-    }
-    ensure!(drafts.len() <= 512, "too many drafts");
-    state.store("drafts", &drafts)
-}
+pub(crate) use crate::drafts::draft;
 
 fn deliver(web: &WebView, method: &str, value: &impl serde::Serialize) -> Result<()> {
     let text = serde_json::to_string(&serde_json::to_string(value)?)?;

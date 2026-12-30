@@ -1,15 +1,15 @@
 use crate::ipc::Signal;
+use crate::window::Proxy;
 use checklist_client_transport::sse::Frame;
 use checklist_desktop_core::{BridgeEvent, DesktopBridge, DesktopRuntime, DesktopTransport};
 use serde_json::Value;
 use std::time::Duration;
-use tao::event_loop::EventLoopProxy;
 
 pub async fn listen(
     mut current: tokio::sync::watch::Receiver<DesktopTransport>,
     mut subscription: tokio::sync::watch::Receiver<bool>,
     mut cursor: Option<String>,
-    proxy: EventLoopProxy<Signal>,
+    proxy: Proxy,
 ) {
     loop {
         if subscription.wait_for(|enabled| *enabled).await.is_err() {

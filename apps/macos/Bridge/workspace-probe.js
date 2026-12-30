@@ -28,7 +28,9 @@
   if (!window.checklistMacAction("project")) throw new Error("Missing project action");
   await waitFor(() => open()?.querySelector('form[data-owner="project_create"]'));
   open().close();
-  if (!window.checklistMacCapture([])) throw new Error("Mac quick capture failed");
+  if (!window.checklistMacAction("settings")) throw new Error("Missing settings action");
+  button(open(), "Desktop settings").click();
+  await waitFor(() => button(open(), "Save Diagnostics…") && button(open(), "Restore default"));
   open().close();
   const areas = [
     ["Project settings", "project_settings_save"],

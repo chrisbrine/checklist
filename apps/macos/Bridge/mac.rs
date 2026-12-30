@@ -1,5 +1,7 @@
 //! In-process macOS adapter, compiled into the signed desktop target only.
-use super::{Binding, Service, Session};
+use super::Binding;
+#[path = "pairing.rs"]
+pub(crate) mod pairing;
 use crate::{Args, platform::private::Directory};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -24,7 +26,14 @@ unsafe extern "C" {
 const BAD: DesktopError = DesktopError::KeyStore("Mac owner identity unavailable or changed");
 
 fn call(op: i32, input: &[u8]) -> DesktopResult<Zeroizing<Vec<u8>>> {
-    let mut out = Zeroizing::new(vec![0; 16384]);
+    let mut out = Zeroizing::new(vec![0; if op == 7 { 512 * 1024 } else { 16384 }]);
+    // Select the isolated store before any signing or file operation. Swift
+    // independently checks the process arguments and refuses mismatches.
+    let op = if std::env::args().nth(1).as_deref() == Some("--smoke-test") {
+        op + 100
+    } else {
+        op
+    };
     // SAFETY: the synchronous Swift entry point checks capacity and retains no pointers.
     let n =
         unsafe { checklist_owner(op, input.as_ptr(), input.len(), out.as_mut_ptr(), out.len()) };
@@ -104,6 +113,24 @@ struct Identity {
 pub struct Keys(Box<dyn OwnerKeyStore>);
 
 impl Keys {
+    pub fn launch(
+        dir: Arc<Directory>,
+        origin: &str,
+        isolated: bool,
+    ) -> Result<(Self, LessSafeKey, bool)> {
+        if !isolated {
+            let bytes = call(8, &[])?;
+            if !bytes.is_empty() {
+                ensure!(dir.read("binding")?.is_none(), BAD);
+                let pending = pairing::Pending(PublicKey::from_sec1(&bytes)?);
+                let cipher = local_cipher(&dir, pending.public_key_fingerprint()?, true)?;
+                return Ok((Self(Box::new(pending)), cipher, true));
+            }
+        }
+        let (keys, cipher) = Self::open(dir, origin, isolated)?;
+        Ok((keys, cipher, false))
+    }
+
     pub fn open(dir: Arc<Directory>, origin: &str, isolated: bool) -> Result<(Self, LessSafeKey)> {
         let signer: Box<dyn OwnerKeyStore> = if isolated {
             Box::new(MemoryOwnerKeyStore::generate()?)
@@ -259,85 +286,8 @@ impl OwnerKeyStore for Owner {
     }
 }
 
-// Only fill the missing binding after matching the installation returned over
-// trusted HTTPS to the Swift pin. Never trust a page-provided server or issuer.
-pub(super) fn resume(session: &mut Session, service: &Service) -> Result<()> {
-    if session.roots.is_some() {
-        return Ok(());
-    }
-    let record: Identity = serde_json::from_slice(&call(1, &[])?)?;
-    let pin = record.scope;
-    let epoch = service
-        .authority_epoch
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| service.authority_epoch.to_string());
-    ensure!(
-        pin.server == service.server_id
-            && pin.incarnation == service.incarnation
-            && pin.authority_epoch == epoch
-            && pin.origin == session.transport.origin(),
-        BAD
-    );
-    ensure!(
-        session.transport.key_store().public_key()?.as_bytes()
-            == STANDARD.decode(record.public)?.as_slice(),
-        BAD
-    );
-    if let Some(binding) = &session.binding {
-        ensure!(
-            binding.issuer == pin.issuer && binding.generation == pin.issuer_generation,
-            BAD
-        );
-    } else {
-        session.binding = Some(Binding {
-            service: Service {
-                server_id: service.server_id,
-                incarnation: service.incarnation,
-                authority_epoch: service.authority_epoch.clone(),
-                transfer_origin: service.transfer_origin.clone(),
-            },
-            issuer: pin.issuer,
-            generation: pin.issuer_generation,
-        });
-    }
-    Ok(())
-}
+pub(crate) use pairing::migrate;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn launch() -> Launch {
-        Launch {
-            bundle: "/signed/WebApp".into(),
-            digest: "a".repeat(64),
-            origin: "https://owner.example".into(),
-        }
-    }
-
-    #[test]
-    fn normal_launch_uses_installed_origin_and_signed_bundle() {
-        let expected = launch();
-        let args = parse(&expected, &[]).unwrap();
-        assert_eq!(args.server.as_ref(), Some(&expected.origin));
-        assert_eq!(args.bundle, std::path::Path::new(&expected.bundle));
-        assert_eq!(args.bundle_sha256, expected.digest);
-        assert!(!args.smoke_test);
-    }
-
-    #[test]
-    fn fixture_only_receives_a_ca_during_smoke() {
-        let ca = "/fixture/ca.pem";
-        let args = parse(
-            &launch(),
-            &["--smoke-test".into(), "--fixture-ca".into(), ca.into()],
-        )
-        .unwrap();
-        assert!(args.smoke_test && args.server.is_none());
-        assert_eq!(args.fixture_ca.as_deref(), Some(std::path::Path::new(ca)));
-        for flag in ["--server", "--bundle", "--bundle-sha256", "--fixture-ca"] {
-            assert!(parse(&launch(), &[flag.into(), ca.into()]).is_err());
-        }
-    }
-}
+#[path = "launch_tests.rs"]
+mod tests;

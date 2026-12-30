@@ -34,6 +34,7 @@ import Quartz
         try store.write(record, to: pin.account)
         let owner = try Owner(store: store, origin: origin)
         try checkJournal(owner)
+        try checkLegacy(owner)
         precondition(owner.device.binding.refresh == "first")
         rejected { _ = try owner.device.signer() }
         rejected { _ = try Owner(store: store, origin: "https://elsewhere.invalid") }
@@ -46,6 +47,7 @@ import Quartz
         let data = try store.read(pin.account)!
         let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         precondition(fields?["unknown"] as? String == "preserved")
+        try checkReplacement(store, pin, data)
         let changed = Installation(origin: origin, serverID: id, incarnation: id, authorityEpoch: "73")
         try store.write(JSONEncoder().encode(changed), to: pinKey)
         rejected { try read.replaceRefresh("lost", expected: "second") }
@@ -106,6 +108,40 @@ import Quartz
         precondition((view.previewItem as? NSURL) == fileURL as NSURL)
         view.previewItem = nil
         print("AppKit menus, Carbon registration, Dock badge and Quick Look preview item passed")
+    }
+
+    static func checkReplacement(_ store: PrivateFileStore, _ pin: Installation, _ data: Data) throws {
+        let setup = Provisioning(store: store, origin: origin)
+        try setup.reset()
+        let pending = try setup.perform(8, data: Data())
+        let previous = try store.read("previous-owner:" + data.sha256)
+        let unchanged = try store.read(pin.account)
+        precondition(!pending.isEmpty && previous == data && unchanged == data)
+        let scope = Device.Scope(origin: origin, serverID: id, incarnation: id, authorityEpoch: "72",
+                                 issuer: UUID().uuidString.lowercased(), issuerGeneration: "2")
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(scope))
+        let input = try JSONSerialization.data(withJSONObject: [
+            "scope": json, "refresh": "fixture", "publicKey": pending.base64EncodedString(),
+        ])
+        _ = try setup.perform(11, data: input)
+        let paired = try Owner(store: store, origin: origin)
+        let publicKey = try paired.device.signer().publicKey.x963Representation
+        let active = try setup.perform(8, data: Data())
+        precondition(publicKey == pending && active.isEmpty)
+        print("Lost hardware key reset preserved the old record and re-paired with Secure Enclave")
+    }
+
+    static func checkLegacy(_ owner: Owner) throws {
+        let fields = [origin, id, id, "72", id, "1"]
+        let account = "journal:" + Data(fields.joined(separator: "\n").utf8).sha256
+        let missing = try owner.legacyJournal()
+        precondition(missing == nil)
+        let payload = try Owner.fixtureJournal()
+        try owner.store.write(payload, to: account)
+        let original = try owner.legacyJournal()
+        let readBack = try owner.store.read(account)
+        precondition(original == payload && readBack == payload)
+        print("Legacy journal scope, missing source and unchanged pending command and draft passed")
     }
 
     static func checkJournal(_ owner: Owner) throws {

@@ -80,6 +80,8 @@ def collect_audit_input_paths(root: Path, *, scope: str, mount_tops: list[str]) 
     paths.extend(rel for rel in CALLER_AUDIT_FILES if (root / rel).exists() or (root / rel).is_symlink())
     for rel_dir in CALLER_AUDIT_DIRS:
         paths.extend(walk_tree(root, rel_dir, skip_dot_dirs=True, skip_dot_files=True))
+    paths.extend(walk_tree(root, "apps/desktop/src", skip_dot_dirs=True))
+    paths.extend(walk_tree(root, "apps/macos/Bridge", skip_dot_dirs=True))
     paths.extend(walk_tree(root, "apps/macos/Sources", skip_dot_dirs=True))
     paths.extend(walk_tree(root, "apps/macos/Tests", skip_dot_dirs=True))
     paths.extend(walk_tree(root, "apps/macos", skip_rel_dirs=frozenset({"apps/macos/target"}),

@@ -9,7 +9,7 @@ import WebKit
     guard let paths = try? JSONDecoder().decode([String].self, from: Data(bytes: data, count: count)),
           !paths.isEmpty else { return }
     let window = MacWindow.shared
-    window.showWindow()
+    NSApp.activate()
     Task {
         do {
             let files = try await Task.detached { try CaptureFiles.read(paths) }.value
@@ -49,12 +49,12 @@ enum CaptureFiles {
         guard added as? Bool == true else { throw ClientError.fileStore(EBUSY) }
     }
 
-    @MainActor private static func captureView(_ window: MacWindow) async throws -> WKWebView {
+    @MainActor static func captureView(_ window: MacWindow) async throws -> WKWebView {
         for _ in 0..<100 {
-            if window.ready, let web = window.web,
+            if let web = window.floating,
                let url = web.url, url.absoluteString.split(separator: "#").first == "checklist-app://localhost/index.html" {
                 let available = try await web.evaluateJavaScript(
-                    "!!document.querySelector('.owner-controls:not([hidden])')"
+                    "!!document.querySelector('dialog[open] form[data-owner=task_create]')"
                 )
                 if available as? Bool == true { return web }
             }

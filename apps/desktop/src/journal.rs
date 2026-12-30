@@ -1,3 +1,5 @@
+#[cfg(any(test, checklist_mac_bundle))]
+pub(crate) mod legacy_mac;
 use crate::auth::Session;
 use anyhow::{Context, Result, ensure};
 use checklist_client_transport::command::{admit, known_outcome};

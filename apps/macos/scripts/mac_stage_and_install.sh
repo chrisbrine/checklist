@@ -9,8 +9,8 @@ export PATH="/opt/homebrew/bin:$PATH"
 repo="${1:?fixed Mac build repo path}"
 cli="${2:-/Library/ChecklistMachine/checklist}"
 permits="${3:-}"
-mode="${4:-swift}"
-[[ "$mode" == swift || "$mode" == verify || "$mode" == install ]]
+mode="${4:-install}"
+[[ "$mode" == verify || "$mode" == install ]]
 dest=/Applications/Checklist.app
 team=M97PTQ2G59
 
@@ -31,7 +31,7 @@ CHECKLIST_SIGN_IDENTITY="$(
 export CHECKLIST_SIGN_IDENTITY
 
 stage_args=(--production --configuration release --cli "$cli")
-if [[ "$mode" != swift ]]; then stage_args+=(--desktop); fi
+if [[ "$mode" == verify ]]; then stage_args+=(--check-only); fi
 if [[ -n "$permits" ]]; then
     stage_args+=(--permits "$permits")
 fi
@@ -46,7 +46,7 @@ bundle_sha="$(awk '!found && /^Signed bundle SHA-256: / { sub(/^Signed bundle SH
 }
 stage_parent="$(dirname "$staged_bundle")"
 
-if [[ "$mode" != swift ]]; then
+{
     trap 'mv "$stage_parent" "$HOME/.Trash/$(basename "$stage_parent")-$(uuidgen)"' EXIT
     test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$staged_bundle/Contents/Info.plist")" == org.checklist.app
     "$staged_bundle/Contents/MacOS/checklist" --version
@@ -57,9 +57,14 @@ if [[ "$mode" != swift ]]; then
     fixture="$(dirname "$(dirname "$cli")")/fixture.pem"
     if [[ "$mode" == verify && -f "$fixture" ]]; then
         "$staged_bundle/Contents/MacOS/ChecklistApp" --smoke-test --fixture-ca "$fixture" || status=1
+        rehearsal="$(dirname "$fixture")/updater-test"
+        if [[ -x "$rehearsal" ]]; then
+            CHECKLIST_TEST_SIGNED_APP="$staged_bundle" "$rehearsal" --ignored --exact \
+                updater::rehearsal::mac_test::signed_app_update_launch_and_rollback --nocapture || status=1
+        fi
     fi
     ((status == 0)) || exit 1
-fi
+}
 if [[ "$mode" == verify ]]; then
     printf 'Signed check-only stage passed. Installed Checklist was untouched.\n'
     exit 0

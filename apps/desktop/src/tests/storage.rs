@@ -15,13 +15,13 @@ use std::fs;
 use std::sync::{Arc, atomic::Ordering};
 use uuid::Uuid;
 
-const ORIGIN: &str = "https://example.org";
+pub(super) const ORIGIN: &str = "https://example.org";
 
-fn profile() -> Arc<Directory> {
+pub(super) fn profile() -> Arc<Directory> {
     Arc::new(Directory::open(state::profile(true).unwrap()).unwrap())
 }
 
-fn create(dir: Arc<Directory>, origin: &str) -> (Arc<State>, Keys) {
+pub(super) fn create(dir: Arc<Directory>, origin: &str) -> (Arc<State>, Keys) {
     let (keys, key) = Keys::open(dir.clone(), origin, true).unwrap();
     let config = state::configure(&dir, Some(origin), None).unwrap();
     let lock = dir.lock().unwrap();

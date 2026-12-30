@@ -19,6 +19,8 @@ class StageTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(stage.web_assets, "stage", return_value="a" * 64))
         self.enterContext(patch.object(stage.web_assets, "verify"))
+        self.enterContext(patch.object(stage.web_assets, "verify_desktop"))
+        self.enterContext(patch.object(stage, "verify_desktop_layout"))
 
     def test_production_stages_cli_without_profile_or_entitlements(self):
         fixture = Path(tempfile.mkdtemp(prefix="stage-test-", dir=stage.LANE))
@@ -38,7 +40,7 @@ class StageTests(unittest.TestCase):
         permits.chmod(0o600)
         args = SimpleNamespace(production=True, window_smoke=False, universal=False,
                                cli=fixture / "checklist", configuration="release", permits=permits)
-        with (patch.object(stage, "LANE", fixture), patch.object(stage, "INSTALLED", fixture / "absent"),
+        with (patch.object(stage, "LANE", fixture), patch.object(stage, "checked_desktop", return_value=products / "ChecklistApp"), patch.object(stage, "INSTALLED", fixture / "absent"),
               patch.object(stage, "signing_identity", return_value="test"),
               patch.object(stage, "team", return_value=stage.PROD_TEAM),
               patch.object(stage, "verify_arch", return_value=["arm64", "x86_64"]),
@@ -201,7 +203,7 @@ class StageTests(unittest.TestCase):
 
         args = SimpleNamespace(production=False, window_smoke=True, universal=False,
                                cli=None, configuration="debug", permits=None)
-        with (patch.object(stage, "LANE", lane), patch.object(stage, "INSTALLED", fixture / "absent"),
+        with (patch.object(stage, "LANE", lane), patch.object(stage, "checked_desktop", return_value=product), patch.object(stage, "INSTALLED", fixture / "absent"),
               patch.object(stage, "signing_identity", return_value="test"),
               patch.object(stage, "team", return_value="TEST123456"),
               patch.object(stage, "verify_arch", return_value=["arm64"]),

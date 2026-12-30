@@ -1,3 +1,5 @@
+import {openNeedsYouTicket} from "./list-page.js";
+import {floating, installWindows, supported, windowAction} from "./desktop-workspace.js";
 import {button, el, note} from "./dom.js";
 import {host} from "./host.js";
 import {setNav} from "./layout.js";
@@ -64,9 +66,10 @@ class OwnerShell {
     this.start = host().capabilities?.start;
     this.countReader = new Reader(app.cache, app.core);
     this.updates = new Updates(app, release);
+    installWindows(app);
     this.search = search(app);
     this.connection = note("Connecting…", "small quiet");
-    this.create = button("New ticket", () => this.capture(), {className: "primary", attrs: {title: "Quick capture (⌘/Ctrl+N)"}});
+    this.create = button("New ticket", () => this.capture(true), {className: "primary", attrs: {title: "Quick capture (⌘/Ctrl+N)"}});
     this.newProject = button("New project", () => openActions(app, null, "New project", [createProject()]));
     this.settings = button("Settings", () => adminMenu(app, this.updates));
     this.switch = button("Switch project", () => switcher(app), {className: "owner-switch", attrs: {title: "Switch project (⌘/Ctrl+K)"}});
@@ -92,7 +95,10 @@ class OwnerShell {
   get canWrite() { return this.writable(); }
   connected(value) { this.connection.textContent = value ? "Connected" : "Reconnecting…"; }
 
-  capture() { openActions(this.app, null, "Quick capture", [capture(this.app, this.app.state.project)]); }
+  capture(inline = false) {
+    if (supported("workspaces") && !floating() && !inline) return windowAction("capture");
+    openActions(this.app, null, "Quick capture", [capture(this.app, this.app.state.project)]);
+  }
   admin(area, project) { openAdmin(this.app, area, project); }
 
   restore(row) {
@@ -140,6 +146,15 @@ class OwnerShell {
       this.start = null;
     }
     this.create.hidden = !projects.some(row => !row.archived && ownerAllowed(this.app, row.id));
+    if (this.start?.ticket && projects.some(p => p.id === this.start.project)) {
+      const {project, ticket} = this.start;
+      this.start = null;
+      void openNeedsYouTicket(this.app, project, ticket);
+    }
+    if (floating() && !this.captureOpened && !this.create.hidden) {
+      this.captureOpened = true;
+      this.capture();
+    }
     if (this.projects === projects) return;
     if (this.projects?.some(p => !projects.some(other => p.id === other.id && other.writable_actions?.join() === p.writable_actions?.join()))) {
       this.dismiss();

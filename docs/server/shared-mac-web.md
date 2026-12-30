@@ -1,4 +1,4 @@
-# One shared interface for the web, Mac and Windows
+# One shared interface for the web, Mac, Windows and Linux
 
 ## One implementation
 
@@ -6,9 +6,9 @@ CL-866 “Use the same pages on Mac and web by default and retire duplicate scre
 
 Use one implementation in `apps/web` with `checklist-web-core` Wasm for Media review, Needs You, Tickets, Epics, Triages, Overview, Activity, Agents, Project Info, Project Settings, Storage and Media administration. On a fresh start or upgrade, navigation and direct links open the page without an extra click. There is no renderer choice or duplicate screen to fall back to.
 
-The [Mac host](ui.md#shared-pages-and-recovery) loads only verified files from the signed app bundle. It owns windows, startup, connection, pairing, files, drafts, trusted input, signing, the action journal and recovery. The browser keeps its existing grants. Windows remains a design target.
+The 29–30 December 2026 owner direction and CL-1045 make the shared `apps/desktop` host the default Mac build. It serves the same pinned web package in WKWebView, WebView2 and WebKitGTK. The [Mac bridge](ui.md#shared-pages-and-recovery) supplies AppKit integration and Secure Enclave signing. Windows and Linux use their native desktop services. The browser retains its existing grants.
 
-Fix missing functions before removing each duplicate. [Check the replacement](#replacement-checks) against the previous version. This contract makes no claim about an installation or deployment.
+The 314-function [inventory](shared-mac-web-functions.md) records the comparison scope. The duplicate SwiftUI source has moved out of the build. The automated qualification covers independent windows, persisted routes, capture, settings, isolated pairing, migration and signed owner writes. The earlier measurements and Swift implementation descriptions below are historical. Browser frame reports do not prove native inspection. Trusted decision handoff, paired playback and recovery still require direct evidence. Physical OS prompts and gestures are separate from the automated results. Installation follows independent review.
 
 ## Owner STOP 1 Direction (25 December 2026)
 

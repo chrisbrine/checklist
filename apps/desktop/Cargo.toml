@@ -11,6 +11,7 @@ mac-bundle = []
 [dependencies]
 checklist-desktop-core = { path = "../../server/crates/checklist-desktop-core" }
 checklist-client-transport = { path = "../../server/crates/checklist-client-transport" }
+checklist-client-session = { path = "../../server/crates/checklist-client-session" }
 checklist-domain = { path = "../../server/crates/checklist-domain" }
 checklist-wire = { path = "../../server/crates/checklist-wire" }
 anyhow = "1"
@@ -48,6 +49,7 @@ core-foundation = "0.10"
 security-framework-sys = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", features = ["blocking"] }
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 
@@ -58,6 +60,10 @@ libc = "0.2"
 debug = 0
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["UI_Notifications"] }
+tray-icon = { version = "0.24", default-features = false }
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
-checklist-client-session = { path = "../../server/crates/checklist-client-session" }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Security_Cryptography"] }
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+global-hotkey = "0.7"

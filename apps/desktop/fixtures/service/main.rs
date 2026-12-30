@@ -79,7 +79,7 @@ impl Fixture {
 
     async fn approve(&self, fingerprint: Digest) -> Json<Value> {
         let target = EnrollmentTarget {
-            issuer_id: "desktop".into(),
+            issuer_id: "a0328d08-e837-4dc8-93ff-579b4125eafd".into(),
             fingerprint,
             generation: None,
             purpose: KeyPurpose::OwnerSigning,
@@ -106,7 +106,7 @@ impl Fixture {
           VALUES ('desktop-smoke',1,'Native smoke','DS','owner_only',1,1,1,1,30,2,2,1);
           INSERT INTO checklist.project_removal_fences(project_id) VALUES ('desktop-smoke');
           INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
-          VALUES ('desktop-smoke','desktop',1,'[]');
+          VALUES ('desktop-smoke','a0328d08-e837-4dc8-93ff-579b4125eafd',1,'[]');
           INSERT INTO checklist.statuses (project_id,id,revision,name,category,sort_order)
           VALUES ('desktop-smoke','ready',1,'Ready','queued',1);
           INSERT INTO checklist.epics(project_id,id,key,revision,name)

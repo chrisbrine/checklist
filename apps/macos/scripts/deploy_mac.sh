@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, test, sign and install the Checklist macOS app on adama from Nalgrove.
 # Usage: apps/macos/scripts/deploy_mac.sh <commit> [--check-only] [--desktop] [--cli] [--permits /path/to/permits.plist]
-# --cli also builds the unsigned aarch64 `checklist` CLI in the warm Rust lane (build_mac_cli.sh).
+# --desktop and --cli remain accepted. Both universal products are always required.
 set -euo pipefail
 
 usage() {
@@ -13,8 +13,8 @@ usage() {
 commit="$1"
 shift
 check_only=0
-desktop=0
-cli=0
+desktop=1
+cli=1
 permits_local=""
 while (($#)); do
     case "$1" in
@@ -79,19 +79,18 @@ export_source() {
         printf 'Building CLI and shared crates from %s\n' "$base"
         git -C "$repo_root" archive --format=tar "$base" server | tar -xf - -C "$destination"
     elif [[ "$commit" == WORKTREE ]]; then
-        if ((desktop)); then
-            # Read the reviewed pin from the same revision as the shared crates.
-            local pin=apps/macos/Bundle/WebApp.sha256
-            git -C "$repo_root" archive --format=tar "$base" "$pin" | tar -xf - -C "$destination"
-            set -- "$@" ":(exclude)$pin"
-        fi
-        # Include new Mac bridge files and only tracked desktop source. Other
-        # desktop work may be growing in an uncommitted module in this checkout.
+        # Include the current pin and new modules, skipping tracked retirements.
         {
-            git -C "$repo_root" ls-files --cached -z -- "$@"
+            git -C "$repo_root" ls-files --cached -z -- "$@" |
+                while IFS= read -r -d '' name; do
+                    if [[ -f "$repo_root/$name" ]]; then printf '%s\0' "$name"; fi
+                done
             git -C "$repo_root" ls-files --others --exclude-standard -z -- apps/macos
             if ((desktop)); then
                 git -C "$repo_root" ls-files --others --exclude-standard -z -- apps/desktop/build.rs
+                if [[ "$commit" == WORKTREE ]]; then
+                    git -C "$repo_root" ls-files --others --exclude-standard -z -- 'apps/desktop/src/*.rs' 'apps/desktop/src/*.js'
+                fi
             fi
         } |
             tar -C "$repo_root" --null -T - -cf - | tar -xf - -C "$destination"
@@ -102,7 +101,7 @@ export_source() {
 
 paths=(apps/macos Resources/AppIcon.icns script/retire_old_bundles.py script/publication_lock.py)
 if ((desktop)); then
-    paths+=(apps/desktop)
+    paths+=(apps/desktop scripts/release/test_vectors.json)
 fi
 export_source "$tmp_export/source" "${paths[@]}"
 if ((cli == 1)); then

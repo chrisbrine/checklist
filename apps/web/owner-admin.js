@@ -1,3 +1,4 @@
+import {desktopSettings, supported, windowAction} from "./desktop-workspace.js";
 import {button} from "./dom.js";
 import {ownerAllowed, ownerQuery} from "./owner-actions.js";
 import {deviceForms} from "./owner-devices.js";
@@ -55,5 +56,12 @@ export function adminMenu(app, updates) {
     for (const [key, [label]] of Object.entries(areas)) option(label, () => openAdmin(app, key));
     option("Integration status", () => void app.go({surface: "integrations"}));
   }
+  if (supported("workspaces")) {
+    option("New Window", () => windowAction("new"));
+    option("Reopen Last Workspace", () => windowAction("reopen"));
+    option("Quick Capture", () => windowAction("capture"));
+    option("Quit Checklist", () => windowAction("quit"));
+  }
+  if (supported("desktop_settings")) option("Desktop settings", () => desktopSettings(app, modal(app, "Desktop settings").body));
   option("Appearance and updates", () => updates.open());
 }

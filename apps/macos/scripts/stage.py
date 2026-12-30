@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture, sign and verify a remote-client bundle in the fixed Swift workspace."""
+"""Capture, sign and verify a universal desktop bundle in the fixed Mac workspace."""
 import argparse
 import hashlib
 import os
@@ -184,9 +184,9 @@ def verify_no_keychain_imports(binary):
         raise ValueError("The app executable imports a Keychain API")
 
 
-def bundle_version(bundle_id):
+def bundle_version(bundle_id, isolated=False):
     """Give Launch Services a newer build when the production executable changes."""
-    if bundle_id != PROD_ID or not INSTALLED.is_dir():
+    if isolated or bundle_id != PROD_ID or not INSTALLED.is_dir():
         return "1"
     info = plistlib.loads((INSTALLED / "Contents/Info.plist").read_bytes())
     version = info.get("CFBundleVersion")
@@ -195,11 +195,11 @@ def bundle_version(bundle_id):
     return str(int(version.split(".")[0]) + 1)
 
 
-def bundle_resources(contents, capture, identity, permits, cli_sha, app_arches):
+def bundle_resources(contents, capture, identity, permits, cli_sha, app_arches, isolated=False):
     bundle_id, name = identity
     info = plistlib.loads((PACKAGE / "Bundle/Info.plist").read_bytes())
     info.update({"CFBundleIdentifier": bundle_id, "CFBundleName": name, "CFBundleDisplayName": name,
-                 "CFBundleVersion": bundle_version(bundle_id), "ChecklistSourceFingerprint": capture["source_sha256"]})
+                 "CFBundleVersion": bundle_version(bundle_id, isolated), "ChecklistSourceFingerprint": capture["source_sha256"]})
     info.update(permits)
     resources = contents / "Resources"
     resources.mkdir()
@@ -214,29 +214,19 @@ def bundle_resources(contents, capture, identity, permits, cli_sha, app_arches):
 
 
 def build_product(args, lock_fds):
-    if getattr(args, "desktop", False):
-        web_assets.verify_desktop(PACKAGE / "WebApp")
-        return checked_desktop(args, ROOT.parent, sha)
-    arches = ["--arch", "arm64", "--arch", "x86_64"] if args.universal or args.production else []
-    invocation = ["/usr/bin/nice", "-n", "15", "/usr/bin/swift", "build",
-                  "--scratch-path", str(LANE), "--configuration", args.configuration, *arches,
-                  "-Xswiftc", "-warnings-as-errors", "--product", "ChecklistApp"]
-    bin_path = run(*invocation, "--show-bin-path", lock_fds=lock_fds)
-    products = Path(bin_path.stdout.decode().strip()).resolve()
-    if not products.is_relative_to(LANE.resolve()):
-        raise ValueError("SwiftPM's product directory is outside the fixed Swift workspace")
-    binary = products / "ChecklistApp"
-    exit_code = run_bounded(300, invocation, cwd=PACKAGE, lock_fds=lock_fds)
-    if exit_code:
-        raise subprocess.CalledProcessError(exit_code, invocation)
-    if not stat.S_ISREG(binary.lstat().st_mode):
-        raise ValueError("SwiftPM's app product must be a regular file")
-    return binary
+    web_assets.verify_desktop(PACKAGE / "WebApp")
+    return checked_desktop(args, ROOT.parent, sha)
+
+
+def current_team(args):
+    if getattr(args, "check_only", False) or args.window_smoke or not INSTALLED.is_dir():
+        return None
+    return team(INSTALLED)
 
 
 def stage(args):
     identity = signing_identity()
-    installed_team = team(INSTALLED) if not args.window_smoke and INSTALLED.is_dir() else None
+    installed_team = current_team(args)
     bundle_id = PROD_ID if args.production else DEV_ID
     name = "Checklist" if args.production else "Checklist Remote (Development)"
     if args.window_smoke:
@@ -302,7 +292,7 @@ def stage(args):
                 raise ValueError("App and CLI signing teams differ")
             verify_signed(nested, app_arches, cli_requirement)
 
-        resources = bundle_resources(contents, capture, (bundle_id, name), permits, cli_sha, app_arches)
+        resources = bundle_resources(contents, capture, (bundle_id, name), permits, cli_sha, app_arches, getattr(args, "check_only", False))
         if before != sources():
             raise ValueError("The stage inputs changed before signing; repeat staging")
         requirement = production_requirement(bundle_id) if args.production else None
@@ -311,7 +301,7 @@ def stage(args):
         if team(bundle) != selected_team:
             raise ValueError("The final app signing team differs")
         verify_signed(bundle, app_arches, requirement)
-        if getattr(args, "desktop", False):
+        if args.production:
             verify_desktop_layout(contents, permits, verify_arch)
         else:
             web_assets.verify(resources / "WebApp")
@@ -330,6 +320,7 @@ def stage(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--configuration", choices=("debug", "release"), default="debug")
+    parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--desktop", action="store_true", help="Use the checked universal desktop release")
     parser.add_argument("--universal", action="store_true")
     mode = parser.add_mutually_exclusive_group()

@@ -2,9 +2,7 @@
 
 use super::catalog::{CatalogSnapshot, Finding, FindingKind, repo_root};
 use super::skill_tokens::{
-    extract_backtick_identifiers, extract_codex_prompt_lines, extract_inline_json_keys,
-    extract_quoted_literals, extract_swift_dict_keys, extract_triple_quoted, is_ident,
-    looks_like_command,
+    extract_backtick_identifiers, extract_inline_json_keys, is_ident, looks_like_command,
 };
 use std::fs;
 
@@ -18,11 +16,11 @@ pub(crate) struct PromptSurface {
     pub(crate) requires_mcp_retry_rule: bool,
 }
 
-/// Audit all macOS app prompts and web frontend command prompts against the live catalog.
+/// Audit the shared desktop and browser command prompts against the live catalog.
 pub(crate) fn audit_repo_app_prompts(catalog: &CatalogSnapshot) -> Vec<Finding> {
     let repo = repo_root();
     let mut findings = Vec::new();
-    for surface in load_macos_prompt_surfaces(&repo) {
+    for surface in load_setup_surfaces(&repo) {
         audit_prompt_surface(&surface, catalog, &mut findings);
     }
     audit_web_prompts(&repo, catalog, &mut findings);
@@ -226,106 +224,38 @@ fn check_forbidden_stale_args(surface: &PromptSurface, findings: &mut Vec<Findin
     }
 }
 
-fn surface(
-    file: &str,
-    command: &str,
-    text: String,
-    args: &[&str],
-    requires_mcp_retry_rule: bool,
-) -> PromptSurface {
-    PromptSurface {
-        file: file.into(),
-        command: command.into(),
-        text,
-        declared_args: args.iter().map(|s| (*s).to_owned()).collect(),
-        requires_mcp_retry_rule,
-    }
-}
-
-fn load_macos_prompt_surfaces(repo: &std::path::Path) -> Vec<PromptSurface> {
-    let mut surfaces = load_handoff_surfaces(repo);
-    surfaces.extend(load_setup_and_triage_surfaces(repo));
-    surfaces
-}
-
-fn load_handoff_surfaces(repo: &std::path::Path) -> Vec<PromptSurface> {
-    let cont_rel = "apps/macos/Sources/ChecklistNativeHandoff/ContinuationInstruction.swift";
-    let codex_rel = "apps/macos/Sources/ChecklistNativeHandoff/CodexHandoff.swift";
-    let rev_rel = "apps/macos/Sources/ChecklistWorkReview/WorkReviewPrompt.swift";
-    let codex = read_rel(repo, codex_rel);
-    assert!(
-        codex.contains("target.ticketTarget.instruction(origin: origin)")
-            && codex
-                .contains("Unsent composer draft: no session runs until you press Send in Codex."),
-        "{codex_rel} missing continuation composition or unsent composer disclaimer"
-    );
-    vec![
-        surface(
-            cont_rel,
-            "session_attach_task",
-            extract_triple_quoted(&read_rel(repo, cont_rel)).join("\n"),
-            &["project_id", "task_id"],
-            true,
-        ),
-        surface(
-            codex_rel,
-            "",
-            extract_codex_prompt_lines(&codex),
-            &[],
-            false,
-        ),
-        surface(
-            rev_rel,
-            "",
-            extract_quoted_literals(&read_rel(repo, rev_rel)).join("\n"),
-            &[],
-            false,
-        ),
-    ]
-}
-
-fn load_setup_and_triage_surfaces(repo: &std::path::Path) -> Vec<PromptSurface> {
-    let ws_rel = "apps/macos/Sources/ChecklistProjectSettings/ProjectVerifiedWorkspace.swift";
-    let blocks = extract_triple_quoted(&read_rel(repo, ws_rel));
-    assert!(
-        blocks.len() >= 2,
-        "{ws_rel} missing setup instruction blocks"
-    );
-    let id_text = read_rel(
-        repo,
-        "apps/macos/Sources/ChecklistProjectSettings/ProjectIdentity.swift",
-    );
-    let tri_rel = "apps/macos/Sources/ChecklistGroups/TriageOrchestration.swift";
-    vec![
-        PromptSurface {
-            file: ws_rel.into(),
-            command: "project_create".into(),
-            text: blocks[0].clone(),
-            declared_args: extract_swift_dict_keys(&id_text, "var fields:"),
-            requires_mcp_retry_rule: true,
-        },
-        surface(
-            ws_rel,
+fn load_setup_surfaces(repo: &std::path::Path) -> Vec<PromptSurface> {
+    let file = "apps/web/project-guidance.js";
+    let source = read_rel(repo, file);
+    [
+        ("createKeys", "createInstruction", "project_create"),
+        (
+            "bindKeys",
+            "workspaceBindInstruction",
             "project_workspace_bind",
-            blocks[1].clone(),
-            &["project_id"],
-            true,
-        ),
-        surface(
-            tri_rel,
-            "triage_orchestrate",
-            extract_triple_quoted(&read_rel(repo, tri_rel)).join("\n"),
-            &[
-                "project_id",
-                "triage_id",
-                "expected_revision",
-                "action",
-                "reason",
-                "progress",
-            ],
-            true,
         ),
     ]
+    .into_iter()
+    .map(|(keys, function, method)| {
+        let marker = format!("const {keys} = ");
+        let raw = source
+            .lines()
+            .find_map(|line| line.strip_prefix(&marker))
+            .expect("missing project argument allowlist");
+        let declared_args: Vec<String> = serde_json::from_str(raw.trim_end_matches(';')).unwrap();
+        let marker = format!("export function {function}(");
+        let (_, body) = source.split_once(&marker).expect("missing setup prompt");
+        let text = body.split_once("\n}").unwrap().0;
+        assert!(text.contains(keys) && text.contains(method) && !declared_args.is_empty());
+        PromptSurface {
+            file: file.into(),
+            command: method.into(),
+            text: text.into(),
+            declared_args,
+            requires_mcp_retry_rule: true,
+        }
+    })
+    .collect()
 }
 
 fn audit_web_prompts(

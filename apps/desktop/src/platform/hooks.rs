@@ -13,6 +13,10 @@ const FAILED: DesktopError = DesktopError::HostHook("native operation unavailabl
 
 pub struct Hooks {
     pub updater: Updater,
+    // Each attached bridge and the manager keep one reference. A page can
+    // confirm its own unsent edits only, so it cannot restart a second view.
+    pub views: Arc<()>,
+    state: Arc<State>,
     files: Mutex<HashMap<String, PathBuf>>,
     clipboard: Mutex<Option<arboard::Clipboard>>,
 }
@@ -20,7 +24,9 @@ pub struct Hooks {
 impl Hooks {
     pub fn new(state: Arc<State>) -> Self {
         Self {
-            updater: Updater::new(state),
+            updater: Updater::new(state.clone()),
+            views: Arc::default(),
+            state,
             files: Mutex::default(),
             clipboard: Mutex::default(),
         }
@@ -104,20 +110,27 @@ impl DesktopHostHooks for Hooks {
     }
 
     fn notify(&self, notice: &NotificationRequest) -> DesktopResult<()> {
-        notify_rust::Notification::new()
-            .appname("Checklist")
-            .summary(&notice.title)
-            .body(&notice.body)
-            .show()
-            .map_err(|_| FAILED)?;
-        Ok(())
+        crate::settings::notify(&self.state, notice).map_err(|_| FAILED)
     }
 
     fn update_status(&self) -> DesktopResult<UpdateStatus> {
-        self.updater.status().map_err(|_| FAILED)
+        let mut status = self.updater.status().map_err(|_| FAILED)?;
+        if Arc::strong_count(&self.views) > 2
+            && matches!(
+                status.state,
+                checklist_desktop_core::UpdateState::ReadyToRestart
+                    | checklist_desktop_core::UpdateState::Available
+            )
+        {
+            status.message = Some("Close other Checklist windows before restarting.".into());
+        }
+        Ok(status)
     }
 
     fn handle_update(&self, action: UpdateAction) -> DesktopResult<UpdateStatus> {
+        if matches!(action, UpdateAction::Apply) && Arc::strong_count(&self.views) > 2 {
+            return Err(DesktopError::HostHook("other views open"));
+        }
         self.updater.action(action).map_err(|_| FAILED)
     }
 }
@@ -131,17 +144,23 @@ mod appkit {
     use std::ffi::c_void;
 
     unsafe extern "C" {
-        fn checklist_window(view: *const c_void, smoke: i32);
+        fn checklist_window(view: *const c_void, smoke: i32, capture: i32);
         fn checklist_window_ready() -> i32;
         fn checklist_open_files(data: *const u8, len: usize);
     }
 
     impl Hooks {
-        pub fn attach_window(web: &wry::WebView, smoke: bool) {
+        pub fn attach_window(web: &wry::WebView, smoke: bool, capture: bool) {
             use wry::WebViewExtMacOS;
             let view = web.webview();
             // SAFETY: Wry owns the WKWebView on this main thread. Swift takes a weak reference.
-            unsafe { checklist_window(std::ptr::from_ref(&*view).cast(), smoke.into()) };
+            unsafe {
+                checklist_window(
+                    std::ptr::from_ref(&*view).cast(),
+                    smoke.into(),
+                    capture.into(),
+                )
+            };
         }
 
         pub fn verify_window() -> Result<()> {

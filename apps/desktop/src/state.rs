@@ -70,6 +70,21 @@ impl State {
         })
     }
 
+    #[cfg(checklist_mac_bundle)]
+    pub fn activate(&mut self, key: &[u8]) -> Result<()> {
+        use ring::aead::{AES_256_GCM, UnboundKey};
+        ensure!(self.dir.read("binding")?.is_none(), "profile already bound");
+        self.key = LessSafeKey::new(
+            UnboundKey::new(&AES_256_GCM, key)
+                .map_err(|_| anyhow::anyhow!("missing journal key"))?,
+        );
+        Ok(())
+    }
+
+    pub fn folder(&self) -> &std::path::Path {
+        &self.dir.path
+    }
+
     pub fn config(&self) -> AppConfig {
         self.config.lock().expect("config mutex").clone()
     }

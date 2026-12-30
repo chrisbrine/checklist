@@ -1,3 +1,4 @@
+import {rememberRoute, supported} from "./desktop-workspace.js";
 import {el, replace} from "./dom.js";
 import {glyph} from "./glyphs.js";
 import {integrationGlyph} from "./integrations-model.js";
@@ -222,12 +223,13 @@ export function setPager(state = {}) {
 
 export function readStoredNav() {
   const fromHash = parseNavHash(globalThis.window?.location?.hash ?? "");
-  if (fromHash) return fromHash;
+  if (fromHash || supported("workspaces")) return fromHash;
   try { const raw = globalThis.window?.localStorage?.getItem(navStorageKey); return raw ? JSON.parse(raw) : null; }
   catch { return null; }
 }
 
 export function writeStoredNav(nav) {
+  rememberRoute(navToHash(nav));
   try { globalThis.window?.localStorage?.setItem(navStorageKey, JSON.stringify(nav)); } catch {}
   try {
     const loc = globalThis.window?.location, hash = navToHash(nav);
@@ -238,6 +240,7 @@ export function writeStoredNav(nav) {
 }
 
 export function clearStoredNav() {
+  rememberRoute("");
   try { globalThis.window?.localStorage?.removeItem(navStorageKey); } catch {}
   try {
     const loc = globalThis.window?.location;

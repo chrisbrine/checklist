@@ -27,26 +27,32 @@ struct Installation: Codable, Equatable {
     var account: String { ["owner", origin, serverID, incarnation, authorityEpoch].joined(separator: "\n") }
 }
 
-struct Device: Decodable {
-    struct Key: Decodable { let publicKey, sealedReference: Data }
+struct Device: Codable {
+    struct Key: Codable { let publicKey, sealedReference: Data }
     struct Scope: Codable, Equatable {
         let origin, serverID, incarnation, authorityEpoch, issuer, issuerGeneration: String
         var installation: Installation {
             Installation(origin: origin, serverID: serverID, incarnation: incarnation, authorityEpoch: authorityEpoch)
         }
     }
-    struct Binding: Decodable { let scope: Scope, refresh: String? }
+    struct Binding: Codable { let scope: Scope, refresh: String? }
     let key: Key
     let binding: Binding
     let preparedIssuer: String?
 
     func signer() throws -> SecureEnclave.P256.Signing.PrivateKey {
+        try key.signer()
+    }
+}
+
+extension Device.Key {
+    func signer() throws -> SecureEnclave.P256.Signing.PrivateKey {
         let context = LAContext()
         context.interactionNotAllowed = true
         let signer = try SecureEnclave.P256.Signing.PrivateKey(
-            dataRepresentation: key.sealedReference, authenticationContext: context
+            dataRepresentation: sealedReference, authenticationContext: context
         )
-        guard signer.publicKey.x963Representation == key.publicKey else { throw ClientError.credentialMismatch }
+        guard signer.publicKey.x963Representation == publicKey else { throw ClientError.credentialMismatch }
         return signer
     }
 }
@@ -109,5 +115,38 @@ struct Owner {
             record["binding"] = binding
             return try JSONSerialization.data(withJSONObject: record)
         }
+    }
+}
+extension Owner {
+    private var legacyAccount: String {
+        let scope = device.binding.scope
+        let fields = [scope.origin, scope.serverID, scope.incarnation, scope.authorityEpoch,
+                      scope.issuer, scope.issuerGeneration]
+        return "journal:" + Data(fields.joined(separator: "\n").utf8).sha256
+    }
+
+    func legacyJournal() throws -> Data? { try store.read(legacyAccount) }
+
+    static func fixtureJournal() throws -> Data {
+        let id = UUID().uuidString.lowercased()
+        let args = try JSONEncoder().encode(["title": "Pending", "epic_id": "epic", "brief": "Notes"]).base64EncodedString()
+        let capture = try JSONSerialization.data(withJSONObject: [
+            "identity": UUID().uuidString, "brief": "Unsent notes",
+            "title": "Unsent", "project": "desktop-smoke", "epic": "", "pending": false,
+        ]).base64EncodedString()
+        return try JSONSerialization.data(withJSONObject: [
+            "commands": [["admission": ["command_id": id, "command_admission": "fixture"],
+                          "intent": ["method": "task_create", "arguments": args, "idInBody": false,
+                                     "target": ["form": "capture:" + UUID().uuidString, "projectID": "desktop-smoke"], "pathArgumentNames": []]]],
+            "drafts": [["target": ["form": "ticket-capture"], "content": capture]],
+        ])
+    }
+
+    func prepareFixtureJournal() throws -> Data {
+        guard store.bundleID == "org.checklist.fixture", pin.origin == "https://127.0.0.1:59837",
+              try legacyJournal() == nil else { throw ClientError.credentialMismatch }
+        let data = try Self.fixtureJournal()
+        try store.write(data, to: legacyAccount)
+        return data
     }
 }

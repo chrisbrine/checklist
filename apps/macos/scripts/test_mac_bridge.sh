@@ -2,10 +2,9 @@
 set -euo pipefail
 out="${1:?disposable directory}"
 cd "$(dirname "$0")/.."
-swiftc -swift-version 6 -package-name ChecklistMac -warnings-as-errors -parse-as-library \
-    Sources/ChecklistTransport/PrivateFileStore.swift Sources/ChecklistQuickCapture/QuickCaptureShortcut.swift \
-    Bridge/{Owner,Export,Window,Menu,Capture,OwnerTests}.swift -o "$out/owner-tests"
-"$out/owner-tests" "$out"
+swift build --scratch-path "$PWD/.build" --product ChecklistBridgeChecks -Xswiftc -warnings-as-errors
+bin="$(swift build --scratch-path "$PWD/.build" --show-bin-path)"
+"$bin/ChecklistBridgeChecks" "$out"
 
 # Exercise the actual retention policy with disposable bundles only. Isolate the
 # ledger, lock, application root and test Trash inside the checked upload.

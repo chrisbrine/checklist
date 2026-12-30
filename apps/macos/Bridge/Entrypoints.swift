@@ -21,7 +21,9 @@ private struct Rotation: Decodable {
     let publicKey: Data
 }
 
-private func invoke(_ operation: Int32, _ input: Data) throws -> Data {
+private func invoke(_ code: Int32, _ input: Data) throws -> Data {
+    let fixture = code >= 100
+    let operation = fixture ? code - 100 : code
     let app = Bundle.main
     guard app.bundleIdentifier == "org.checklist.app",
           let digest = app.object(forInfoDictionaryKey: "ChecklistWebManifestSHA256") as? String,
@@ -31,7 +33,12 @@ private func invoke(_ operation: Int32, _ input: Data) throws -> Data {
     if operation == 0 {
         return try encoder.encode(Launch(origin: origin, digest: digest, bundle: resources.appending(path: "WebApp").path))
     }
-    let owner = try Owner(store: .application(bundleID: "org.checklist.app"), origin: origin)
+    let setup = try Provisioning.context(origin: origin, fixture: fixture)
+    if fixture && operation == 12 {
+        return try Owner(store: setup.store, origin: setup.origin).prepareFixtureJournal()
+    }
+    if operation >= 8 { return try setup.perform(operation, data: input) }
+    let owner = try Owner(store: setup.store, origin: setup.origin)
     if operation == 5 || operation == 6 {
         _ = try owner.device.signer()
         return try owner.journalKey(fingerprint: input, create: operation == 6)
@@ -56,6 +63,8 @@ private func execute(_ operation: Int32, owner: Owner, input: Data) throws -> Da
         else { throw ClientError.credentialMismatch }
         try owner.replaceRefresh(rotation.next, expected: rotation.previous)
         return Data()
+    case 7:
+        return try owner.legacyJournal() ?? Data()
     case 4:
         return try probe(device)
     default: throw ClientError.credentialMismatch
@@ -76,10 +85,20 @@ private func probe(_ device: Device) throws -> Data {
 public func checklistOwner(_ operation: Int32, _ input: UnsafePointer<UInt8>, _ count: Int,
                            _ output: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> Int {
     autoreleasepool {
-        guard count >= 0, count <= 65536,
-              let result = try? invoke(operation, Data(bytes: input, count: count)), result.count <= capacity
-        else { return -1 }
-        result.copyBytes(to: output, count: result.count)
-        return result.count
+        guard count >= 0, count <= 65536 else { return -1 }
+        do {
+            let result = try invoke(operation, Data(bytes: input, count: count))
+            guard result.count <= capacity else { return -1 }
+            result.copyBytes(to: output, count: result.count)
+            return result.count
+        } catch ClientError.fileStore(let code) {
+            if operation >= 100 { print("Isolated owner store operation \(operation - 100) failed, errno \(code)") }
+            return -1
+        } catch {
+            if operation >= 100 {
+                print("Isolated owner operation \(operation - 100) refused, code \((error as NSError).code)")
+            }
+            return -1
+        }
     }
 }

@@ -427,8 +427,8 @@ class AffectedTests(unittest.TestCase):
     def test_macos_transport_targets_select_all_parity_gates(self):
         expected = [["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS, *UNI]]
         self.assertNotIn("apps/macos/Sources/ChecklistApp/Transport", PARITY_EXTERNAL)
-        for path in ("apps/macos/Sources/ChecklistTransport/ChecklistClient.swift",
-                     "apps/macos/Sources/ChecklistTransportCore/HTTPS.swift"):
+        for path in ("apps/macos/Sources/ChecklistTransport/PrivateFileStore.swift",
+                     "apps/macos/Bridge/Owner.swift", "apps/desktop/src/auth.rs"):
             with self.subTest(path=path):
                 self.assertEqual(self.planned(path), expected)
 

@@ -33,9 +33,12 @@ fn main() {
     ]);
     for file in [
         "Bridge/Owner.swift",
+        "Bridge/Pairing.swift",
+        "Bridge/Recovery.swift",
         "Bridge/Entrypoints.swift",
         "Bridge/Window.swift",
         "Bridge/Menu.swift",
+        "Bridge/Preferences.swift",
         "Bridge/Export.swift",
         "Bridge/Capture.swift",
         "Sources/ChecklistTransport/PrivateFileStore.swift",

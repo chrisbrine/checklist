@@ -1,17 +1,21 @@
 mod approval;
 mod assets;
 mod auth;
+mod drafts;
 mod events;
 mod ipc;
 mod journal;
 mod objects;
 mod platform;
 mod runtime;
+mod settings;
 mod smoke;
+mod startup;
 mod state;
 mod transient;
 mod updater;
 mod window;
+mod workspace;
 
 use anyhow::{Context, Result, ensure};
 use auth::{Pair, Session};
@@ -47,6 +51,13 @@ struct Args {
     pending: bool,
     #[arg(long,conflicts_with_all=["fingerprint","smoke_test","approval_id"])]
     retry: Option<Uuid>,
+}
+
+#[cfg(checklist_mac_bundle)]
+impl Args {
+    fn isolated_key(&self) -> bool {
+        self.smoke_test && self.fixture_ca.is_none()
+    }
 }
 
 fn pairing(args: &Args) -> Result<Option<Pair>> {
@@ -85,30 +96,64 @@ fn start(mut args: Args) -> Result<()> {
     open_workspace(args)
 }
 
-fn open_workspace(args: Args) -> Result<()> {
-    let assets = assets::Assets::load(&args.bundle, Some(&args.bundle_sha256))?;
+fn desktop_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(4)
-        .build()?;
+        .build()
+}
+
+fn open_workspace(args: Args) -> Result<()> {
+    let assets = assets::Assets::load(&args.bundle, Some(&args.bundle_sha256))?;
+    let rt = desktop_runtime()?;
     let _guard = rt.enter();
     let (origin, roots, pair, probe) = rt.block_on(launch(&args))?;
-    let Some((mut session, profile)) = prepare(&args, origin, roots)? else {
+    let opened = startup::connect(&rt, &args, origin, roots, pair)?;
+    let Some((session, profile, scope)) = opened else {
         return Ok(());
     };
-    let pair = if args.fixture_ca.is_some() {
-        Some(rt.block_on(approval::approval(&session))?)
-    } else {
-        pair
-    };
-    rt.block_on(session.connect(pair))
-        .context("owner authentication failed")?;
-    let scope = rt.block_on(workspace(&session))?;
+    let verify = args.fixture_ca.is_some().then(|| session.transport.clone());
     if args.pending || args.retry.is_some() {
         return rt.block_on(journal::recover(&session, &scope, args.retry));
     }
-    window::run(session, scope, assets, profile, probe, args.bundle)
+    window::run(session, scope, assets, profile, probe, args.bundle)?;
+    if let Some(transport) = verify {
+        return rt.block_on(settings::alerts::verify(&transport));
+    }
+    Ok(())
+}
+
+async fn authenticate(args: &Args, session: &mut Session, pair: Option<Pair>) -> Result<()> {
+    let pair = if args.fixture_ca.is_some() {
+        Some(approval::approval(session).await?)
+    } else {
+        pair
+    };
+    session
+        .connect(pair)
+        .await
+        .context("owner authentication failed")?;
+    #[cfg(checklist_mac_bundle)]
+    if !args.smoke_test || args.fixture_ca.is_some() {
+        auth::mac::migrate(&session.state, args.fixture_ca.is_some())?;
+        if args.fixture_ca.is_some() {
+            session
+                .connect(None)
+                .await
+                .context("paired refresh failed")?;
+            session
+                .transport
+                .key_store()
+                .clear_refresh_credentials(approval::SERVICE)?;
+            session
+                .connect(None)
+                .await
+                .context("owner recovery failed")?;
+            println!("Isolated Secure Enclave pairing, refresh and owner recovery passed");
+        }
+    }
+    Ok(())
 }
 
 async fn launch(
@@ -159,30 +204,44 @@ async fn workspace(session: &Session) -> Result<DesktopScope> {
     Ok(scope)
 }
 
-fn prepare(
+fn configure(
+    dir: &Directory,
+    origin: Option<&str>,
     args: &Args,
-    origin: Option<String>,
-    roots: Option<String>,
-) -> Result<Option<(Session, PathBuf)>> {
-    let profile = state::profile(args.smoke_test)?;
-    // The signed app never shares private state with the standalone shell.
-    #[cfg(checklist_mac_bundle)]
-    let profile = profile.join("org.checklist.app");
-    let dir = Arc::new(Directory::open(profile.clone())?);
-    let lock = dir.lock().context("desktop profile already in use")?;
+) -> Result<checklist_desktop_core::AppConfig> {
     let stream = args
         .stream
         .as_deref()
         .map(UpdateStream::parse)
         .transpose()?;
-    let config = state::configure(&dir, origin.as_deref(), stream)?;
+    state::configure(dir, origin, stream)
+}
+
+fn prepare(
+    args: &Args,
+    origin: Option<String>,
+    roots: Option<String>,
+) -> Result<Option<(Session, PathBuf)>> {
+    let (dir, profile, lock) = startup::directory(args)?;
+    let config = configure(&dir, origin.as_deref(), args)?;
+    #[cfg(checklist_mac_bundle)]
+    let (keys, cipher, provisioning) =
+        Keys::launch(dir.clone(), config.origin(), args.isolated_key())?;
+    #[cfg(not(checklist_mac_bundle))]
     let (keys, cipher) = Keys::open(dir.clone(), config.origin(), args.smoke_test)?;
     let state = Arc::new(state::State::new(dir, config, cipher, lock)?);
     if args.fingerprint {
         println!("{}", keys.public_key_fingerprint()?);
         return Ok(None);
     }
-    Ok(Some((Session::new(state, Arc::new(keys), roots)?, profile)))
+    let session = Session::new(state, Arc::new(keys), roots)?;
+    #[cfg(checklist_mac_bundle)]
+    let session = {
+        let mut session = session;
+        session.provisioning = provisioning;
+        session
+    };
+    Ok(Some((session, profile)))
 }
 
 #[cfg(test)]

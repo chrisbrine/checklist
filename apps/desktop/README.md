@@ -1,6 +1,6 @@
 # Checklist desktop
 
-The standalone `checklist-desktop` binary hosts the packaged web client and its Wasm core. Tao owns the window. Wry uses WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. No web server, Node runtime or second set of UI pages is required.
+The standalone `checklist-desktop` binary hosts the packaged web client and its Wasm core. Tao owns the workspace windows and floating capture panel. Wry uses WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. No web server, Node runtime or second set of UI pages is required.
 
 ## Build and launch
 
@@ -31,9 +31,27 @@ Settings live under the system configuration directory in `Checklist` on macOS a
 - The encrypted journal holds up to 8,192 rows or 64 MiB. Compaction preserves pending intents and removes settled receipts. Separate encrypted sets retain compacted UUIDs to prevent fresh admissions on replay. These sets grow with the number of compacted commands. Reconcile a compacted result against server state.
 - The v1 file picker returns opaque handles. A single-file picker titled `Save As` opens the system save dialog. Reveal opens the selected item's containing folder. Handles expire with the view. A save selection alone writes no file.
 
+## Workspace windows and capture
+
+Choose **New Window** in Settings or use Option-Command-N on Mac and Ctrl-Shift-N on Linux and Windows. Each window has a separate view ID, bridge, navigation and transfer handles. They share one owner session, journal and updater. Closing a workspace saves the last route in the encrypted profile. **Reopen Last Workspace** reads that route again after a restart. The page checks project access before restoring a tab.
+
+Use **Quick Capture** in Settings, the tray or the menu bar. The default global shortcut is Control-Option-Command-N on the signed Mac app and Ctrl-Alt-N on Windows and Linux. The panel can open after closing the last workspace while a tray or shortcut remains active. Global shortcuts depend on the desktop session and may be unavailable under some Wayland compositors. The panel saves text locally. Long saves use ordered messages with a single final write. Closing or quitting waits for saves. File selections require confirmation before discarding.
+
+**Desktop settings** controls the shortcut, status icon, global and per-project notifications, and text size. Use Command or Ctrl with +, − or 0 to adjust or reset text. Linux reports notification service capabilities because the desktop controls permission. Windows queries its toast setting. The signed Mac app reports notification authorization. **Save Diagnostics** creates a new JSON file containing platform, architecture, version, alert settings, muted project count, shortcut availability preference and text size. It omits paths, identifiers, credentials, keys, command bodies and draft text. **Show App Data Folder** opens the system file manager.
+
+After project creation or from **Project settings → Workspace**, select an existing enrolled folder. The host compares the selected directory handle to the machine grant and root fingerprint in a fresh project settings read. The web page receives the verified label only. Creating a project and binding or replacing a machine grant remain separate operations.
+
+### Signed Mac app
+
+The Mac app checks its existing OwnerPrivate installation pin before connecting. An unpaired installation prepares a Secure Enclave signing key and asks for approval in a native panel. Confirm the server and device fingerprint independently. The device binding is stored using the existing private store after the service validates the pairing. Losing the refresh credential triggers a new owner challenge against that binding.
+
+On startup, retry a failed connection after unlocking or reconnecting. If the hardware key is lost or revoked, choose **Pair again** and obtain a new owner approval. The old profile remains separate. Do not resend unconfirmed actions from a new identity without reconciling them first.
+
+The initial import reads the scoped Swift journal through PrivateFileStore. It checks pending command IDs, admission data, route and project consistency, and drafts before writing encrypted desktop records. The import marker is written last. The source stays unchanged. A malformed entry or conflict stops import. Simple unsent capture text can reopen in the floating panel. The archive retains the original bytes for feature-specific recovery. Import never submits a command. The standalone recovery flags do not apply to the signed Mac bundle.
+
 ## Desktop releases and recovery
 
-**Check for updates** shows the installed version, selected stream and any newer compatible release. **Update & restart** rechecks the selected release, downloads it in the background and restarts after a second check for unfinished work. Finish sending or clear edits first. Starting a new edit during a download cancels the automatic restart. The idle option is off by default. When enabled, it waits for five minutes of inactivity with no open dialogs, unfinished writes, unsaved fields or pending draft storage. The browser keeps its existing click-to-reload behavior.
+**Check for updates** shows the installed version, selected stream and any newer compatible release. **Update & restart** rechecks the selected release, downloads it in the background and restarts after a second check for unfinished work. Finish sending or clear edits first. Starting a new edit during a download cancels the automatic restart. Close other Checklist windows before applying a release so one page cannot discard another page’s edits. The idle option is off by default. When enabled, it waits for five minutes of inactivity with no open dialogs, unfinished writes, unsaved fields or pending draft storage. The browser keeps its existing click-to-reload behavior.
 
 ### Provisioning
 
@@ -82,4 +100,7 @@ server/target/debug/desktop-service-test > "$TMPDIR/fixture.pem"
 
 The driver creates a fresh database, runs the real Checklist server registry, owner ingress and transfer edge, and substitutes the repository's S3 test double for storage. It publishes its test certificate on stdout and accepts one fresh device on HTTPS loopback port 59837. Once the certificate is ready, run the native smoke command above with `--fixture-ca "$TMPDIR/fixture.pem"` and a new report path. For a remote WebView, forward only that loopback port and copy only the public test certificate.
 
-This mode submits the shared New ticket form, waits for the Wasm device-receipt check and reads the unique title back from the server. It also reserves an attachment, encounters a deliberate first PUT failure, reissues the transfer and checks the published digest after commit. The fixture publishes a Needs You request through PostgreSQL, breaks the live stream, and publishes a second request only after a cursor-bearing reconnect. The probe checks the open inbox and badge after both changes, decodes answer, snooze, cancellation and message receipts through Wasm on first send and replay, and reads back an answer and a whitespace-padded ticket note. The Notes dialog must warn on an oversized draft, recover after a smaller edit and clear the confirmed text. The separate mock check also exercises SSE delivery. Stop the driver and start a fresh one per platform. After testing, close forwards, stop PostgreSQL and retire the whole test workspace to Trash.
+This mode submits the shared New ticket form, waits for the Wasm device-receipt check and reads the unique title back from the server. It also reserves an attachment, encounters a deliberate first PUT failure, reissues the transfer and checks the published digest after commit. The fixture publishes a Needs You request through PostgreSQL, breaks the live stream, and publishes a second request only after a cursor-bearing reconnect. The probe checks the open inbox and badge after both changes, decodes answer, snooze, cancellation and message receipts through Wasm on first send and replay, and reads back an answer and a whitespace-padded ticket note. The Notes dialog must warn on an oversized draft, recover after a smaller edit and clear the confirmed text. The separate mock check also exercises SSE delivery. Both modes open a second workspace, select Epics, close and reopen it, check preferences, then restore a long Unicode capture after both workspaces close. Stop the driver and start a fresh one per platform. After testing, close forwards, stop PostgreSQL and retire the whole test workspace to Trash.
+
+
+For an unstaged desktop qualification run `apps/macos/scripts/deploy_mac.sh WORKTREE --check-only` from the repository root. This includes new Rust and JavaScript modules and the worktree WebApp pin. The shared server crates still come from the base commit. Set `CHECKLIST_KEEP_WEB_PACKAGES=1` for each web build that must preserve existing packages. With the loopback fixture CA supplied, the staged app verifies a separate temporary Secure Enclave binding, refresh, owner reauthentication, journal import and workspace writes. The signed updater rehearsal uses a disposable copy of that stage.

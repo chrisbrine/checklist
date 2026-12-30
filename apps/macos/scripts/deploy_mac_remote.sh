@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run one upload from the fixed Swift lane under a single Mac-side lock.
+# Run one upload from the fixed Mac lane under a single Mac-side lock.
 set -euo pipefail
 export PATH="/opt/homebrew/bin:$PATH"
 
@@ -63,21 +63,10 @@ sync_started=$SECONDS
 printf 'Synced commit %s into the warm workspace in %s s\n' "$sha" "$((SECONDS - sync_started))"
 
 cd "$repo/apps/macos"
-if [[ "$mode" == prepare-check ]]; then
-    # This stage ships only the Rust host and its native bridge. Test those
-    # below, independently of the installed SwiftUI client's debug receipt.
-    [[ -d "$incoming/source/apps/desktop" ]]
-    python3 -B -m unittest discover -s scripts -p 'test_*.py'
-elif [[ -f scripts/check_deploy.py ]]; then
-    if [[ "$mode" == check ]]; then
-        python3 -B scripts/check_deploy.py --check-only
-    else
-        python3 -B scripts/check_deploy.py
-    fi
+if [[ "$mode" == prepare ]]; then
+    python3 -B scripts/check_deploy.py
 else
-    python3 scripts/bounded.py 900 nice -n 15 swift build --scratch-path "$PWD/.build" -Xswiftc -warnings-as-errors
-    python3 scripts/bounded.py 900 nice -n 15 swift test --scratch-path "$PWD/.build" -Xswiftc -warnings-as-errors
-    (cd scripts && python3 -B -m unittest test_stage.py)
+    python3 -B scripts/check_deploy.py --check-only
 fi
 
 if [[ -d "$incoming/source/apps/desktop" ]]; then

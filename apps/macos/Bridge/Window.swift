@@ -4,9 +4,9 @@ import Quartz
 import WebKit
 
 @_cdecl("checklist_window")
-@MainActor public func checklistWindow(_ pointer: UnsafeRawPointer, _ smoke: Int32) {
+@MainActor public func checklistWindow(_ pointer: UnsafeRawPointer, _ smoke: Int32, _ capture: Int32) {
     let web = Unmanaged<WKWebView>.fromOpaque(pointer).takeUnretainedValue()
-    MacWindow.shared.install(web, smoke: smoke != 0)
+    MacWindow.shared.install(web, smoke: smoke != 0, capture: capture != 0)
 }
 
 @_cdecl("checklist_window_ready")
@@ -14,33 +14,56 @@ import WebKit
 
 @MainActor final class MacWindow: NSObject, WKScriptMessageHandler {
     static let shared = MacWindow()
-    private(set) weak var web: WKWebView?
+    var send: DesktopAction?
+    private let views = NSHashTable<WKWebView>.weakObjects()
+    private let loaded = NSHashTable<WKWebView>.weakObjects()
+    weak var floating: WKWebView?
+    private weak var recent: WKWebView?
+    var web: WKWebView? {
+        let pages = views.allObjects.filter { $0 !== floating }
+        return pages.first { $0.window?.isKeyWindow == true } ?? recent ?? pages.first
+    }
+    private var installed = false
+    private var registered: QuickCaptureShortcut?
     private var status: NSStatusItem?
     private var shortcut: RegisteredCaptureShortcut?
     private let preview = Preview()
     private var busy = false
     private var smoke = false
-    private(set) var ready = false
+    var ready: Bool { web.map(loaded.contains) ?? false }
 
-    func install(_ web: WKWebView, smoke: Bool) {
-        self.web = web
+    func install(_ page: WKWebView, smoke: Bool, capture: Bool) {
+        views.add(page)
+        if capture { floating = page } else { recent = page }
         self.smoke = smoke
-        ready = false
-        web.configuration.userContentController.add(self, name: "checklistMac")
-        guard !smoke else { return }
+        page.configuration.userContentController.add(self, name: "checklistMac")
+        guard !smoke, !installed else { return }
+        installed = true
         Menu.install(self)
         NotificationCenter.default.addObserver(preview, selector: #selector(Preview.close(_:)),
                                                name: NSApplication.willTerminateNotification, object: nil)
-        if (UserDefaults.standard.object(forKey: "showMenuBarItem") as? Bool) ?? true {
+    }
+
+    func configure(_ key: QuickCaptureShortcut?, visible: Bool) -> Bool {
+        if !visible, let status {
+            NSStatusBar.system.removeStatusItem(status)
+            self.status = nil
+        } else if visible && status == nil {
             status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            let button = status?.button
-            button?.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: "Quick capture")
-            button?.toolTip = "Checklist — Quick capture"
+            status?.button?.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: "Quick capture")
+            status?.button?.toolTip = "Checklist — Quick capture"
             status?.menu = captureMenu()
         }
-        if let key = QuickCaptureShortcut.load() {
+        guard key != registered else { return true }
+        shortcut?.unregister()
+        registered = nil
+        shortcut = nil
+        if let key {
             shortcut = RegisteredCaptureShortcut(key) { [weak self] in self?.capture() }
+            guard shortcut != nil else { return false }
+            registered = key
         }
+        return true
     }
 
     func captureMenu() -> NSMenu {
@@ -55,13 +78,15 @@ import WebKit
     }
 
     @objc func showWindow() {
-        guard let window = web?.window else { return }
+        guard let window = web?.window else { send?(4, nil, 0); return }
         NSApp.activate()
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
     }
 
-    @objc private func quit() { NSApp.terminate(nil) }
+    @objc func newWindow() { send?(1, nil, 0) }
+    @objc func reopen() { send?(2, nil, 0) }
+    @objc func quit() { send?(5, nil, 0) }
     @objc func capture() { newTicket(paste: false) }
     @objc func pasteTicket() { newTicket(paste: true) }
 
@@ -73,37 +98,37 @@ import WebKit
     }
 
     private func newTicket(paste: Bool) {
-        showWindow()
-        guard let web else { return }
-        let script = "window.checklistMacCapture([])"
-        web.window?.makeFirstResponder(web)
-        web.evaluateJavaScript(script) { [weak web] ready, _ in
-            guard ready as? Bool == true, paste, let web else { return }
-            web.tryToPerform(#selector(NSText.paste(_:)), with: nil)
+        NSApp.activate()
+        send?(3, nil, 0)
+        guard paste else { return }
+        Task {
+            guard let page = try? await CaptureFiles.captureView(self) else { return }
+            page.window?.makeFirstResponder(page)
+            page.tryToPerform(#selector(NSText.paste(_:)), with: nil)
         }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.webView === web, message.frameInfo.isMainFrame,
+        guard let page = message.webView, views.contains(page), message.frameInfo.isMainFrame,
               let url = message.frameInfo.request.url,
               url.absoluteString.split(separator: "#").first == "checklist-app://localhost/index.html"
         else { return }
-        if message.body as? String == "ready" { ready = true }
+        if message.body as? String == "ready" { loaded.add(page) }
         if smoke, let probe = message.body as? [String: String], let path = probe["probeDownload"], !busy {
             busy = true
             Task { defer { busy = false }; await probeDownload(path) }
-        } else if !smoke { handle(message.body) }
+        } else if !smoke { handle(message.body, web: page) }
     }
 
-    private func handle(_ body: Any) {
+    private func handle(_ body: Any, web: WKWebView) {
         if let count = body as? Int, count >= 0 {
             updateBadge(count)
-        } else if let export = body as? [String: Any], let web {
+        } else if let export = body as? [String: Any] {
             save(export, web: web)
         } else if let path = body as? String, !busy, path.hasPrefix("/v1/web/projects/"),
                   path.hasSuffix("&download=1"), path.utf8.count <= 4096 {
             busy = true
-            Task { defer { busy = false }; await download(path) }
+            Task { defer { busy = false }; await download(path, web: web) }
         }
     }
 
@@ -126,8 +151,8 @@ import WebKit
         }
     }
 
-    private func download(_ path: String) async {
-        guard let web, let digest = Self.digest(path) else { return }
+    private func download(_ path: String, web: WKWebView) async {
+        guard let digest = Self.digest(path) else { return }
         let choice = NSAlert()
         choice.messageText = "Open this file?"
         choice.addButton(withTitle: "Quick Look")

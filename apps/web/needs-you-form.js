@@ -1,3 +1,4 @@
+import {requestAlias} from "./desktop-restored.js";
 /* The form of a request: one part for each question, with its choices or its text. In a desktop app each part also says whether the text is safe. */
 import {button, el, note} from "./dom.js";
 import {inspection, requestPicker} from "./owner-request-files.js";
@@ -23,7 +24,7 @@ function textArea(pane, field, {label, rows, describedBy}) {
   const draft = requestKey(pane.summary, field.id);
   const read = () => pane.draft.text(field.id);
   return textField("textarea", {className: "ask-text", attrs: {rows, "aria-label": label, "aria-describedby": describedBy, readonly: !pane.draft.isReady || pane.commands.isBusy || Boolean(pane.newer)},
-    data: {key: `field:${field.id}:text`, draftKey: JSON.stringify(draft)}, on: draftEvents(draft, read, text => pane.write(field.id, {text}))}, read);
+    data: {key: `field:${field.id}:text`, draftKey: JSON.stringify(draft)}, on: draftEvents(draft, read, text => pane.write(field.id, {text}), () => requestAlias(pane.detail, field.id))}, read);
 }
 
 function pick(pane, field, value, isOn) {

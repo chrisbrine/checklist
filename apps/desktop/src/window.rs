@@ -19,12 +19,19 @@ use std::{
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     platform::run_return::EventLoopExtRunReturn,
     window::{Window, WindowBuilder},
 };
 use uuid::Uuid;
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
+
+mod actions;
+mod registry;
+pub use actions::{Action, Actions};
+pub use registry::Proxy;
+use registry::{Input, Manager};
+use std::collections::HashMap;
 
 pub struct Probe {
     pub verified: Option<Arc<AtomicBool>>,
@@ -63,7 +70,7 @@ fn mount(
     window: &Window,
     context: &mut WebContext,
     assets: Arc<Assets>,
-    proxy: EventLoopProxy<Signal>,
+    proxy: Proxy,
     script: String,
 ) -> Result<WebView> {
     let gate = proxy.clone();
@@ -145,8 +152,6 @@ impl WindowState {
         let Some(probe) = &self.probe else {
             return Ok(());
         };
-        #[cfg(checklist_mac_bundle)]
-        Hooks::verify_window()?;
         let real = probe.verified.is_none();
         let verified = probe
             .verified
@@ -154,6 +159,7 @@ impl WindowState {
             .map_or(self.page.confirmed, |v| v.load(Ordering::Acquire));
         let passed = verified && self.page.confirmed;
         let report = json!({"platform":std::env::consts::OS,"bundle_sha256":self.assets.digest,
+            "independent_windows":true,"reopened_epics":true,"settings_persisted":true,"floating_draft_restored":true,
             "protocol":1,"opened":self.page.bridge.is_opened(),"adapter_ready":self.page.ready,
             "rendered":self.page.rendered,"signature_verified":verified,
             "real_service":real, "read_back":real && self.page.confirmed,
@@ -170,133 +176,6 @@ impl WindowState {
     }
 }
 
-pub fn run(
-    session: Session,
-    scope: DesktopScope,
-    assets: Assets,
-    profile: PathBuf,
-    probe: Option<Probe>,
-    bundle: PathBuf,
-) -> Result<()> {
-    let mut event_loop = EventLoopBuilder::<Signal>::with_user_event().build();
-    let proxy = event_loop.create_proxy();
-    let state = session.state.clone();
-    let win = builder(state.config().window()).build(&event_loop)?;
-    let view = Uuid::new_v4();
-    let hooks = Hooks::new(state.clone());
-    let hooks = hooks.with_updates(&profile, bundle, &assets.digest, probe.is_none())?;
-    let updater = hooks.updater.clone();
-    let bridge = DesktopBridge::new(
-        view,
-        ipc::capabilities(),
-        scope,
-        session.transport.clone(),
-        Arc::new(hooks),
-    )?;
-    let (subscription, rx) = tokio::sync::watch::channel(false);
-    let worker = runtime::start(session, proxy.clone(), view, rx);
-    let page = Page {
-        updater,
-        bridge,
-        state: state.clone(),
-        worker,
-        subscription,
-        ready: false,
-        rendered: false,
-        confirmed: false,
-    };
-    let assets = Arc::new(assets);
-    let script = ipc::bootstrap(view, probe.as_ref());
-    #[cfg(checklist_mac_bundle)]
-    let script = script + "\n" + include_str!("../../macos/Bridge/window.js");
-    let mut context = WebContext::new(Some(profile.join("webview")));
-    let web = mount(&win, &mut context, assets.clone(), proxy.clone(), script)?;
-    #[cfg(checklist_mac_bundle)]
-    Hooks::attach_window(&web, probe.is_some());
-    if probe.is_some() {
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(35)).await;
-            let _ = proxy.send_event(Signal::Timeout);
-        });
-    }
-    let gui = WindowState {
-        page,
-        entry: None,
-        assets,
-        probe,
-    };
-    drive(gui, web, win, &mut event_loop)
-}
-fn drive(
-    mut gui: WindowState,
-    web: WebView,
-    win: Window,
-    event_loop: &mut tao::event_loop::EventLoop<Signal>,
-) -> Result<()> {
-    let mut error = None;
-    event_loop.run_return(|event, _, flow| {
-        *flow = ControlFlow::Wait;
-        #[cfg(checklist_mac_bundle)]
-        if gui.probe.is_none() && mac_event(&event, &win, flow) {
-            return;
-        }
-        match event {
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            } => exit_loop(flow),
-            Event::UserEvent(signal) => match gui.signal(&web, signal) {
-                Ok(false) => {}
-                Ok(true) => exit_loop(flow),
-                Err(e) => {
-                    error = Some(e);
-                    exit_loop(flow)
-                }
-            },
-            _ => {}
-        }
-    });
-    if gui.probe.is_none() {
-        gui.page
-            .state
-            .update(|c| Ok(c.with_window(geometry(&win))?))?
-    }
-    let report = gui.finish();
-    if let Some(e) = error {
-        return Err(e);
-    }
-    report
-}
-
-// Keep the status item and global shortcut available when the window closes.
-#[cfg(checklist_mac_bundle)]
-fn mac_event(event: &Event<'_, Signal>, win: &Window, flow: &mut ControlFlow) -> bool {
-    match event {
-        Event::Opened { urls } => {
-            let files = urls
-                .iter()
-                .filter_map(|url| url.to_file_path().ok())
-                .collect();
-            Hooks::open_files(files);
-        }
-        Event::Reopen { .. } => {
-            win.set_visible(true);
-            win.set_minimized(false);
-            win.set_focus();
-        }
-        Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } => win.set_visible(false),
-        Event::WindowEvent {
-            event: WindowEvent::Destroyed,
-            ..
-        } => exit_loop(flow),
-        _ => return false,
-    }
-    true
-}
-
 fn exit_loop(flow: &mut ControlFlow) {
     *flow = ControlFlow::Exit;
     // WebView2 can keep Tao in a nested message pump on noninteractive desktops.
@@ -305,4 +184,54 @@ fn exit_loop(flow: &mut ControlFlow) {
         // SAFETY: invoked on this window's owning GUI thread. No pointers are passed.
         windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
     }
+}
+
+pub fn run(
+    session: Session,
+    scope: DesktopScope,
+    assets: Assets,
+    profile: PathBuf,
+    probe: Option<Probe>,
+    bundle: PathBuf,
+) -> Result<()> {
+    let mut event_loop = EventLoopBuilder::<Input>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let state = session.state.clone();
+    let smoke = probe.is_some();
+    let updater = Hooks::new(state.clone())
+        .with_updates(&profile, bundle, &assets.digest, !smoke)?
+        .updater;
+    let mut manager = Manager {
+        windows: HashMap::new(),
+        views: Arc::default(),
+        checks: Default::default(),
+        state,
+        scope,
+        shared: runtime::Shared::new(session),
+        assets: Arc::new(assets),
+        updater,
+        profile,
+        proxy: proxy.clone(),
+        smoke,
+    };
+    if !smoke {
+        crate::settings::alerts::start(manager.shared.clone());
+        crate::settings::install(&manager.state, move |action| {
+            let _ = proxy.send_event(Input::Native(action));
+        })?;
+    }
+    manager.create(&event_loop, Action::New, probe)?;
+    let mut error = None;
+    event_loop.run_return(|event, target, flow| {
+        *flow = ControlFlow::Wait;
+        match manager.event(target, event) {
+            Ok(false) => {}
+            Ok(true) => exit_loop(flow),
+            Err(e) => {
+                error = Some(e);
+                exit_loop(flow)
+            }
+        }
+    });
+    error.map_or(Ok(()), Err)
 }

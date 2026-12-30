@@ -10,6 +10,9 @@
     return [...controls.querySelectorAll("button")].find(node => node.textContent === label);
   }
   window.checklistMacAction = command => {
+    if (command === "new" || command === "reopen") {
+      return window.checklistDesktop.request("place", {place: "window:" + command});
+    }
     if (document.querySelector("dialog[open]")) return false;
     const controls = document.querySelector(".owner-controls:not([hidden])");
     if (!controls) return false;

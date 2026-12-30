@@ -1,3 +1,5 @@
+import {guidance} from "./project-guidance.js";
+import {offerWorkspace, supported, verifyWorkspace} from "./desktop-workspace.js";
 import {action, field, read, reason, required, revision} from "./owner-dialog.js";
 import {fileField, upload} from "./owner-uploads.js";
 
@@ -5,7 +7,9 @@ const identity = project => [required("name", "Name", "text", project?.name),
   field("key_prefix", "Ticket prefix", "text", project?.key_prefix),
   field("icon", "Icon name"), field("accent", "Accent color")];
 
-export const createProject = () => action("New project", "project_create", identity(), undefined, {global: true});
+export const createProject = () => action("New project", "project_create", identity(), undefined, {
+  global: true, prepare: form => guidance(form), present: supported("verify_workspace") ? offerWorkspace : undefined,
+});
 
 function taxonomy(kind) {
   const status = kind === "status";
@@ -34,6 +38,16 @@ export function projectForms(project) {
   const rev = revision(project);
   const rule = field("rule", "Who can change rules?", [["", "Leave unchanged"], ["owner_only", "Owner only"], ["allowed", "Owner and agents"]]);
   return [
+    action("Workspace", "project_settings_get", [], undefined, {
+      prepare: form => {
+        guidance(form, project.id);
+        const submit = form.querySelector('[type="submit"]');
+        submit.textContent = "Choose workspace folder…";
+        submit.hidden = !supported("verify_workspace");
+      },
+      local: true, hint: project.workspace_binding?.label ?? "Folder binding requires an enrolled machine.",
+      run: async () => verifyWorkspace(project.id), show: result => result,
+    }),
     read("Current settings", "project_settings_get", {project_id: project.id}),
     action("Edit project", "project_edit", [rev, ...identity(project), field("capture_defaults", "Ticket defaults", "json")]),
     action("Save settings", "project_settings_save", [rev, field("brief", "Project brief", "area", project.brief), rule,

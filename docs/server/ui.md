@@ -1,4 +1,4 @@
-# Checklist macOS client
+# Checklist desktop client
 
 The owner can watch and edit work, capture tickets, answer requests, review
 evidence and administer projects. Agents manage work through MCP. The server
@@ -14,34 +14,28 @@ inspection pass the [card gates](shared-mac-web.md#measurement-contract).
 
 Navigation and direct links open the same [pages as the browser](shared-mac-web.md#one-implementation)
 on first use and after an upgrade. Each window keeps its own navigation.
-On initialization, `PagePreference` discards the old
-`workspace.page.<page>.<window>.shared` choice, including a choice saved after
-a fault. There is no page selector.
+Use New Window to start an independent workspace. Reopen Last Workspace
+restores the last closed route from the encrypted profile. A separate Quick
+Capture panel can keep running without any open workspace. Its draft saves
+text and warns before discarding file selections. Desktop settings control
+the shortcut, tray or menu icon, notifications, text size and diagnostics.
+The browser does not expose native controls.
 
-The Mac loads only verified page files from the signed app bundle. If files
-are missing or damaged, startup times out, the handshake fails or the web
-process stops, the page stays closed. The app shows **Page unavailable**,
-explains why and offers **Retry**. **Access to this project changed** stands
-there only when the service refused the read or the project left the window.
-An answer that the app can’t use, such as one about another project, fails
-only its own list, which says so and is read again by itself. The rest of the
-page opens and stays. Retry opens the same page and checks its
-files again. It cannot bypass verification or resend a command.
+The desktop validates the package and refuses changed assets before startup.
+A failed connection offers retry. Saved edits and pending actions survive
+retry. On Mac, a refused refresh is cleared before device reauthentication.
+Only use Pair again with new approval for a lost or revoked hardware key.
+The previous owner record is archived. The new signing identity uses a
+separate encrypted profile. Old pending work must be reconciled before any
+manual retry. Never replay it under a different identity.
 
-A hidden Tickets or Epics window can wait for WebKit to resume before the
-page follows live updates. Its 15-second opening timer starts over when the
-window becomes visible. Time asleep does not count. If a visible page still
-times out, the window checks the current connection and selected project
-before reopening the verified page. If access expires during the delay,
-renewal on the same connection prompts another access check even if the
-sidebar still says Connected. Renewal preserves the limit of two automatic
-reopens per tab and window in one minute, after one and three seconds. Further timeouts leave
-**Retry** available. Access denials and verification failures stay closed.
+Project Settings offers copyable MCP instructions. Desktop folder selection
+checks the existing enrolled machine grant. Only an enrolled machine can
+create or replace a binding. Creating a project does not bind a folder.
 
-The app can start and show connection and pairing controls without the page.
-After a disconnect, reconnect to read current records with current access.
-Clear protected content on access loss. The app keeps local files, drafts,
-signing and the action journal under its control across page restarts.
+The inventory below describes required behavior, including historical Mac
+features. See the [shared contract](shared-mac-web.md#one-implementation)
+for the evidence boundary of the current release.
 
 ## Shared Tickets, Epics and Triages
 
@@ -204,21 +198,20 @@ original when the page cannot display its format.
 
 ## Package, bundle and transition
 
-The installed SwiftUI client uses `apps/macos/Package.swift`. CL-1037 stages
-the Rust desktop host against the same web release as the browser. Keep the
-installed client and its source until the [function map](shared-mac-web-functions.md)
-passes on both clients. The retired root Swift package remains in Git history.
+The 29–30 December 2026 owner direction and CL-1045 use the shared desktop
+as the default Mac build. The duplicate SwiftUI targets are retired from
+source. The Swift package builds bridge checks. The signed application
+links the native bridge into the Rust executable.
 
 ### Shared desktop qualification
 
-From the workspace, run `apps/macos/scripts/check.sh --desktop` to check the
-working tree. The desktop check pairs tracked desktop edits and local Mac
-sources with the web pin, CLI and shared crates from HEAD. Set
-`CHECKLIST_MAC_BASE` to a reviewed commit for those dependencies when other
-client changes are in flight. For a specific commit of the whole app, use
-`apps/macos/scripts/deploy_mac.sh <commit> --desktop --check-only`. Both
-routes stage a disposable signed bundle. Only a committed source can enter the
-installation route. Check-only never quits or replaces the installed app.
+Run `apps/macos/scripts/check.sh` to check the working tree. The worktree
+pin must match the built web package. The CLI and shared server crates
+come from HEAD or the reviewed `CHECKLIST_MAC_BASE`. For a commit, run
+`apps/macos/scripts/deploy_mac.sh <commit> --check-only`. Both routes stage
+a disposable signed bundle. The compatibility flags `--desktop` and `--cli`
+are optional. Only a reviewed commit can enter the installation route.
+Check-only never quits or replaces the installed app.
 
 For a signed owner-write test, start the
 [disposable desktop service](../../apps/desktop/README.md#shared-form-and-upload-integration-test)
@@ -251,12 +244,14 @@ store. Its account includes the installation, issuer, generation and signing
 key fingerprint. If the desktop binding exists and its journal key is missing,
 startup stops to protect the existing data.
 
-Check the installed project list, navigation, native menu, shortcut, Dock badge,
-verified Quick Look, drafts and recovery before retiring the old client.
-A fixture receipt cannot qualify a signed write on the installed app.
-The stage currently opens one workspace. It does not import unsent commands
-or drafts from the Swift journal. Keep the existing installation and Swift
-implementation while those paths and fresh-device setup remain open.
+The first successful connection imports pending Swift commands and drafts
+once, leaving the source unchanged. Restore only compatible fields at their
+original destinations. Retain ambiguous data for manual reconciliation.
+Automated checks exercise isolated credentials, receipts and file sinks.
+Verify actual prompts, notification clicks, file panels, Finder delivery,
+shortcut conflicts and quit during editing on physical systems. Native
+media sight, visible dwell, decision handoff, playback timing and equivalent
+recovery on matching client fixtures still require separate evidence.
 
 ### Installation safeguards
 
@@ -264,15 +259,9 @@ implementation while those paths and fresh-device setup remain open.
   and executable `ChecklistApp`. The bundle also ships the signed Rust
   `Contents/MacOS/checklist` CLI and machine-host entry point. It ships no
   `ChecklistService`, embedded database driver or local database.
-- Build and stage with the modular, incremental Swift build in one fixed
-  remote-app workspace with its own persistent `.local/build` lane. Keep the
-  root legacy build and parity harness in their existing workspaces. Stage a
-  universal arm64/x86_64 Mac app and CLI. Start with the root app's macOS 14
-  minimum and test the required signing-key controls on supported hardware.
-- Use the existing capture, team signing, strictly verified staging and
-  rollback-bundle route from `script/build_and_run.sh` and its signer guard.
-  Give the new package its own stage entry point using the same signing identity
-  selection and manifest checks. Sign nested CLI code before the app. Verify
+- Build both universal products in the fixed Mac Cargo lane. Keep the macOS
+  14 minimum. Test signing controls on supported hardware.
+- Use the leased deployment driver and verified product digests. Sign nested CLI code before the app. Verify
   the signed app's private file store and device-only Secure Enclave key.
   A team-signed production install requires a matching team-signed replacement.
 - In phases 5–8, use a distinct development bundle ID, app data root,

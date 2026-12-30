@@ -1,3 +1,4 @@
+import {supported} from "./desktop-workspace.js";
 import {button, el, note} from "./dom.js";
 import {draftStorageBusy} from "./owner-drafts.js";
 import {host} from "./host.js";
@@ -17,7 +18,7 @@ export function preferences(saved = {}) {
 function apply({theme, scale}) {
   const root = document.documentElement;
   root.dataset.theme = theme;
-  root.style.setProperty("--text-scale", String(parseInt(scale, 10) / 100));
+  if (!supported("desktop_settings")) root.style.setProperty("--text-scale", String(parseInt(scale, 10) / 100));
   invalidateLayoutCache();
   window.dispatchEvent(new Event("resize"));
 }
@@ -178,7 +179,8 @@ export class Updates {
     this.channel = channel.querySelector("select");
     this.checkButton = button("Check for updates", () => void this.sync({action: "check"}));
     body.append(select("Theme", options.theme, this.prefs.theme, value => this.save("theme", value)),
-      select("Text size", options.scale, this.prefs.scale, value => this.save("scale", value)),
+      supported("desktop_settings") ? note("Change text size in Desktop settings.", "hint") :
+        select("Text size", options.scale, this.prefs.scale, value => this.save("scale", value)),
       el("h3", {text: "Updates"}), this.status, channel, this.checkButton);
     if (this.hooks) {
       this.install = button("Update & restart", () => void this.sync({action: "apply"}));

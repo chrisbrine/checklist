@@ -12,9 +12,13 @@ import AppKit
         ownerItem(app, controller, "Settings…", ",", "settings")
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Checklist", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "Quit Checklist", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "Quit Checklist", action: #selector(MacWindow.quit), keyEquivalent: "q").target = controller
 
         let file = submenu(bar, "File")
+        let new = file.addItem(withTitle: "New Window", action: #selector(MacWindow.newWindow), keyEquivalent: "n")
+        new.target = controller
+        new.keyEquivalentModifierMask = [.option, .command]
+        file.addItem(withTitle: "Reopen Last Workspace", action: #selector(MacWindow.reopen), keyEquivalent: "").target = controller
         file.addItem(withTitle: "New Ticket…", action: #selector(MacWindow.capture), keyEquivalent: "n").target = controller
         file.addItem(withTitle: "New Ticket from Clipboard…", action: #selector(MacWindow.pasteTicket),
                      keyEquivalent: "").target = controller

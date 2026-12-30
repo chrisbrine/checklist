@@ -31,7 +31,7 @@ scan = audit or mode == "inputs"
 quality_buffer = io.BytesIO() if mode == "audit-pack" else None
 archive = tarfile.open(fileobj=quality_buffer or sys.stdout.buffer, mode="w|") if mode.endswith("pack") else None
 root = Path.cwd().parent
-audit_directories = (b"quality/", b"apps/macos/Sources/", b"apps/macos/Tests/")
+audit_directories = (b"quality/", b"apps/macos/Sources/", b"apps/macos/Tests/", b"apps/macos/Bridge/", b"apps/desktop/src/")
 audit_files = {b"docs/server/architecture.md", b"apps/macos/Package.swift"}
 
 def server_input(name):

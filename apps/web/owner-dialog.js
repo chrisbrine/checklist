@@ -1,3 +1,4 @@
+import {bindEditDraft} from "./desktop-restored.js";
 /* One accessible dialog for short forms, related actions, and read-only receipts. */
 import {button, el, note} from "./dom.js";
 import {bindNoteDraft} from "./owner-drafts.js";
@@ -78,6 +79,7 @@ function receipt(view, result) {
 
 function finishForm(view, spec, result) {
   if (!spec.inspect && !spec.local) view.app.owner?.refresh(spec.method);
+  if (spec.method === "task_create") view.dialog.dispatchEvent(new Event("checklist:sent"));
   if (spec.present) return spec.present(view, result);
   if (spec.inspect || spec.show) receipt(view, spec.show?.(result) ?? result.result);
   else view.dialog.close();
@@ -125,7 +127,7 @@ function showForm(view, spec) {
     spec.hint ? note(spec.hint, "hint") : null, fieldset, status, submit);
   const work = new OwnerActions(view.app, "owner:" + crypto.randomUUID());
   view.dialog.addEventListener("close", () => work.close(), {once: true});
-  const snapshot = bindNoteDraft(form, view.project, spec.draftScope);
+  const snapshot = spec.editRow ? bindEditDraft(form, spec.editRow) : bindNoteDraft(form, view.project, spec.draftScope);
   let input, confirmDraft;
   form.addEventListener("submit", event => {
     event.preventDefault();

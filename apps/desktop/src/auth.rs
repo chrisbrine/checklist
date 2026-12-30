@@ -54,6 +54,8 @@ pub struct Pair {
 }
 
 pub struct Session {
+    #[cfg(checklist_mac_bundle)]
+    pub provisioning: bool,
     pub state: Arc<State>,
     pub clients: Clients,
     pub transport: DesktopTransport,
@@ -75,6 +77,8 @@ impl Session {
         let binding = state.load("binding")?;
         Ok(Self {
             state,
+            #[cfg(checklist_mac_bundle)]
+            provisioning: false,
             clients,
             transport,
             roots,
@@ -107,20 +111,16 @@ impl Session {
         let service: Service =
             read_success(self.clients.pooled.get(format!("{base}/v1/service"))).await?;
         #[cfg(checklist_mac_bundle)]
-        mac::resume(self, &service)?;
+        let pair = mac::pairing::select(self, &service, pair)?;
         let (tokens, proof) = match pair {
             Some(p) => self.pair(&service, p).await?,
             None => self.refresh(&service).await?,
         };
-        ensure!(
-            tokens.issuer_id == proof.issuer_id
-                && tokens.issuer_generation == proof.issuer_generation,
-            "session binding mismatch"
-        );
-        ensure!(
-            tokens.audience == "owner" && (1..=600).contains(&tokens.expires_in),
-            "invalid owner session"
-        );
+        validate_tokens(&tokens, &proof)?;
+        #[cfg(checklist_mac_bundle)]
+        if self.provisioning {
+            mac::pairing::finish(self, &service, &tokens)?;
+        }
         self.install(service, tokens)
     }
 
@@ -287,4 +287,16 @@ fn trust(roots: &Option<String>) -> Trust<'_> {
     roots
         .as_ref()
         .map_or(Trust::Platform, |pem| Trust::PemRoots(pem.as_bytes()))
+}
+
+fn validate_tokens(tokens: &Tokens, proof: &Envelope) -> Result<()> {
+    ensure!(
+        tokens.issuer_id == proof.issuer_id && tokens.issuer_generation == proof.issuer_generation,
+        "session binding mismatch"
+    );
+    ensure!(
+        tokens.audience == "owner" && (1..=600).contains(&tokens.expires_in),
+        "invalid owner session"
+    );
+    Ok(())
 }

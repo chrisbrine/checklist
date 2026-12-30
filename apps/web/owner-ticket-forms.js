@@ -1,3 +1,4 @@
+import {captureDraft} from "./desktop-capture.js";
 import {captureFiles, createWithFiles} from "./owner-capture.js";
 import {button, el} from "./dom.js";
 import {ownerAllowed} from "./owner-actions.js";
@@ -76,13 +77,13 @@ export function capture(app, project, epic) {
     field("kind", "Kind", kinds), field("priority", "Priority", priorities), field("readiness", "Readiness", ["draft", "ready"]),
     field("status", "Status", ["queue", "defer", "block"]), tagsField(), acceptanceField(),
   ], ({project: _, ...input}) => input, {
-    prepare: form => { projectChoices(app, form); captureFiles(form, files); },
+    prepare: (form, dialog) => { projectChoices(app, form); captureFiles(form, files); captureDraft(form, dialog, files); },
     run: (work, args, project) => createWithFiles(work, args, project, files),
   });
 }
 
 function edit(row, label, fields, transform = args => args) {
-  return action(label, "task_edit", fields, args => ({task_id: row.id, expected_revision: Number(row.revision), patch: transform(args)}));
+  return action(label, "task_edit", fields, args => ({task_id: row.id, expected_revision: Number(row.revision), patch: transform(args)}), {editRow: row});
 }
 
 export function moveEpic(ticket, from, to) {

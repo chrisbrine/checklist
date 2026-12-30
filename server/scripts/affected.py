@@ -63,7 +63,7 @@ ASSEMBLED_INPUTS = (
 )
 PARITY_EXTERNAL = (
     "docs/server/cache.md", "docs/server/objects.md", "docs/server/schema.md",
-    "apps/macos/Sources/ChecklistTransport", "apps/macos/Sources/ChecklistTransportCore",
+    "apps/macos/Sources/ChecklistTransport", "apps/macos/Bridge", "apps/desktop/src",
 )
 ASSEMBLED_EXTERNAL = tuple(
     path for path in ASSEMBLED_INPUTS if not path.startswith("crates/")

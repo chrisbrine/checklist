@@ -1,3 +1,4 @@
+import {requestAlias} from "./desktop-restored.js";
 /* What a browser may send about a request: the four commands of `OwnerWrites` and no other. The page of a desktop app has none of this, because the strip of the
  * app answers there. A command whose reply was lost keeps its exact Retry or Discard, whatever happened to the request since. */
 import {button, el} from "./dom.js";
@@ -181,7 +182,7 @@ function noteField(pane, label, isLarge = false) {
   const draft = requestKey(pane.summary);
   const read = () => pane.draft.note;
   const area = textField("textarea", {className: isLarge ? "ask-text large" : "ask-text", attrs: {id: "ask-note", rows: isLarge ? 3 : 2, readonly: pane.commands.isBusy},
-    data: {key: "note", draftKey: JSON.stringify(draft)}, on: draftEvents(draft, read, text => pane.writeNote(text))}, read);
+    data: {key: "note", draftKey: JSON.stringify(draft)}, on: draftEvents(draft, read, text => pane.writeNote(text), () => requestAlias(pane.detail))}, read);
   return el("div", {className: "ask-note"}, el("label", {text: label, attrs: {for: "ask-note"}}), area, draftWarning(draft));
 }
 

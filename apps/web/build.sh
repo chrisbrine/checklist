@@ -63,7 +63,9 @@ if command -v wasm-opt >/dev/null 2>&1; then
     mv "$staging/checklist_web_core_bg.wasm.opt" "$staging/checklist_web_core_bg.wasm"
 fi
 package="$(python3 -B "$app/asset_manifest.py" --package "$app" "$staging" "$packages")"
-python3 -B "$app/asset_manifest.py" --prune "$packages" "$package" "$trash" --keep 3 >/dev/null
+if [[ "${CHECKLIST_KEEP_WEB_PACKAGES:-0}" != 1 ]]; then
+    python3 -B "$app/asset_manifest.py" --prune "$packages" "$package" "$trash" --keep 3 >/dev/null
+fi
 
 if [[ "$target" == web ]]; then
     echo "$package"

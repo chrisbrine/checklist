@@ -1,3 +1,4 @@
+import {noteAlias} from "./desktop-restored.js";
 /* The native store can retain only scoped text. Browser drafts stay in memory. */
 import {el} from "./dom.js";
 
@@ -47,14 +48,14 @@ function enqueue(key, update, failure) {
   return next;
 }
 
-export function draftEvents(key, read, write) {
+export function draftEvents(key, read, write, alias) {
   const store = drafts();
   let version = 0;
   return {
     async focus({currentTarget}) {
       if (!store || read() || currentTarget.readOnly) return;
       const before = version;
-      const saved = await enqueue(key, () => store.get(key), "Could not restore this draft. Try focusing the field again.");
+      const saved = await enqueue(key, async () => store.get(key, await alias?.()), "Could not restore this draft. Try focusing the field again.");
       if (!saved || version !== before || read() || !currentTarget.isConnected) return;
       if (currentTarget.dataset.draftKey === JSON.stringify(key)) write(saved);
     },
@@ -110,7 +111,7 @@ export function bindNoteDraft(form, project, scope) {
   const field = form.elements.namedItem("body");
   field.dataset.draftKey = JSON.stringify(key);
   field.after(draftWarning(key));
-  const events = draftEvents(key, () => field.value, text => { field.value = text; });
+  const events = draftEvents(key, () => field.value, text => { field.value = text; }, () => noteAlias(scope));
   field.addEventListener("focus", events.focus);
   field.addEventListener("input", events.input);
   return () => {

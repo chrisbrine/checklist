@@ -1,10 +1,12 @@
+use crate::window::Proxy;
 use crate::{auth::Session, events, ipc::Signal, journal::Intent, objects::Objects};
 use anyhow::{Context, Result, ensure};
 use checklist_desktop_core::{
     BridgeDispatch, BridgeReply, DesktopError, PageProject, TransportReply,
 };
 use serde_json::{Value, json};
-use tao::event_loop::EventLoopProxy;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
@@ -12,9 +14,36 @@ use tokio::{
 use uuid::Uuid;
 
 pub const BOOT: &str = "/v1/workspace/bootstrap";
+#[derive(Clone)]
+pub struct Shared {
+    session: Arc<Mutex<Session>>,
+    pub current: watch::Sender<checklist_desktop_core::DesktopTransport>,
+}
+
+impl Shared {
+    pub fn new(session: Session) -> Self {
+        let (current, _) = watch::channel(session.transport.clone());
+        Self {
+            session: Arc::new(Mutex::new(session)),
+            current,
+        }
+    }
+    pub(crate) async fn access(&self) -> Result<tokio::sync::MutexGuard<'_, Session>> {
+        let mut session = self.session.lock().await;
+        if session.ensure_access().await? {
+            self.current.send_replace(session.transport.clone());
+        }
+        Ok(session)
+    }
+}
+
+pub enum Job {
+    Request(Box<BridgeDispatch>),
+    Verify(crate::workspace::Selection),
+}
+
 pub struct Worker {
-    session: Session,
-    proxy: EventLoopProxy<Signal>,
+    proxy: Proxy,
     objects: Objects,
     stream: Option<JoinHandle<()>>,
     subscription: watch::Receiver<bool>,
@@ -42,17 +71,15 @@ pub async fn snapshot(session: &Session) -> Result<(Vec<PageProject>, Option<Str
 }
 
 pub fn start(
-    session: Session,
-    proxy: EventLoopProxy<Signal>,
+    shared: Shared,
+    proxy: Proxy,
     view: Uuid,
     subscription: watch::Receiver<bool>,
-) -> mpsc::Sender<(u64, BridgeDispatch)> {
+) -> mpsc::Sender<(u64, Job)> {
     let (tx, mut rx) = mpsc::channel(32);
-    let (current, _) = watch::channel(session.transport.clone());
     let mut worker = Worker {
-        current,
+        current: shared.current.clone(),
         subscription,
-        session,
         proxy,
         objects: Objects::default(),
         stream: None,
@@ -62,14 +89,20 @@ pub fn start(
             let input = tokio::select! {
                 input=rx.recv()=>input,
                 _=tokio::time::sleep(std::time::Duration::from_secs(20))=>{
-                    let _=worker.renew().await;
+                    drop(shared.access().await);
                     continue;
                 }
             };
             let Some((number, dispatch)) = input else {
                 break;
             };
-            let result = worker.execute(dispatch).await;
+            let result = match shared.access().await {
+                Ok(session) => match dispatch {
+                    Job::Request(message) => worker.execute(&session, *message).await,
+                    Job::Verify(selected) => selected.verify(&session).await,
+                },
+                Err(error) => Err(error),
+            };
             let reply = match result {
                 Ok(data) => BridgeReply::success(
                     view,
@@ -94,19 +127,11 @@ pub fn start(
 }
 
 impl Worker {
-    async fn renew(&mut self) -> Result<()> {
-        if self.session.ensure_access().await? {
-            self.current.send_replace(self.session.transport.clone());
-        }
-        Ok(())
-    }
-
-    async fn execute(&mut self, dispatch: BridgeDispatch) -> Result<Value> {
-        self.renew().await?;
+    async fn execute(&mut self, session: &Session, dispatch: BridgeDispatch) -> Result<Value> {
         let reply = match dispatch {
             BridgeDispatch::HttpRead {
                 path, validator, ..
-            } => self.read(&path, &validator).await?,
+            } => self.read(session, &path, &validator).await?,
             BridgeDispatch::HttpCommand {
                 method: route,
                 command_id,
@@ -126,20 +151,25 @@ impl Worker {
                     project: project_id.clone(),
                     args,
                 };
-                let reply = write(&self.session, intent, command_id).await?;
+                let reply = write(session, intent, command_id).await?;
                 self.objects.project(reply, project_id.as_deref())?
             }
             BridgeDispatch::HttpTransfer { request, .. } => {
-                return self.objects.send(&self.session, request).await;
+                return self.objects.send(session, request).await;
             }
             BridgeDispatch::Reply(_) => anyhow::bail!("unexpected local reply"),
         };
         response(reply)
     }
 
-    async fn read(&mut self, path: &str, validator: &str) -> Result<TransportReply> {
+    async fn read(
+        &mut self,
+        session: &Session,
+        path: &str,
+        validator: &str,
+    ) -> Result<TransportReply> {
         if matches!(path, BOOT | "/v1/projects") {
-            return self.projects(path == BOOT).await;
+            return self.projects(session, path == BOOT).await;
         }
         let resource = path.split('?').next().unwrap_or_default();
         let path = if checklist_wire::browser_write::is_owner_read_path(resource) {
@@ -147,15 +177,15 @@ impl Worker {
         } else {
             format!("/v1/owner/web{path}")
         };
-        self.session
+        session
             .transport
             .read(&path, Some(validator))
             .await
             .map_err(Into::into)
     }
 
-    async fn projects(&mut self, boot: bool) -> Result<TransportReply> {
-        let (projects, cursor) = snapshot(&self.session).await?;
+    async fn projects(&mut self, session: &Session, boot: bool) -> Result<TransportReply> {
+        let (projects, cursor) = snapshot(session).await?;
         let rows: Vec<Value> = projects
             .iter()
             .map(|p| {

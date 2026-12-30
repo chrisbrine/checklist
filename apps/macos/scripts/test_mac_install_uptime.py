@@ -65,7 +65,9 @@ class MacInstallUptimeTests(unittest.TestCase):
         staged = self.root / "stage-work/Checklist.app/Contents"
         (staged / "MacOS").mkdir(parents=True)
         (staged / "Resources/WebApp").mkdir(parents=True)
-        (staged / "MacOS/ChecklistApp").write_text("new-app")
+        write_exec(staged / "MacOS/ChecklistApp", "exit 0\n")
+        write_exec(staged / "MacOS/checklist", "exit 0\n")
+        write_exec(self.shims / "uuidgen", "echo disposable\n")
         (staged / "Resources/AppIcon.icns").write_text("icon")
         (self.repo / "apps/macos/scripts/stage.py").write_text(
             f'from pathlib import Path\n'
@@ -155,7 +157,7 @@ class MacInstallUptimeTests(unittest.TestCase):
         self.assertLess(events.index("keychain_check"), events.index("quit"))
         self.assertLess(events.index("web_assets"), events.index("quit"))
         self.assertLess(events.index("lipo"), events.index(f"open -g -a {self.apps}/Checklist.app"))
-        self.assertEqual((self.apps / "Checklist.app/Contents/MacOS/ChecklistApp").read_text(), "new-app")
+        self.assertIn("exit 0", (self.apps / "Checklist.app/Contents/MacOS/ChecklistApp").read_text())
 
     def test_non_running_app_does_not_quit_or_relaunch(self):
         res = self._run_install(APP_RUNNING="0")
@@ -163,7 +165,7 @@ class MacInstallUptimeTests(unittest.TestCase):
         events = self._events()
         self.assertNotIn("quit", events)
         self.assertFalse([e for e in events if e.startswith("open ")])
-        self.assertEqual((self.apps / "Checklist.app/Contents/MacOS/ChecklistApp").read_text(), "new-app")
+        self.assertIn("exit 0", (self.apps / "Checklist.app/Contents/MacOS/ChecklistApp").read_text())
 
     def test_rollback_after_swap_restores_and_relaunches_when_running(self):
         res = self._run_install(APP_RUNNING="1", FAIL_LIPO="1")

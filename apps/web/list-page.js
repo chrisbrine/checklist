@@ -59,7 +59,7 @@ export function listContext(app, quiet) {
 }
 
 /** Open a ticket linked from Needs You by navigating to its project Tickets tab. */
-async function openNeedsYouTicket(app, project, id) {
+export async function openNeedsYouTicket(app, project, id) {
   await app.go({surface: "project", project, tab: "tickets"});
   if (app.state.surface !== "project" || app.state.project !== project || app.state.tab !== "tickets") return;
   return app.open({kind: "ticket", project, id, title: "Ticket", row: {id}}, {dataset: {key: ""}});
@@ -137,6 +137,11 @@ export async function mountNeedsYou(pane, mode, nameMainFn, setListed, onFailed)
   }
   setListed(placeOf(pane.app.state));
   setStatus("");
+  const start = pane.app.owner?.start;
+  if (start?.request && start.inbox_project && pane.app.state.projects.some(p => p.id === start.inbox_project)) {
+    pane.app.owner.start = null;
+    return pane.needsYou.enter({project: start.inbox_project, id: start.request});
+  }
   return pane.needsYou.enter();
 }
 
