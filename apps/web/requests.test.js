@@ -27,8 +27,8 @@ async function list(changes = {}) {
 /** Whether the edge takes a request as the app sends it. The rules for files stand only in Fleet. */
 function isTaken({path, method, mode, headers, body}) {
   if (path.startsWith("/v1/web/projects/")) return method === "GET" && ["cors", "no-cors", "navigate"].includes(mode);
-  if (path.startsWith("/v1/commands/")) {
-    return isOwnerCommandMethod(path.slice("/v1/commands/".length)) && method === "POST" && mode === "cors"
+  if (method === "POST" && path.startsWith("/v1/commands/")) {
+    return isOwnerCommandMethod(path.slice("/v1/commands/".length)) && mode === "cors"
       && headers["content-type"] === "application/json" && /^[\w-]{43}$/.test(headers["x-checklist-csrf"] ?? "");
   }
   return method === "GET" && mode === "cors" && body === undefined && passesEdge(path);

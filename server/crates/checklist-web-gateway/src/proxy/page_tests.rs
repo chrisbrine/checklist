@@ -175,6 +175,31 @@ async fn projects_and_bootstrap_pass_strong_etag_and_matching_304() {
     }
 }
 
+fn json_reply(status: StatusCode, payload: &str, etag: Option<&str>) -> reqwest::Response {
+    let mut builder = axum::http::Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(tag) = etag {
+        builder = builder.header(header::ETAG, tag);
+    }
+    builder.body(payload.to_owned()).unwrap().into()
+}
+
+async fn assert_admitted_error(
+    req: &ReadRequest<'_>,
+    session: &Session,
+    status: StatusCode,
+    payload: &str,
+) {
+    let mut receipt = Receipt::new();
+    let out = response(req, session, &mut receipt, json_reply(status, payload, Some("\"tag\"")))
+        .await
+        .unwrap();
+    assert_eq!(out.status(), status);
+    assert!(out.headers().get(header::ETAG).is_none());
+    assert_eq!(receipt.bytes, payload.len());
+}
+
 #[tokio::test]
 async fn non_200_error_responses_strip_etag_and_record_bytes() {
     let (_, session) = Sessions::default().establish(None, "test", false).unwrap();
@@ -185,55 +210,30 @@ async fn non_200_error_responses_strip_etag_and_record_bytes() {
         StatusCode::CONFLICT,
         StatusCode::PAYLOAD_TOO_LARGE,
     ] {
-        let reply = axum::http::Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ETAG, "\"stale-tag\"")
-            .body(payload)
-            .unwrap();
-        let mut receipt = Receipt::new();
-        let out = response(&read(None, 256), &session, &mut receipt, reply.into())
-            .await
-            .unwrap();
-        assert_eq!(out.status(), status);
-        assert!(out.headers().get(header::ETAG).is_none());
-        assert_eq!(receipt.bytes, payload.len());
+        assert_admitted_error(&read(None, 256), &session, status, payload).await;
     }
 }
 
 #[tokio::test]
-async fn owner_read_admits_410_expired_command_while_projection_reads_reject_it() {
+async fn owner_read_admits_410_412_428_command_outcomes_while_projection_reads_reject_them() {
     let (_, session) = Sessions::default().establish(None, "test", false).unwrap();
-    let payload = r#"{"error":{"code":"COMMAND_RESULT_EXPIRED"}}"#;
-    let owner_reply = axum::http::Response::builder()
-        .status(StatusCode::GONE)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ETAG, "\"ignored\"")
-        .body(payload)
-        .unwrap();
     let mut owner_req = read(None, 256);
     owner_req.route = Route::OwnerRead;
     owner_req.path = "/v1/commands/11111111-2222-4333-8444-555555555555";
-    let mut receipt = Receipt::new();
-    let out = response(&owner_req, &session, &mut receipt, owner_reply.into())
-        .await
-        .unwrap();
-    assert_eq!(out.status(), StatusCode::GONE);
-    assert!(out.headers().get(header::ETAG).is_none());
-    assert_eq!(receipt.bytes, payload.len());
-    assert!(!session.revoked.is_cancelled());
-
-    let read_reply = axum::http::Response::builder()
-        .status(StatusCode::GONE)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(payload)
-        .unwrap();
-    assert_eq!(
-        response(&read(None, 256), &session, &mut Receipt::new(), read_reply.into())
-            .await
-            .err(),
-        Some(BAD_GATEWAY)
-    );
+    for (status, payload) in [
+        (StatusCode::GONE, r#"{"error":{"code":"COMMAND_RESULT_EXPIRED"}}"#),
+        (StatusCode::PRECONDITION_FAILED, r#"{"error":{"code":"REVISION_CONFLICT"}}"#),
+        (StatusCode::PRECONDITION_REQUIRED, r#"{"error":{"code":"REVISION_REQUIRED"}}"#),
+    ] {
+        assert_admitted_error(&owner_req, &session, status, payload).await;
+        assert!(!session.revoked.is_cancelled());
+        assert_eq!(
+            response(&read(None, 256), &session, &mut Receipt::new(), json_reply(status, payload, None))
+                .await
+                .err(),
+            Some(BAD_GATEWAY)
+        );
+    }
 }
 
 #[tokio::test]
