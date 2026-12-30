@@ -92,26 +92,39 @@ function mentionResolver(panel) {
   };
 }
 
-function readDestination(work, project_id, task_id, status) {
-  return work.readOwner("task_context", {project_id, task_id}).then(data => {
-    const dest = data?.owner_note_destination;
-    if (dest?.task_id !== task_id || dest.project_id !== project_id || !dest.writable || !dest.token) return;
-    status.textContent = dest.recipients.map(row => row.display + " · " + row.role).join(", ") || "No current handlers.";
-    return dest;
-  }).catch(() => { status.textContent = "Could not verify the current handlers."; });
+async function readDestination(work, project_id, task_id) {
+  const data = await work.readOwner("task_context", {project_id, task_id}).catch(() => null);
+  const dest = data?.owner_note_destination;
+  if (dest?.task_id !== task_id || dest.project_id !== project_id || dest.writable !== true ||
+      typeof dest.token !== "string" || !dest.token.trim() || !Array.isArray(dest.recipients) ||
+      !dest.recipients.every(row => typeof row?.session_id === "string")) return;
+  return dest;
 }
 
-async function routing(destination, args) {
+const recheck = "Reopen this note to verify the current ticket participants.";
+
+function generation(dest, session) {
+  const matches = dest?.recipients.filter(row => row?.session_id === session) ?? [];
+  const value = matches[0]?.authorization_generation;
+  if (matches.length !== 1 || typeof value !== "string" || !/^[1-9]\d*$/.test(value)) throw new Error(recheck);
+  return value;
+}
+
+async function routing(work, project, destination, args) {
   const dest = await destination;
   if (args.requires_action && (args.recipient || args.audience)) throw new Error("Send a direction to all ticket participants.");
+  if (args.recipient) {
+    const session = args.recipient.session_id;
+    const expected = generation(dest, session);
+    const current = await readDestination(work, project, args.task_id);
+    if (generation(current, session) !== expected) throw new Error(recheck);
+    return {expected_recipient_generation: expected};
+  }
   if (!dest) {
-    if (args.audience) throw new Error("Reopen this note to check the intended audience.");
+    if (args.audience) throw new Error(recheck);
     return {};
   }
-  if (!args.recipient) return {expected_destination: dest.token};
-  const person = dest.recipients.find(row => row.session_id === args.recipient.session_id);
-  if (!person) throw new Error("Choose a current ticket participant.");
-  return {expected_recipient_generation: person.authorization_generation};
+  return {expected_destination: dest.token};
 }
 
 export function ticketComposer(project, task) {
@@ -123,14 +136,18 @@ export function ticketComposer(project, task) {
       const status = note("", "hint");
       form.elements.audience.after(status);
       const projectId = project ?? work.app.detail.view?.project;
-      destination = readDestination(work, projectId, task, status);
+      destination = readDestination(work, projectId, task);
+      void destination.then(dest => {
+        status.textContent = dest ? dest.recipients.map(row => row.display + " · " + row.role).join(", ") || "No current handlers."
+          : "Could not verify the current handlers.";
+      });
       captureFiles(form, files, false);
       existing = managedPicker(form, work, projectId, task);
       form.querySelector("fieldset").append(panel);
       resolve = mentionResolver(panel);
     },
     async run(work, args, projectId) {
-      const scope = await routing(destination, args);
+      const scope = await routing(work, projectId, destination, args);
       if (existing.size + files.length > 12) throw new Error("Choose up to 12 attachments.");
       const attachments = [...existing.values()].map(row => ({
         name: row.display_name, kind: mediaKind(row.media_type), attachment_id: row.id, digest: row.sha256,

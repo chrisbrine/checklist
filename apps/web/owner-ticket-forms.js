@@ -1,5 +1,6 @@
 import {audienceField, ticketComposer} from "./note-composer-ticket.js";
 import {archivePreview} from "./ticket-archive.js";
+import {withCriteria} from "./ticket-criteria.js";
 import {revisionDraft} from "./ticket-drafts.js";
 import {linkPicker, workerPicker} from "./ticket-pickers.js";
 import {captureChoices, captureInput, projectField, starterFields} from "./capture-fields.js";
@@ -40,6 +41,7 @@ function projectChoices(app, form) {
       list.replaceChildren(...rows.map(row => el("option", {attrs: {value: row.id, label: row.name ?? row.title}})));
     }
     picker.addEventListener("change", () => { input.value = ""; update(); });
+    form.addEventListener("checklist:restored", update);
     update();
   }
 }
@@ -133,10 +135,10 @@ function fullEditor(row, brief = "", acceptance = []) {
   const spec = edit(row, "Edit ticket", fields, ({brief: text = "", outcome, acceptance: items, ...patch}) => {
     const combined = outcome ? text + boundary + outcome : text;
     if (combined !== (brief ?? "")) patch.brief = combined;
-    if (items && items.join("\n") !== criteria.value) Object.assign(patch, preserveCriteria({acceptance: items}, acceptance));
+    if (items && items.join("\n") !== criteria.value) patch.acceptance = items;
     return patch;
   });
-  return revisionDraft(spec, row, "ticket-details");
+  return withCriteria(revisionDraft(spec, row, "ticket-details"), acceptance);
 }
 
 export function ticketForms(data) {
@@ -146,7 +148,7 @@ export function ticketForms(data) {
   return {
     title: fullEditor(row, brief, acceptance),
     brief: edit(row, "Edit brief", [briefField(brief)], ({brief}) => ({brief: brief ?? ""})),
-    acceptance: edit(row, "Save criteria", [acceptanceField(acceptance)], args => preserveCriteria(args, acceptance)),
+    acceptance: withCriteria(edit(row, "Save criteria", [acceptanceField(acceptance)]), acceptance),
     status: action("Change status", "task_transition", [field("action", "Status", statusActions), reason], bound),
     readiness: edit(row, "Set readiness", [field("readiness", "Readiness", ["ready", "draft"])]),
     priority: edit(row, "Change priority", [field("priority", "Priority", priorities, row.priority)]),
@@ -177,13 +179,4 @@ export function messageForm({project_id, task_id, triage_id, message_id, session
 export function manageFile(handle, row) {
   return action("Update attachment", "attachment_update", [required("attachment_id", "Attachment", "text", handle), revision(row),
     field("description", "Description", "area", row?.description), field("action", "Action", ["describe", "keep_original", "release_own_hold", "unlink", "restore_link"])]);
-}
-
-function preserveCriteria({acceptance}, previous = []) {
-  const kept = new Map();
-  for (const {text, id, required_council, required_proof} of previous ?? []) {
-    if (!kept.has(text)) kept.set(text, []);
-    kept.get(text).push({text, id, required_council, required_proof});
-  }
-  return {acceptance: acceptance.map(text => kept.get(text)?.shift() ?? text)};
 }

@@ -159,6 +159,9 @@ test("Chromium enrolls the exact machine target with one Gemini provider and 32 
 
 test("Chromium retries a lost note receipt with the same command, ticket and exact session", {skip}, async t => {
   const {tab, sent, media} = await ticket(t);
+  media.values.task_context = {owner_note_destination: {project_id: project, task_id: "ticket-one",
+    writable: true, token: "exact",
+    recipients: [{session_id: "assigned-worker", authorization_generation: "3", display: "Builder", role: "holder"}]}};
   let first = true;
   media.command = name => {
     assert.equal(name, "message_send");
@@ -181,5 +184,5 @@ test("Chromium retries a lost note receipt with the same command, ticket and exa
   assert.equal(sent[0].project_id, project);
   assert.equal(sent[0].url, "/v1/commands/message_send");
   assert.deepEqual(sent[0].args, {body: "Recheck the decision", task_id: "ticket-one",
-    recipient: {kind: "session", session_id: "assigned-worker"}, requires_action: false});
+    recipient: {kind: "session", session_id: "assigned-worker"}, expected_recipient_generation: "3", requires_action: false});
 });

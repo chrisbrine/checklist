@@ -16,6 +16,7 @@ async function desktop(tab, capabilities = [], start = {}) {
     const view = crypto.randomUUID();
     window.requests = [];
     window.saved = new Map();
+    let picked = 0;
     window.checklistDrafts = {
       get: async key => saved.get(String(key)),
       set: async (key, text) => saved.set(String(key), text),
@@ -29,8 +30,13 @@ async function desktop(tab, capabilities = [], start = {}) {
         requests.push(place);
         const args = JSON.parse(place.slice(place.indexOf(":") + 1).replace(/^close$/, "null"));
         if (place.startsWith("capture_clipboard:")) return {...header, id: args.id, text: "Clipboard title\nMy notes"};
-        if (args?.action === "pick") return {...header, project_id: args.project_id, reference: "local-one", name: "proof.png"};
-        return {...header, command_id: args?.command_id, result: args};
+        if (args?.action === "pick") {
+          picked++;
+          return {...header, project_id: args.project_id, reference: "local-" + picked, name: "proof-" + picked + ".png"};
+        }
+        if (args?.action === "attach") return {...header, command_id: args.command_id,
+          result: {project_id: args.project_id, task_id: args.task_id, task_revision: args.expected_revision + 3}};
+        return header;
       }
       if (!["command", "read"].includes(operation)) return header;
       const response = await fetch(path ?? "/v1/commands/" + method, method ? {method: "POST",
@@ -91,7 +97,7 @@ test("Chromium loads defaults, pages Epics, creates one inline and sends only ac
   assert.deepEqual(tab.problems, []);
 });
 
-test("Chromium desktop handoff restores Playtest and local reference then opens the exact created ticket", {skip}, async t => {
+test("Chromium restores Playtest and chains two local references by receipt revision before opening the ticket", {skip}, async t => {
   const {tab, sent, media} = await openPage(t, "tickets");
   media.command = () => ({id: "ticket-one", key: "EX-1", project_id: project, revision: 4});
   await desktop(tab, ["capture_clipboard", "capture_reference"], {capture_clipboard: "clipboard-1"});
@@ -99,8 +105,10 @@ test("Chromium desktop handoff restores Playtest and local reference then opens 
   await tab.until("clipboard", () => document.querySelector('input[name="title"]')?.value === "Clipboard title");
   await choose(tab, "kind", "playtest");
   await choose(tab, "file_mode", "reference");
-  await press(tab, "Choose local file");
-  await tab.until("reference", () => document.querySelector("dialog ul").innerText.includes("proof.png"));
+  for (const name of ["proof-1.png", "proof-2.png"]) {
+    await press(tab, "Choose local file");
+    await tab.until("reference", file => document.querySelector("dialog ul").innerText.includes(file), name);
+  }
   await choose(tab, "project", "other-project");
   assert.equal(await tab.run(() => document.querySelector("dialog [name=project]").value), project);
   assert.equal(await tab.run(() => document.querySelector("dialog").innerText.includes("Remove local references")), true);
@@ -112,7 +120,7 @@ test("Chromium desktop handoff restores Playtest and local reference then opens 
   await tab.until("close", () => requests.includes("window:close"));
   await press(tab, "New ticket");
   await tab.until("restored draft", () => document.querySelector("dialog [name=build]")?.value === "build-1" &&
-    document.querySelector("dialog ul").innerText.includes("proof.png"));
+    document.querySelectorAll("dialog ul li").length === 2);
   await tab.run(() => document.querySelector("dialog form").dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", metaKey: true})));
   await press(tab, "Open ticket");
   await tab.until("exact ticket", () => !document.querySelector("dialog[open]") && !!document.querySelector('[data-key="detail:more"]'));
@@ -120,13 +128,35 @@ test("Chromium desktop handoff restores Playtest and local reference then opens 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].args.brief, "My notes");
   assert.equal(await tab.run(() => document.querySelector("#detail").innerText.includes("ID-1")), true);
-  const request = await tab.run(() => requests.find(value => value.includes('"action":"attach"')));
-  const args = JSON.parse(request.slice(request.indexOf(":") + 1));
-  assert.equal(args.reference, "local-one");
-  assert.equal(args.task_id, "ticket-one");
-  assert.equal(args.expected_revision, 4);
-  assert.equal(args.project_id, project);
-  assert.ok(!JSON.stringify(sent).includes("local-one"));
+  const attached = await tab.run(() => requests.filter(value => value.includes('"action":"attach"'))
+    .map(value => JSON.parse(value.slice(value.indexOf(":") + 1))));
+  assert.deepEqual(attached.map(a => [a.reference, a.project_id, a.task_id, a.expected_revision]),
+    [["local-1", project, "ticket-one", 4], ["local-2", project, "ticket-one", 7]]);
+  assert.notEqual(attached[0].command_id, attached[1].command_id);
+  assert.ok(!JSON.stringify(sent).includes("local-"));
+  assert.deepEqual(tab.problems, []);
+});
+
+test("Chromium restores the capture project and refreshes all suggestions without clearing saved values", {skip}, async t => {
+  const {tab} = await openPage(t, "tickets");
+  await tab.run(async () => {
+    const {capture} = await import("./owner-ticket-forms.js");
+    const {openActions} = await import("./owner-dialog.js");
+    const projects = ["P1", "P2"].map(id => ({id, name: id, writable_actions: ["*"]}));
+    const rows = kind => projects.map(({id}) => ({project_id: id, id: id + "-" + kind, name: kind}));
+    const facets = {epics: rows("epic"), triages: rows("triage"), tags: rows("tag")};
+    const app = {state: {projects, project: "P1"}, main: {page: {data: {tickets_page: {facets}}}},
+      run: async () => { throw new Error("Offline"); }};
+    window.checklistDrafts = {get: async () => JSON.stringify({
+      project: "P2", epic_id: "saved epic", triage_id: "saved triage", tag_ids: "one, two",
+    })};
+    openActions(app, null, "Capture", [capture(app, "P1")]);
+  });
+  await tab.until("project restored", () => document.querySelector("dialog [name=project]").value === "P2");
+  assert.deepEqual(await tab.run(() => ["epic_id", "triage_id", "tag_ids"].map(name => {
+    const field = document.querySelector("dialog form").elements.namedItem(name);
+    return [field.value, ...[...field.list.options].map(item => item.value)];
+  })), [["saved epic", "P2-epic"], ["saved triage", "P2-triage"], ["one, two", "P2-tag"]]);
   assert.deepEqual(tab.problems, []);
 });
 

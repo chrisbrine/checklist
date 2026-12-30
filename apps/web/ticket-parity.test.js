@@ -11,13 +11,56 @@ async function click(tab, selector) {
   }, selector);
 }
 
-async function ticket(t) {
+async function ticket(t, criteria) {
   const session = await openPage(t, "tickets");
+  session.media.values.task_context = {project_id: project, task: {project_id: project, id: "ticket-one", revision: 1, acceptance: criteria ?? []}};
+  if (criteria) {
+    await session.tab.run(rows => {
+      const original = window.fetch;
+      window.fetch = async (path, init) => {
+        const response = await original(path, init);
+        if (!new URL(path, location.href).pathname.endsWith("/tickets/ticket-one")) return response;
+        const page = await response.json();
+        page.data.item.acceptance = rows;
+        return Response.json(page);
+      };
+    }, criteria.map(({id, text}) => ({id, text})));
+  }
   await click(session.tab, 'button[data-key^="triage:"]');
   await click(session.tab, 'button.ticket[data-key*="ticket-one"]');
   await session.tab.until("detail", () => !!document.querySelector('[data-key="detail:more"]'));
   return session;
 }
+
+const keep = {id: "a", text: "Keep", required_proof: ["native"], required_council: "mini"};
+const duplicate = {id: "b", text: "Keep", required_proof: ["installed"]};
+for (const editor of ["title", "acceptance"]) {
+  test("Chromium preserves authoritative proofs and IDs through projected " + editor + " edits", {skip}, async t => {
+    const rows = editor === "title" ? [keep] : [keep, duplicate];
+    const {tab, sent} = await ticket(t, rows);
+    await edit(tab, editor);
+    const original = await tab.run(() => document.querySelector("dialog [name=acceptance]").value);
+    assert.equal(original, rows.map(row => row.text).join("\n"));
+    await submit(tab, {acceptance: original + "\nAppend"});
+    assert.deepEqual(sent[0].args.patch.acceptance, [...rows, "Append"]);
+    assert.deepEqual(tab.problems, []);
+  });
+}
+
+test("Chromium blocks stale, ambiguous and unavailable acceptance metadata before any edit", {skip}, async t => {
+  const {tab, sent, media} = await ticket(t, [keep, duplicate]);
+  await edit(tab, "title");
+  await fill(tab, {acceptance: "Keep"});
+  await tab.until("duplicate", () => document.querySelector("dialog").innerText.includes("which duplicate"));
+  const {task} = media.values.task_context;
+  for (const current of [{...task, revision: 2}, {...task, acceptance: [duplicate, keep]}, {...task, acceptance: []}, null]) {
+    media.values.task_context = {project_id: project, task: current};
+    await fill(tab, {acceptance: "Keep\nKeep\nAppend"});
+    await tab.until("no write", () => document.querySelector("dialog").innerText.includes("Could not verify acceptance"));
+  }
+  assert.deepEqual(sent, []);
+  assert.deepEqual(tab.problems, []);
+});
 
 async function edit(tab, name) {
   await click(tab, '[data-key="detail:more"]');
@@ -140,6 +183,33 @@ test("Chromium chooses a live link target, omits self and clears the prerequisit
 });
 
 const task = "ticket-one";
+const direct = {project_id: project, task_id: task, writable: true, token: "verified",
+  recipients: [{session_id: "agent", display: "Builder", role: "holder", authorization_generation: "3"}]};
+
+for (const reason of ["rejected lookup", "different project", "changed generation", "missing generation", "missing participant"]) {
+  test("Chromium refuses a direct ticket note on " + reason, {skip}, async t => {
+    const {tab, sent, media} = await ticket(t);
+    const dest = structuredClone(direct);
+    media.values.task_context = {owner_note_destination: dest};
+    if (reason === "rejected lookup") await tab.run(() => {
+      const original = window.fetch;
+      window.fetch = (path, init) => String(path).includes("/queries/task_context") ? Promise.reject(new Error("Offline")) : original(path, init);
+    });
+    if (reason === "different project") dest.project_id = "another";
+    if (reason === "missing generation") delete dest.recipients[0].authorization_generation;
+    if (reason === "missing participant") dest.recipients = [];
+    await click(tab, '#detail [data-segment="notes"]');
+    await click(tab, '[data-key="notes:focus-strip"]');
+    if (reason === "changed generation") {
+      await tab.until("first lookup", () => document.querySelector("dialog").innerText.includes("Builder"));
+      dest.recipients[0].authorization_generation = "4";
+    }
+    await fill(tab, {body: "Please check", session: "agent"});
+    await tab.until("blocked", () => document.querySelector("dialog")?.innerText.includes("Reopen this note"));
+    assert.deepEqual(sent, []);
+    assert.deepEqual(tab.problems, []);
+  });
+}
 const mention = {kind: "session", session_id: "agent", authorization_generation: "3"};
 function noteReply(name, args) {
   if (name === "attachment_add") return {id: "photo", task_id: task, project_id: project, sha256: args.expected_sha256};
