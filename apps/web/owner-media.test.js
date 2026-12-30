@@ -108,3 +108,35 @@ test("group previews recheck the manifest and never apply a changed command rese
   await assert.rejects(form.run(work, input), /changed/);
   assert.deepEqual(work.sent, ["media_bulk_prepare"]);
 });
+
+function changedContext() {
+  const work = fixture();
+  const form = lifecycleForms(header).find(entry => entry.method === "media_context_reconcile");
+  Object.assign(work.round, {
+    attention_ids: ["att-1", "att-2"], context_attention: true,
+    attention: [{id: "att-1", source_id: "src-1"}, {id: "att-2", source_id: "src-2"}],
+    attention_sources: [{id: "src-1", body: "Show the lake", title: "Hidden fallback"}, {id: "src-2", body: " ", title: "Move the bridge"}],
+    context_sources: [{body: "Keep the forest"}],
+  });
+  return {work, preview: () => form.next(work, {action: "keep", reason: "Keep the original"}, project)};
+}
+
+test("reconciliation shows the exact proposed changes and refuses changed source text before sending", async () => {
+  const {work, preview} = changedContext();
+  const form = await preview();
+  assert.match(form.hint, /Keep the forest.*Show the lake.*Move the bridge/);
+  assert.doesNotMatch(form.hint, /att-|src-|Hidden fallback/);
+  work.round.attention_sources[0].body = "Remove the lake";
+  await assert.rejects(form.run(work), /changed/);
+  assert.deepEqual(work.sent, []);
+});
+
+test("reconciliation refuses missing, blank and unrelated proposed sources", async () => {
+  for (const source of [undefined, [], [{id: "src-1", title: "Incomplete"}], [{id: "src-1", body: " "}, {id: "src-2", body: "Valid"}],
+    [{id: "src-1", title: "First"}, {id: "foreign", title: "Other round"}]]) {
+    const {work, preview} = changedContext();
+    work.round.attention_sources = source;
+    await assert.rejects(preview(), /changed/);
+    assert.deepEqual(work.sent, []);
+  }
+});

@@ -11,7 +11,7 @@ export {skip, project};
 export const backup = {backup_id: "aaaaaaaa-1111-4222-8333-123456789012", manifest_sha256: "a".repeat(64),
   status: "complete", verified_at: "2026-12-29"};
 
-function ownerBackend(commands, media) {
+function ownerBackend(commands, media, proof_kind) {
   let reservation;
   return async (req, reply) => {
     if (req.method === "PUT") {
@@ -37,16 +37,16 @@ function ownerBackend(commands, media) {
       result = {...reservation, transfer: {path, method: "PUT", upload_token: "single-use"}};
     }
     if (req.url.endsWith("/commit")) result = {...reservation, state: "published"};
-    return reply({command_id: body.command_id, proof_kind: "browser_authelia_session", status: "succeeded", result});
+    return reply({command_id: body.command_id, proof_kind, status: "succeeded", result});
   };
 }
 
 // Runs inside the browser. The production adapter performs its normal handshake and serializes each command.
-async function bridge(chrome) {
+async function bridge({chrome, actions, readOnly}) {
   const {installDesktopAdapter} = await import("./desktop-adapter.js");
   async function transport({operation, version, number, view, path, method, project_id, command_id, body}) {
     const envelope = {version, number, view};
-    if (operation === "open") return {...envelope, chrome, actions: chrome === "app" ? ["*"] : [],
+    if (operation === "open") return {...envelope, chrome, actions,
       start: Object.fromEntries(new URLSearchParams(location.hash.slice(1))), requests: [], capabilities: []};
     const write = operation === "command" || operation === "httpWrite";
     if (!write && operation !== "read") return envelope;
@@ -54,7 +54,7 @@ async function bridge(chrome) {
       body: JSON.stringify({project_id: project_id || undefined, command_id, args: JSON.parse(body)})} : {});
     return {...envelope, status: response.status, type: response.headers.get("Content-Type"), body: await response.text()};
   }
-  await installDesktopAdapter({view: crypto.randomUUID(), transport, throwOnError: true});
+  await installDesktopAdapter({view: crypto.randomUUID(), transport, readOnly, throwOnError: true});
 }
 
 function staticAsset(req, res, url, fallback) {
@@ -63,16 +63,16 @@ function staticAsset(req, res, url, fallback) {
   return res.writeHead(200, {"Content-Type": type}).end(readFileSync(join(source, url.pathname === "/" ? "index.html" : url.pathname)));
 }
 
-function serve(server, commands, chrome, media) {
-  const owner = ownerBackend(commands, media);
+function serve(server, commands, desktop, media) {
+  const owner = ownerBackend(commands, media, desktop ? "owner_device" : "browser_authelia_session");
   const [fallback] = server.server.listeners("request");
   server.server.removeListener("request", fallback);
   server.server.on("request", async (req, res) => {
     const url = new URL(req.url, "http://example.test");
     const reply = value => res.writeHead(200, {"Content-Type": "application/json"}).end(JSON.stringify(value));
-    if (chrome && url.pathname === "/main.js") {
+    if (desktop && url.pathname === "/main.js") {
       const boot = readFileSync(join(source, "main.js"), "utf8");
-      const shell = `await (${bridge.toString()})(${JSON.stringify(chrome)});`;
+      const shell = `await (${bridge.toString()})(${JSON.stringify(desktop)});`;
       return res.writeHead(200, {"Content-Type": "text/javascript"}).end(shell + boot);
     }
     if (url.pathname === "/v1/backups/" + backup.backup_id) return reply({data: backup});
@@ -85,18 +85,19 @@ function serve(server, commands, chrome, media) {
   });
 }
 
-export async function openPage(t, page, chrome) {
+export async function openPage(t, page, chrome, {readOnly = false, actions = ["*"]} = {}) {
   const server = new AnswerServer(page);
   const sent = [];
   server.projects = projects.map(row => ({...row, writable_actions: ["*"]}));
   const media = mediaFixture();
-  serve(server, sent, chrome, media);
+  serve(server, sent, chrome && {chrome, readOnly, actions}, media);
   await server.open();
   t.after(() => server.close());
   const tab = await Tab.open(browser);
   t.after(() => tab.close());
   await tab.send("Page.navigate", {url: server.address + "#" + places[page]});
-  await tab.until("owner shell", () => Boolean(document.querySelector(".owner-controls:not([hidden])")));
+  await tab.until("workspace", () => document.documentElement?.dataset.workspace === "embedded" ||
+    Boolean(document.querySelector(".owner-controls:not([hidden])")));
   return {tab, sent, media};
 }
 

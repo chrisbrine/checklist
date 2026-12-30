@@ -18,9 +18,7 @@ function makeScope(extra = {}) {
   const dispatched = [];
   const hashes = [];
   return {
-    dispatched,
-    hashes,
-    listeners,
+    dispatched, hashes, listeners,
     navigator: {platform: "Win32"},
     history: {replaceState: (_state, _title, url) => hashes.push(url)},
     addEventListener(type, fn) {
@@ -41,16 +39,11 @@ function makeScope(extra = {}) {
 
 function openReply(view, number, overrides = {}) {
   return {
-    view,
-    version: PROTOCOL_VERSION,
-    number,
-    chrome: "host",
-    actions: [],
+    view, version: PROTOCOL_VERSION, number,
+    chrome: "host", actions: [],
     start: {surface: "tickets", project: "p1"},
     place: '{"scroll":12}',
-    capabilities: ["open_ticket"],
-    requests: ["open_ticket", "typed"],
-    ...overrides,
+    capabilities: ["open_ticket"], requests: ["open_ticket", "typed"], ...overrides,
   };
 }
 
@@ -134,6 +127,7 @@ test("wry IPC binding correlates JSON string requests, ignores foreign replies, 
   assert.equal(scope.__checklistHost.modifier, "Ctrl");
   assert.deepEqual(scope.hashes, ["#project=p1&surface=tickets"]);
   assert.equal(installedHost.capabilities.chrome, "app");
+  assert.equal(installedHost.capabilities.readOnly, false);
 
   const readRes = await installedHost.fetch("/v1/projects", {headers: {"If-None-Match": '"e0"'}});
   assert.equal(readRes.status, 200);
@@ -186,12 +180,11 @@ test("macOS WKWebView Promise binding preserves read-only enforcement, port chec
   });
 
   const installed = await installDesktopAdapter({
-    view: VIEW,
-    scope,
-    readOnly: true,
+    view: VIEW, scope, readOnly: true,
     loadRead: async () => ({loadWebCore: () => { webCoreLoaded += 1; }}),
   });
   assert.equal(installed.desktop.transportKind, "webkit");
+  assert.equal(installed.desktop.capabilities.readOnly, true);
   assert.equal(activeHost(), installed.host);
   assert.equal(scope.__checklistHost.modifier, "⌘");
   assert.deepEqual(scope.__checklistHost.capabilities, ["chrome", "place", "open_ticket"]);

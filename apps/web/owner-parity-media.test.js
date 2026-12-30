@@ -35,7 +35,7 @@ async function record(tab, sent) {
   assert.equal(sent[1].args.suggestion_id, "s");
 }
 
-async function preview(tab, name, fields, confirm) {
+async function preview(tab, name, fields, confirm, inspect) {
   await press(tab, "Manage rounds");
   await press(tab, name);
   if (fields) {
@@ -43,6 +43,7 @@ async function preview(tab, name, fields, confirm) {
     await fill(tab, fields);
   }
   await waitFor(tab, confirm);
+  if (inspect) inspect(await tab.run(() => document.querySelector("dialog form").innerText));
   await submit(tab, {});
 }
 
@@ -90,9 +91,14 @@ async function contexts(tab, media, sent) {
     sha256: "f".repeat(64), body: "Current project context"};
   await preview(tab, "Review project context", null, "Approve this context");
   assert.equal(sent.at(-1).args.expected_project_revision, 5);
-  Object.assign(media.round, {attention_ids: ["a"], attention: [{id: "a", body: "Updated"}], context_attention: true});
-  await preview(tab, "Reconcile context", {action: "migrate", reason: "Use updates"}, "Confirm context change");
-  assert.deepEqual(sent.at(-1).args.attention_ids, ["a"]);
+  Object.assign(media.round, {attention_ids: ["attention-42"], context_attention: true,
+    attention: [{id: "attention-42", source_id: "source-52"}],
+    attention_sources: [{id: "source-52", body: "Keep both ears visible throughout the turn."}]});
+  await preview(tab, "Reconcile context", {action: "migrate", reason: "Use updates"}, "Confirm context change", text => {
+    assert.match(text, /Keep both ears visible throughout the turn\./);
+    assert.doesNotMatch(text, /attention-42|source-52/);
+  });
+  assert.deepEqual(sent.at(-1).args.attention_ids, ["attention-42"]);
 }
 
 for (const chrome of [undefined, "app"]) {

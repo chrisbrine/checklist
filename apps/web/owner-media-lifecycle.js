@@ -22,14 +22,31 @@ function projectApproval(round) {
   }, [target.body]);
 }
 
+function contextText(source) {
+  return [source?.body, source?.title, source?.summary].find(value => typeof value === "string" && value.trim())?.trim();
+}
+
+function contextPreview(round) {
+  const {attention, attention_sources: sources, context_sources: pinned = []} = round;
+  check(Array.isArray(sources) && sources.length === attention.length && Array.isArray(pinned));
+  const changes = sources.map((source, index) => {
+    const text = contextText(source);
+    check(text && source.id && source.id === attention[index].source_id);
+    return "Proposed change · " + text;
+  });
+  const current = pinned.map(contextText).filter(Boolean).map(text => "Current · " + text);
+  return [contextText(round.project_context_approval), ...current, ...changes];
+}
+
 function reconcile(round, {reason, action}) {
-  const attention_ids = round.attention.map(entry => entry.id);
-  check(attention_ids.length && attention_ids.every(Boolean) && new Set(attention_ids).size === attention_ids.length);
+  const attention_ids = round.attention.map(entry => entry?.id);
+  check(Array.isArray(round.attention_ids) && attention_ids.length && new Set(attention_ids).size === attention_ids.length);
+  check(attention_ids.every(id => typeof id === "string" && id.trim()));
   same([...attention_ids].sort(), [...round.attention_ids].sort());
   const args = {round_id: round.id, expected_revision: round.revision, observed_context_token: round.observed_context_token,
     attention_ids, action, reason};
   return confirmation("media_context_reconcile", "Confirm context change", round, args,
-    [action, ...round.attention.map(entry => entry.reason ?? entry.body ?? entry.id), reason]);
+    [action, ...contextPreview(round), reason]);
 }
 
 function direction(round, {body}) {

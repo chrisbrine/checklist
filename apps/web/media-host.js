@@ -74,8 +74,9 @@ export function offerPage(scope, {refresh, move, select, playAll}) {
   const caps = transport().capabilities;
   const root = document.documentElement.dataset;
   root.chrome = caps?.chrome ?? "host";
-  // Legacy page-only ports supply their own navigation. A workspace transport always has its own shell.
-  root.workspace = !caps || caps.readOnly ? "embedded" : "full";
+  // Older page-only ports advertise host chrome and no actions, without a readOnly flag.
+  const embedded = !caps || caps.readOnly || (caps.chrome === "host" && !caps.actions?.length);
+  root.workspace = embedded ? "embedded" : "full";
 }
 
 /** The pictures of a clip that only the app can decode, as the shared player wants them. */

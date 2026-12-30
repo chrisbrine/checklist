@@ -97,8 +97,19 @@ test("Chromium answers in Needs You with the full owner grant", {skip}, async ()
   assert.deepEqual(await tab.run(() => cleared), [[keys[0], "Tomorrow"], [keys[1], "Evening"]]);
 });
 
+async function desktopShell(tab) {
+  return tab.run(() => {
+    const {readOnly, actions, chrome} = window.checklistDesktop.capabilities;
+    const visible = selector => Boolean(document.querySelector(selector)?.checkVisibility());
+    return {chrome, readOnly, actions, workspace: document.documentElement.dataset.workspace,
+      rail: visible(".rail"), topbar: visible(".topbar"), create: visible(".owner-controls .primary")};
+  });
+}
+
 test("Chromium app chrome keeps both panes and edits a displayed ticket inline and in a dialog", {skip}, async t => {
   const {tab, sent} = await openPage(t, "tickets", "app");
+  assert.deepEqual(await desktopShell(tab), {chrome: "app", readOnly: false, actions: ["*"], workspace: "full",
+    rail: true, topbar: true, create: true});
   await tab.until("the ticket group", () => Boolean(document.querySelector('button[data-key^="triage:"]')));
   await tab.run(() => document.querySelector('button[data-key^="triage:"]').click());
   await tab.until("a displayed ticket", () => {
@@ -107,13 +118,11 @@ test("Chromium app chrome keeps both panes and edits a displayed ticket inline a
     return Boolean(ticket);
   });
   await tab.until("priority field", () => Boolean(document.querySelector('#detail select[aria-label="Priority"]')));
-  const chrome = await tab.run(() => {
+  await tab.run(() => {
     const field = document.querySelector('#detail select[aria-label="Priority"]');
     field.value = "high";
     field.dispatchEvent(new Event("change", {bubbles: true}));
-    return [document.documentElement.dataset.chrome, ...[".rail", ".topbar"].map(s => document.querySelector(s).checkVisibility())];
   });
-  assert.deepEqual(chrome, ["app", true, true]);
   await tab.until("priority receipt", () => document.querySelector("#detail").innerText.includes("Change saved."));
   await tab.run(() => document.querySelector('[data-key="detail:more"]').click());
   await press(tab, "Edit…");
@@ -126,11 +135,19 @@ test("Chromium app chrome keeps both panes and edits a displayed ticket inline a
 });
 
 test("Chromium full read-only desktop workspace shows navigation and refuses owner actions", {skip}, async t => {
-  const {tab, sent} = await openPage(t, "tickets", "host");
+  const {tab, sent} = await openPage(t, "tickets", "app", {actions: []});
   await tab.until("read-only ticket rows", () => document.querySelector("button.ticket"));
-  assert.deepEqual(await tab.run(() => [document.documentElement.dataset.chrome, document.querySelector(".topbar").checkVisibility(),
-    document.querySelector(".rail").checkVisibility(), document.querySelector(".owner-controls .primary").checkVisibility()]),
-  ["host", true, true, false]);
+  assert.deepEqual(await desktopShell(tab), {chrome: "app", readOnly: false, actions: [], workspace: "full",
+    rail: true, topbar: true, create: false});
+  assert.equal(sent.length, 0);
+});
+
+test("Chromium keeps legacy read-only Mac pages embedded without a second shell or write grants", {skip}, async t => {
+  const {tab, sent} = await openPage(t, "tickets", "host", {readOnly: true, actions: []});
+  await tab.until("embedded ticket rows", () => document.querySelector("button.ticket"));
+  assert.deepEqual(await desktopShell(tab), {chrome: "host", readOnly: true, actions: [], workspace: "embedded",
+    rail: false, topbar: false, create: false});
+  assert.equal(await tab.run(() => document.querySelector(".owner-controls") === null), true);
   assert.equal(sent.length, 0);
 });
 

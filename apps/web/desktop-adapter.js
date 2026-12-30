@@ -134,7 +134,7 @@ function validateCapabilities(capabilities, readOnly) {
 
 function freezeCapabilities(raw, readOnly) {
   const actions = Object.freeze(readOnly ? [] : [...raw.actions]);
-  const copy = {...raw, actions, start: Object.freeze({...raw.start})};
+  const copy = {...raw, readOnly: Boolean(readOnly), actions, start: Object.freeze({...raw.start})};
   if (Array.isArray(raw.capabilities)) copy.capabilities = Object.freeze([...raw.capabilities]);
   if (Array.isArray(raw.requests)) copy.requests = Object.freeze([...raw.requests]);
   return {frozen: Object.freeze(copy), actions};
