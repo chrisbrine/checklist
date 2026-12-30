@@ -1,7 +1,7 @@
-use super::super::state::State;
+use crate::{state::State, updater::Updater};
 use checklist_desktop_core::{
     DesktopError, DesktopHostHooks, DesktopResult, FilePickerOptions, NotificationRequest,
-    PickedFile, UpdateAction, UpdateState, UpdateStatus,
+    PickedFile, UpdateAction, UpdateStatus,
 };
 use std::{
     collections::HashMap,
@@ -12,7 +12,7 @@ use std::{
 const FAILED: DesktopError = DesktopError::HostHook("native operation unavailable");
 
 pub struct Hooks {
-    state: Arc<State>,
+    pub updater: Updater,
     files: Mutex<HashMap<String, PathBuf>>,
     clipboard: Mutex<Option<arboard::Clipboard>>,
 }
@@ -20,10 +20,23 @@ pub struct Hooks {
 impl Hooks {
     pub fn new(state: Arc<State>) -> Self {
         Self {
-            state,
+            updater: Updater::new(state),
             files: Mutex::default(),
             clipboard: Mutex::default(),
         }
+    }
+
+    pub fn with_updates(
+        mut self,
+        profile: &std::path::Path,
+        bundle: PathBuf,
+        pin: &str,
+        enabled: bool,
+    ) -> anyhow::Result<Self> {
+        if enabled {
+            self.updater = self.updater.attach(profile, bundle, pin.to_owned())?;
+        }
+        Ok(self)
     }
 
     fn paths(options: &FilePickerOptions) -> Vec<PathBuf> {
@@ -101,27 +114,11 @@ impl DesktopHostHooks for Hooks {
     }
 
     fn update_status(&self) -> DesktopResult<UpdateStatus> {
-        Ok(UpdateStatus {
-            stream: self.state.config().update_stream(),
-            current_version: env!("CARGO_PKG_VERSION").into(),
-            available_version: None,
-            state: UpdateState::Idle,
-            message: None,
-        })
+        self.updater.status().map_err(|_| FAILED)
     }
 
     fn handle_update(&self, action: UpdateAction) -> DesktopResult<UpdateStatus> {
-        match action {
-            UpdateAction::SwitchStream { stream } => {
-                self.state
-                    .update(|c| Ok(c.with_update_stream(stream)))
-                    .map_err(|_| FAILED)?;
-                self.update_status()
-            }
-            _ => Err(DesktopError::UnsupportedOperation(
-                "no desktop update provider configured",
-            )),
-        }
+        self.updater.action(action).map_err(|_| FAILED)
     }
 }
 

@@ -25,11 +25,35 @@ The host keeps a single profile per OS user. It rejects an origin change and che
 
 Settings live under the system configuration directory in `Checklist` on macOS and Windows or `checklist` on Linux. Windows device credentials live under local app data. Unix directories must be mode 0700 and files 0600. Treat the whole profile and backups as sensitive. The local encryption key is protected by the credential store.
 
-- Pass `--stream testing` or `--stream nightly` to select an update stream. Status and stream selection are available. Check and Apply report that no provider is configured until the updater is integrated.
+- Pass `--stream testing` or `--stream nightly` to select an update stream. You can also change it in Settings → Appearance and updates.
 - Shared forms save drafts by scope, request, revision and field. A confirmed send clears only the matching text. The protocol limits a place message, including draft metadata, to 16 KiB.
 - Before sending a durable command the host journals the exact intent and server admission under the page command ID. Use `--pending` to list unconfirmed IDs and methods. Use `--retry ID` to retry an exact pending intent after restarting. No automatic replay runs at launch. Credential staging and app-flow starts bypass the journal.
 - The encrypted journal holds up to 8,192 rows or 64 MiB. Compaction preserves pending intents and removes settled receipts. Separate encrypted sets retain compacted UUIDs to prevent fresh admissions on replay. These sets grow with the number of compacted commands. Reconcile a compacted result against server state.
 - The v1 file picker returns opaque handles. A single-file picker titled `Save As` opens the system save dialog. Reveal opens the selected item's containing folder. Handles expire with the view. A save selection alone writes no file.
+
+## Desktop releases and recovery
+
+**Check for updates** shows the installed version, selected stream and any newer compatible release. **Update & restart** rechecks the selected release, downloads it in the background and restarts after a second check for unfinished work. Finish sending or clear edits first. Starting a new edit during a download cancels the automatic restart. The idle option is off by default. When enabled, it waits for five minutes of inactivity with no open dialogs, unfinished writes, unsaved fields or pending draft storage. The browser keeps its existing click-to-reload behavior.
+
+### Provisioning
+
+Install the release binary under its published name in a user-writable installation directory. Linux and Windows start with the trusted web package and pin supplied by the launcher. On macOS use the signed universal `Checklist.app` built with `mac-bundle`. The signed app has its own `org.checklist.app` profile subdirectory. The standalone development binary on macOS cannot replace an app bundle.
+
+Provision two private files inside the desktop profile’s `updates` directory through a separately authenticated installation process. Use the profile permissions described above.
+
+- `release-keys.json` contains the canonical release pin set defined by the [publisher](../../docs/release-pipelines.md). Map each trusted key ID to the lowercase hex of its 32-byte Ed25519 public key. Sort keys, omit whitespace and end with one LF. Never take pins from the release feed or test vectors.
+- `policy.json` binds the paired origin to the last independently verified server migration. For example, `{"origin":"https://example.org","server_schema":"070269"}` starts an unversioned bootstrap build with empty sequence history. For an existing published installation include an `installed` object with its `stream`, `version`, numeric `sequence` and `digest` (lowercase SHA-256 of the signed channel JSON including LF). Provision this before first use. Update the six-digit migration after qualifying a server upgrade. The service discovery response alone does not establish that migration.
+- Private providers can receive read-only authentication through the process environment variables `CHECKLIST_UPDATE_GITEA_TOKEN` and `CHECKLIST_UPDATE_GITHUB_TOKEN`. Use the platform secret broker. Credentials stay off redirects and out of the web view.
+
+With both files provisioned the host checks after startup and every four hours. It tries Gitea Releases first, then GitHub Releases independently. Missing trust or compatibility information prevents installation. Each provider must supply canonical signed v1 metadata, the matching versioned checksum list and exact archive lengths and hashes. The recorded version and sequence must advance within the chosen stream. Changing streams preserves both histories.
+
+### Restart and rollback
+
+The helper waits for the old app’s profile lock. Windows and Linux keep a hard-linked previous executable and atomically rename the staged one on the same filesystem. Their paired web assets come from the same signed release. The Mac checks Developer ID, team, app and CLI identifiers, signatures on both architectures and absence of installation permits before exchanging whole app directories. Only its own retired transaction is eligible for Trash after checking for open files and unexpected changes.
+
+The helper commits the new version only after the trial opens the authenticated workspace and acknowledges that transaction within 60 seconds. A failed or interrupted trial restores the previous installation and web pin. The same failed release requires manual retry. The updater never replays the action journal or replaces draft, owner or credential storage. Keep the private update ledger and retained transaction directories intact for recovery. An interrupted download is retired at the next launch.
+
+The standalone test suite includes loopback signed releases. On macOS, set `CHECKLIST_TEST_SIGNED_APP` to a disposable signed universal staging bundle with the reviewed web resources and run `cargo test --locked updater::rehearsal::mac_test::signed_app_update_launch_and_rollback -- --ignored --exact`. The rehearsal operates on copies and uses isolated smoke profiles.
 
 ## Isolated native smoke test
 

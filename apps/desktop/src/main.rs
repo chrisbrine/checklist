@@ -10,6 +10,7 @@ mod runtime;
 mod smoke;
 mod state;
 mod transient;
+mod updater;
 mod window;
 
 use anyhow::{Context, Result, ensure};
@@ -67,6 +68,9 @@ fn pairing(args: &Args) -> Result<Option<Pair>> {
 }
 
 fn main() -> Result<()> {
+    if updater::helper_mode()? {
+        return Ok(());
+    }
     #[cfg(checklist_mac_bundle)]
     let args = auth::mac::args()?;
     #[cfg(not(checklist_mac_bundle))]
@@ -74,7 +78,14 @@ fn main() -> Result<()> {
     start(args)
 }
 
-fn start(args: Args) -> Result<()> {
+fn start(mut args: Args) -> Result<()> {
+    if !args.smoke_test && !updater::start(&mut args.bundle, &mut args.bundle_sha256)? {
+        return Ok(());
+    }
+    open_workspace(args)
+}
+
+fn open_workspace(args: Args) -> Result<()> {
     let assets = assets::Assets::load(&args.bundle, Some(&args.bundle_sha256))?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -97,7 +108,7 @@ fn start(args: Args) -> Result<()> {
     if args.pending || args.retry.is_some() {
         return rt.block_on(journal::recover(&session, &scope, args.retry));
     }
-    window::run(session, scope, assets, profile, probe)
+    window::run(session, scope, assets, profile, probe, args.bundle)
 }
 
 async fn launch(

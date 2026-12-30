@@ -12,6 +12,10 @@ export const composerKey = key => ["composer", key, "1", "body"];
 
 const problems = new Map();
 
+export function draftStorageBusy() {
+  return pending.size > 0 || problems.size > 0;
+}
+
 export function draftWarning(key) {
   if (!drafts()) return null;
   const name = JSON.stringify(key);

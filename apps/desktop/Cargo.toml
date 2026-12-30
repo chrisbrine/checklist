@@ -32,6 +32,9 @@ wry = "0.58"
 zeroize = "1"
 time = { version = "0.3", features = ["parsing", "formatting"] }
 ring = "0.17"
+flate2 = "=1.1.10"
+tar = { version = "0.4", default-features = false }
+trash = "5"
 
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
@@ -55,5 +58,6 @@ libc = "0.2"
 debug = 0
 
 [target.'cfg(windows)'.dependencies]
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
 checklist-client-session = { path = "../../server/crates/checklist-client-session" }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Security_Cryptography"] }

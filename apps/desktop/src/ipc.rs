@@ -106,6 +106,7 @@ impl Navigation {
 }
 
 pub struct Page {
+    pub updater: crate::updater::Updater,
     pub bridge: DesktopBridge,
     pub state: Arc<State>,
     pub worker: mpsc::Sender<(u64, BridgeDispatch)>,
@@ -166,6 +167,11 @@ impl Page {
     }
 
     fn local(&mut self, req: &BridgeRequest, reply: &mut BridgeReply) -> Result<()> {
+        if req.operation == BridgeOperation::HostUpdateStatus && self.ready {
+            reply
+                .data
+                .insert("auto_apply".into(), json!(self.updater.idle_setting(None)?));
+        }
         match req.operation {
             BridgeOperation::Subscribe => self.subscription.send_replace(true),
             BridgeOperation::Unsubscribe => self.subscription.send_replace(false),
@@ -181,9 +187,22 @@ impl Page {
         self.place(req.field("place"), reply)
     }
 
+    fn update_place(&self, value: &str, reply: &mut BridgeReply) -> Result<()> {
+        match value {
+            "update:workspace" => self.updater.rendered()?,
+            "update:auto:on" | "update:auto:off" => {
+                let enabled = self.updater.idle_setting(Some(value == "update:auto:on"))?;
+                reply.data.insert("auto_apply".into(), json!(enabled));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn place(&mut self, value: &str, reply: &mut BridgeReply) -> Result<()> {
         match value {
             "desktop-ready" => self.ready = true,
+            v if self.ready && v.starts_with("update:") => self.update_place(v, reply)?,
             "smoke-rendered" => self.rendered = self.ready,
             "smoke-receipt" => self.confirmed = self.rendered,
             v if v.starts_with("draft:") => draft(&self.state, &v[6..], reply)?,

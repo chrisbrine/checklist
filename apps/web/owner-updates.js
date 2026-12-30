@@ -1,4 +1,5 @@
 import {button, el, note} from "./dom.js";
+import {draftStorageBusy} from "./owner-drafts.js";
 import {host} from "./host.js";
 import {modal} from "./owner-dialog.js";
 import {invalidateLayoutCache} from "./web-helpers.js";
@@ -61,26 +62,133 @@ export class Updates {
       : hooks.request("host_update_status"));
     const update = result.update ?? result.data?.update;
     if (!streams.includes(update?.stream)) throw new Error("Unknown update stream");
-    this.save("stream", update.stream);
+    this.update = update;
+    this.auto = result.auto_apply ?? result.data?.auto_apply ?? this.auto;
+    if (this.prefs.stream !== update.stream) this.save("stream", update.stream);
     return [update.state.replaceAll("_", " "), update.current_version, update.available_version].filter(Boolean).join(" · ");
   }
 
+  workspaceReady() {
+    if (this.lifetime || !this.hooks) return;
+    this.lifetime = new AbortController();
+    const {signal} = this.lifetime;
+    this.touched = new WeakSet();
+    this.lastActivity = performance.now();
+    const activity = event => {
+      this.lastActivity = performance.now();
+      if (event.type === "compositionstart") this.composing = true;
+      if (event.type === "compositionend") this.composing = false;
+      if (["input", "change"].includes(event.type) && !this.dialog?.contains(event.target)) {
+        this.touched.add(event.target);
+        this.manual = false;
+      }
+    };
+    for (const type of ["input", "change", "pointerdown", "pointermove", "keydown", "wheel", "compositionstart", "compositionend"]) {
+      document.addEventListener(type, activity, {signal, capture: true});
+    }
+    window.addEventListener("pagehide", () => {
+      this.lifetime.abort();
+      clearTimeout(this.timer);
+    }, {once: true});
+    void this.hooks.request("place", {place: "update:workspace"}).catch(() => {});
+    void this.sync();
+  }
+
+  get busy() { return ["checking", "downloading"].includes(this.update?.state); }
+  get ready() { return this.update?.state === "ready_to_restart"; }
+
+  clean(hasUnsent) {
+    return !this.composing && !draftStorageBusy() && !hasUnsent(this.app.writes.forms, document, this.touched)
+      && ![...document.querySelectorAll("dialog[open]")].some(dialog => dialog !== this.dialog);
+  }
+
+  get idle() {
+    return this.auto && !this.dialog?.open && !this.update?.message && performance.now() - this.lastActivity >= 300000;
+  }
+
+  async advance() {
+    const available = this.update?.state === "available";
+    if (!this.ready && !available) return;
+    if (!this.manual && !this.idle) return;
+    const {hasUnsent} = await import("./release-reload.js");
+    if (!this.manual && !this.idle) return;
+    if (!this.clean(hasUnsent)) {
+      this.manual = false;
+      this.indicator.textContent = "Finish sending or clear changes before restarting.";
+      return;
+    }
+    const restarting = this.ready;
+    if (restarting) document.body.inert = true;
+    try {
+      this.indicator.textContent = await this.check({action: "apply"});
+      this.restarting = restarting;
+    } finally {
+      if (!this.restarting) document.body.inert = false;
+    }
+  }
+
+  schedule() {
+    if (!this.lifetime || this.lifetime.signal.aborted || this.restarting) return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.sync(), this.busy ? 1000 : 15000);
+  }
+
+  show() {
+    if (!this.status) return;
+    this.status.textContent = [this.indicator.textContent, this.update?.message].filter(Boolean).join(" · ");
+    this.channel.value = this.prefs.stream;
+    this.channel.disabled = this.busy || this.requesting;
+    this.checkButton.disabled = this.channel.disabled || this.ready;
+    if (this.install) {
+      this.install.disabled = this.requesting || !(this.ready || this.update?.state === "available");
+      this.idleBox.checked = this.idleBox.defaultChecked = Boolean(this.auto);
+      this.idleBox.disabled = this.requesting;
+    }
+  }
+
   async sync(action) {
-    try { this.indicator.textContent = await this.check(action); }
-    catch { this.indicator.textContent = "Update status unavailable"; }
-    if (this.status) this.status.textContent = this.indicator.textContent;
+    if (this.requesting || this.restarting) return;
+    this.requesting = true;
+    this.show();
+    try {
+      if (action) this.manual = action.action === "apply";
+      if (action?.action === "auto") {
+        await this.hooks.request("place", {place: action.enabled ? "update:auto:on" : "update:auto:off"});
+      }
+      const query = ["auto", "apply"].includes(action?.action) ? undefined : action;
+      this.indicator.textContent = await this.check(query);
+      if (this.update?.state === "error") this.manual = false;
+      await this.advance();
+    } catch {
+      this.manual = false;
+      this.indicator.textContent = "Update status unavailable";
+    } finally {
+      this.requesting = false;
+      this.show();
+      this.schedule();
+    }
   }
 
   open() {
-    const {body} = modal(this.app, "Appearance and updates");
+    const {body, dialog} = modal(this.app, "Appearance and updates");
+    this.dialog = dialog;
     this.status = note(this.indicator.textContent, "hint");
+    const channel = select("Update stream", streams, this.prefs.stream,
+      stream => void this.sync({action: "switch_stream", stream}));
+    this.channel = channel.querySelector("select");
+    this.checkButton = button("Check for updates", () => void this.sync({action: "check"}));
     body.append(select("Theme", options.theme, this.prefs.theme, value => this.save("theme", value)),
       select("Text size", options.scale, this.prefs.scale, value => this.save("scale", value)),
-      el("h3", {text: "Updates"}), this.status,
-      select("Update stream", streams, this.prefs.stream, stream => void this.sync({action: "switch_stream", stream})),
-      button("Check for updates", () => void this.sync({action: "check"})));
-    if (this.hooks) body.append(button("Apply update", () => void this.sync({action: "apply"})));
-    else body.append(note("The site updates when a release is published. Your stream preference stays on this device.", "small quiet"));
+      el("h3", {text: "Updates"}), this.status, channel, this.checkButton);
+    if (this.hooks) {
+      this.install = button("Update & restart", () => void this.sync({action: "apply"}));
+      this.idleBox = el("input", {attrs: {type: "checkbox"}, on: {
+        change: () => void this.sync({action: "auto", enabled: this.idleBox.checked}),
+      }});
+      body.append(this.install, el("label", {className: "owner-check"}, this.idleBox,
+        "Update automatically after five idle minutes when there are no unsent changes"));
+    } else body.append(note("The site updates when a release is published. Your stream preference stays on this device.", "small quiet"));
+    this.show();
     void this.sync();
   }
 }

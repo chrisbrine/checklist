@@ -138,7 +138,7 @@ impl WindowState {
             !self.page.bridge.is_closed(),
             "desktop adapter reported failure"
         );
-        Ok(self.probe.is_some() && self.page.confirmed)
+        Ok(self.page.updater.restarting() || self.probe.is_some() && self.page.confirmed)
     }
 
     fn finish(&self) -> Result<()> {
@@ -176,23 +176,27 @@ pub fn run(
     assets: Assets,
     profile: PathBuf,
     probe: Option<Probe>,
+    bundle: PathBuf,
 ) -> Result<()> {
     let mut event_loop = EventLoopBuilder::<Signal>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let state = session.state.clone();
     let win = builder(state.config().window()).build(&event_loop)?;
     let view = Uuid::new_v4();
-    let hooks = Arc::new(Hooks::new(state.clone()));
+    let hooks = Hooks::new(state.clone());
+    let hooks = hooks.with_updates(&profile, bundle, &assets.digest, probe.is_none())?;
+    let updater = hooks.updater.clone();
     let bridge = DesktopBridge::new(
         view,
         ipc::capabilities(),
         scope,
         session.transport.clone(),
-        hooks,
+        Arc::new(hooks),
     )?;
     let (subscription, rx) = tokio::sync::watch::channel(false);
     let worker = runtime::start(session, proxy.clone(), view, rx);
     let page = Page {
+        updater,
         bridge,
         state: state.clone(),
         worker,
