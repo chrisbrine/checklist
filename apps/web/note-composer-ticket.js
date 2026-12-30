@@ -63,31 +63,41 @@ function chooseTargets(panel, tokens, project) {
 }
 
 function mentionResolver(panel) {
-  let previous, choices, index = 0, prepared;
+  let previous, choices, index = 0, prepared, request;
   return async (work, project, {body, task_id, audience, recipient}) => {
-    if (!body.includes("@")) return {};
     const route = {body, task_id, audience, recipient};
     const key = JSON.stringify(route);
     if (key !== previous) {
       previous = key;
       panel.replaceChildren();
-      choices = prepared = null;
+      choices = prepared = request = null;
+    }
+    if (!body.includes("@")) return;
+    const selections = choices?.() ?? [];
+    const identity = JSON.stringify([key, selections]);
+    if (request !== identity) {
+      request = identity;
+      prepared = null;
       index++;
     }
+    const verify = () => {
+      if (request !== identity || JSON.stringify([key, choices?.() ?? []]) !== identity) {
+        throw new Error("The mention selection changed. Review the note before sending.");
+      }
+    };
     if (prepared) return prepared;
-    const selections = choices?.() ?? [];
     const part = work.part("mentions-" + index);
     const {result} = await part.send("message_mentions_prepare", project, {...route, selections});
-    index++;
     const digest = hexDigest(await crypto.subtle.digest("SHA-256", textEncoder.encode(body)));
+    verify();
     if (result.parser !== "ordinary-mentions-1" || result.body_sha256 !== digest) throw new Error("Check the note and resolve mentions again.");
-    if (result.state === "untagged") return {};
+    if (result.state === "untagged") return;
     if (result.state === "needs_selection") {
       choices = chooseTargets(panel, result.tokens, project);
       throw new Error("Resolve each mention before sending.");
     }
     if (result.state !== "prepared" || !result.mention_target) throw new Error("Could not verify the mentions.");
-    prepared = {mention_target: result.mention_target};
+    prepared = {target: result.mention_target, verify};
     return prepared;
   };
 }
@@ -129,7 +139,7 @@ async function routing(work, project, destination, args) {
 
 export function ticketComposer(project, task) {
   const files = [], parts = new WeakMap();
-  let destination, resolve, existing;
+  let destination, resolve, existing, posted;
   return {
     prepare(form, _dialog, work) {
       const panel = el("div");
@@ -147,6 +157,7 @@ export function ticketComposer(project, task) {
       resolve = mentionResolver(panel);
     },
     async run(work, args, projectId) {
+      if (work.locked && posted) return work.send("message_send", projectId, posted);
       const scope = await routing(work, projectId, destination, args);
       if (existing.size + files.length > 12) throw new Error("Choose up to 12 attachments.");
       const attachments = [...existing.values()].map(row => ({
@@ -154,14 +165,17 @@ export function ticketComposer(project, task) {
       }));
       const body = [args.body, ...[...attachments, ...files].map(item => fallbackFor(item.name))].join("\n\n");
       if (textEncoder.encode(body).length > 16000) throw new Error("Shorten the message or remove an attachment.");
-      const mention = args.requires_action ? {} : await resolve(work, projectId, {...args, body});
+      const mention = args.requires_action ? null : await resolve(work, projectId, {...args, body});
       for (const file of files) {
         if (!parts.has(file)) parts.set(file, work.part(crypto.randomUUID()));
         attachments.push(await attach(parts.get(file), projectId, task, file));
       }
       const message = {...args, ...scope, ...richNote(args.body, attachments)};
       if (body !== message.body) throw new Error("The files changed. Review your note.");
-      return work.send("message_send", projectId, {...message, ...mention});
+      mention?.verify();
+      if (mention) message.mention_target = mention.target;
+      posted = message;
+      return work.send("message_send", projectId, posted);
     },
   };
 }

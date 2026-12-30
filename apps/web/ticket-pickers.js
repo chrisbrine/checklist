@@ -55,10 +55,14 @@ export function linkPicker(row) {
   };
 }
 
-function providers(data, kind) {
-  const policy = data.policy ?? data;
-  const rule = policy.task_kind_overrides?.find(item => item.kind === kind);
-  return (rule?.roles?.implementer ?? policy.roles?.implementer)?.providers ?? policy.allowed_providers;
+function providers({policy, revision}) {
+  // policy_get with a task ID already applies the stored ticket kind. The
+  // displayed summary may omit that kind or predate a policy change.
+  const effective = policy?.roles?.implementer?.providers;
+  if (!Number.isSafeInteger(revision) || revision < 1 || !Array.isArray(effective)) {
+    throw new Error("Could not verify the effective ticket policy.");
+  }
+  return effective;
 }
 
 export function workerPicker(row, known) {
@@ -88,7 +92,7 @@ export function workerPicker(row, known) {
       more.disabled = true;
       try {
         const [data, rules] = await Promise.all([work.page(paths.agents(row.project_id, null, cursor)), policy]);
-        const allowed = providers(rules, row.kind);
+        const allowed = providers(rules);
         for (const agent of data.rows) {
           if (agent.project_id !== row.project_id || agent.role !== "worker" || !isCurrent(agent)) continue;
           if (!allowed?.includes(agent.provider) || known.has(agent.id)) continue;

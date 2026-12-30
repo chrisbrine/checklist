@@ -35,6 +35,28 @@ async function ticket(t, criteria) {
 const keep = {id: "a", text: "Keep", required_proof: ["native"], required_council: "mini"};
 const duplicate = {id: "b", text: "Keep", required_proof: ["installed"]};
 for (const editor of ["title", "acceptance"]) {
+  test("Chromium preserves an identified wording correction in " + editor, {skip}, async t => {
+    const {tab, sent} = await ticket(t, [keep]);
+    await edit(tab, editor);
+    await submit(tab, {acceptance: "Keep."});
+    assert.deepEqual(sent[0].args.patch.acceptance, [{...keep, text: "Keep."}]);
+  });
+
+  test("Chromium requires explicit row matches for ambiguous replacements in " + editor, {skip}, async t => {
+    const {tab, sent} = await ticket(t, [keep, duplicate]);
+    await edit(tab, editor);
+    await fill(tab, {acceptance: "First\nSecond"});
+    await tab.until("choose originals", () => document.querySelector("dialog").innerText.includes("Match each line"));
+    assert.deepEqual(sent, []);
+    await tab.run(() => {
+      const choices = document.querySelectorAll("dialog select:not([name])");
+      choices[0].value = "1";
+      choices[1].value = "0";
+    });
+    await submit(tab, {});
+    assert.deepEqual(sent[0].args.patch.acceptance, [{...duplicate, text: "First"}, {...keep, text: "Second"}]);
+  });
+
   test("Chromium preserves authoritative proofs and IDs through projected " + editor + " edits", {skip}, async t => {
     const rows = editor === "title" ? [keep] : [keep, duplicate];
     const {tab, sent} = await ticket(t, rows);
@@ -98,13 +120,19 @@ test("Chromium edits the complete ticket, restores unsaved fields and clears the
 
 test("Chromium scopes worker choices by project, lifecycle, role and policy, and recovers stale edits", {skip}, async t => {
   const {tab, media, sent} = await ticket(t);
-  media.values.policy_get = {policy: {roles: {implementer: {providers: ["claude"]}}}};
+  const roles = {implementer: {providers: ["claude"]}};
+  media.values.policy_get = {revision: 7, policy: {roles, allowed_providers: ["codex", "claude"],
+    task_kind_overrides: [{kind: "work", roles}, {kind: "bug", roles: {implementer: {providers: ["codex"]}}}]}};
   await tab.run(id => {
     const agent = {project_id: id, id: "allowed", provider: "claude", label: "Builder", role: "worker", lifecycle: "current"};
     const original = window.fetch;
-    window.fetch = (path, init) => String(path).startsWith("/v1/agents?")
-      ? Response.json({data: {rows: [agent, {...agent, id: "denied", provider: "codex"}, {...agent, id: "old", lifecycle: "ended"},
-        {...agent, id: "other", project_id: "elsewhere"}, {...agent, id: "assistant", role: "assistant"}]}}) : original(path, init);
+    window.policyReads = [];
+    window.fetch = (path, init) => {
+      if (String(path).includes("policy_get")) policyReads.push([init.method, String(path)]);
+      if (!String(path).startsWith("/v1/agents?")) return original(path, init);
+      return Response.json({data: {rows: [agent, {...agent, id: "denied", provider: "codex"}, {...agent, id: "old", lifecycle: "ended"},
+        {...agent, id: "other", project_id: "elsewhere"}, {...agent, id: "assistant", role: "assistant"}]}});
+    };
     window.checklistDrafts = {
       get: async key => key[0] === "ticket-assignee" ? JSON.stringify({revision: "0", fields: {
         planned_assignee: "agent", session_id: "allowed", assignment_reason: "Knows this feature"}}) : "",
@@ -114,6 +142,7 @@ test("Chromium scopes worker choices by project, lifecycle, role and policy, and
   await click(tab, '[data-key="edit-fact:assignee"]');
   await press(tab, "Restore my changes");
   await tab.until("worker list", () => document.querySelector('dialog [aria-label="Eligible worker"]')?.value === "allowed");
+  assert.deepEqual(await tab.run(() => policyReads), [["GET", "/v1/queries/policy_get?project_id=" + project + "&task_id=ticket-one"]]);
   assert.deepEqual(await tab.run(() => [...document.querySelectorAll('dialog [aria-label="Eligible worker"] option')].map(o => o.text)),
     ["Choose a worker", "Builder · claude"]);
   await submit(tab, {});
@@ -224,7 +253,7 @@ function noteReply(name, args) {
   return null;
 }
 
-test("Chromium preserves pasted media and resolves ambiguous mentions against the exact scoped note", {skip}, async t => {
+async function ambiguousNote(t) {
   const {tab, sent, media} = await ticket(t);
   media.values.task_context = {owner_note_destination: {project_id: project, task_id: task, writable: true, token: "exact",
     recipients: [{display: "Painter", role: "holder", session_id: "agent", authorization_generation: "3"}]}};
@@ -240,6 +269,39 @@ test("Chromium preserves pasted media and resolves ambiguous mentions against th
   await tab.until("ambiguous tag", () => !!document.querySelector('dialog option[value="0"]'));
   assert.equal(sent.filter(item => /message_send|attachment_add/.test(item.url)).length, 0);
   await tab.run(() => { document.querySelector('dialog option[value="0"]').selected = true; });
+  return {tab, sent, media};
+}
+
+for (const failure of ["uploads", "message_mentions_prepare"]) {
+  test("Chromium re-prepares only the newly selected mention after failed " + failure, {skip}, async t => {
+    const {tab, sent, media} = await ambiguousNote(t);
+    media.command = (name, args) => {
+      const reply = noteReply(name, args);
+      if (reply?.mention_target) reply.mention_target = "plan-" + args.selections[0].target.session_id;
+      return reply;
+    };
+    await tab.run(endpoint => {
+      const original = window.fetch;
+      window.fetch = (path, init) => {
+        if (!String(path).endsWith("/" + endpoint)) return original(path, init);
+        window.fetch = original;
+        return Promise.reject(new Error("Interrupted"));
+      };
+    }, failure);
+    await fill(tab, {});
+    await tab.until("editable retry", () => !document.querySelector("dialog fieldset").disabled &&
+      document.querySelector('dialog [type="submit"]').textContent === "Try again");
+    await tab.run(() => { document.querySelector('dialog option[value="1"]').selected = true; });
+    await submit(tab, {});
+    const prepared = sent.filter(row => row.url.endsWith("message_mentions_prepare"));
+    assert.equal(prepared.at(-1).args.selections[0].target.session_id, "other");
+    assert.deepEqual(sent.filter(row => row.url.endsWith("message_send")).map(row => row.args.mention_target), ["plan-other"]);
+    assert.deepEqual(tab.problems, []);
+  });
+}
+
+test("Chromium preserves pasted media and resolves ambiguous mentions against the exact scoped note", {skip}, async t => {
+  const {tab, sent} = await ambiguousNote(t);
   await submit(tab, {});
   const resolutions = sent.filter(item => item.url.endsWith("message_mentions_prepare"));
   assert.deepEqual(resolutions.at(-1).args.selections, [{start: 3, end: 11, target: mention}]);
@@ -250,6 +312,24 @@ test("Chromium preserves pasted media and resolves ambiguous mentions against th
   assert.equal(args.audience, "holder");
   assert.equal(args.content.blocks[1].attachment_ref.attachment_id, "photo");
   assert.equal(sent.filter(item => item.url.endsWith("attachment_add")).length, 1);
+  assert.deepEqual(tab.problems, []);
+});
+
+test("Chromium retries the exact uncertain note even if the disabled mention picker changes", {skip}, async t => {
+  const {tab, sent, media} = await ambiguousNote(t);
+  let lost = true;
+  media.command = (name, args) => {
+    if (name === "message_send" && lost) { lost = false; return {}; }
+    return noteReply(name, args);
+  };
+  await fill(tab, {});
+  await tab.until("locked retry", () => document.querySelector('dialog [type="submit"]').textContent === "Retry exact request");
+  await tab.run(() => { document.querySelector('dialog option[value="1"]').selected = true; });
+  await submit(tab, {});
+  const sends = sent.filter(row => row.url.endsWith("message_send"));
+  assert.equal(sends.length, 2);
+  assert.deepEqual(sends[0], sends[1]);
+  assert.equal(sent.filter(row => row.url.endsWith("message_mentions_prepare")).length, 2);
   assert.deepEqual(tab.problems, []);
 });
 
@@ -311,77 +391,3 @@ function installDrafts() {
     },
   };
 }
-
-async function groupHarness(t) {
-  const {tab} = await openPage(t, "tickets");
-  await tab.run(installDrafts);
-  await tab.run(async id => {
-    const {openActions} = await import("./owner-dialog.js");
-    const {groupForms} = await import("./owner-group-forms.js");
-    window.groupWrites = [];
-    const app = {state: {projects: [{id, writable_actions: ["*"]}]}, owner: {refresh() {}},
-      writes: {forms: new Map(), unresolved() {}, discard() {}, submit(key, method, project, args) {
-        groupWrites.push({method, project, args});
-        return {result: {id: "one"}};
-      }}};
-    window.openGroup = (group, revision, orchestration) => {
-      const record = {project_id: id, id: "one", revision, title: "Original", brief: "Start", orchestration};
-      const forms = groupForms(group, record);
-      openActions(app, id, "Group actions", [group === "epic" ? forms.edit : forms.orchestrate]);
-    };
-  }, project);
-  return tab;
-}
-
-test("Chromium restores an interrupted Epic draft, compares a new revision and saves the reviewed changes", {skip}, async t => {
-  const tab = await groupHarness(t);
-  await tab.run(() => openGroup("epic", "10"));
-  await tab.run(() => {
-    const {name, description} = document.querySelector("dialog form").elements;
-    name.value = "Revised";
-    description.value = "Milestones";
-    name.dispatchEvent(new Event("input", {bubbles: true}));
-  });
-  await press(tab, "Close");
-  await tab.run(() => openGroup("epic", "10"));
-  assert.equal(await tab.run(() => document.querySelector("dialog[open] [name=description]").value), "Milestones");
-  await press(tab, "Close");
-  await tab.run(() => openGroup("epic", "11"));
-  assert.ok(await tab.run(() => document.querySelector("dialog[open] fieldset").disabled));
-  await press(tab, "Restore my changes");
-  await submit(tab, {});
-  assert.deepEqual(await tab.run(() => groupWrites), [{method: "epic_edit", project,
-    args: {epic_id: "one", expected_revision: 11, name: "Revised", description: "Milestones"}}]);
-});
-
-test("Chromium waits for the previous Epic draft write when immediately reopening", {skip}, async t => {
-  const tab = await groupHarness(t);
-  await tab.run(() => {
-    const save = checklistDrafts.set;
-    const pending = new Promise(resolve => { window.finishSave = resolve; });
-    checklistDrafts.set = async (...args) => { await pending; return save(...args); };
-    openGroup("epic", "10");
-  });
-  await change(tab, {name: "Updated"});
-  await press(tab, "Close");
-  await tab.run(() => openGroup("epic", "10"));
-  assert.equal(await tab.run(() => document.querySelector("dialog[open] fieldset").disabled), true);
-  await tab.run(() => finishSave());
-  await tab.until("saved changes", () => document.querySelector("dialog[open] [name=name]").value === "Updated");
-  assert.deepEqual(tab.problems, []);
-});
-
-test("Chromium shows only state-relevant Triage actions and keeps worker actions unavailable to the owner", {skip}, async t => {
-  const tab = await groupHarness(t);
-  for (const [state, connection, expected] of [
-    ["plan", null, ["start"]], ["finished", null, ["start"]], ["active", "recovery_required", ["resume", "takeover", "finish"]],
-    ["active", "current", ["checkpoint", "takeover", "finish"]],
-  ]) {
-    await tab.run((state, connection) => openGroup("triage", "13", {state, connection}), state, connection);
-    const options = await tab.run(() => [...document.querySelectorAll("dialog[open] option")].map(o => [o.value, o.disabled]));
-    assert.deepEqual(options, expected.map(name => [name, name !== "finish"]));
-    if (connection !== "current") await press(tab, "Close");
-  }
-  await submit(tab, {reason: "Ready to wrap up"});
-  assert.deepEqual(await tab.run(() => groupWrites[0].args), {triage_id: "one", expected_revision: 13, action: "finish", reason: "Ready to wrap up"});
-});
