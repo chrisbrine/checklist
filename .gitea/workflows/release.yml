@@ -1,0 +1,38 @@
+name: Checklist releases
+on:
+  schedule:
+    - cron: '15 9 * * *'
+  workflow_dispatch:
+    inputs:
+      stream:
+        description: Publish nightly or promote a qualified nightly to testing
+        type: choice
+        options: [nightly, testing]
+        default: nightly
+        required: true
+      nightly_tag:
+        description: Exact versioned nightly tag required for testing
+        type: string
+        required: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: checklist-release
+    steps:
+      - name: Check out reviewed main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          clean: false
+      - name: Test release contracts offline
+        run: |
+          /shared/bin/fleet-task -- python3 -B -m unittest discover -s scripts/release -p 'test_*.py'
+      - name: Build nightly or verify qualification, sign, verify offline and publish primary then mirror
+        env:
+          STREAM: ${{ github.event.inputs.stream || 'nightly' }}
+          NIGHTLY_TAG: ${{ github.event.inputs.nightly_tag }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          /shared/bin/fleet-task -- python3 -B scripts/release/pipeline.py \
+            --stream "$STREAM" --nightly-tag "$NIGHTLY_TAG" --commit-sha "$COMMIT"
