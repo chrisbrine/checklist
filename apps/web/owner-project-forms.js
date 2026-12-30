@@ -1,4 +1,5 @@
 import {guidance} from "./project-guidance.js";
+import {ticketPreferences} from "./ticket-preferences.js";
 import {offerWorkspace, supported, verifyWorkspace} from "./desktop-workspace.js";
 import {action, field, read, reason, required, revision} from "./owner-dialog.js";
 import {fileField, upload} from "./owner-uploads.js";
@@ -49,6 +50,7 @@ export function projectForms(project) {
       run: async () => verifyWorkspace(project.id), show: result => result,
     }),
     read("Current settings", "project_settings_get", {project_id: project.id}),
+    ticketPreferences(project),
     action("Edit project", "project_edit", [rev, ...identity(project), field("capture_defaults", "Ticket defaults", "json")]),
     action("Save settings", "project_settings_save", [rev, field("brief", "Project brief", "area", project.brief), rule,
       field("work_health_settings", "Work health", "json"), field("pinned_decisions", "Pinned decisions", "json")],
