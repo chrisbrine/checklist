@@ -6,6 +6,11 @@ rust-version.workspace = true
 
 [features]
 difftest-fixture = ["checklist-api/difftest-fixture"]
+jemalloc-profiling = [
+    "checklist-api-registry/jemalloc-profiling",
+    "tikv-jemallocator/profiling",
+    "tikv-jemallocator/stats",
+]
 
 [dependencies]
 checklist-api = { path = "../checklist-api-http" }

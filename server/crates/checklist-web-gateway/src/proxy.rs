@@ -6,6 +6,7 @@ mod page;
 #[cfg(test)]
 mod stream_tests;
 pub(crate) use dispatch::{Receipt, dispatch};
+use dispatch::{classify_read_rejection, failure, require_content, typed_response};
 pub(crate) use media::OBJECT_AUTHORITY;
 
 use axum::{
@@ -13,6 +14,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
+use checklist_domain::gateway_metrics::{GatewayMetrics, GatewayRejection, GatewayUpstreamError};
 use std::sync::Arc;
 use tokio::{sync::Semaphore, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -34,6 +36,7 @@ const BAD_GATEWAY: StatusCode = StatusCode::BAD_GATEWAY;
 pub(crate) struct Gateway {
     pub(crate) config: Config,
     pub(crate) stopping: CancellationToken,
+    pub(crate) metrics: Arc<GatewayMetrics>,
     edge: Vec<u8>,
     api: Arc<Upstream>,
     identity: Arc<Identity>,
@@ -53,6 +56,7 @@ impl Gateway {
         Ok(Self {
             config,
             edge,
+            metrics: Arc::new(GatewayMetrics::new()),
             api: Arc::new(api),
             identity: Arc::new(identity),
             sessions: Sessions::default(),
@@ -68,12 +72,15 @@ impl Gateway {
         mut body: Body,
         receipt: &mut Receipt,
     ) -> Result<Response, StatusCode> {
-        admission::edge(&request.headers, &self.config, &self.edge)?;
+        self.reject(
+            GatewayRejection::EdgeAuth,
+            admission::edge(&request.headers, &self.config, &self.edge),
+        )?;
         if self.stopping.is_cancelled() {
             return Err(UNAVAILABLE);
         }
         if !admission::target_valid(&request.uri) {
-            return Err(StatusCode::FORBIDDEN);
+            return Err(self.reject_status(GatewayRejection::Target, StatusCode::FORBIDDEN));
         }
         if request.uri.path() == admission::HEALTH_PATH {
             receipt.route = "ready";
@@ -91,14 +98,21 @@ impl Gateway {
             &request.uri,
             &request.headers,
             &self.config,
-        )?;
+        )
+        .inspect_err(|_| {
+            self.metrics
+                .record_rejection(classify_read_rejection(request, &self.config))
+        })?;
         receipt.route = read.route.label();
         receipt.caller = read.caller.label();
         if matches!(read.route, Route::Session) {
             return self.establish(&read, receipt);
         }
         let events = matches!(read.route, Route::Events);
-        let session = self.sessions.get(read.cookie, read.login, !events)?;
+        let session = self.reject(
+            GatewayRejection::Session,
+            self.sessions.get(read.cookie, read.login, !events),
+        )?;
         if events {
             return self.events(read, session, receipt).await;
         }
@@ -155,7 +169,9 @@ impl Gateway {
             biased;
             _ = self.stopping.cancelled() => Err(UNAVAILABLE),
             _ = session.revoked.cancelled() => Err(StatusCode::UNAUTHORIZED),
-            _result = timeout(upstream::REQUEST_TIME, call) => _result.map_err(|_| BAD_GATEWAY)?,
+            _result = timeout(upstream::REQUEST_TIME, call) => {
+                _result.map_err(|_| self.upstream_err(GatewayUpstreamError::Timeout, BAD_GATEWAY))?
+            }
         }
     }
 
@@ -176,7 +192,7 @@ impl Gateway {
         session: Arc<Session>,
         receipt: &mut Receipt,
     ) -> Result<Response, StatusCode> {
-        let lease = Self::reserve(&self.streams, &session)?;
+        let lease = Self::reserve(&self.streams, &self.metrics, &session)?;
         let rollover = receipt.started + stream::LIFE;
         let connect = async {
             let access = self.access(&session).await?;
@@ -210,7 +226,11 @@ impl Gateway {
         Ok(typed_response("text/event-stream", body, true))
     }
 
-    fn reserve(streams: &Arc<Semaphore>, session: &Session) -> Result<StreamLease, StatusCode> {
+    fn reserve(
+        streams: &Arc<Semaphore>,
+        metrics: &Arc<GatewayMetrics>,
+        session: &Session,
+    ) -> Result<StreamLease, StatusCode> {
         let full = StatusCode::TOO_MANY_REQUESTS;
         let global = streams.clone().try_acquire_owned().map_err(|_| full)?;
         let per_session = session
@@ -221,6 +241,7 @@ impl Gateway {
         Ok(StreamLease {
             _global: global,
             _session: per_session,
+            _metric: metrics.enter_stream(),
         })
     }
 
@@ -229,8 +250,13 @@ impl Gateway {
             .access(&self.api)
             .await
             .map_err(|error| match error {
-                AuthFailure::Refused => failure(session, StatusCode::UNAUTHORIZED),
-                AuthFailure::Unavailable(_) => UNAVAILABLE,
+                AuthFailure::Refused => self.upstream_err(
+                    GatewayUpstreamError::AuthRefused,
+                    failure(session, StatusCode::UNAUTHORIZED),
+                ),
+                AuthFailure::Unavailable(_) => {
+                    self.upstream_err(GatewayUpstreamError::Unavailable, UNAVAILABLE)
+                }
             })
     }
 
@@ -261,46 +287,9 @@ impl Gateway {
         if let Some(validator) = read.validator {
             request = request.header(header::IF_NONE_MATCH, validator);
         }
-        request.send().await.map_err(|_| BAD_GATEWAY)
-    }
-}
-
-fn typed_response(mime: &'static str, body: Body, stream: bool) -> Response {
-    let mut response = Response::new(body);
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    if stream {
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store, no-transform"),
-        );
-    }
-    response
-}
-
-fn require_content(
-    reply: &reqwest::Response,
-    session: &Session,
-    mime: &str,
-) -> Result<(), StatusCode> {
-    if !reply.status().is_success() {
-        return Err(failure(session, reply.status()));
-    }
-    if reply.status() != StatusCode::OK || !upstream::content_type(reply.headers(), mime) {
-        return Err(BAD_GATEWAY);
-    }
-    Ok(())
-}
-
-fn failure(session: &Session, status: StatusCode) -> StatusCode {
-    match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            session.revoked.cancel();
-            status
-        }
-        StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::TOO_MANY_REQUESTS => status,
-        status if status.is_server_error() => UNAVAILABLE,
-        _ => BAD_GATEWAY,
+        request
+            .send()
+            .await
+            .map_err(|_| self.upstream_err(GatewayUpstreamError::BadGateway, BAD_GATEWAY))
     }
 }

@@ -48,6 +48,7 @@ use uuid::Uuid;
 use crate::error::EdgeError;
 
 pub const ROUTE_HEALTH: &str = "/internal/integration-edge/health";
+pub const ROUTE_METRICS: &str = "/internal/integration-edge/metrics";
 pub const ROUTE_STAGE_CREDENTIAL: &str = "/internal/integration-edge/stage-credential";
 pub const ROUTE_CONSUME_HANDLE: &str = "/internal/integration-edge/consume-handle";
 pub const ROUTE_EXECUTE: &str = "/internal/integration-edge/execute";

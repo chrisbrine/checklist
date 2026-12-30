@@ -190,9 +190,10 @@ async fn legacy_stream(State(mcp): State<McpService>, request: Request) -> Respo
         Ok(check) => check,
         Err(error) => return mcp.core.reject(&parts.extensions, error),
     };
+    let sse_guard = checklist_api_registry_core::metrics::server_metrics().enter_sse_stream();
     let body = Body::from_stream(futures_util::stream::unfold(
-        (check.clone(), true),
-        |(check, first)| async move {
+        (check.clone(), true, sse_guard),
+        |(check, first, guard)| async move {
             if !first {
                 tokio::time::sleep(checklist_api::activity::HEARTBEAT).await;
             }
@@ -201,7 +202,7 @@ async fn legacy_stream(State(mcp): State<McpService>, request: Request) -> Respo
                 .ok()?;
             allowed.then_some((
                 Ok::<_, std::convert::Infallible>(Bytes::from_static(b": heartbeat\n\n")),
-                (check, false),
+                (check, false, guard),
             ))
         },
     ));

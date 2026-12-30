@@ -924,6 +924,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -1003,6 +1004,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -1052,6 +1054,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tracing",
 ]
 
 [[package]]
@@ -1117,6 +1120,8 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1533,6 +1538,7 @@ name = "checklist-integration-bridge"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "checklist-domain",
  "checklist-integration-core",
  "reqwest",
  "rustls",
@@ -2718,6 +2724,7 @@ name = "checklist-transfer-edge"
 version = "0.1.0"
 dependencies = [
  "aws-sdk-s3",
+ "checklist-domain",
  "checklist-object-operations",
  "httparse",
  "libc",
@@ -2730,6 +2737,8 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

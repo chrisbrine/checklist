@@ -3,6 +3,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
+use crate::metrics::server_metrics;
 use axum::{
     Json,
     body::Bytes,
@@ -131,11 +132,13 @@ impl Events {
             Some(browser) => (check.with_browser_wake(browser.wake), Some(browser.bounds)),
             None => (check, None),
         };
+        let _span = sse_stream_span(browser.is_some()).entered();
         let state = Stream {
             events: self.clone(),
             auth,
             transport: check.clone(),
             _permit: permit,
+            _sse_guard: server_metrics().enter_sse_stream(),
             wake: Some(wakes),
             shutdown,
             page: Some(page),
@@ -165,6 +168,11 @@ impl Events {
         let (store, expected) = (self.store.clone(), page.authority);
         StreamAuthority::new(move || check_transport_ok(store.clone(), auth.clone(), expected))
     }
+}
+
+fn sse_stream_span(browser: bool) -> tracing::Span {
+    let channel = if browser { "browser" } else { "native" };
+    tracing::info_span!(target: "checklist_server::sse", "sse_stream", channel)
 }
 
 async fn check_transport_ok<A: AuthorizeActivity>(

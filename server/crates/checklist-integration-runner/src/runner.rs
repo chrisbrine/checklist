@@ -5,6 +5,7 @@ mod config;
 
 use std::sync::Arc;
 
+use checklist_integration_edge::metrics::{IntegrationWorkKind, add_integration_queue_depth};
 use checklist_store_integrations::{
     CheckRunCounts, CheckRunLinkResult, CheckRunRecord, CheckRunScopeKind, CheckRunState,
     CheckRunTrigger, IntegrationLinkRecord, IntegrationStore, LinkState,
@@ -109,6 +110,7 @@ impl IntegrationCheckRunner {
     /// Already-finished runs are returned untouched. On completion, every attached observer
     /// operation is settled with its authorized scope projection (§3.2).
     pub async fn execute_run(&self, run_id: &str) -> Result<CheckRunRecord, RunnerError> {
+        let _queue_guard = QueueDepthGuard::enter();
         let _lane_guard = self.run_lane.lock().await;
         let _active_guard = self.active_run.enter(run_id);
         let run = self.store.get_check_run(run_id).await?;
@@ -324,5 +326,20 @@ impl IntegrationCheckRunner {
             max_wait: self.config.max_admission_wait,
         };
         wait_until_admission_open(&ctx).await
+    }
+}
+
+struct QueueDepthGuard;
+
+impl QueueDepthGuard {
+    fn enter() -> Self {
+        add_integration_queue_depth(IntegrationWorkKind::Intake, 1);
+        Self
+    }
+}
+
+impl Drop for QueueDepthGuard {
+    fn drop(&mut self) {
+        add_integration_queue_depth(IntegrationWorkKind::Intake, -1);
     }
 }

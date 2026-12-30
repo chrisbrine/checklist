@@ -19,6 +19,7 @@ const OUTPUT: usize = 256 * 1024;
 pub(crate) struct StreamLease {
     pub(crate) _global: OwnedSemaphorePermit,
     pub(crate) _session: OwnedSemaphorePermit,
+    pub(crate) _metric: checklist_domain::gateway_metrics::GatewayStreamGuard,
 }
 
 pub(crate) struct StreamDeadlines {

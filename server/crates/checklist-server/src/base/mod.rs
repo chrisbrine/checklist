@@ -12,6 +12,8 @@ mod lifecycle;
 mod listener;
 #[cfg(test)]
 mod logging_tests;
+#[cfg(test)]
+mod observability_tests;
 #[cfg(feature = "difftest-fixture")]
 pub mod parts;
 mod private_backup;
@@ -26,6 +28,7 @@ pub use browser_admin::run_browser_admin_client;
 #[cfg(feature = "difftest-fixture")]
 pub use browser_ingress::serve_browser_ingress_fixture;
 pub use checklist_api::base::framing;
+use checklist_api_registry::profiling::ProfilingControl;
 use checklist_store_runtime::{Store, identity::init_process_identity};
 pub use cutover_owner_grant::{grant_cutover_owner_project, running::grant_owner_projects};
 use framing::{FrameBudget, FrameKind};
@@ -42,6 +45,8 @@ pub use protect_upgrade::protect_upgrade_backup;
 pub use protect_upgrade::protect_upgrade_backup_for_fixture;
 use settings::Settings;
 use std::{error::Error, io::Write, time::Duration};
+#[cfg(all(target_os = "linux", feature = "jemalloc-profiling"))]
+use tikv_jemallocator as _;
 use tokio::{net::TcpListener, signal, time::timeout};
 use tracing_subscriber::{EnvFilter, filter::filter_fn, fmt::MakeWriter, prelude::*};
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -93,7 +98,7 @@ async fn serve(
         dependencies::objects(&config)
     )?;
     let postgres = database.as_ref().clone();
-    let mut probes = Probes::new(postgres.clone(), objects, config.migrate_on_start);
+    let mut probes = make_probes(postgres.clone(), objects, &config);
     let (client, operator, client_authority, operator_authority) = bind_listeners(&config).await?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runtime = if composed {
@@ -140,6 +145,15 @@ async fn serve(
     log_stopped();
     Ok(())
 }
+fn make_probes(pg: sqlx::PgPool, obj: object_store::aws::AmazonS3, cfg: &Settings) -> Probes {
+    let mut p = Probes::new(pg, obj, cfg.migrate_on_start);
+    p.attach_profiling(ProfilingControl::new(
+        cfg.jemalloc_profiling,
+        cfg.jemalloc_profile_dir.clone(),
+    ));
+    p
+}
+
 fn bounded_server(socket: TcpListener, connections: usize, control: &Control) -> Server<Peer> {
     let mut server = Server::from_listener(LimitedListener::new(socket, connections))
         .handle(Handle::with_control(control.clone()))
@@ -257,10 +271,12 @@ fn compose_routes(
         ),
         None => client_routes,
     };
-    let operator_routes = routing::authority_ingress(
-        routing::health_ingress(probes.operator_routes()),
-        operator_authority,
-    );
+    let client_routes = checklist_api_registry::metrics::http_observability_layer(client_routes);
+    let operator_routes =
+        checklist_api_registry::metrics::http_observability_layer(routing::authority_ingress(
+            routing::health_ingress(probes.operator_routes()),
+            operator_authority,
+        ));
     (client_routes, operator_routes)
 }
 async fn serve_client(

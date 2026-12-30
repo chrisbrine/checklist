@@ -19,7 +19,7 @@ use {
         time::Duration,
     },
     tokio::{
-        net::{TcpStream, UnixListener, UnixStream},
+        net::{TcpListener, TcpStream, UnixListener, UnixStream},
         sync::Semaphore,
     },
 };
@@ -60,6 +60,7 @@ pub fn run_process() -> std::process::ExitCode {
 
 #[cfg(target_os = "linux")]
 async fn run() -> Result<(), Error> {
+    crate::transfer_edge::metrics::init_subscriber();
     let secret_file = setting("CHECKLIST_EDGE_DATABASE_URL_FILE")?;
     let database_url = fs::read_to_string(secret_file).map_err(|_| Error::Unavailable)?;
     let db_ca = env::var_os("CHECKLIST_EDGE_DATABASE_CA_FILE")
@@ -89,7 +90,7 @@ async fn run() -> Result<(), Error> {
     .map_err(|_| Error::Unavailable)?;
     let origin = setting("CHECKLIST_EDGE_ORIGIN")?;
     let tls = server_tls()?;
-    let edge = Arc::new(Edge::new(authority, garage, &origin, buckets, tls)?);
+    let edge = build_edge_with_metrics(authority, garage, &origin, buckets, tls).await?;
 
     let path = setting("CHECKLIST_EDGE_CADDY_SOCKET")?;
     let caddy_uid = setting("CHECKLIST_EDGE_CADDY_UID")?
@@ -193,6 +194,49 @@ where
 #[cfg(target_os = "linux")]
 fn setting(name: &str) -> Result<String, Error> {
     env::var(name).map_err(|_| Error::Unavailable)
+}
+
+#[cfg(target_os = "linux")]
+async fn build_edge_with_metrics(
+    authority: Authority,
+    garage: std::net::SocketAddr,
+    origin: &str,
+    buckets: BucketNames,
+    tls: ServerConfig,
+) -> Result<Arc<Edge>, Error> {
+    let edge = Arc::new(Edge::new(authority, garage, origin, buckets, tls)?);
+    if let Some(op_addr) = operator_listen_addr()? {
+        let op_listener = TcpListener::bind(op_addr)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        tokio::spawn(crate::transfer_edge::metrics::serve_operator_metrics(
+            op_listener,
+            edge.metrics(),
+        ));
+    }
+    Ok(edge)
+}
+
+#[cfg(target_os = "linux")]
+fn operator_listen_addr() -> Result<Option<std::net::SocketAddr>, Error> {
+    let Some(raw) = env::var_os("CHECKLIST_EDGE_OPERATOR_LISTEN_ADDR") else {
+        return Ok(None);
+    };
+    let text = raw.to_str().ok_or(Error::Unavailable)?;
+    parse_operator_listen_addr(text)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_operator_listen_addr(raw: &str) -> Result<Option<std::net::SocketAddr>, Error> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let addr: std::net::SocketAddr = text.parse().map_err(|_| Error::Unavailable)?;
+    if !addr.ip().is_loopback() {
+        return Err(Error::Unavailable);
+    }
+    Ok(Some(addr))
 }
 
 #[cfg(target_os = "linux")]

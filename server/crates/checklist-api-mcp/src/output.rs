@@ -8,7 +8,10 @@ use checklist_api::base::mcp::wire_format::{
     self as wf, WireEncodeError, maybe_compact_tool_result as tool_res,
 };
 use checklist_api::base::receipt::{self, ReceiptFault, ReceiptKind, explained_receipt};
-use checklist_api_registry_core::{bulk_wire, held_response, is_bulk_receipt};
+use checklist_api_registry_core::{
+    bulk_wire, held_response, is_bulk_receipt,
+    metrics::{RefusalSurface, server_metrics},
+};
 use checklist_domain::{authority, catalog_rules, error_recovery};
 
 impl McpService {
@@ -147,6 +150,11 @@ pub(super) fn settled_reply(
         let err = explained_receipt(id, ReceiptFault::TooLarge, ReceiptKind::of_receipt(&value));
         return tool_res(true, err, format);
     }
+    if !status.is_success()
+        && let Some(code) = value["error"]["code"].as_str()
+    {
+        server_metrics().record_refusal(RefusalSurface::Mcp, code);
+    }
     tool_res(!status.is_success(), value, format)
 }
 
@@ -157,6 +165,7 @@ pub(super) fn tool_failure(error: ReadError) -> Value {
 pub(super) fn tool_failure_for(error: ReadError, format: McpResultFormat) -> Value {
     let (code, details) = match error {
         ReadError::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) => {
+            server_metrics().record_refusal(RefusalSurface::Mcp, "RECEIPT_UNAVAILABLE");
             let fault = ReceiptFault::from_cause(cause.code(), cause.sqlstate());
             let body = explained_receipt(&command_id, fault, ReceiptKind::Command);
             return tool_res(true, body, format);
@@ -167,6 +176,7 @@ pub(super) fn tool_failure_for(error: ReadError, format: McpResultFormat) -> Val
         ReadError::Auth(error) => (error.code(), json!({})),
         ReadError::Rule(code, details) => (code, details),
     };
+    server_metrics().record_refusal(RefusalSurface::Mcp, code);
     let body = json!({"error": format_tool_error(code, details)});
     tool_res(true, body, format)
 }

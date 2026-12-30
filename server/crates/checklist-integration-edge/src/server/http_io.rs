@@ -9,11 +9,12 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use checklist_domain::json_input::JsonSyntax;
+use checklist_domain::{json_input::JsonSyntax, metrics::ProviderLabel};
 use checklist_integration_core::{DownloadedAttachment, IntegrationProviderManifest};
 use reqwest::Client;
 use serde::{Serialize, de::DeserializeOwned};
 use time::OffsetDateTime;
+use tracing::Instrument as _;
 
 use crate::auth::{EDGE_SIGNATURE_HEADER, EDGE_TIMESTAMP_HEADER, SignedRequestParts};
 use crate::client::{base_http_client_builder, parse_ca_pem_bundle};
@@ -90,10 +91,21 @@ where
     let started = Instant::now();
     let req: Req = match authenticate_and_decode(service, &spec) {
         Ok(req) => req,
-        Err(err) => return audit_error_response(unparsed_meta(spec.route, started), err),
+        Err(err) => {
+            return audit_error_response(service, "POST", unparsed_meta(spec.route, started), err);
+        }
     };
     let (op, pid, cid) = req.audit_fields();
     let (pid, cid) = (pid.to_owned(), cid.to_owned());
+    let span = tracing::info_span!(
+        target: "checklist_integration_edge::http",
+        "edge_request",
+        route = spec.route.as_str(),
+        operation = op.as_str(),
+        provider = ProviderLabel::from_id(&pid).as_str(),
+        correlation_id = crate::logging::sanitize_correlation_id(&cid),
+        status = tracing::field::Empty,
+    );
     let meta = AuditMeta {
         route: spec.route,
         op,
@@ -101,10 +113,21 @@ where
         correlation_id: &cid,
         started,
     };
-    match execute(req).await {
-        Ok(reply) => reply.into_bridge_response(meta),
-        Err(err) => audit_error_response(meta, err),
-    }
+    let resp = match execute(req).instrument(span.clone()).await {
+        Ok(reply) => {
+            let resp = reply.into_bridge_response(meta);
+            service.metrics().record_http(
+                meta.route,
+                "POST",
+                resp.status().as_u16(),
+                started.elapsed(),
+            );
+            resp
+        }
+        Err(err) => audit_error_response(service, "POST", meta, err),
+    };
+    span.record("status", resp.status().as_u16());
+    resp
 }
 fn build_no_store_response(
     status: StatusCode,
@@ -166,7 +189,12 @@ pub(super) fn verify_exact_bridge_request(
     svc.bridge_secret
         .verify_request(&parts, OffsetDateTime::now_utc())
 }
-pub(super) fn audit_error_response(meta: AuditMeta<'_>, err: EdgeError) -> Response {
+pub(super) fn audit_error_response(
+    service: &EdgeService,
+    method: &str,
+    meta: AuditMeta<'_>,
+    err: EdgeError,
+) -> Response {
     let info = crate::error_mapping::edge_meta(&err);
     let status = StatusCode::from_u16(info.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let retry_after_secs = err.retry_after_at().and_then(|ts| {
@@ -185,6 +213,9 @@ pub(super) fn audit_error_response(meta: AuditMeta<'_>, err: EdgeError) -> Respo
         },
     };
     let (resp, bytes) = serialize_json_response(status, &envelope, retry_after_secs);
+    service
+        .metrics()
+        .record_http(meta.route, method, info.status, meta.started.elapsed());
     emit_audit(meta, info.status, bytes, info.log_reason);
     resp
 }

@@ -6,8 +6,12 @@ mod download;
 mod http;
 #[cfg(target_os = "linux")]
 mod listener;
+pub mod metrics;
+#[cfg(test)]
+mod metrics_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod qualification;
+mod serve;
 mod transport;
 mod upload;
 
@@ -16,20 +20,13 @@ pub use db::{Authority, DEADLINE, GLOBAL_LIMIT, ISSUER_LIMIT};
 pub use listener::accept_caddy_socket;
 
 use crate::backend::BucketNames;
-use admission_end::{END_POLICY, finish_admission_with};
 use http::{Head, Request, client_response};
+use metrics::TransferMetrics;
 use rustls::ServerConfig;
-use std::{
-    fmt,
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-    time::Duration,
-};
-use tokio::{
-    net::TcpStream,
-    sync::{OwnedSemaphorePermit, Semaphore},
-    time::{Instant, timeout_at},
-};
+use std::{fmt, net::SocketAddr, sync::Arc, time::Duration};
+#[cfg(test)]
+use tokio::time::Instant;
+use tokio::{net::TcpStream, sync::Semaphore};
 use transport::{Client, Drain, Socket};
 
 pub const CHUNK_BYTES: usize = 4 * 1024;
@@ -80,6 +77,7 @@ pub struct Edge {
     buckets: BucketNames,
     tls: Arc<ServerConfig>,
     preflight: Arc<Semaphore>,
+    metrics: Arc<TransferMetrics>,
 }
 
 impl Edge {
@@ -112,7 +110,12 @@ impl Edge {
             buckets,
             tls: Arc::new(tls),
             preflight: Arc::new(Semaphore::new(PREFLIGHT_CONNECTIONS)),
+            metrics: Arc::new(TransferMetrics::new()),
         })
+    }
+
+    pub fn metrics(&self) -> Arc<TransferMetrics> {
+        Arc::clone(&self.metrics)
     }
 
     /// Reserves the pre-admission parser/handshake allowance before spawning a task.
@@ -122,122 +125,6 @@ impl Edge {
         };
         let edge = self.clone();
         tokio::spawn(async move { edge.serve(socket, permit).await });
-    }
-
-    async fn serve(&self, socket: TcpStream, permit: OwnedSemaphorePermit) {
-        let deadline = Instant::now() + PREFLIGHT_DURATION;
-        let mut client =
-            match timeout_at(deadline, Client::handshake(socket, self.tls.clone())).await {
-                Ok(Ok(client)) => client,
-                _ => return,
-            };
-        // TLS 1.3 clients omit SNI for IP addresses. The signed Host remains exact.
-        let valid_sni = match client.server_name() {
-            Some(name) => name == self.server_name,
-            None => self
-                .server_name
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok(),
-        };
-        if !valid_sni {
-            return;
-        }
-        let out = timeout_at(deadline, async {
-            let input = Head::read(&mut client).await?;
-            let request = Request::parse(input.fields(), &self.host)?;
-            let admission = self.authority.admit(&request, &self.buckets).await?;
-            Ok((input, request, admission))
-        })
-        .await;
-        let (input, request, admission) = match out {
-            Ok(Ok(value)) => value,
-            Ok(Err(err)) => {
-                let _ = timeout_at(deadline, client.refuse(client_response(err))).await;
-                return;
-            }
-            Err(_) => return,
-        };
-        drop(permit);
-
-        let pipe = Pipe {
-            authority: &self.authority,
-            admission: &admission,
-        };
-        // Keeping the transfer future out of the preflight task reserves its
-        // inline I/O buffers only after the durable admission has committed.
-        let transfer = Box::pin(self.transfer(&pipe, &mut client, &request, input.tail()));
-        let result = timeout_at(admission.deadline, transfer).await;
-        if matches!(result, Ok(Ok(()))) {
-            // Keep the admission until the TLS and kernel output are drained. If a check fails
-            // here, the socket's abort-on-drop discards any remaining output.
-            if matches!(
-                timeout_at(admission.deadline, pipe.finish_client(&mut client)).await,
-                Ok(Ok(()))
-            ) {
-                client.clean_close();
-            }
-        }
-        drop(client);
-        finish_admission_with(
-            admission.id,
-            admission.grant.id,
-            admission.deadline,
-            END_POLICY,
-            || self.authority.end(&admission),
-        )
-        .await;
-    }
-
-    async fn transfer(
-        &self,
-        pipe: &Pipe<'_>,
-        client: &mut Client,
-        req: &Request,
-        initial: &[u8],
-    ) -> Result<(), Error> {
-        // An admission is a private, owned value. The edge opens Garage once. There is
-        // no upstream retry, redirect, replayable internal URL, or shared HTTP pool.
-        pipe.check().await?;
-        let mut garage = Socket::garage(
-            pipe.wait(async {
-                TcpStream::connect(self.garage)
-                    .await
-                    .map_err(|_| Error::Backend)
-            })
-            .await?,
-            req.put,
-        )?;
-        let headers = req.to_garage(&self.host);
-        pipe.to_garage(&mut garage, headers.as_bytes()).await?;
-        if req.put {
-            match pipe.upload(client, &mut garage, initial).await {
-                Ok(()) => {}
-                Err(err @ Error::Integrity) => {
-                    return pipe.to_client(client, client_response(err)).await;
-                }
-                Err(err) => return Err(err),
-            }
-        } else if !initial.is_empty() || client.has_buffered_plaintext()? {
-            return Err(Error::BadRequest);
-        }
-
-        let (result, response) = match pipe.read_garage_response(&mut garage).await {
-            Ok(value) => value,
-            Err(err @ Error::Backend) => {
-                return pipe.to_client(client, client_response(err)).await;
-            }
-            Err(err) => return Err(err),
-        };
-        if req.put {
-            if !result.tail().is_empty() {
-                return Err(Error::Backend);
-            }
-            pipe.expect_eof(&mut garage).await?;
-            return pipe.to_client(client, response.as_bytes()).await;
-        }
-        pipe.send_download(&mut garage, client, response.as_bytes(), result.tail())
-            .await
     }
 }
 

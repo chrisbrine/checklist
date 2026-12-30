@@ -6,9 +6,10 @@ use tokio::time::{Duration, Instant};
 fn session_and_global_admission_are_fail_fast_and_release_both_leases() {
     let sessions = Sessions::default();
     let global = Arc::new(Semaphore::new(STREAM_LIMIT));
+    let metrics = Arc::new(GatewayMetrics::new());
     let session = || sessions.establish(None, "reader", false).unwrap().1;
     let first = session();
-    let reserve = |s| Gateway::reserve(&global, s);
+    let reserve = |s| Gateway::reserve(&global, &metrics, s);
     let mut held = vec![reserve(&first).unwrap(), reserve(&first).unwrap()];
     assert_eq!(reserve(&first).err(), Some(StatusCode::TOO_MANY_REQUESTS));
     assert_eq!(global.available_permits(), 14);
@@ -34,7 +35,8 @@ fn open_stream_with(
         .establish(None, "reader", false)
         .unwrap();
     let global = Arc::new(Semaphore::new(STREAM_LIMIT));
-    let lease = Gateway::reserve(&global, &session).unwrap();
+    let metrics = Arc::new(GatewayMetrics::new());
+    let lease = Gateway::reserve(&global, &metrics, &session).unwrap();
     let now = Instant::now();
     let body = stream::body(
         reply,

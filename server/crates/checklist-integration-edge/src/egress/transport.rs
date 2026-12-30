@@ -10,8 +10,21 @@ use super::{
     REQUEST_TIMEOUT, redirect, validate_target_url,
 };
 use crate::client::{base_http_client_builder, parse_ca_pem_bundle};
-use crate::logging::{EdgeAuditRecord, EdgeOperationLabel, EdgeRouteLabel, emit_audit_log};
+use crate::logging::{
+    EdgeAuditRecord, EdgeOperationLabel, EdgeRouteLabel, emit_audit_log, sanitize_correlation_id,
+};
+use crate::metrics::{EdgeMetrics, EgressErrorReason};
 use crate::{error::EgressError, rate_limit::RateLimitScheduler, rate_limit::ResponseRateHeaders};
+use checklist_domain::metrics::ProviderLabel;
+
+pub(super) fn outbound_span(provider_id: &str, correlation_id: &str) -> tracing::Span {
+    tracing::info_span!(
+        target: "checklist_integration_edge::egress",
+        "outbound_http",
+        provider = ProviderLabel::from_id(provider_id).as_str(),
+        correlation_id = sanitize_correlation_id(correlation_id),
+    )
+}
 
 pub(super) struct RedirectOutcome {
     pub(super) resp: Response,
@@ -182,11 +195,13 @@ pub(super) fn check_attachment_status(
     Ok(())
 }
 pub(super) fn emit_egress_ok(
+    metrics: &EdgeMetrics,
     op: EdgeOperationLabel,
     pid: &str,
     outcome: (u16, u64),
     timing: (Instant, &str),
 ) {
+    metrics.record_outbound_ok(pid, outcome.0, timing.0.elapsed());
     let reason = if outcome.0 >= 400 {
         "upstream_error"
     } else {
@@ -195,18 +210,24 @@ pub(super) fn emit_egress_ok(
     emit_egress_record(op, pid, (outcome.0, outcome.1, reason), timing);
 }
 pub(super) fn log_egress_err(
+    metrics: &EdgeMetrics,
     m: &IntegrationProviderManifest,
     cid: &str,
     started: Instant,
     err: &EgressError,
 ) {
-    let st = match err {
-        EgressError::HostDisallowed | EgressError::SsrfBlocked | EgressError::NonHttpsScheme => 403,
-        EgressError::ResponseTooLarge { .. } => 413,
-        EgressError::RateLimited { .. } => 429,
-        EgressError::Timeout => 504,
-        _ => 502,
+    let (st, reason) = match err {
+        EgressError::HostDisallowed | EgressError::NonHttpsScheme => {
+            (403, EgressErrorReason::HostDisallowed)
+        }
+        EgressError::SsrfBlocked => (403, EgressErrorReason::SsrfBlocked),
+        EgressError::ResponseTooLarge { .. } => (413, EgressErrorReason::ResponseTooLarge),
+        EgressError::RateLimited { .. } => (429, EgressErrorReason::RateLimited),
+        EgressError::Timeout => (504, EgressErrorReason::Timeout),
+        EgressError::TransportFailed => (502, EgressErrorReason::Transport),
+        _ => (502, EgressErrorReason::Other),
     };
+    metrics.record_outbound_err(&m.id, reason, started.elapsed());
     emit_egress_record(
         EdgeOperationLabel::OutboundHttp,
         &m.id,

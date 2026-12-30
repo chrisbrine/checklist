@@ -1,19 +1,16 @@
 //! Process configuration, CLI arguments and private file loading for `checklist-integration-edge`.
 
-use std::fs::{self, File};
-use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use uuid::Uuid;
 
-use crate::error::KeyFileError;
-
-/// Maximum private secret/key file size (16 KiB).
-pub const MAX_SECRET_FILE_BYTES: usize = 16 * 1024;
-/// Maximum PEM certificate bundle file size (2 MiB).
-pub const MAX_PEM_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub use checklist_integration_bridge::file_io::{
+    MAX_PEM_FILE_BYTES, MAX_SECRET_FILE_BYTES, PinnedGiteaTarget, TlsPaths, VaultClientConfig,
+    read_private_file, read_public_pem_file,
+};
+use checklist_integration_bridge::file_io::{env_opt, env_parse, opt_pair, parse_pinned_gitea};
 
 /// Command-line flags for the `checklist-integration-edge` executable.
 #[derive(Clone, Debug)]
@@ -21,6 +18,7 @@ pub struct CliArgs {
     pub version: bool,
     pub probe_health: Option<String>,
     listen: Option<SocketAddr>,
+    operator_listen: Option<SocketAddr>,
     server_id: Option<Uuid>,
     store_incarnation: Option<Uuid>,
     integration_key_file: Option<PathBuf>,
@@ -41,6 +39,15 @@ impl CliArgs {
         Self::from_matches(Self::command().get_matches())
     }
 
+    #[cfg(test)]
+    pub(crate) fn parse_from_test<I, T>(args: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        Self::from_matches(Self::command().try_get_matches_from(args).unwrap())
+    }
+
     fn command() -> Command {
         let mut cmd = Command::new("checklist-integration-edge")
             .about("Isolated external-integration credential custody and egress edge")
@@ -50,6 +57,7 @@ impl CliArgs {
                     .action(ArgAction::SetTrue),
             )
             .arg(typed_arg("listen", value_parser!(SocketAddr)))
+            .arg(typed_arg("operator-listen", value_parser!(SocketAddr)))
             .arg(typed_arg("gitea-ip", value_parser!(IpAddr)))
             .arg(typed_arg("gitea-port", value_parser!(u16)));
         for name in ["probe-health", "vault-base-url", "gitea-host"] {
@@ -77,6 +85,7 @@ impl CliArgs {
             version: m.get_flag("version"),
             probe_health: m.remove_one("probe-health"),
             listen: m.remove_one("listen"),
+            operator_listen: m.remove_one("operator-listen"),
             server_id: m.remove_one("server-id"),
             store_incarnation: m.remove_one("store-incarnation"),
             integration_key_file: m.remove_one("integration-key-file"),
@@ -98,33 +107,11 @@ fn typed_arg(name: &'static str, parser: impl Into<clap::builder::ValueParser>) 
     Arg::new(name).long(name).value_parser(parser)
 }
 
-/// TLS certificate and private key paths for the private bridge listener.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TlsPaths {
-    pub cert_file: PathBuf,
-    pub key_file: PathBuf,
-}
-
-/// Pinned Fleet Gitea target allowed through the egress SSRF guard exclusively for `gitea`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PinnedGiteaTarget {
-    pub host: String,
-    pub ip: IpAddr,
-    pub port: u16,
-}
-
-/// Fleet secrets vault client configuration.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VaultClientConfig {
-    pub base_url: String,
-    pub token_file: PathBuf,
-    pub fleet_ca_file: Option<PathBuf>,
-}
-
 /// Validated runtime configuration for `checklist-integration-edge`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EdgeConfig {
     pub listen: SocketAddr,
+    pub operator_listen: Option<SocketAddr>,
     pub server_id: Uuid,
     pub store_incarnation: Uuid,
     pub integration_key_file: PathBuf,
@@ -140,13 +127,13 @@ impl EdgeConfig {
     /// Validate parsed CLI arguments (falling back to `CHECKLIST_INTEGRATION_EDGE_*` env vars).
     pub fn from_cli(args: &CliArgs) -> Result<Self, &'static str> {
         let (listen, server_id, store_incarnation) = parse_identity_args(args)?;
-        let integration_key_file = env_opt(&args.integration_key_file, "KEY_FILE")
+        let integration_key_file = env_opt(args.integration_key_file.as_ref(), "KEY_FILE")
             .ok_or("--integration-key-file is required")?;
-        let bridge_secret_file = env_opt(&args.bridge_secret_file, "BRIDGE_SECRET_FILE")
+        let bridge_secret_file = env_opt(args.bridge_secret_file.as_ref(), "BRIDGE_SECRET_FILE")
             .ok_or("--bridge-secret-file is required")?;
         let tls = opt_pair(
-            &env_opt(&args.tls_cert_file, "TLS_CERT_FILE"),
-            &env_opt(&args.tls_key_file, "TLS_KEY_FILE"),
+            env_opt(args.tls_cert_file.as_ref(), "TLS_CERT_FILE").as_ref(),
+            env_opt(args.tls_key_file.as_ref(), "TLS_KEY_FILE").as_ref(),
             "--tls-cert-file and --tls-key-file must be supplied together",
         )?
         .map(|(cert_file, key_file)| TlsPaths {
@@ -156,16 +143,21 @@ impl EdgeConfig {
         if tls.is_none() && !listen.ip().is_loopback() {
             return Err("non-loopback edge listener requires TLS certificate and key files");
         }
-        let fleet_ca_file = env_opt(&args.fleet_ca_file, "FLEET_CA_FILE");
+        let operator_listen = env_parse(args.operator_listen, "OPERATOR_LISTEN")?;
+        if operator_listen.is_some_and(|addr| !addr.ip().is_loopback()) {
+            return Err("operator listener must bind to loopback");
+        }
+        let fleet_ca_file = env_opt(args.fleet_ca_file.as_ref(), "FLEET_CA_FILE");
         let (vault, pinned_gitea) = parse_optional_endpoints(args, &fleet_ca_file)?;
         Ok(Self {
             listen,
+            operator_listen,
             server_id,
             store_incarnation,
             integration_key_file,
             bridge_secret_file,
             tls,
-            public_ca_bundle_file: env_opt(&args.public_ca_bundle_file, "PUBLIC_CA_FILE"),
+            public_ca_bundle_file: env_opt(args.public_ca_bundle_file.as_ref(), "PUBLIC_CA_FILE"),
             fleet_ca_file,
             vault,
             pinned_gitea,
@@ -187,8 +179,8 @@ fn parse_optional_endpoints(
     fleet_ca: &Option<PathBuf>,
 ) -> Result<(Option<VaultClientConfig>, Option<PinnedGiteaTarget>), &'static str> {
     let vault = opt_pair(
-        &env_opt(&args.vault_base_url, "VAULT_URL"),
-        &env_opt(&args.vault_token_file, "VAULT_TOKEN_FILE"),
+        env_opt(args.vault_base_url.as_ref(), "VAULT_URL").as_ref(),
+        env_opt(args.vault_token_file.as_ref(), "VAULT_TOKEN_FILE").as_ref(),
         "--vault-base-url and --vault-token-file must be supplied together",
     )?
     .map(|(base_url, token_file)| VaultClientConfig {
@@ -198,107 +190,11 @@ fn parse_optional_endpoints(
     });
     let gitea_port = env_parse(args.gitea_port, "GITEA_PORT")?.unwrap_or(443);
     let pinned_gitea = opt_pair(
-        &env_opt(&args.gitea_host, "GITEA_HOST"),
-        &env_parse(args.gitea_ip, "GITEA_IP")?,
+        env_opt(args.gitea_host.as_ref(), "GITEA_HOST").as_ref(),
+        env_parse(args.gitea_ip, "GITEA_IP")?.as_ref(),
         "--gitea-host and --gitea-ip must be supplied together",
     )?
     .map(|(h, ip)| parse_pinned_gitea(&h, ip, gitea_port))
     .transpose()?;
     Ok((vault, pinned_gitea))
-}
-
-fn env_nonempty(suffix: &str) -> Option<String> {
-    std::env::var(format!("CHECKLIST_INTEGRATION_EDGE_{suffix}"))
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-}
-
-fn env_parse<T: std::str::FromStr>(
-    cli: Option<T>,
-    suffix: &str,
-) -> Result<Option<T>, &'static str> {
-    if let Some(val) = cli {
-        return Ok(Some(val));
-    }
-    env_nonempty(suffix)
-        .map(|raw| {
-            raw.trim()
-                .parse::<T>()
-                .map_err(|_| "invalid environment configuration value")
-        })
-        .transpose()
-}
-
-fn env_opt<T: Clone + From<String>>(cli: &Option<T>, suffix: &str) -> Option<T> {
-    cli.clone().or_else(|| env_nonempty(suffix).map(T::from))
-}
-
-fn opt_pair<A: Clone, B: Clone>(
-    a: &Option<A>,
-    b: &Option<B>,
-    err: &'static str,
-) -> Result<Option<(A, B)>, &'static str> {
-    match (a, b) {
-        (Some(a), Some(b)) => Ok(Some((a.clone(), b.clone()))),
-        (None, None) => Ok(None),
-        _ => Err(err),
-    }
-}
-
-fn parse_pinned_gitea(
-    host: &str,
-    ip: IpAddr,
-    port: u16,
-) -> Result<PinnedGiteaTarget, &'static str> {
-    let host = host.trim().to_ascii_lowercase();
-    if host.is_empty() || port == 0 {
-        return Err("pinned Gitea host and nonzero port are required");
-    }
-    Ok(PinnedGiteaTarget { host, ip, port })
-}
-
-/// Read a private secret/key file enforcing regular-file type, size bound and mode 0600 on Unix.
-pub fn read_private_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, KeyFileError> {
-    read_checked_file(path, max_bytes, true)
-}
-
-/// Read a non-secret PEM/CA bundle file enforcing regular-file type and size bound.
-pub fn read_public_pem_file(path: &Path) -> Result<Vec<u8>, KeyFileError> {
-    read_checked_file(path, MAX_PEM_FILE_BYTES, false)
-}
-
-fn read_checked_file(
-    path: &Path,
-    max_bytes: usize,
-    private: bool,
-) -> Result<Vec<u8>, KeyFileError> {
-    let link = fs::symlink_metadata(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => KeyFileError::Missing,
-        _ => KeyFileError::Io,
-    })?;
-    if !link.file_type().is_file() {
-        return Err(KeyFileError::NotRegularFile);
-    }
-    let file = File::open(path).map_err(|_| KeyFileError::Io)?;
-    let meta = file.metadata().map_err(|_| KeyFileError::Io)?;
-    if !meta.is_file() {
-        return Err(KeyFileError::NotRegularFile);
-    }
-    if meta.len() > max_bytes as u64 {
-        return Err(KeyFileError::TooLarge);
-    }
-    #[cfg(unix)]
-    if private && std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
-        return Err(KeyFileError::PermissionsTooBroad);
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    let mut bytes = Vec::new();
-    file.take((max_bytes + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| KeyFileError::Io)?;
-    if bytes.len() > max_bytes {
-        return Err(KeyFileError::TooLarge);
-    }
-    Ok(bytes)
 }

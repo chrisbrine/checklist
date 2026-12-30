@@ -1,9 +1,6 @@
 use axum::body::Bytes;
+use checklist_domain::gateway_metrics::SseLineBuffer;
 use reqwest::Response;
-
-use crate::browser_protocol::cursor_valid;
-
-const MAX_FRAME: usize = 8 * 1024;
 
 pub(super) enum FrameOutcome {
     Frame(Bytes),
@@ -14,8 +11,7 @@ pub(super) enum FrameOutcome {
 pub(super) struct Frames {
     upstream: Response,
     chunk: Bytes,
-    frame: Vec<u8>,
-    line_start: usize,
+    buf: SseLineBuffer,
 }
 
 impl Frames {
@@ -23,8 +19,7 @@ impl Frames {
         Self {
             upstream,
             chunk: Bytes::new(),
-            frame: Vec::new(),
-            line_start: 0,
+            buf: SseLineBuffer::default(),
         }
     }
 
@@ -33,7 +28,7 @@ impl Frames {
     }
 
     pub(super) fn at_boundary(&self) -> bool {
-        self.frame.is_empty()
+        self.buf.is_empty()
     }
 
     pub(super) async fn read_chunk(&mut self) -> Result<bool, ()> {
@@ -59,12 +54,9 @@ impl Frames {
         if !self.read_frame_lines().await {
             return FrameOutcome::Invalid;
         }
-        let frame = std::mem::take(&mut self.frame);
-        self.line_start = 0;
-        if valid_frame(&frame) {
-            FrameOutcome::Frame(Bytes::from(frame))
-        } else {
-            FrameOutcome::Invalid
+        match self.buf.take_validated() {
+            Some(frame) => FrameOutcome::Frame(Bytes::from(frame)),
+            None => FrameOutcome::Invalid,
         }
     }
 
@@ -74,101 +66,35 @@ impl Frames {
         }
         match self.read_chunk().await {
             Ok(true) => None,
-            Ok(false) if self.frame.is_empty() => Some(FrameOutcome::Eof),
+            Ok(false) if self.buf.is_empty() => Some(FrameOutcome::Eof),
             Ok(false) | Err(()) => Some(FrameOutcome::Invalid),
         }
     }
 
     async fn read_frame_lines(&mut self) -> bool {
         loop {
-            match self.line() {
-                None => return false,
+            match self.step_line().await {
                 Some(true) => return true,
-                Some(false) if !self.needs_chunk() => continue,
-                Some(false) if !matches!(self.read_chunk().await, Ok(true)) => return false,
                 Some(false) => continue,
+                None => return false,
             }
         }
     }
 
-    fn line(&mut self) -> Option<bool> {
-        let end = self
-            .chunk
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .map_or(self.chunk.len(), |i| i + 1);
-        if end > MAX_FRAME - self.frame.len() {
-            return None;
+    async fn step_line(&mut self) -> Option<bool> {
+        let (used, done) = self.buf.consume_line(&self.chunk)?;
+        let _ = self.chunk.split_to(used);
+        if done {
+            return Some(true);
         }
-        self.frame.extend_from_slice(&self.chunk.split_to(end));
-        Some(end != 0 && self.frame.last() == Some(&b'\n') && self.finish_line())
-    }
-
-    fn finish_line(&mut self) -> bool {
-        let line = &self.frame[self.line_start..];
-        self.line_start = self.frame.len();
-        matches!(line, b"\n" | b"\r\n")
+        let ok = !self.needs_chunk() || matches!(self.read_chunk().await, Ok(true));
+        ok.then_some(false)
     }
 }
 
+#[cfg(test)]
 fn valid_frame(frame: &[u8]) -> bool {
-    if !frame.ends_with(b"\n\n") && !frame.ends_with(b"\n\r\n") {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(frame) else {
-        return false;
-    };
-    if text
-        .bytes()
-        .any(|byte| byte.is_ascii_control() && !matches!(byte, b'\n' | b'\r'))
-    {
-        return false;
-    }
-    if matches!(text, ": heartbeat\n\n" | ": heartbeat\r\n\r\n") {
-        return true;
-    }
-    parse_event(text)
-}
-
-fn parse_event(text: &str) -> bool {
-    let mut event = None;
-    let mut id = None;
-    let mut data = None;
-    for line in text.lines().take_while(|line| !line.is_empty()) {
-        let Some((key, value)) = line.split_once(':') else {
-            return false;
-        };
-        let value = value.strip_prefix(' ').unwrap_or(value);
-        let slot = match key {
-            "event" => &mut event,
-            "id" => &mut id,
-            "data" => &mut data,
-            _ => return false,
-        };
-        if slot.replace(value).is_some() || value.contains('\r') {
-            return false;
-        }
-    }
-    event_fields_valid(event, id, data)
-}
-
-fn event_fields_valid(event: Option<&str>, id: Option<&str>, data: Option<&str>) -> bool {
-    match (event, data) {
-        (Some("change"), Some(data)) => {
-            id.is_some_and(cursor_valid)
-                && crate::wire::decode::<crate::browser_protocol::dto::Change>(data.as_bytes())
-                    .is_ok_and(|change| change.valid())
-        }
-        (Some("ready"), Some(data)) => id.is_some_and(cursor_valid) && data == "{}",
-        (Some("reset"), Some(data)) => {
-            id.is_none()
-                && matches!(
-                    data,
-                    r#"{"reason":"scope_or_window_changed"}"# | r#"{"reason":"CURSOR_RESET"}"#
-                )
-        }
-        _ => false,
-    }
+    checklist_domain::gateway_metrics::valid_browser_sse_frame(frame)
 }
 
 #[cfg(test)]

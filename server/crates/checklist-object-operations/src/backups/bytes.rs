@@ -173,17 +173,25 @@ impl ExactStorage {
 
     pub(super) async fn open(&self, obj: &StoredObject) -> Res<(ByteStream, String)> {
         self.require(&obj.locator)?;
+        let started = std::time::Instant::now();
         let req = self
             .s3()?
             .get_object()
             .bucket(&self.bucket)
             .key(obj.locator.key());
-        let resp = req.send().await.map_err(|e| {
-            match e.as_service_error().is_some_and(|s| s.is_no_such_key()) {
-                true => backend::Error::Missing,
-                false => backend::Error::Store,
-            }
-        })?;
+        let sent = req.send().await;
+        backend::metrics::record_s3_op(
+            backend::metrics::S3Op::Get,
+            sent.is_ok(),
+            started.elapsed(),
+        );
+        let resp =
+            sent.map_err(
+                |e| match e.as_service_error().is_some_and(|s| s.is_no_such_key()) {
+                    true => backend::Error::Missing,
+                    false => backend::Error::Store,
+                },
+            )?;
         let len = resp.content_length().and_then(|n| u64::try_from(n).ok());
         if len != Some(obj.proof.bytes) || resp.content_range().is_some() {
             return Err(Error::Unproved);
@@ -206,12 +214,19 @@ impl ExactStorage {
         if let StorageBackend::BackupRoot(root) = &self.backend {
             return root.remove_batch(std::slice::from_ref(loc)).await;
         }
+        let started = std::time::Instant::now();
         let req = self
             .s3()?
             .delete_object()
             .bucket(&self.bucket)
             .key(loc.key());
-        req.send().await.map(|_| ()).map_err(s3_err)
+        let res = req.send().await;
+        backend::metrics::record_s3_op(
+            backend::metrics::S3Op::Delete,
+            res.is_ok(),
+            started.elapsed(),
+        );
+        res.map(|_| ()).map_err(s3_err)
     }
 
     fn obj(locator: Locator, proof: FileProof) -> StoredObject {
@@ -265,7 +280,10 @@ impl ExactStorage {
             .key(loc.key())
             .if_none_match("*")
             .checksum_sha256(&sha);
-        if let Ok(r) = req.body(ByteStream::from(bytes.to_vec())).send().await
+        let started = std::time::Instant::now();
+        let res = req.body(ByteStream::from(bytes.to_vec())).send().await;
+        backend::metrics::record_s3_op(backend::metrics::S3Op::Put, res.is_ok(), started.elapsed());
+        if let Ok(r) = res
             && r.e_tag().is_some()
             && r.checksum_sha256() == Some(sha.as_str())
         {
@@ -284,11 +302,11 @@ impl ExactStorage {
         if !self.absent(loc).await? {
             return Err(Error::Changed);
         }
+        let started = std::time::Instant::now();
         let req = self.s3()?.put_object().bucket(&self.bucket).key(loc.key());
-        req.body(ByteStream::from(bytes.to_vec()))
-            .send()
-            .await
-            .map_err(s3_err)?;
+        let res = req.body(ByteStream::from(bytes.to_vec())).send().await;
+        backend::metrics::record_s3_op(backend::metrics::S3Op::Put, res.is_ok(), started.elapsed());
+        res.map_err(s3_err)?;
         self.verify(&Self::obj(loc.clone(), proof)).await?;
         Ok(proof)
     }

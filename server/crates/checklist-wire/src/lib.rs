@@ -13,6 +13,8 @@ pub use checklist_wire_communication::{
     semantics_validation, wake_context,
 };
 pub use checklist_wire_reads::{browser_selector, json_input, protocol};
+#[cfg(not(target_arch = "wasm32"))]
+pub use checklist_wire_reads::{gateway_metrics, metrics};
 pub mod error_recovery;
 pub mod evidence_wire;
 pub mod mcp_recovery_targets;

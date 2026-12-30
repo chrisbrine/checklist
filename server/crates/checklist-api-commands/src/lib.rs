@@ -24,6 +24,7 @@ use checklist_api::base::{
     framing::JsonFrame,
     limits::{ORDINARY_FRAME_BYTES, check_review_input, command_body_limit, command_decode_budget},
 };
+use checklist_api_registry_core::metrics::{RefusalSurface, command_span, server_metrics};
 use checklist_api_registry_core::{
     AwaitedReceipt, Input, ReceiptWaitDeadline, RegistryCore, RegistryDispatch, auth_status_code,
     bearer, build_mutation, command_refusal_wire, mutation_headers, single,
@@ -36,6 +37,7 @@ use futures_util::future::BoxFuture;
 use routes::{command_status, operation, operation_wait};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
+use tracing::Instrument as _;
 
 #[derive(Clone)]
 pub(crate) struct Commands(pub(crate) RegistryCore);
@@ -109,6 +111,7 @@ async fn command(
     Path(method): Path<String>,
     request: Request,
 ) -> Response {
+    let span = command_span(&method);
     let (parts, body) = request.into_parts();
     let (mut command_id, mut scope_info) = (None, (None::<String>, None::<&'static str>));
     let result = run_command(
@@ -118,14 +121,17 @@ async fn command(
         &mut command_id,
         &mut scope_info,
     )
+    .instrument(span.clone())
     .await;
-    command_response(
+    let res = command_response(
         &routes.core,
         &parts.extensions,
         (&method, scope_info),
         result,
         command_id,
-    )
+    );
+    span.record("status", res.status().as_u16());
+    res
 }
 
 async fn run_command(
@@ -235,6 +241,7 @@ fn command_error_response(
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        server_metrics().record_refusal(RefusalSurface::Command, &code);
         attach_http_error(&mut wire, &code, &ctx);
         return core.json(ext, &wire, StatusCode::CONFLICT);
     }
@@ -249,6 +256,7 @@ fn refused_command_response(
 ) -> Response {
     let (status, code, details, contention) = match error {
         ReadError::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) => {
+            server_metrics().record_refusal(RefusalSurface::Command, "RECEIPT_UNAVAILABLE");
             return store_receipt_refusal_response(
                 &command_id,
                 (cause.code(), cause.sqlstate()),
@@ -267,6 +275,7 @@ fn refused_command_response(
         }
         ReadError::Rule(code, details) => (rule_status(code), code, details, false),
     };
+    server_metrics().record_refusal(RefusalSurface::Command, code);
     let mut wire = json!({"error":{"code":code,"details":details}});
     if code == "STORE_UNAVAILABLE"
         && let Some(id) = ctx.command_id

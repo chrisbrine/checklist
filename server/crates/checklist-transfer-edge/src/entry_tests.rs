@@ -45,6 +45,23 @@ fn accept_error_classification_and_backoff_are_bounded() {
     assert_eq!(*seq.last().unwrap(), ACCEPT_BACKOFF_MAX);
 }
 
+#[test]
+fn operator_listen_addr_parser_enforces_loopback() {
+    assert_eq!(parse_operator_listen_addr("").unwrap(), None);
+    assert_eq!(
+        parse_operator_listen_addr("127.0.0.1:9103").unwrap(),
+        Some("127.0.0.1:9103".parse().unwrap())
+    );
+    assert_eq!(
+        parse_operator_listen_addr("0.0.0.0:9103"),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        parse_operator_listen_addr("10.0.0.5:9103"),
+        Err(Error::Unavailable)
+    );
+}
+
 #[tokio::test]
 async fn serve_control_recovers_from_transient_accept_errors_and_exits_on_fatal() {
     let (sender, receiver) = UnixStream::pair().unwrap();

@@ -1,4 +1,15 @@
-use axum::{Router, serve::Listener};
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+    serve::Listener,
+};
+use checklist_domain::{
+    gateway_metrics::GatewayMetrics,
+    metrics::{PROMETHEUS_CONTENT_TYPE, valid_operator_metrics_request},
+};
 use std::{
     future::{Future, IntoFuture},
     io,
@@ -33,22 +44,73 @@ pub(crate) async fn serve(gateway: Gateway) -> Result<()> {
         peer: gateway.config.caddy_peer_ip,
     };
     let stopping = gateway.stopping.clone();
-    let app = Router::new()
-        .fallback(dispatch)
-        .with_state(Arc::new(gateway));
+    let op_listener = match gateway.config.operator_listen_addr {
+        Some(addr) => Some(
+            TcpListener::bind(addr)
+                .await
+                .map_err(|_| Failure("cannot bind operator listener"))?,
+        ),
+        None => None,
+    };
+    let gateway = Arc::new(gateway);
+    let op_task = op_listener.map(|l| spawn_operator(l, Arc::clone(&gateway.metrics), &stopping));
+    let app = Router::new().fallback(dispatch).with_state(gateway);
     let mut terminate =
         signal(SignalKind::terminate()).map_err(|_| Failure("cannot watch SIGTERM"))?;
     let server = axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
         .with_graceful_shutdown(stopping.clone().cancelled_owned());
     let mut server = std::pin::pin!(server.into_future());
-    tokio::select! {
-        _result = &mut server => return _result.map_err(|_| Failure("private ingress failed")),
-        _ = terminate.recv() => {},
-        _ = tokio::signal::ctrl_c() => {},
-    }
+    let outcome = tokio::select! {
+        res = &mut server => res.map_err(|_| Failure("private ingress failed")),
+        _ = terminate.recv() => Ok(()),
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    };
     stopping.cancel();
-    let _ = tokio::time::timeout(WRITE_TIME, &mut server).await;
-    Ok(())
+    if outcome.is_ok() {
+        let _ = tokio::time::timeout(WRITE_TIME, &mut server).await;
+    }
+    if let Some(task) = op_task {
+        let _ = tokio::time::timeout(WRITE_TIME, task).await;
+    }
+    outcome
+}
+
+fn spawn_operator(
+    listener: TcpListener,
+    metrics: Arc<GatewayMetrics>,
+    stopping: &CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let stop = stopping.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, operator_router(metrics))
+            .with_graceful_shutdown(stop.cancelled_owned())
+            .await;
+    })
+}
+
+pub(crate) fn operator_router(metrics: Arc<GatewayMetrics>) -> Router {
+    Router::new()
+        .route("/metrics", get(operator_metrics))
+        .with_state(metrics)
+}
+
+async fn operator_metrics(State(m): State<Arc<GatewayMetrics>>, req: Request) -> Response {
+    let (uri, hdrs) = (req.uri(), req.headers());
+    let len = hdrs
+        .get(header::CONTENT_LENGTH)
+        .map(axum::http::HeaderValue::as_bytes);
+    if !valid_operator_metrics_request(
+        uri.query().is_some(),
+        hdrs.contains_key(header::TRANSFER_ENCODING),
+        len,
+    ) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let meta = [
+        (header::CONTENT_TYPE, PROMETHEUS_CONTENT_TYPE),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    (meta, m.render_prometheus()).into_response()
 }
 
 struct Ingress {

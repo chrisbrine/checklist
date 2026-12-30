@@ -106,6 +106,7 @@ impl FrontierState {
         self.batches.push_back(batch);
         while self.batches.len() > MAX_BATCHES {
             self.batches.pop_front();
+            crate::metrics::server_metrics().record_sse_lag();
         }
     }
 

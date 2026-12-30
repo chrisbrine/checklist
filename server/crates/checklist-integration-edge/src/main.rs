@@ -93,12 +93,37 @@ async fn run_server(args: &edge::CliArgs) -> Result<(), String> {
     let svc = build_edge_service(&cfg)?;
     let listener = TcpListener::bind(cfg.listen)
         .map_err(|_| "failed to bind integration edge listener".to_owned())?;
+    let op_listener = cfg
+        .operator_listen
+        .map(|addr| {
+            TcpListener::bind(addr)
+                .map_err(|_| "failed to bind integration edge operator listener".to_owned())
+        })
+        .transpose()?;
     let handle = Handle::<SocketAddr>::new();
     spawn_shutdown_watcher(Arc::clone(&svc), handle.clone());
+    if let Some(op) = op_listener {
+        spawn_operator_listener(op, Arc::clone(&svc), handle.clone());
+    }
     tracing::info!(target: "checklist_integration_edge::lifecycle", "integration edge listening");
     edge::serve_edge(listener, tls, svc, handle)
         .await
         .map_err(|_| "integration edge listener exited with error".to_owned())
+}
+
+#[cfg(not(test))]
+fn spawn_operator_listener(
+    op: TcpListener,
+    svc: Arc<edge::EdgeService>,
+    handle: Handle<SocketAddr>,
+) {
+    let app = edge::EdgeService::operator_router(svc);
+    tokio::spawn(async move {
+        let Ok(server) = axum_server::from_tcp(op) else {
+            return;
+        };
+        let _ = server.handle(handle).serve(app.into_make_service()).await;
+    });
 }
 
 fn build_edge_service(cfg: &edge::EdgeConfig) -> Result<Arc<edge::EdgeService>, String> {

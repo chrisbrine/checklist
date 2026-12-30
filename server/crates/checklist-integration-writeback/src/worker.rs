@@ -12,6 +12,7 @@ mod precheck;
 use std::sync::Arc;
 
 use checklist_integration_core::IntegrationProviderRegistry;
+use checklist_integration_edge::metrics::{IntegrationWorkKind, set_integration_queue_depth};
 use checklist_store_integrations::{
     ActionContextBatch, IntegrationActionRecord, IntegrationStore, IntegrationStoreError,
 };
@@ -94,6 +95,10 @@ impl<E: EdgeActionExecutor> WritebackOutboxWorker<E> {
             leased: leased.len(),
             ..WritebackDrainSummary::default()
         };
+        set_integration_queue_depth(
+            IntegrationWorkKind::Writeback,
+            i64::try_from(leased.len()).unwrap_or(i64::MAX),
+        );
         if leased.is_empty() {
             return Ok(summary);
         }
@@ -101,6 +106,11 @@ impl<E: EdgeActionExecutor> WritebackOutboxWorker<E> {
         for idx in 0..leased.len() {
             self.process_leased_isolated(&attempt_owner, &leased[idx..], &batch_ctx, &mut summary)
                 .await?;
+            let remaining = leased.len().saturating_sub(idx + 1);
+            set_integration_queue_depth(
+                IntegrationWorkKind::Writeback,
+                i64::try_from(remaining).unwrap_or(i64::MAX),
+            );
         }
         Ok(summary)
     }

@@ -2,8 +2,11 @@
 
 use super::{
     Events, RESET,
-    frontier::{LeaderGuard, WaitOutcome, is_shutting_down, split_frame, wait_for_wake_or_heartbeat},
+    frontier::{
+        LeaderGuard, WaitOutcome, is_shutting_down, split_frame, wait_for_wake_or_heartbeat,
+    },
 };
+use crate::metrics::{SseStreamGuard, server_metrics};
 use axum::body::Bytes;
 use checklist_api_base::stream::{BrowserStream, HEARTBEAT, SEND_BUDGET, StreamAuthority};
 use checklist_store_activity_service::activity::{EventPage, Start, StreamWakeScope};
@@ -20,6 +23,7 @@ pub(super) struct Stream<A> {
     pub(super) auth: Arc<A>,
     pub(super) transport: StreamAuthority,
     pub(super) _permit: OwnedSemaphorePermit,
+    pub(super) _sse_guard: SseStreamGuard,
     pub(super) wake: Option<watch::Receiver<()>>,
     pub(super) shutdown: Option<watch::Receiver<bool>>,
     pub(super) page: Option<EventPage>,
@@ -52,6 +56,7 @@ impl<A: AuthorizeActivity> Stream<A> {
             .yielded_at
             .is_some_and(|sent| sent.elapsed() >= SEND_BUDGET)
         {
+            server_metrics().record_sse_lag();
             return None;
         }
         loop {
@@ -113,6 +118,7 @@ impl<A: AuthorizeActivity> Stream<A> {
         };
         self.transport.set_fresh_verification(true);
         self.yielded_at = Some(Instant::now());
+        server_metrics().record_sse_event_sent();
         Some(frame)
     }
 
@@ -165,6 +171,9 @@ impl<A: AuthorizeActivity> Stream<A> {
     fn stop(&mut self, error: Error) -> Option<Bytes> {
         self.pending = Bytes::new();
         self.closed = true;
+        if matches!(error, Error::CursorReset) {
+            server_metrics().record_sse_lag();
+        }
         (self.browser.is_none() && matches!(error, Error::CursorReset)).then(|| {
             Bytes::from(format!(
                 "event: reset\ndata: {{\"reason\":\"{RESET}\"}}\n\n"

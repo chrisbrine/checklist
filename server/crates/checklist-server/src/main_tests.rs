@@ -49,11 +49,21 @@ fn linux_jemalloc_conf_sets_target_safe_decay_and_bounded_arenas() {
         .expect("NUL-terminated jemalloc conf")
         .to_str()
         .expect("UTF-8 jemalloc conf");
-    #[cfg(not(target_env = "musl"))]
+    #[cfg(all(not(target_env = "musl"), not(feature = "jemalloc-profiling")))]
     assert_eq!(
         conf,
         "background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4"
     );
-    #[cfg(target_env = "musl")]
+    #[cfg(all(not(target_env = "musl"), feature = "jemalloc-profiling"))]
+    assert_eq!(
+        conf,
+        "background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4,prof:true,prof_active:false,lg_prof_sample:19"
+    );
+    #[cfg(all(target_env = "musl", not(feature = "jemalloc-profiling")))]
     assert_eq!(conf, "dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4");
+    #[cfg(all(target_env = "musl", feature = "jemalloc-profiling"))]
+    assert_eq!(
+        conf,
+        "dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4,prof:true,prof_active:false,lg_prof_sample:19"
+    );
 }

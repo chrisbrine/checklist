@@ -74,6 +74,8 @@ pub(super) struct Settings {
     backup_interval_hours: Option<u16>,
     /// Send the notes of the work health check. Without it the check only keeps its state.
     work_health_notes: bool,
+    pub jemalloc_profiling: bool,
+    pub jemalloc_profile_dir: Option<PathBuf>,
 }
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
@@ -105,11 +107,12 @@ impl Settings {
             .extract()
             .map_err(|_| "invalid server configuration")?;
         settings.validate()?;
+        settings.validate_profiling()?;
         settings.validate_browser()?;
         settings.backup_schedule()?;
         Ok(settings)
     }
-    fn validate(&self) -> Result<(), &'static str> {
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
         if !self.operator_listen_addr.ip().is_loopback() {
             return Err("operator listener must bind to loopback");
         }

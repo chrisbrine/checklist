@@ -6,6 +6,8 @@ mod handlers;
 #[cfg(test)]
 mod hardening_tests;
 mod http_io;
+#[cfg(test)]
+mod metrics_tests;
 mod oauth;
 mod staging;
 #[cfg(test)]
@@ -21,7 +23,7 @@ use crate::{
     protocol::{
         ConsumeHandleRequest, ConsumeHandleResponse, EdgeExecuteRequest, EdgeExecuteResponse,
         EdgeHealthResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH, ROUTE_HEALTH_LIVE,
-        ROUTE_HEALTH_READY, ROUTE_REFRESH_OAUTH, ROUTE_STAGE_CREDENTIAL,
+        ROUTE_HEALTH_READY, ROUTE_METRICS, ROUTE_REFRESH_OAUTH, ROUTE_STAGE_CREDENTIAL,
         ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY, encode_ciphertext_b64,
     },
     rate_limit::RateLimitScheduler,
@@ -114,6 +116,7 @@ impl EdgeService {
             .route(ROUTE_HEALTH_LIVE, get(h::handle_health_live))
             .route(ROUTE_HEALTH_READY, get(h::handle_health_ready))
             .route(ROUTE_HEALTH, get(h::handle_internal_health))
+            .route(ROUTE_METRICS, get(h::handle_internal_metrics))
             .route(ROUTE_STAGE_CREDENTIAL, post(h::handle_stage_credential))
             .route(ROUTE_CONSUME_HANDLE, post(h::handle_consume_handle))
             .route(ROUTE_EXECUTE, post(h::handle_execute))
@@ -126,6 +129,14 @@ impl EdgeService {
             .fallback(h::handle_not_found)
             .layer(DefaultBodyLimit::max(MAX_BODY_LIMIT))
             .with_state(service)
+    }
+    pub fn operator_router(service: Arc<Self>) -> Router {
+        Router::new()
+            .route("/metrics", get(handlers::handle_operator_metrics))
+            .with_state(service)
+    }
+    pub fn metrics(&self) -> Arc<crate::metrics::EdgeMetrics> {
+        self.egress.metrics()
     }
     pub fn health(&self) -> EdgeHealthResponse {
         let ready = self.is_ready();

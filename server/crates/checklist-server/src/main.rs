@@ -7,11 +7,32 @@ use std::path::PathBuf;
 #[cfg(all(not(test), target_os = "linux"))]
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+#[cfg(all(
+    target_os = "linux",
+    not(target_env = "musl"),
+    not(feature = "jemalloc-profiling")
+))]
 const LINUX_JEMALLOC_CONF: &[u8; 73] =
     b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4\0";
-#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[cfg(all(
+    target_os = "linux",
+    not(target_env = "musl"),
+    feature = "jemalloc-profiling"
+))]
+const LINUX_JEMALLOC_CONF: &[u8; 119] = b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4,prof:true,prof_active:false,lg_prof_sample:19\0";
+#[cfg(all(
+    target_os = "linux",
+    target_env = "musl",
+    not(feature = "jemalloc-profiling")
+))]
 const LINUX_JEMALLOC_CONF: &[u8; 50] = b"dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4\0";
+#[cfg(all(
+    target_os = "linux",
+    target_env = "musl",
+    feature = "jemalloc-profiling"
+))]
+const LINUX_JEMALLOC_CONF: &[u8; 96] =
+    b"dirty_decay_ms:1000,muzzy_decay_ms:2000,narenas:4,prof:true,prof_active:false,lg_prof_sample:19\0";
 #[cfg(all(not(test), target_os = "linux"))]
 #[unsafe(export_name = "_rjem_malloc_conf")]
 #[used]

@@ -6,7 +6,7 @@ pub mod config;
 pub mod credentials;
 pub mod egress;
 use checklist_integration_bridge::error_mapping;
-pub use checklist_integration_bridge::{error, protocol};
+pub use checklist_integration_bridge::{error, metrics, protocol};
 pub mod logging;
 pub mod rate_limit;
 pub mod server;
@@ -43,11 +43,11 @@ pub use protocol::{
     EdgeExecuteRequest, EdgeExecuteResponse, EdgeHealthResponse, EdgeOperation,
     EdgeOperationResult, ManagedAttachmentTarget, ProvisionWebhookSecretRequest,
     ProvisionWebhookSecretResponse, ROUTE_CONSUME_HANDLE, ROUTE_EXECUTE, ROUTE_HEALTH,
-    ROUTE_HEALTH_LIVE, ROUTE_HEALTH_READY, ROUTE_REFRESH_OAUTH, ROUTE_STAGE_CREDENTIAL,
-    ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY, RefreshOAuthRequest,
-    RefreshOAuthResponse, SavedOAuthCiphertext, StageCredentialRequest, StageCredentialResponse,
-    StageMethodKind, VerifyWebhookNudgeRequest, VerifyWebhookNudgeResponse, decode_ciphertext_b64,
-    encode_ciphertext_b64,
+    ROUTE_HEALTH_LIVE, ROUTE_HEALTH_READY, ROUTE_METRICS, ROUTE_REFRESH_OAUTH,
+    ROUTE_STAGE_CREDENTIAL, ROUTE_WEBHOOK_SECRET_PROVISION, ROUTE_WEBHOOK_VERIFY,
+    RefreshOAuthRequest, RefreshOAuthResponse, SavedOAuthCiphertext, StageCredentialRequest,
+    StageCredentialResponse, StageMethodKind, VerifyWebhookNudgeRequest,
+    VerifyWebhookNudgeResponse, decode_ciphertext_b64, encode_ciphertext_b64,
 };
 pub use rate_limit::{
     MAX_CONCURRENT_PER_PROVIDER, RateLimitPermit, RateLimitScheduler, ResponseRateHeaders,

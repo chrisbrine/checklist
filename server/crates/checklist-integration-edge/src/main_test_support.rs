@@ -81,6 +81,7 @@ pub(crate) fn make_cfg(
     write_mode(&bridge, &[0x55u8; 32], 0o600);
     edge::EdgeConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        operator_listen: None,
         server_id: Uuid::new_v4(),
         store_incarnation: Uuid::new_v4(),
         integration_key_file: key,

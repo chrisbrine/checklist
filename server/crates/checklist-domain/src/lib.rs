@@ -5,6 +5,8 @@ pub use checklist_wire::{
     evidence_wire, json_input, my_work_cursor, protocol, review_findings, source_capture,
 };
 #[cfg(feature = "native")]
+pub use checklist_wire::{gateway_metrics, metrics};
+#[cfg(feature = "native")]
 pub mod catalog_rules;
 pub mod mcp_result_format;
 /// Maximum byte range length for managed object reads (8 MiB).

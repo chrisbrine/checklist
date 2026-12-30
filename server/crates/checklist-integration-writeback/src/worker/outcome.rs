@@ -4,7 +4,10 @@ use checklist_integration_core::{
     ActionAppliedVia, ActionReceiptState, ExternalActionKind, ExternalActionReceipt,
     IntegrationProviderRegistry, IntegrationReasonCode, NormalizedExternalState,
 };
-use checklist_integration_edge::EdgeClientError;
+use checklist_integration_edge::{
+    EdgeClientError,
+    metrics::{IntegrationWorkKind, IntegrationWorkOutcome, record_integration_work},
+};
 use checklist_store_integrations::{
     ActionOutboxState, ConnectionState, ExternalItemRecord, IntegrationActionRecord,
     IntegrationStore, LinkHealthState, UpdateItemObservationInput,
@@ -47,6 +50,15 @@ pub(super) async fn handle_receipt(
 ) -> Result<(), WritebackError> {
     let (action, item, receipt) = inputs;
     record_terminal_receipt(store, lease_owner, action, receipt, summary).await?;
+    let outcome = match receipt.state {
+        ActionReceiptState::Applied | ActionReceiptState::Skipped => IntegrationWorkOutcome::Ok,
+        ActionReceiptState::Failed | ActionReceiptState::Pending => IntegrationWorkOutcome::Error,
+    };
+    record_integration_work(
+        &item.identity.provider_id,
+        IntegrationWorkKind::Writeback,
+        outcome,
+    );
     if receipt.state == ActionReceiptState::Applied {
         sync_applied_item_state(store, registry, action.action_kind, item, receipt.at).await?;
     } else if receipt.applied_via == Some(ActionAppliedVia::ItemGone)
@@ -75,6 +87,16 @@ pub(super) async fn handle_edge_error(
         retry_after_secs,
     } = disposition
     {
+        let metric_outcome = if reason_code == IntegrationReasonCode::RateLimited {
+            IntegrationWorkOutcome::RateLimited429
+        } else {
+            IntegrationWorkOutcome::Retry
+        };
+        record_integration_work(
+            &item.identity.provider_id,
+            IntegrationWorkKind::Writeback,
+            metric_outcome,
+        );
         return handle_transient_error(
             store,
             lease_owner,
@@ -84,6 +106,11 @@ pub(super) async fn handle_edge_error(
         )
         .await;
     }
+    record_integration_work(
+        &item.identity.provider_id,
+        IntegrationWorkKind::Writeback,
+        IntegrationWorkOutcome::Error,
+    );
     let receipt = apply_permanent_disposition(store, action, item, disposition, now).await?;
     record_terminal_receipt(store, lease_owner, action, &receipt, summary).await
 }

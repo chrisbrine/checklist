@@ -18,6 +18,7 @@ use checklist_integration_core::{
 };
 use checklist_integration_edge::{
     EdgeCredentialInput, EdgeExecuteRequest, EdgeOperation, EdgeOperationResult,
+    metrics::{IntegrationWorkKind, IntegrationWorkOutcome, record_integration_work},
 };
 use checklist_store_integrations::{
     CheckRunLinkResult, ConnectionState, IntegrationLinkRecord, LinkHealthState,
@@ -75,12 +76,23 @@ pub(crate) async fn execute_single_link(
     };
     tallies.high_water = link.cursor_state.since_timestamp;
     if let Some(failure) = run_link_pages(exec, &target, tallies).await? {
+        let outcome = if failure.reason_code == IntegrationReasonCode::RateLimited {
+            IntegrationWorkOutcome::RateLimited429
+        } else {
+            IntegrationWorkOutcome::Error
+        };
+        record_integration_work(&link.provider_id, IntegrationWorkKind::Intake, outcome);
         exec.runner
             .wait_for_write_admission(exec.run_id, exec.project_id, exec.links_total)
             .await?;
         apply_link_failure_health(exec.runner.store(), link, &failure).await;
         return Ok(link_result(link, tallies, Some(failure.reason_code)));
     }
+    record_integration_work(
+        &link.provider_id,
+        IntegrationWorkKind::Intake,
+        IntegrationWorkOutcome::Ok,
+    );
     Ok(link_result(link, tallies, None))
 }
 

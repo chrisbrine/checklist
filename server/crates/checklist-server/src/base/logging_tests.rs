@@ -13,7 +13,7 @@ use tracing::log;
 use tracing_subscriber::{EnvFilter, util::SubscriberInitExt};
 
 #[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Capture(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Capture {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -27,7 +27,7 @@ impl std::io::Write for Capture {
 }
 
 impl Capture {
-    fn lines(&self) -> Vec<Value> {
+    pub(super) fn lines(&self) -> Vec<Value> {
         let output = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
         output
             .lines()

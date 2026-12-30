@@ -2,6 +2,7 @@
 
 mod keys;
 mod maintenance;
+pub mod metrics;
 mod signing;
 
 use aws_sdk_s3::{
@@ -112,17 +113,19 @@ pub(crate) async fn head_verified_etag(
     bytes: u64,
     sha256: &[u8; 32],
 ) -> Result<String, Error> {
+    let started = std::time::Instant::now();
     let req = client.head_object().bucket(loc.bucket()).key(loc.key());
     let resp = req
         .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
         .send()
-        .await
-        .map_err(
-            |e| match e.as_service_error().is_some_and(|s| s.is_not_found()) {
-                true => Error::Missing,
-                false => Error::Store,
-            },
-        )?;
+        .await;
+    metrics::record_s3_op(metrics::S3Op::Head, resp.is_ok(), started.elapsed());
+    let resp = resp.map_err(
+        |e| match e.as_service_error().is_some_and(|s| s.is_not_found()) {
+            true => Error::Missing,
+            false => Error::Store,
+        },
+    )?;
     let ok = resp.content_length().and_then(|n| u64::try_from(n).ok()) == Some(bytes)
         && resp
             .checksum_sha256()
@@ -134,10 +137,21 @@ pub(crate) async fn head_verified_etag(
 }
 
 pub(crate) async fn object_absent(client: &Client, loc: &Locator) -> Result<bool, Error> {
+    let started = std::time::Instant::now();
     let req = client.head_object().bucket(loc.bucket()).key(loc.key());
-    match req.send().await {
+    let res = req.send().await;
+    let not_found = res
+        .as_ref()
+        .err()
+        .is_some_and(|e| e.as_service_error().is_some_and(|s| s.is_not_found()));
+    metrics::record_s3_op(
+        metrics::S3Op::Head,
+        res.is_ok() || not_found,
+        started.elapsed(),
+    );
+    match res {
         Ok(_) => Ok(false),
-        Err(e) if e.as_service_error().is_some_and(|s| s.is_not_found()) => Ok(true),
+        Err(_) if not_found => Ok(true),
         Err(_) => Err(Error::Store),
     }
 }
@@ -148,8 +162,9 @@ pub(crate) async fn copy_object_conditional(
     dst: &Locator,
     etag: String,
 ) -> Result<(), Error> {
+    let started = std::time::Instant::now();
     let cfg = aws_sdk_s3::Config::builder().timeout_config(copy_timeout_config());
-    client
+    let res = client
         .copy_object()
         .copy_source(src.encoded_copy_source())
         .copy_source_if_match(etag)
@@ -158,8 +173,9 @@ pub(crate) async fn copy_object_conditional(
         .customize()
         .config_override(cfg)
         .send()
-        .await
-        .map_err(|_| Error::Store)?;
+        .await;
+    metrics::record_s3_op(metrics::S3Op::Copy, res.is_ok(), started.elapsed());
+    res.map_err(|_| Error::Store)?;
     Ok(())
 }
 

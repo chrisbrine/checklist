@@ -7,7 +7,7 @@ const ORIGIN: &str = "https://checklist-web.nalgrove.home.arpa:8444";
 const LOGIN: &str = "Example";
 const EDGE: &str = "illustrative-non-secret-edge-token";
 
-fn config() -> Config {
+pub(crate) fn config() -> Config {
     Config {
         allow_owner_writes: false,
         #[cfg(feature = "difftest-fixture")]
@@ -17,6 +17,7 @@ fn config() -> Config {
         object_ca_path: None,
         spool_dir: None,
         listen_addr: "172.24.0.2:8080".parse().unwrap(),
+        operator_listen_addr: None,
         caddy_peer_ip: "172.24.0.3".parse().unwrap(),
         edge_token_file: "/edge".into(),
         expected_browser_host: HOST.into(),

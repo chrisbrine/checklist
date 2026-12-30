@@ -30,6 +30,7 @@ use checklist_store_runtime::identity::ActivityAuthority;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tracing::Instrument as _;
 
 #[derive(Clone)]
 pub(crate) struct Reads(pub(crate) RegistryCore);
@@ -135,12 +136,22 @@ async fn orchestrator(State(reads): State<Reads>, request: Request) -> Response 
 }
 
 async fn bootstrap(State(reads): State<Reads>, request: Request) -> Response {
+    let span = tracing::info_span!(
+        target: "checklist_server::read",
+        "read_route",
+        route = "bootstrap",
+        status = tracing::field::Empty,
+    );
     let (parts, _) = request.into_parts();
-    let result = run_bootstrap(&reads.0, &parts).await;
-    match result {
+    let result = run_bootstrap(&reads.0, &parts)
+        .instrument(span.clone())
+        .await;
+    let response = match result {
         Ok(data) => reads.0.json(&parts.extensions, &data, StatusCode::OK),
         Err(error) => reads.0.reject(&parts.extensions, error),
-    }
+    };
+    span.record("status", response.status().as_u16());
+    response
 }
 
 async fn run_bootstrap(
@@ -178,9 +189,38 @@ async fn query(
     Path(method): Path<String>,
     request: Request,
 ) -> Response {
+    let safe_query = match method.as_str() {
+        "project_resolve"
+        | "import_receipt_get"
+        | "diagnostics_summary"
+        | "delivery_host_status"
+        | "source_execution_get"
+        | "agent_resolve"
+        | "storage_status"
+        | "task_context"
+        | "review_batch_inputs"
+        | "work_submit_prepare"
+        | "review_prepare_assessment"
+        | "work_validate"
+        | "task_find_related"
+        | "work_impact_preview"
+        | "external_item_get"
+        | "media_intake_get" => method.as_str(),
+        _ => "other",
+    };
+    let span = tracing::info_span!(
+        target: "checklist_server::read",
+        "read_query",
+        query = safe_query,
+        status = tracing::field::Empty,
+    );
     let (parts, _) = request.into_parts();
-    let result = run_query(&routes.dispatch, &parts, &method).await;
-    routes.core.read_result(&parts.extensions, result)
+    let result = run_query(&routes.dispatch, &parts, &method)
+        .instrument(span.clone())
+        .await;
+    let response = routes.core.read_result(&parts.extensions, result);
+    span.record("status", response.status().as_u16());
+    response
 }
 
 async fn run_query(

@@ -24,6 +24,8 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 sqlx = { workspace = true, features = ["uuid"] }
 tokio.workspace = true
+tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }

@@ -231,14 +231,21 @@ fn valid_bucket(bucket: &str) -> bool {
         })
 }
 pub(super) async fn object_readiness(objects: &AmazonS3) -> bool {
+    let started = std::time::Instant::now();
     let opts = PaginatedListOptions {
         max_keys: Some(1),
         ..PaginatedListOptions::default()
     };
-    objects
+    let ok = objects
         .list_paginated(Some("_checklist_readiness"), opts)
         .await
-        .is_ok()
+        .is_ok();
+    checklist_object_operations::backend::metrics::record_s3_op(
+        checklist_object_operations::backend::metrics::S3Op::List,
+        ok,
+        started.elapsed(),
+    );
+    ok
 }
 #[derive(Debug)]
 struct ProbeConnector(HttpClient);

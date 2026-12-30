@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 base64.workspace = true
+checklist-domain = { path = "../checklist-domain" }
 checklist-integration-core.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

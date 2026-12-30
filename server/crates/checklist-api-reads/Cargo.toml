@@ -25,6 +25,7 @@ futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["uuid"] }
+tracing.workspace = true
 
 [dev-dependencies]
 checklist-api-registry-core = { path = "../checklist-api-registry-core", features = ["difftest-fixture"] }

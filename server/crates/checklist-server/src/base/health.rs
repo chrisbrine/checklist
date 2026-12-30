@@ -7,6 +7,12 @@ use axum::{
     routing::get,
 };
 use checklist_api::health::Health;
+use checklist_api_registry::{
+    metrics::server_metrics,
+    profiling::{self, ProfilingControl},
+};
+use checklist_domain::metrics::PROMETHEUS_CONTENT_TYPE;
+use checklist_integration_edge::metrics::write_integration_work_metrics;
 use object_store::aws::AmazonS3;
 use sqlx::PgPool;
 use std::{
@@ -30,6 +36,7 @@ pub(super) struct Probes {
     quiescing: Arc<AtomicBool>,
     metrics: Arc<Metrics>,
     store: Option<Arc<checklist_store_runtime::Store>>,
+    profiling: ProfilingControl,
 }
 #[derive(Default)]
 struct Metrics {
@@ -47,10 +54,14 @@ impl Probes {
             quiescing: Arc::new(AtomicBool::new(false)),
             metrics: Arc::new(Metrics::default()),
             store: None,
+            profiling: ProfilingControl::default(),
         }
     }
     pub(super) fn attach_store(&mut self, store: Arc<checklist_store_runtime::Store>) {
         self.store = Some(store);
+    }
+    pub(super) fn attach_profiling(&mut self, profiling: ProfilingControl) {
+        self.profiling = profiling;
     }
     pub(super) fn start_quiescing(&self) {
         self.quiescing.store(true, Ordering::Release);
@@ -70,6 +81,7 @@ impl Probes {
             .route("/readyz", get(readiness).head(unsupported))
             .route("/metrics", get(metrics).head(unsupported))
             .with_state(self.clone())
+            .merge(profiling::routes(self.profiling.clone()))
     }
     async fn check_readiness(&self) -> Health {
         if self.quiescing.load(Ordering::Acquire) {
@@ -155,31 +167,23 @@ async fn readiness(State(probes): State<Probes>) -> impl IntoResponse {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(result))
 }
 async fn metrics(State(probes): State<Probes>) -> impl IntoResponse {
-    let mut body = format!(
-        "# TYPE checklist_health_requests_total counter\n\
-         checklist_health_requests_total{{probe=\"live\",outcome=\"ok\"}} {}\n\
-         checklist_health_requests_total{{probe=\"ready\",outcome=\"ok\"}} {}\n\
-         checklist_health_requests_total{{probe=\"ready\",outcome=\"unavailable\"}} {}\n",
-        probes.metrics.live_ok.load(Ordering::Relaxed),
-        probes.metrics.ready_ok.load(Ordering::Relaxed),
-        probes.metrics.ready_unavailable.load(Ordering::Relaxed),
+    let m = &probes.metrics;
+    let health = (
+        m.live_ok.load(Ordering::Relaxed),
+        m.ready_ok.load(Ordering::Relaxed),
+        m.ready_unavailable.load(Ordering::Relaxed),
     );
-    if let Some(store) = &probes.store {
-        use std::fmt::Write;
-        let (pool_count, pool_total, pool_max) = store.pool_begin_metrics();
-        let _ = write!(
-            body,
-            "# TYPE checklist_pool_begin_count_total counter\nchecklist_pool_begin_count_total {pool_count}\n\
-             # TYPE checklist_pool_begin_microseconds_total counter\nchecklist_pool_begin_microseconds_total {pool_total}\n\
-             # TYPE checklist_pool_begin_microseconds_max gauge\nchecklist_pool_begin_microseconds_max {pool_max}\n"
-        );
-    }
+    let mut extra = String::new();
+    write_integration_work_metrics(&mut extra);
+    let body = server_metrics().render_prometheus(
+        health,
+        probes.store.as_ref().map(|s| s.pool_begin_metrics()),
+        probes.profiling.metrics_snapshot(),
+        &extra,
+    );
     (
         [
-            (
-                header::CONTENT_TYPE,
-                "text/plain; version=0.0.4; charset=utf-8",
-            ),
+            (header::CONTENT_TYPE, PROMETHEUS_CONTENT_TYPE),
             (header::CACHE_CONTROL, "no-store"),
         ],
         body,

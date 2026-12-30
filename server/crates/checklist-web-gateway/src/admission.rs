@@ -1,80 +1,25 @@
 mod owner;
 pub(crate) use owner::{owner_upload_put, owner_write, target_valid};
 
-use crate::browser_protocol::{ReadKind, ReadPath, ReadQuery, cursor_valid, strong_etag};
+use crate::browser_protocol::{ReadQuery, strong_etag};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
-use checklist_domain::browser_write::is_owner_read_path;
+pub(crate) use checklist_domain::gateway_metrics::{
+    GatewayCaller as Caller, GatewayRoute as Route,
+};
+use checklist_domain::{
+    browser_write::is_owner_read_path,
+    gateway_metrics::{
+        recognize_gateway_read_route, strip_session_cookie, valid_edge_secret_bytes,
+        valid_last_event_id_usage,
+    },
+};
 use subtle::ConstantTimeEq;
 
 use crate::{Failure, Result, config::Config, private, wire};
 
 const FORBIDDEN: StatusCode = StatusCode::FORBIDDEN;
-const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
 pub(crate) const SESSION_COOKIE: &str = "__Host-checklist-session";
 pub(crate) const HEALTH_PATH: &str = "/_health/ready";
-
-#[derive(Clone, Copy)]
-pub(crate) enum Route {
-    Session,
-    Projects,
-    Bootstrap,
-    Read(ReadKind),
-    OwnerRead,
-    Events,
-}
-
-impl Route {
-    fn kind(self) -> Option<ReadKind> {
-        match self {
-            Self::Session | Self::Bootstrap => Some(ReadKind::Bootstrap),
-            Self::Projects => Some(ReadKind::Projects),
-            Self::Events => Some(ReadKind::Events),
-            Self::Read(kind) => Some(kind),
-            Self::OwnerRead => None,
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Session => "session",
-            Self::Projects => "projects",
-            Self::Bootstrap => "bootstrap",
-            Self::Read(_) => "scoped-read",
-            Self::OwnerRead => "owner-read",
-            Self::Events => "events",
-        }
-    }
-}
-
-impl Route {
-    /// The probe identity may only sign in, list projects and read one ticket
-    /// page and one Epic page: the fixed diagnostic reads of CL-692.
-    fn probe_allowed(self) -> bool {
-        matches!(
-            self,
-            Self::Session
-                | Self::Bootstrap
-                | Self::Projects
-                | Self::Read(ReadKind::Tickets | ReadKind::Epics)
-        )
-    }
-}
-
-/// Who the edge verified: the configured owner login or the separate probe login.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Caller {
-    Owner,
-    Probe,
-}
-
-impl Caller {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::Probe => "probe",
-        }
-    }
-}
 
 pub(crate) struct ReadRequest<'a> {
     pub(crate) route: Route,
@@ -93,15 +38,7 @@ pub(crate) fn edge_token(config: &Config) -> Result<Vec<u8>> {
     let file =
         private::open_private(&config.edge_token_file)?.ok_or(Failure("missing edge secret"))?;
     let raw = private::read_bounded(file, 257)?;
-    let token = raw.strip_suffix(b"\n").unwrap_or(&raw);
-    if !(32..=256).contains(&token.len())
-        || !token
-            .iter()
-            .all(|byte| byte.is_ascii_graphic() && *byte != b',')
-    {
-        return Err(Failure("invalid edge secret format"));
-    }
-    Ok(token.to_vec())
+    valid_edge_secret_bytes(&raw).ok_or(Failure("invalid edge secret format"))
 }
 
 pub(crate) fn edge(headers: &HeaderMap, config: &Config, token: &[u8]) -> Result<(), StatusCode> {
@@ -206,15 +143,27 @@ pub(crate) fn read<'a>(
     }
     let kind = route.kind().ok_or(FORBIDDEN)?;
     let input = ReadQuery::parse(kind, uri.query()).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let query: Vec<_> = input.pairs().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let query: Vec<_> = input
+        .pairs()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
     let validator = kind
         .cacheable(&input)
-        .then(|| singleton(headers, header::IF_NONE_MATCH.as_str()).ok().flatten())
+        .then(|| {
+            singleton(headers, header::IF_NONE_MATCH.as_str())
+                .ok()
+                .flatten()
+        })
         .flatten()
         .filter(|tag| strong_etag(tag))
         .filter(|_| !matches!(route, Route::Session));
     let cookie = session_cookie(headers)?;
-    let last_event_id = read_last_event_id(headers, route, &query)?;
+    let last_event_id = singleton(headers, "last-event-id")?;
+    if last_event_id.is_some_and(|c| {
+        !valid_last_event_id_usage(matches!(route, Route::Events), query.is_empty(), c)
+    }) {
+        return Err(FORBIDDEN);
+    }
     Ok(ReadRequest {
         route,
         caller,
@@ -229,43 +178,15 @@ pub(crate) fn read<'a>(
     })
 }
 
-fn read_last_event_id<'a>(
-    headers: &'a HeaderMap,
-    route: Route,
-    query: &[(String, String)],
-) -> Result<Option<&'a str>, StatusCode> {
-    let last_event_id = singleton(headers, "last-event-id")?;
-    if last_event_id.is_some_and(|cursor| {
-        !matches!(route, Route::Events) || !query.is_empty() || !cursor_valid(cursor)
-    }) {
-        return Err(FORBIDDEN);
-    }
-    Ok(last_event_id)
-}
-
 fn route(method: &Method, path: &str) -> Result<Route, StatusCode> {
-    if method != Method::GET || path == "/mcp" || path.starts_with("/v1/auth/") {
-        return Err(FORBIDDEN);
-    }
-    match path {
-        "/v1/web/session" => Ok(Route::Session),
-        "/v1/projects" => Ok(Route::Projects),
-        "/v1/workspace/bootstrap" => Ok(Route::Bootstrap),
-        "/v1/events" => Ok(Route::Events),
-        _ if is_owner_read_path(path) => Ok(Route::OwnerRead),
-        _ => ReadPath::recognize(path)
-            .map(|read| Route::Read(read.kind))
-            .ok_or(NOT_FOUND),
-    }
+    recognize_gateway_read_route(method == Method::GET, path, is_owner_read_path(path))
+        .map_err(|code| StatusCode::from_u16(code).unwrap_or(FORBIDDEN))
 }
 
 fn cookie_value(header: &str) -> Result<&str, StatusCode> {
-    let value = header
-        .strip_prefix(SESSION_COOKIE)
-        .and_then(|value| value.strip_prefix('='))
+    strip_session_cookie(header, SESSION_COOKIE)
         .filter(|value| wire::opaque(value, 32))
-        .ok_or(FORBIDDEN)?;
-    Ok(value)
+        .ok_or(FORBIDDEN)
 }
 
 pub(crate) fn singleton<'a>(

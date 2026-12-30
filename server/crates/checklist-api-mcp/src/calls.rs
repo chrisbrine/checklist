@@ -12,13 +12,15 @@ use checklist_api::base::mcp::{
     recovery::apply_applied_raw, wire_format::maybe_compact_tool_result as tool_res,
 };
 use checklist_api_registry_core::{
-    addressed_error_body, decorate_addressed_receipt, inject_raw_reconciliation, wait_duration,
-    wire_receipt,
+    addressed_error_body, decorate_addressed_receipt, inject_raw_reconciliation,
+    metrics::{RefusalSurface, server_metrics},
+    wait_duration, wire_receipt,
 };
 use checklist_domain::catalog_rules::normalize_read;
 #[cfg(test)]
 use integration_meta::apply_check_start_meta;
 use mutate::small_error_hint;
+use tracing::Instrument as _;
 
 pub(super) struct ToolCall<'a> {
     pub(super) access: &'a str,
@@ -39,7 +41,17 @@ impl McpService {
         output: &mut ToolOutput,
     ) -> Value {
         let (name, read_only) = (call.name, is_read_only_call(call.name, &args));
-        let (reply, args) = self.dispatch_tool(call, args, output).await;
+        let safe_tool = find_tool(name).map_or("unknown", |tool| tool.name);
+        let span = tracing::info_span!(
+            target: "checklist_server::mcp",
+            "mcp_tool_call",
+            tool = safe_tool,
+            read_only,
+        );
+        let (reply, args) = self
+            .dispatch_tool(call, args, output)
+            .instrument(span)
+            .await;
         let reply = decorate_reply(name, read_only, &args, reply, output.applied_receipt);
         output.call = Some((name.to_owned(), args));
         reply
@@ -177,6 +189,7 @@ impl McpService {
 }
 
 fn err_code(code: &str, fmt: McpResultFormat) -> Value {
+    server_metrics().record_refusal(RefusalSurface::Mcp, code);
     tool_res(true, json!({"error":{"code":code,"details":{}}}), fmt)
 }
 

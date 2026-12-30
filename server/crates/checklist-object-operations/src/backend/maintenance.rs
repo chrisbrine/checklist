@@ -108,7 +108,8 @@ impl Maintenance {
         proof: &ObjectProof,
         bytes: Vec<u8>,
     ) -> Result<(), Error> {
-        let _reply = self
+        let started = std::time::Instant::now();
+        let reply = self
             .client
             .put_object()
             .bucket(locator.bucket())
@@ -118,6 +119,7 @@ impl Maintenance {
             .body(aws_sdk_s3::primitives::ByteStream::from(bytes))
             .send()
             .await;
+        super::metrics::record_s3_op(super::metrics::S3Op::Put, reply.is_ok(), started.elapsed());
         self.verify(locator, proof).await
     }
 

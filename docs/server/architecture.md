@@ -16,7 +16,7 @@ store or routes the action to a different server.
 | checklist-container-folder | The folder of a container conversation: its coordinates, the lasting facts and key that recognise it after a recreated container or a restart, and the server's answer about it (CL-586, CL-1027). | checklist-domain |
 | checklist-integration-activity | External activity change detection, bounded 16 KiB untrusted-content note composition, snapshot refresh coordination and ordinary handler/orchestrator note delivery for linked open tickets (CL-750). | checklist-domain, checklist-integration-core, checklist-store-core, checklist-store-events, checklist-store-integrations, checklist-store-projects, checklist-store-routing, dev:checklist-store-communication-service, dev:checklist-store-identity, dev:checklist-store-migrations |
 | checklist-integration-core | Provider-neutral external issue integration framework: IssueSource trait, versioned registry, normalized models, mapping/text helpers, FakeIssueSource and reusable conformance suite. Zero network I/O, zero SQL. |  |
-| checklist-integration-bridge | Typed private integration messages, device authorization progress, sanitized error mappings, and CLI `--token-stdin` staging client (`CL-751`, `CL-1004`). | checklist-integration-core |
+| checklist-integration-bridge | Typed private integration messages, device authorization progress, sanitized error mappings, integration edge/work Prometheus metrics, private file helpers, and CLI `--token-stdin` staging client (`CL-751`, `CL-1004`, `CL-1020`). | checklist-domain, checklist-integration-core |
 | checklist-integration-edge | Separate integration-edge process holding external credentials (mode-0600 `integration_key_file` AEAD, OAuth device grants, single-use handle staging, in-memory Fleet vault resolution), authenticated private server↔edge bridge and typed client, host allowlists, post-DNS/redirect SSRF guard, dual CA split, rate-limit scheduling and bounded managed attachment streaming. | checklist-domain, checklist-integration-bridge, checklist-integration-core, checklist-integration-gitea, checklist-integration-github, checklist-integration-sentry, checklist-object-operations |
 | checklist-integration-gitea | Gitea REST API v1 adapter implementing IssueSource, configurable Fleet Gitea host support, type=issues intake with assets/timeline, marker-idempotent actions and X-Gitea-Signature HMAC-SHA256 webhook nudge verification. | checklist-integration-core |
 | checklist-integration-github | GitHub REST API v2022-11-28 adapter implementing `IssueSource`, GitHub App manifest/JWT installation-token minting, fine-grained PAT fallback, ETag conditional paging, PR exclusion, attachments, issue-form/label mapping and marker-idempotent actions (CL-752). | checklist-integration-core |
@@ -110,7 +110,7 @@ store or routes the action to a different server.
 | checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-object-backup-root, checklist-store-media-inspection |
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-delta, checklist-object-operations, checklist-store-events |
 | checklist-object-delta | CL-697/CL-704 incremental object sealing, WAL checkpoints, delta manifests, retirement planning, verified manifest streaming, and portable export object staging | checklist-object-operations |
-| checklist-transfer-edge | Transfer serving and its `checklist-transfer-edge` binary entry point. | checklist-object-operations |
+| checklist-transfer-edge | Transfer serving, Prometheus metrics, structured tracing spans, and its `checklist-transfer-edge` binary entry point (`CL-1020`). | checklist-domain, checklist-object-operations |
 | checklist-wire | Portable JSON admission, MCP catalog and recovery, evidence contracts and browser media and write wire types. Re-exports communication and browser read modules for existing consumers. | checklist-wire-communication, checklist-wire-reads |
 | checklist-wire-overview | Portable Overview, Summary and extended Project Info wire DTOs and decoders (CL-865). | checklist-wire-reads |
 | checklist-wire-people | Portable Agents work-view, Received and Activity wire DTOs and decoders (CL-865). | checklist-wire-reads |
@@ -540,8 +540,15 @@ digest-addressed web record binds the exact gateway, static assets, Caddy sites
 and native selection. [Stream shutdown](web-client.md#browser-stream-shutdown-and-residual-delivery)
 · [Release lifecycle](web-client.md#web-release-and-operator-lifecycle)
 
-Keep `GET /health/ready`, `GET /readyz` and `GET /metrics` on the internal
-operator listener. Browser reader approval, grant updates and revocation use the
+Keep `GET /health/ready`, `GET /readyz`, `GET /metrics` and optional operator
+jemalloc profiling (`/profiling/jemalloc*`, compiled only under `--features
+jemalloc-profiling` and gated off by default at runtime) on the loopback
+operator listener (`CL-1020`). Companion services (`checklist-web-gateway`,
+`checklist-integration-edge`, `checklist-transfer-edge`) expose bounded,
+secret-free Prometheus `/metrics` only on loopback operator listeners (plus
+HMAC-authenticated `GET /internal/integration-edge/metrics` on the private
+integration bridge) and emit target-filtered structured `tracing` spans with
+only safe bounded fields. Browser reader approval, grant updates and revocation use the
 root-only [local Unix admin socket](web-client.md#local-reader-operator).
 Keep all nontransfer S3 routes internal. The host broker accepts the two
 Codex hook calls over its peer-checked Unix socket. It uses a dedicated, authenticated

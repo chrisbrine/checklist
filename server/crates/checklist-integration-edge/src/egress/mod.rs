@@ -27,8 +27,10 @@ use crate::{
     config::PinnedGiteaTarget,
     error::{EdgeError, EgressError},
     logging::EdgeOperationLabel,
+    metrics::EdgeMetrics,
     rate_limit::RateLimitScheduler,
 };
+use tracing::Instrument as _;
 
 pub(crate) use executor::EdgeEgressExecutor;
 pub use ip_guard::{is_disallowed_ip, validate_resolved_ip, validate_target_url};
@@ -111,6 +113,7 @@ pub struct EgressHttpClient {
     public_client: Client,
     fleet_gitea_client: Option<Client>,
     pinned_gitea: Option<PinnedGiteaTarget>,
+    metrics: Arc<EdgeMetrics>,
 }
 impl EgressHttpClient {
     pub fn new(config: EgressConfig) -> Result<Self, EgressError> {
@@ -146,6 +149,7 @@ impl EgressHttpClient {
             public_client,
             fleet_gitea_client,
             pinned_gitea: config.pinned_gitea,
+            metrics: Arc::new(EdgeMetrics::new()),
         })
     }
     pub(crate) fn for_pinned_gitea_adapter(
@@ -158,7 +162,11 @@ impl EgressHttpClient {
             public_client: c.clone(),
             fleet_gitea_client: Some(c),
             pinned_gitea: Some(pinned.clone()),
+            metrics: Arc::new(EdgeMetrics::new()),
         })
+    }
+    pub fn metrics(&self) -> Arc<EdgeMetrics> {
+        Arc::clone(&self.metrics)
     }
     pub async fn execute(
         &self,
@@ -167,18 +175,27 @@ impl EgressHttpClient {
         rl: &RateLimitScheduler,
     ) -> Result<EgressResponse, EgressError> {
         let (started, cid) = (Instant::now(), &req.correlation_id);
+        let span = transport::outbound_span(&m.id, cid);
         let _p = rl
             .acquire(&m.id, req.scope_key.as_deref())
+            .instrument(span.clone())
             .await
             .map_err(map_acquire_egress_err)
-            .inspect_err(|e| transport::log_egress_err(m, cid, started, e))?;
+            .inspect_err(|e| transport::log_egress_err(&self.metrics, m, cid, started, e))?;
         let out = tokio::time::timeout(REQUEST_TIMEOUT, self.execute_inner(m, &req, rl))
+            .instrument(span)
             .await
             .map_err(|_| EgressError::Timeout)
             .and_then(|r| r)
-            .inspect_err(|e| transport::log_egress_err(m, cid, started, e))?;
+            .inspect_err(|e| transport::log_egress_err(&self.metrics, m, cid, started, e))?;
         let rec = (out.status, out.body.len() as u64);
-        transport::emit_egress_ok(EdgeOperationLabel::OutboundHttp, &m.id, rec, (started, cid));
+        transport::emit_egress_ok(
+            &self.metrics,
+            EdgeOperationLabel::OutboundHttp,
+            &m.id,
+            rec,
+            (started, cid),
+        );
         Ok(out)
     }
     async fn execute_inner(
@@ -219,7 +236,13 @@ impl EgressHttpClient {
         match tokio::time::timeout(ATTACHMENT_TIMEOUT, fut).await {
             Ok(res) => res,
             Err(_) => {
-                transport::log_egress_err(m, &req.correlation_id, started, &EgressError::Timeout);
+                transport::log_egress_err(
+                    &self.metrics,
+                    m,
+                    &req.correlation_id,
+                    started,
+                    &EgressError::Timeout,
+                );
                 Err(EgressError::Timeout.into_attachment_source_error(filename, &host))
             }
         }
@@ -235,7 +258,7 @@ impl EgressHttpClient {
         let out = transport::run_redirect_chain(self, m, req, rl)
             .await
             .map_err(|e| {
-                transport::log_egress_err(m, &req.correlation_id, started, &e);
+                transport::log_egress_err(&self.metrics, m, &req.correlation_id, started, &e);
                 e.into_attachment_source_error(filename, host)
             })?;
         let status = out.resp.status();
@@ -245,6 +268,7 @@ impl EgressHttpClient {
                 .await?;
         let rec = (status.as_u16(), dl.bytes_written);
         transport::emit_egress_ok(
+            &self.metrics,
             EdgeOperationLabel::DownloadAttachment,
             &m.id,
             rec,

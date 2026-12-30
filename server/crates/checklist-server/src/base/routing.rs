@@ -121,7 +121,8 @@ async fn admit_application(
     if matches!(
         request.uri().path(),
         "/health/ready" | "/readyz" | "/metrics"
-    ) {
+    ) || request.uri().path().starts_with("/profiling/")
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     let (mut parts, body) = request.into_parts();

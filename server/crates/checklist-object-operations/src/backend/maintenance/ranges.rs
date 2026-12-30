@@ -18,6 +18,7 @@ impl Maintenance {
         expected_len: u64,
         accept: impl FnMut(&[u8]),
     ) -> Result<(Option<String>, digest::Digest), Error> {
+        let started = std::time::Instant::now();
         let mut req = self
             .client
             .get_object()
@@ -26,7 +27,13 @@ impl Maintenance {
         if let Some((slice, _)) = range {
             req = req.range(slice.header());
         }
-        let result = req.send().await.map_err(|e| match e.as_service_error() {
+        let resp = req.send().await;
+        super::super::metrics::record_s3_op(
+            super::super::metrics::S3Op::Get,
+            resp.is_ok(),
+            started.elapsed(),
+        );
+        let result = resp.map_err(|e| match e.as_service_error() {
             Some(e) if e.is_no_such_key() => Error::Missing,
             _ => Error::Store,
         })?;

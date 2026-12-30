@@ -12,12 +12,13 @@ pub enum EdgeRouteLabel {
     RefreshOAuth,
     WebhookSecretProvision,
     WebhookVerify,
+    Metrics,
     Unknown,
 }
 
 impl EdgeRouteLabel {
     pub const fn as_str(self) -> &'static str {
-        const LABELS: [&str; 10] = [
+        const LABELS: [&str; 11] = [
             "internal_health",
             "health_live",
             "health_ready",
@@ -27,6 +28,7 @@ impl EdgeRouteLabel {
             "refresh_oauth",
             "webhook_secret_provision",
             "webhook_verify",
+            "internal_metrics",
             "unknown_route",
         ];
         LABELS[self as usize]

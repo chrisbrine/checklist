@@ -45,6 +45,20 @@ impl Default for Settings {
             backup_wal_state_dir: None,
             backup_interval_hours: None,
             work_health_notes: false,
+            jemalloc_profiling: false,
+            jemalloc_profile_dir: None,
         }
+    }
+}
+
+impl Settings {
+    pub(in crate::base) fn validate_profiling(&self) -> Result<(), &'static str> {
+        let bad = self
+            .jemalloc_profile_dir
+            .as_ref()
+            .is_some_and(|p| !p.is_absolute());
+        (!bad)
+            .then_some(())
+            .ok_or("jemalloc profile directory must be absolute")
     }
 }

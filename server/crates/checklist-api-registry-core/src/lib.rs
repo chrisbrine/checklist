@@ -4,6 +4,7 @@
 mod activity_stream;
 mod dispatch;
 mod input;
+pub mod metrics;
 mod named_query;
 mod query;
 mod receipt_wait;
