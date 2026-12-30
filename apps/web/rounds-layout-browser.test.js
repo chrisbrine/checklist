@@ -124,7 +124,7 @@ test("large text changes to the narrower layout, and nothing gets lost", {skip},
   assert.equal(await rail(), 195);
   assert.equal(await tab.run(() => window.__checklistPage.setTextScale(1.8)), 1.8);
   await tab.until("the rail of signs", () => document.getElementById("rail").getBoundingClientRect().width < 100);
-  assert.ok(await inView(), "the current item is still there");
+  await tab.until("the current item is still there", () => { const {top, bottom} = document.querySelector(".card[aria-current=true]").getBoundingClientRect(); return top < innerHeight && bottom > 0; });
   assert.deepEqual(await sideways(), []);
   assert.equal(await tab.run(() => window.__checklistPage.setTextScale(9)), 1.8);
   assert.equal(await tab.run(() => window.__checklistPage.setTextScale(1)), 1);

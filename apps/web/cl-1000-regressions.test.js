@@ -31,6 +31,11 @@ const {AccessRequired} = await import("./read.js");
 const {core} = await loadWebCore();
 const {clearSharedSurface, createTakePlayer} = await import(pathToFileURL(join(packageDirectory(), "webcodecs-player.js")).href);
 const flush = () => new Promise(resolve => setImmediate(resolve));
+const waitFor = async (ready, label, ms = 2000) => {
+  const until = Date.now() + ms;
+  while (!ready() && Date.now() < until) await flush();
+  assert.equal(Boolean(ready()), true, label);
+};
 
 test("CL-1000: Needs You PageHost restores previous __checklistPage and Tickets/Epics recover if overwritten", () => {
   const prev = window.__checklistPage;
@@ -107,8 +112,7 @@ test("CL-1000: TextFileInspector.teardown zeroes protected bytes and aborts late
     inspector.show({label: "notes.txt", path: "/v1/files/1", sha256: digest, size: secret.byteLength}, null, {
       fetcher: async () => ({ok: true, status: 200, arrayBuffer: async () => copy.buffer}),
     });
-    await flush();
-    await flush();
+    await waitFor(() => document.body.querySelector(".inspector-text-stage") !== null, "text inspector must finish verifying file");
     assert.equal(inspector.open, true);
     assert.ok(copy.some(b => b !== 0));
     inspector.teardown();
@@ -138,14 +142,12 @@ test("CL-1000: TextFileInspector.teardown zeroes protected bytes and aborts late
         arrayBuffer: () => new Promise(resolve => { releaseBody = () => { resolve(lateCopy.buffer); resolveBodyDone(); }; }),
       }),
     });
-    await flush();
+    await waitFor(() => typeof releaseBody === "function", "in-flight arrayBuffer must start before teardown");
     inspector.teardown();
     releaseBody();
     await bodyDone;
-    await flush();
-    await flush();
+    await waitFor(() => lateCopy.every(b => b === 0), "late aborted load must zero protected byte buffer");
     assert.equal(inspector.open, false);
-    assert.equal(lateCopy.every(b => b === 0), true, "late aborted load must zero protected byte buffer");
   } finally {
     document.createElement = prevCreate;
   }
