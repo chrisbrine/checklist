@@ -228,3 +228,37 @@ class PublishTests(ReleaseCase):
             self.assertEqual(main.api, "https://git.nalgrove.home.arpa/api/v1/repos/chris/checklist/releases")
             self.assertEqual(mirror.api, "https://api.github.com/repos/chrisbrine/checklist/releases")
             self.assertEqual(urlsplit(mirror.uploads).hostname, "uploads.github.com")
+
+    def test_testing_refuses_older_nightly_even_with_newer_testing_number(self):
+        self.qualify()
+        self.args.current_sequence = 32
+        older = promote(self.args)
+        old_path = self.args.output
+        self.args.output = self.root / "new-nightly"
+        self.args.current_sequence = 6
+        self.doc = package(self.args)
+        self.args.directory = self.args.output
+        self.args.receipt = self.root / "new-qualification.json"
+        self.qualify()
+        self.args.output = self.root / "new-testing"
+        newer = promote(self.args)
+        self.upload(newer, self.args.output)
+        self.upload(newer, self.args.output)
+        self.assertGreater(older["sequence"], newer["sequence"])
+        with self.assertRaisesRegex(ValueError, "nightly source rollback"):
+            self.upload(older, old_path)
+        self.check_releases(self.args.output, newer)
+        self.assertEqual(len(self.server.blobs), 56)
+
+    def test_promotion_proof_is_bound_to_manifest(self):
+        self.qualify()
+        doc = promote(self.args)
+        self.args.current_sequence += 1
+        first = self.args.output
+        self.args.output = self.root / "replacement"
+        promote(self.args)
+        for name in ("promotion.json", "promotion.json.sig"):
+            (first / name).write_bytes((self.args.output / name).read_bytes())
+        with self.assertRaisesRegex(ValueError, "wrong promotion proof"):
+            self.upload(doc, first)
+        self.assertFalse(self.server.blobs)

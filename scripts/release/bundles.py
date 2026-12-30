@@ -2,6 +2,7 @@
 import gzip
 import hashlib
 import json
+import plistlib
 import shutil
 import struct
 import tarfile
@@ -15,6 +16,18 @@ SERVER = ("checklist-server", "checklist-web-gateway", "checklist-transfer-edge"
 PROGRAM = {"cli": "checklist", "relay": "checklist-relay", "desktop": "checklist-desktop"}
 APP = "Checklist.app/Contents/"
 MAC_BINARY = APP + "MacOS/ChecklistApp"
+MAC_HELPER = APP + "MacOS/checklist"
+PERMIT_KEYS = {
+    "ChecklistMachineApprovalPermits", "ChecklistMachineRevocationPermits", "ChecklistMachineHostPermits",
+    "ChecklistComputerRenamePermits", "ChecklistMachineGrantPermits",
+}
+
+
+def check_plist(path):
+    info = plistlib.loads(path.read_bytes())
+    require(isinstance(info, dict) and info.get("CFBundleExecutable") == "ChecklistApp",
+            "wrong Mac bundle executable")
+    require(PERMIT_KEYS.isdisjoint(info), "installation permits forbidden in distribution builds")
 
 
 def inventory(folder):
@@ -90,9 +103,11 @@ def programs(stage, component, platform):
     files = inventory(stage / component / platform)
     if component == "desktop" and platform == DARWIN:
         require(all(name.startswith(APP) for name in files), "unexpected app file")
-        for name in ("_CodeSignature/CodeResources", "Info.plist"):
-            require(files[APP + name].stat().st_size > 0, "missing app signature or plist")
-        names = [MAC_BINARY]
+        names = [MAC_BINARY, MAC_HELPER]
+        require(set(names + [APP + "Info.plist", APP + "_CodeSignature/CodeResources"]) <= files.keys(),
+                "incomplete Mac bundle")
+        check_plist(files[APP + "Info.plist"])
+        require(files[APP + "_CodeSignature/CodeResources"].stat().st_size > 0, "empty app signature")
     else:
         names = SERVER if component == "server-bundle" else [
             PROGRAM[component] + (".exe" if platform == WINDOWS else "")]

@@ -59,6 +59,7 @@ def assemble(args, home, scratch, pending):
     if floor.exists():
         require(args.current_sequence >= int(floor.read_text()), "primary sequence regressed")
     if args.stream == "testing":
+        args.current_source_sequence = previous(head)["source_sequence"] if head else 0
         fetch_nightly(forge, args.nightly_tag, args.directory, pins)
     secret("CHECKLIST_RELEASE_SIGNING_KEY_B64")
     try:

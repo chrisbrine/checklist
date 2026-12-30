@@ -3,9 +3,11 @@ import argparse
 import hashlib
 import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
-from bundles import programs
+from bundles import programs, write_tar
 from manifest import DARWIN, canonical, describe, verify_directory
 from signatures import (authenticate, decode, matches, read_key, require, sign_document,
                         signing_options)
@@ -21,12 +23,34 @@ def mac_evidence(stage, commit):
                 inventory_sha256=hashlib.sha256(canonical(items)).hexdigest())
 
 
-def check_mac(stage, commit):
-    require(sys.platform == "darwin", "attest on the signing Mac")
-    app = stage / "desktop" / DARWIN / "Checklist.app"
+def verify_app(app):
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict",
                     "-R=anchor apple generic", str(app)], check=True)
-    return mac_evidence(stage, commit)
+
+
+def verify_mac_archive(stage, scratch):
+    files, programs_in_app = programs(stage, "desktop", DARWIN)
+    archive = scratch / "desktop.tar.gz"
+    with archive.open("xb") as stream:
+        write_tar(stream, files, programs_in_app)
+    with tarfile.open(archive) as packed:
+        packed.extractall(scratch, filter="data")
+    for name in programs_in_app:
+        require((scratch / name).stat().st_mode & 0o777 == 0o755, "lost executable mode")
+    verify_app(scratch / "Checklist.app")
+
+
+def check_mac(stage, commit):
+    require(sys.platform == "darwin", "attest on the signing Mac")
+    evidence = mac_evidence(stage, commit)
+    verify_app(stage / "desktop" / DARWIN / "Checklist.app")
+    scratch = Path(tempfile.mkdtemp(prefix="checklist-app-verify-", dir=Path.home()))
+    try:
+        verify_mac_archive(stage, scratch)
+    finally:
+        scratch.rename(Path.home() / ".Trash" / scratch.name)
+    require(evidence == mac_evidence(stage, commit), "Mac inputs changed during verification")
+    return evidence
 
 
 def qualification(doc):

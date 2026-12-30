@@ -7,7 +7,7 @@ import json
 from forge import providers, retry
 from manifest import (canonical, channel, describe, integer, records, tag, verification_options,
                       verify, verify_directory)
-from signatures import decode, matches, require
+from signatures import authenticate, decode, fields, matches, require
 
 
 def asset_map(release):
@@ -16,14 +16,25 @@ def asset_map(release):
     return result
 
 
-def marker(doc):
-    return dict(sequence=doc["sequence"], version=doc["version"],
-                manifest_sha256=hashlib.sha256(canonical(doc)).hexdigest())
+def marker(root, doc, pins):
+    digest = hashlib.sha256(canonical(doc)).hexdigest()
+    info = dict(sequence=doc["sequence"], version=doc["version"], manifest_sha256=digest)
+    if doc["stream"] == "testing":
+        proof = authenticate((root / "promotion.json").read_bytes(),
+                             (root / "promotion.json.sig").read_bytes(), pins)
+        fields(proof, ("kind", "signing_key_id", "manifest_sha256", "source_sequence"))
+        require(proof["kind"] == "promotion-v1" and proof["manifest_sha256"] == digest
+                and proof["signing_key_id"] == doc["signing_key_id"], "wrong promotion proof")
+        integer(proof["source_sequence"])
+        info["source_sequence"] = proof["source_sequence"]
+    return info
 
 
 def previous(release):
     body = json.loads(release["body"])
     integer(body["sequence"])
+    if release["tag_name"] == "channel-testing":
+        integer(body.get("source_sequence"))
     matches(body["manifest_sha256"], "[a-f0-9]{64}")
     return body
 
@@ -34,18 +45,19 @@ def version_key(version):
     return tuple(map(int, [*base.split("."), date, sequence]))
 
 
-def check_advance(release, doc):
+def check_advance(release, new):
     old = previous(release)
-    if old != marker(doc):
-        require(old["sequence"] < doc["sequence"]
-                and version_key(old["version"]) < version_key(doc["version"]),
+    if old != new:
+        if "source_sequence" in new:
+            require(old["source_sequence"] < new["source_sequence"], "nightly source rollback")
+        require(old["sequence"] < new["sequence"]
+                and version_key(old["version"]) < version_key(new["version"]),
                 "release conflict or rollback")
 
 
-def reserve(forge, doc, rolling):
+def reserve(forge, doc, rolling, new):
     release_tag = "channel-" + doc["stream"] if rolling else tag(doc)
     release = forge.lookup(release_tag)
-    new = marker(doc)
     body = canonical(new).decode().strip()
     if release is None:
         payload = dict(tag_name=release_tag, name=release_tag, target_commitish=doc["commit_sha"],
@@ -53,7 +65,7 @@ def reserve(forge, doc, rolling):
         release = forge.api_call("", payload, "POST")
     elif previous(release) != new:
         require(rolling, "immutable release conflict")
-        check_advance(release, doc)
+        check_advance(release, new)
         release = forge.api_call("/" + str(release["id"]), {"body": body}, "PATCH")
     require(release["tag_name"] == release_tag and previous(release) == new, "reservation failed")
     integer(release["id"])
@@ -76,8 +88,8 @@ def sync(forge, release, path, rolling):
     require(forge.download(release, uploaded, expected[0]) == expected, "upload readback failed")
 
 
-def publish_release(forge, root, doc, rolling):
-    release = reserve(forge, doc, rolling)
+def publish_release(forge, root, doc, rolling, new):
+    release = reserve(forge, doc, rolling, new)
     name = channel(doc["stream"])
     for row in records(doc):
         sync(forge, release, root / row["filename"], rolling)
@@ -87,14 +99,15 @@ def publish_release(forge, root, doc, rolling):
 
 def publish(root, pins, stream, current, destinations=None, dry_run=False):
     doc = verify_directory(root, pins, stream, current)
+    new = marker(root, doc, pins)
     if dry_run:
         return tag(doc)
     for forge in destinations or providers():
         head = retry(lambda: forge.lookup("channel-" + stream))
         if head:
-            check_advance(head, doc)
+            check_advance(head, new)
         for rolling in (False, True):
-            retry(lambda: publish_release(forge, root, doc, rolling))
+            retry(lambda: publish_release(forge, root, doc, rolling, new))
     return tag(doc)
 
 

@@ -1,12 +1,13 @@
 """Build native binaries into a fresh release staging tree using a warm Cargo target."""
 import argparse
+import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from bundles import PROGRAM, SERVER
+from bundles import PROGRAM, SERVER, check_plist
 from manifest import DARWIN, LINUX, STATIC, WINDOWS
 from signatures import require
 
@@ -15,21 +16,37 @@ TRIPLES = {STATIC: "x86_64-unknown-linux-musl", WINDOWS: "x86_64-pc-windows-msvc
 MAC_TARGETS = ["x86_64-apple-darwin", "aarch64-apple-darwin"]
 
 
-def cargo(component, names, triple=None):
+def binary_owners(project, names):
+    args = ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"]
+    metadata = json.loads(subprocess.check_output(args, cwd=project))
+    owners = {}
+    for package in metadata["packages"]:
+        for target in package["targets"]:
+            name = target["name"]
+            if name in names and "bin" in target["kind"]:
+                require(name not in owners, f"ambiguous binary: {name}")
+                owners[name] = package["name"]
+    require(owners.keys() == set(names), f"missing Cargo binaries: {sorted(set(names) - owners.keys())}")
+    return owners
+
+
+def build_plan(component, names, triple=None):
     project = REPO / ("server" if component in ("cli", "server-bundle") else "apps/" + component)
+    owners = binary_owners(project, names)
     target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "server/target")).resolve()
     args = ["cargo", "build", "--locked", "--release", "--target-dir", str(target)]
     if triple:
         args.extend(("--target", triple))
         target = target / triple
     for name in names:
-        if component == "server-bundle":
-            args.extend(("-p", name))
-        elif component == "cli":
-            args.extend(("-p", "checklist-cli"))
-        args.extend(("--bin", name))
+        args.extend(("-p", owners[name], "--bin", name))
+    return project, args, target / "release"
+
+
+def cargo(component, names, triple=None):
+    project, args, output = build_plan(component, names, triple)
     subprocess.run(args, cwd=project, check=True)
-    return target / "release"
+    return output
 
 
 def stage_programs(stage, component, platform):
@@ -75,6 +92,7 @@ def main():
     stage = args.staging_dir
     if sys.platform == "darwin":
         require(args.signed_app is not None, "supply signed Checklist.app")
+        check_plist(args.signed_app / "Contents/Info.plist")
         for component in ("cli", "relay"):
             stage_programs(stage, component, DARWIN)
         shutil.copytree(args.signed_app, stage / "desktop" / DARWIN / "Checklist.app", symlinks=True)

@@ -3,6 +3,7 @@ import argparse
 import base64
 import hashlib
 import os
+import plistlib
 import struct
 import subprocess
 import tempfile
@@ -10,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bundles import APP, MAC_BINARY, PROGRAM, SERVER
+from bundles import APP, MAC_BINARY, MAC_HELPER, PROGRAM, SERVER
 from manifest import DARWIN, LINUX, TARGETS, WINDOWS, canonical, now, tag
 from package import package
 from receipts import attest, mac_evidence, qualification
@@ -62,9 +63,11 @@ def stage_tree(root):
             if platform == "any":
                 stage_web(folder)
             elif component == "desktop" and platform == DARWIN:
-                for name in [MAC_BINARY, APP + "_CodeSignature/CodeResources", APP + "Info.plist"]:
+                for name in [MAC_BINARY, MAC_HELPER, APP + "_CodeSignature/CodeResources"]:
                     (folder / name).parent.mkdir(parents=True, exist_ok=True)
                     (folder / name).write_bytes(sample(platform))
+                info = plistlib.dumps({"CFBundleExecutable": "ChecklistApp"})
+                (folder / APP / "Info.plist").write_bytes(info)
             elif platform == LINUX and component == "server-bundle":
                 for name in SERVER:
                     (folder / name).write_bytes(sample(platform))

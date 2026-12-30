@@ -69,7 +69,10 @@ accept a repeated sequence, including when changing providers.
 
 Run from repository root. [stage.py](../scripts/release/stage.py) builds
 locked binaries in the existing warm target. Use fresh staging directories
-outside the checkout. Stage the same reviewed commit on each host.
+outside the checkout. Stage the same reviewed commit on each host. The build
+resolves each binary's owning package from offline Cargo metadata for that
+checkout. For example, the transfer edge can live in `checklist-objects`.
+The standalone relay builds from `apps/relay`.
 The packager expects `STAGE/component/target/` with these contents.
 
 | Component | Target | Contents |
@@ -77,7 +80,7 @@ The packager expects `STAGE/component/target/` with these contents.
 | server-bundle | linux-amd64 | `checklist-server`, `checklist-web-gateway`, `checklist-transfer-edge`, `checklist-integration-edge`. Packaging adds the complete `web-bundle/` tree. |
 | web-bundle | any | Output directory from `./apps/web/build.sh --target web` including Wasm. Archive the validated `asset-manifest.json` as `manifest.json`. Restore its original name when using the existing web inventory checker. |
 | cli, relay | linux-amd64-musl, darwin-universal, windows-amd64 | `checklist` and `checklist-relay` respectively, with `.exe` on Windows |
-| desktop | linux-amd64, windows-amd64, darwin-universal | `checklist-desktop`, `checklist-desktop.exe`, signed `Checklist.app` with `Contents/MacOS/ChecklistApp` |
+| desktop | linux-amd64, windows-amd64, darwin-universal | `checklist-desktop`, `checklist-desktop.exe`, signed `Checklist.app` with both `Contents/MacOS/ChecklistApp` and `Contents/MacOS/checklist` |
 
 All eleven archives are mandatory. Names are `component-target.tar.gz` except
 Windows `component-target.zip`. Entries are sorted regular files with no
@@ -91,11 +94,17 @@ must still test startup, static linkage and signing.
 
 1. Build the Windows staging tree with
    `python3 scripts/release/stage.py --staging-dir "$STAGE"`.
-2. Sign the universal app through the approved `/shared/bin/mac-signed` route.
+2. Prepare a distribution app without installation permits. The signed
+   `Info.plist` must name `ChecklistApp` as `CFBundleExecutable`. Approval,
+   revocation, host, computer rename and grant permit keys are forbidden
+   even when empty. Rebuild a clean distribution app if any are present.
+   Never edit the signed plist. Sign both universal programs and the app
+   through the approved `/shared/bin/mac-signed` route.
    On the Mac run the same staging command with `--signed-app "$APP"`.
    With the Mac attestation key supplied privately, run the following on
-   that host. It checks the Apple signature and binds the complete Mac file
-   inventory to the reviewed commit.
+   that host. It checks the Apple signature before and after a tar round trip,
+   checks both executable modes on extraction and binds the complete Mac
+   file inventory to the reviewed commit.
    ```sh
    python3 scripts/release/receipts.py --signing-key-id "$MAC_KEY_ID" \
      --output "$STAGE/mac.json" mac --staging-dir "$STAGE" --commit-sha "$SHA"
@@ -175,7 +184,8 @@ python3 "$R/receipts.py" --signing-key-id "$QA_KEY_ID" --output "$RECEIPT" \
   qualified --directory "$OUT" --pins "$PINS"
 python3 "$R/promote.py" --directory "$OUT" --nightly-tag "$NIGHTLY_TAG" \
   --receipt "$RECEIPT" --qualification-pins "$QA_PINS" --output "$TESTING" \
-  --pins "$PINS" --signing-key-id "$KEY_ID" --current-sequence "$TESTING_FLOOR"
+  --pins "$PINS" --signing-key-id "$KEY_ID" --current-sequence "$TESTING_FLOOR" \
+  --current-source-sequence "$LAST_PROMOTED_NIGHTLY"
 python3 "$R/publish.py" --directory "$TESTING" --pins "$PINS" \
   --stream testing --current-sequence "$TESTING_FLOOR" --dry-run
 ```
@@ -190,7 +200,14 @@ The publisher performs no Git pushes.
 ## Retry, recovery and rollback
 
 The release body records sequence, version and manifest digest for upload
-reconciliation. It grants no updater trust. A retry reads back existing
+reconciliation. Testing also records `source_sequence`, the last promoted
+nightly number. Supply that number as `LAST_PROMOTED_NIGHTLY` for manual
+promotion, using 0 only before the first promotion. The workflow reads
+the floor from the primary. Keep the signed `promotion.json` and
+`promotion.json.sig` with the local testing output. They bind that source
+number to the exact testing manifest and stay private to the publisher.
+Both providers must advance the source number on each new testing release.
+The release body grants no updater trust. A retry reads back existing
 assets and skips exact matches. A conflicting versioned asset stops the job.
 Only stale rolling replicas and incomplete GitHub starter uploads are replaced
 through the release API. Each complete version is retained. The rolling

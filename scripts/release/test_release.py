@@ -205,3 +205,11 @@ class ReleaseTests(ReleaseCase):
                "--output", self.args.output, "--current-sequence", "31")
         checked = verify_directory(self.args.output, self.pins, "testing", 31)
         self.assertEqual(doc["artifacts"], checked["artifacts"])
+
+    def test_nightly_source_must_advance(self):
+        self.qualify()
+        for floor in (self.doc["sequence"], self.doc["sequence"] + 1):
+            self.args.current_source_sequence = floor
+            with self.assertRaisesRegex(ValueError, "sequence did not advance"):
+                promote(self.args)
+            self.assertFalse(self.args.output.exists())
