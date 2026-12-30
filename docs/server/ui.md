@@ -204,9 +204,61 @@ original when the page cannot display its format.
 
 ## Package, bundle and transition
 
-The installed SwiftUI client uses `apps/macos/Package.swift`. The root Swift
-package retired at cutover 10B and stays frozen for parity and rollback.
-The following transition steps record the installation safeguards.
+The installed SwiftUI client uses `apps/macos/Package.swift`. CL-1037 stages
+the Rust desktop host against the same web release as the browser. Keep the
+installed client and its source until the [function map](shared-mac-web-functions.md)
+passes on both clients. The retired root Swift package remains in Git history.
+
+### Shared desktop qualification
+
+From the workspace, run `apps/macos/scripts/check.sh --desktop` to check the
+working tree. The desktop check pairs tracked desktop edits and local Mac
+sources with the web pin, CLI and shared crates from HEAD. Set
+`CHECKLIST_MAC_BASE` to a reviewed commit for those dependencies when other
+client changes are in flight. For a specific commit of the whole app, use
+`apps/macos/scripts/deploy_mac.sh <commit> --desktop --check-only`. Both
+routes stage a disposable signed bundle. Only a committed source can enter the
+installation route. Check-only never quits or replaces the installed app.
+
+For a signed owner-write test, start the
+[disposable desktop service](../../apps/desktop/README.md#shared-form-and-upload-integration-test)
+with its own PostgreSQL 19 cluster. Forward only its HTTPS listener to
+`127.0.0.1:59837` on the Mac and set `CHECKLIST_MAC_FIXTURE_CA` to the
+public fixture certificate when running the desktop check. The check uses
+the same signed stage for both probes and the service test. It checks the
+shared form, ticket read-back, attachment retry, request events, message
+receipts, note drafts, project tabs and settings dialogs. The installer
+refuses this test option. Stop the fixture and forward and retire the test
+directory when the check ends.
+
+The two Rust executables share the warm Mac Cargo workspace. Build arm64 and
+x86_64 slices separately, then combine each pair. The app links a Swift bridge
+for CryptoKit, the private owner store and AppKit. The app loads its web
+directory and release digest from the signed bundle. A page cannot choose
+either value. The smoke test uses an isolated HTTPS fixture and a temporary
+identity. The independent local signing probe checks the existing key without
+refreshing a session or sending anything to the server.
+
+The Mac reads `serverOrigin` from its existing preferences. The pin and owner
+record stay under `Application Support/org.checklist.app/OwnerPrivate`.
+The account is bound to the origin, server, incarnation and authority epoch.
+The bridge checks the issuer and generation and opens the sealed Secure Enclave
+reference without interaction. Refresh rotation compares the prior credential
+under the directory lock and preserves unrelated fields for rollback.
+No Keychain password migration or replacement signing key is needed.
+The encrypted desktop journal uses a separate 32-byte key in the private
+store. Its account includes the installation, issuer, generation and signing
+key fingerprint. If the desktop binding exists and its journal key is missing,
+startup stops to protect the existing data.
+
+Check the installed project list, navigation, native menu, shortcut, Dock badge,
+verified Quick Look, drafts and recovery before retiring the old client.
+A fixture receipt cannot qualify a signed write on the installed app.
+The stage currently opens one workspace. It does not import unsent commands
+or drafts from the Swift journal. Keep the existing installation and Swift
+implementation while those paths and fresh-device setup remain open.
+
+### Installation safeguards
 
 - Production uses `/Applications/Checklist.app`, bundle ID `org.checklist.app`
   and executable `ChecklistApp`. The bundle also ships the signed Rust

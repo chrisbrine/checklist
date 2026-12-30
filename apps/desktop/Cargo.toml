@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.96"
 publish = false
 
+[features]
+mac-bundle = []
+
 [dependencies]
 checklist-desktop-core = { path = "../../server/crates/checklist-desktop-core" }
 checklist-client-transport = { path = "../../server/crates/checklist-client-transport" }

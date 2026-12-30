@@ -35,6 +35,7 @@ class StageTests(unittest.TestCase):
         permits = fixture / "permits.plist"
         permit_rows = {"ChecklistMachineApprovalPermits": [self.permit()]}
         permits.write_bytes(plistlib.dumps(permit_rows))
+        permits.chmod(0o600)
         args = SimpleNamespace(production=True, window_smoke=False, universal=False,
                                cli=fixture / "checklist", configuration="release", permits=permits)
         with (patch.object(stage, "LANE", fixture), patch.object(stage, "INSTALLED", fixture / "absent"),
@@ -125,11 +126,12 @@ class StageTests(unittest.TestCase):
             with patch.object(stage, "run", return_value=SimpleNamespace(stdout=b"                 U " + symbol)):
                 with self.assertRaisesRegex(ValueError, "imports a Keychain API"):
                     stage.verify_no_keychain_imports(Path("ChecklistApp"))
-        with patch.object(stage, "run", return_value=SimpleNamespace(stdout=b"U _SecAccessControlCreateWithFlags")):
+        with patch.object(stage, "run", return_value=SimpleNamespace(stdout=b"U _SecAccessControlCreateWithFlags")) as symbols:
             stage.verify_no_keychain_imports(Path("ChecklistApp"))
+            symbols.assert_called_once_with("/usr/bin/nm", "-arch", "all", "-u", "ChecklistApp")
 
     def retire(self, fixture):
-        trash = Path.home() / ".Trash" / fixture.name
+        trash = (Path("/workspaces/.trash") if Path("/workspaces/.trash").is_dir() else Path.home() / ".Trash") / fixture.name
         fixture.rename(trash)
         self.assertFalse(fixture.exists())
         self.assertTrue(trash.is_dir())

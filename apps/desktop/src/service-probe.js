@@ -128,4 +128,3 @@ for (let attempt = 0; attempt < 2; attempt++) {
   }
   original = receipt.result.message_id;
 }
-await place("smoke-receipt");

@@ -1,13 +1,19 @@
 #[cfg(windows)]
 mod cng;
 pub mod hooks;
+#[cfg(checklist_mac_bundle)]
+pub(crate) mod key_store {
+    pub(crate) use crate::auth::mac::Keys;
+}
+#[cfg(not(checklist_mac_bundle))]
 pub mod key_store;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(checklist_mac_bundle)))]
 mod mac;
 pub mod private;
+#[cfg(not(checklist_mac_bundle))]
 mod vault;
 
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(all(test, not(target_os = "linux"), not(checklist_mac_bundle)))]
 fn test_envelope() -> checklist_domain::identity::Envelope {
     use checklist_domain::identity::{Digest, Envelope, encode_secret};
     use uuid::Uuid;

@@ -40,6 +40,17 @@ class WebReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             web_assets.copy_release(self.source, self.root / "other")
 
+    def test_desktop_requires_adapter_and_wasm(self):
+        with self.assertRaisesRegex(ValueError, "Missing desktop"):
+            web_assets.verify_desktop(self.source)
+        for name in ["desktop-adapter.js", "host.js", "main.js", "checklist_web_core.js", "checklist_web_core_bg.wasm"]:
+            (self.source / name).write_bytes(b"stub")
+        with patch.object(web_assets, "verify", return_value=6):
+            with self.assertRaisesRegex(ValueError, "Invalid shared Wasm"):
+                web_assets.verify_desktop(self.source)
+            (self.source / "checklist_web_core_bg.wasm").write_bytes(b"\0asm\x01\0\0\0")
+            self.assertEqual(web_assets.verify_desktop(self.source), 6)
+
     def test_missing_extra_and_symlink(self):
         missing = self.root / "missing"
         self.file.rename(missing)

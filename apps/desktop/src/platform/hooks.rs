@@ -124,3 +124,44 @@ impl DesktopHostHooks for Hooks {
         }
     }
 }
+
+// AppKit must be installed on the event-loop thread. The smoke profile checks
+// the WebKit handshake without registering a second global shortcut.
+#[cfg(checklist_mac_bundle)]
+mod appkit {
+    use super::Hooks;
+    use anyhow::{Result, ensure};
+    use std::ffi::c_void;
+
+    unsafe extern "C" {
+        fn checklist_window(view: *const c_void, smoke: i32);
+        fn checklist_window_ready() -> i32;
+        fn checklist_open_files(data: *const u8, len: usize);
+    }
+
+    impl Hooks {
+        pub fn attach_window(web: &wry::WebView, smoke: bool) {
+            use wry::WebViewExtMacOS;
+            let view = web.webview();
+            // SAFETY: Wry owns the WKWebView on this main thread. Swift takes a weak reference.
+            unsafe { checklist_window(std::ptr::from_ref(&*view).cast(), smoke.into()) };
+        }
+
+        pub fn verify_window() -> Result<()> {
+            // SAFETY: invoked by the same main-thread event loop that attached the view.
+            let ready = unsafe { checklist_window_ready() };
+            ensure!(ready == 1, "Mac page did not reach the native bridge");
+            Ok(())
+        }
+
+        pub fn open_files(files: Vec<std::path::PathBuf>) {
+            if files.is_empty() {
+                return;
+            }
+            if let Ok(bytes) = serde_json::to_vec(&files) {
+                // SAFETY: the main-thread Swift handler copies the bytes before returning.
+                unsafe { checklist_open_files(bytes.as_ptr(), bytes.len()) }
+            }
+        }
+    }
+}

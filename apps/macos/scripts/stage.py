@@ -14,6 +14,7 @@ import tempfile
 import uuid
 
 import web_assets
+from desktop_product import PERMIT_KEYS, PROD_ID, checked_desktop, verify_desktop_layout
 
 from bounded import LANE, run_bounded, swift_lane
 from bundle_icon import include_icon_source, stage_icon
@@ -22,14 +23,9 @@ from bundle_icon import include_icon_source, stage_icon
 PACKAGE = Path(__file__).resolve().parent.parent
 ROOT = PACKAGE.parent.parent
 INSTALLED = Path("/Applications/Checklist.app")
-PROD_ID = "org.checklist.app"
 DEV_ID = "org.checklist.app.remote-dev"
 SMOKE_ID = "org.checklist.app.remote-smoke"
 PROD_TEAM = "M97PTQ2G59"
-PERMIT_KEYS = {
-    "ChecklistMachineApprovalPermits", "ChecklistMachineRevocationPermits", "ChecklistMachineHostPermits",
-    "ChecklistComputerRenamePermits", "ChecklistMachineGrantPermits",
-}
 PERMIT_FIELDS = {"id", "intent_sha256", "owner_issuer", "authority_epoch"}
 
 
@@ -68,9 +64,16 @@ def sha(path):
 
 def sources():
     paths = [PACKAGE / "Package.swift"]
-    for folder in ("Sources", "Bundle", "scripts"):
+    for folder in ("Sources", "Bundle", "scripts", "Bridge"):
         paths += sorted(p for p in (PACKAGE / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
-    return include_icon_source(ROOT, {str(p.relative_to(PACKAGE)): sha(p) for p in paths}, sha)
+    inputs = {str(p.relative_to(PACKAGE)): sha(p) for p in paths}
+    desktop = ROOT / "apps/desktop"
+    for folder in ("src", "Cargo.toml", "Cargo.lock", "build.rs"):
+        item = desktop / folder
+        for source in (item.rglob("*") if item.is_dir() else [item]):
+            if source.is_file():
+                inputs[str(source.relative_to(ROOT))] = sha(source)
+    return include_icon_source(ROOT, inputs, sha)
 
 
 def signed_digest(bundle):
@@ -176,7 +179,7 @@ def verify_arch(binary, universal):
 
 
 def verify_no_keychain_imports(binary):
-    imports = run("/usr/bin/nm", "-u", str(binary)).stdout
+    imports = run("/usr/bin/nm", "-arch", "all", "-u", str(binary)).stdout
     if re.search(rb"\b_(?:SecItem|SecKeychain|SecACL|SecTrustedApplication|SecAccess(?!Control))\w*", imports):
         raise ValueError("The app executable imports a Keychain API")
 
@@ -210,6 +213,27 @@ def bundle_resources(contents, capture, identity, permits, cli_sha, app_arches):
     return resources
 
 
+def build_product(args, lock_fds):
+    if getattr(args, "desktop", False):
+        web_assets.verify_desktop(PACKAGE / "WebApp")
+        return checked_desktop(args, ROOT.parent, sha)
+    arches = ["--arch", "arm64", "--arch", "x86_64"] if args.universal or args.production else []
+    invocation = ["/usr/bin/nice", "-n", "15", "/usr/bin/swift", "build",
+                  "--scratch-path", str(LANE), "--configuration", args.configuration, *arches,
+                  "-Xswiftc", "-warnings-as-errors", "--product", "ChecklistApp"]
+    bin_path = run(*invocation, "--show-bin-path", lock_fds=lock_fds)
+    products = Path(bin_path.stdout.decode().strip()).resolve()
+    if not products.is_relative_to(LANE.resolve()):
+        raise ValueError("SwiftPM's product directory is outside the fixed Swift workspace")
+    binary = products / "ChecklistApp"
+    exit_code = run_bounded(300, invocation, cwd=PACKAGE, lock_fds=lock_fds)
+    if exit_code:
+        raise subprocess.CalledProcessError(exit_code, invocation)
+    if not stat.S_ISREG(binary.lstat().st_mode):
+        raise ValueError("SwiftPM's app product must be a regular file")
+    return binary
+
+
 def stage(args):
     identity = signing_identity()
     installed_team = team(INSTALLED) if not args.window_smoke and INSTALLED.is_dir() else None
@@ -226,24 +250,11 @@ def stage(args):
         raise ValueError("Machine permits require production staging")
     permits = approval_permits(args.permits)
 
-    arches = ["--arch", "arm64", "--arch", "x86_64"] if args.universal or args.production else []
-    invocation = ["/usr/bin/nice", "-n", "15", "/usr/bin/swift", "build",
-                  "--scratch-path", str(LANE), "--configuration", args.configuration, *arches,
-                  "-Xswiftc", "-warnings-as-errors", "--product", "ChecklistApp"]
     assembly = None
     try:
         with swift_lane(LANE) as lock_fds:
             before = sources()
-            bin_path = run(*invocation, "--show-bin-path", lock_fds=lock_fds)
-            products = Path(bin_path.stdout.decode().strip()).resolve()
-            if not products.is_relative_to(LANE.resolve()):
-                raise ValueError("SwiftPM's product directory is outside the fixed Swift workspace")
-            binary = products / "ChecklistApp"
-            exit_code = run_bounded(300, invocation, cwd=PACKAGE, lock_fds=lock_fds)
-            if exit_code:
-                raise subprocess.CalledProcessError(exit_code, invocation)
-            if not stat.S_ISREG(binary.lstat().st_mode):
-                raise ValueError("SwiftPM's app product must be a regular file")
+            binary = build_product(args, lock_fds)
             binary_sha = sha(binary)
 
             assembly = Path(tempfile.mkdtemp(prefix="stage-", dir=LANE))
@@ -257,7 +268,7 @@ def stage(args):
             if app_sha != binary_sha:
                 raise ValueError("Staged app executable differs from the build product")
             if before != sources():
-                raise ValueError("The Swift source changed while building or copying; repeat staging")
+                raise ValueError("The Mac source changed while building or copying; repeat staging")
             capture = {
                 "inputs": before,
                 "source_sha256": hashlib.sha256(plistlib.dumps(before, sort_keys=True)).hexdigest(),
@@ -300,7 +311,10 @@ def stage(args):
         if team(bundle) != selected_team:
             raise ValueError("The final app signing team differs")
         verify_signed(bundle, app_arches, requirement)
-        web_assets.verify(resources / "WebApp")
+        if getattr(args, "desktop", False):
+            verify_desktop_layout(contents, permits, verify_arch)
+        else:
+            web_assets.verify(resources / "WebApp")
         digest = signed_digest(bundle)
         (assembly / "signed-bundle.sha256").write_text(digest + "\n")
         print(f"Stage: {bundle}")
@@ -316,6 +330,7 @@ def stage(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--configuration", choices=("debug", "release"), default="debug")
+    parser.add_argument("--desktop", action="store_true", help="Use the checked universal desktop release")
     parser.add_argument("--universal", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--production", action="store_true")

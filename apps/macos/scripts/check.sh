@@ -26,6 +26,15 @@ if [[ -n "$swift_findings" ]]; then
 fi
 echo "Swift quality check passed"
 
+if [[ "${1:-}" == --desktop ]]; then
+    /shared/bin/fleet-task -- node --test "$app/Bridge/window.test.mjs"
+    exec /shared/bin/fleet-task -- "$app/scripts/deploy_mac.sh" WORKTREE --check-only --desktop
+fi
+
+if [[ "$(uname -s)" != Darwin ]]; then
+    exec /shared/bin/fleet-task -- "$app/scripts/deploy_mac.sh" WORKTREE --check-only
+fi
+
 # An audit export may link to the warm lane. Keep SwiftPM's input paths stable.
 lane="$(cd "$app" && pwd -P)"
 python3 "$lane/scripts/bounded.py" 900 nice -n 15 \

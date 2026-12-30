@@ -96,7 +96,7 @@ class MacInstallUptimeTests(unittest.TestCase):
         write_exec(self.shims / "lipo", f'printf "lipo\\n" >> {log}\nif [[ "${{FAIL_LIPO:-0}}" == 1 ]]; then echo "arm64"; else echo "arm64 x86_64"; fi\n')
         write_exec(self.shims / "open", f'printf "open %s\\n" "$*" >> {log}\nexit 0\n')
 
-    def _run_install(self, **extra_env):
+    def _run_install(self, *args, **extra_env):
         env = {
             **os.environ,
             "HOME": str(self.home),
@@ -105,12 +105,48 @@ class MacInstallUptimeTests(unittest.TestCase):
             **extra_env,
         }
         return subprocess.run(
-            ["bash", str(self.script), str(self.repo), str(self.cli)],
+            ["bash", str(self.script), str(self.repo), str(self.cli), *args],
             cwd=self.root, env=env, capture_output=True, text=True, timeout=30, check=False,
         )
 
     def _events(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_failed_desktop_continuity_stops_install_before_swap(self):
+        binaries = self.root / "stage-work/Checklist.app/Contents/MacOS"
+        write_exec(binaries / "checklist", '[[ "$1" == "--version" ]]\n')
+        write_exec(binaries / "ChecklistApp", f'echo "$1" >> {self.log}\n[[ "$1" == "--smoke-test" ]]\n')
+        write_exec(self.shims / "uuidgen", "echo disposable\n")
+        result = self._run_install("", "install", APP_RUNNING="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self._events(), ["stage", "--verify-continuity", "--smoke-test"])
+        self.assertEqual((self.apps / "Checklist.app/Contents/MacOS/ChecklistApp").read_text(), "old-app")
+        self.assertTrue((self.home / ".Trash/stage-work-disposable").is_dir())
+
+    def test_desktop_check_only_retires_stage_without_touching_installation(self):
+        binaries = self.root / "stage-work/Checklist.app/Contents/MacOS"
+        write_exec(binaries / "checklist", '[[ "$1" == "--version" ]]\n')
+        write_exec(binaries / "ChecklistApp", f'echo "$1" >> {self.log}\n')
+        write_exec(self.shims / "uuidgen", "echo disposable\n")
+        result = self._run_install("", "verify", APP_RUNNING="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._events(), ["stage", "--verify-continuity", "--smoke-test"])
+        self.assertTrue((self.home / ".Trash/stage-work-disposable/Checklist.app").is_dir())
+        self.assertEqual((self.apps / "Checklist.app/Contents/MacOS/ChecklistApp").read_text(), "old-app")
+
+    def test_disposable_fixture_runs_on_the_same_signed_stage(self):
+        binaries = self.root / "stage-work/Checklist.app/Contents/MacOS"
+        write_exec(binaries / "checklist", '[[ "$1" == "--version" ]]\n')
+        write_exec(binaries / "ChecklistApp", f'echo "$*" >> {self.log}\n')
+        write_exec(self.shims / "uuidgen", "echo disposable\n")
+        self.cli = self.root / "products/checklist"
+        write_exec(self.cli, "exit 0\n")
+        fixture = self.root / "fixture.pem"
+        fixture.write_text("fixture CA")
+        result = self._run_install("", "verify", APP_RUNNING="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._events(), ["stage", "--verify-continuity", "--smoke-test",
+                                          f"--smoke-test --fixture-ca {fixture}"])
 
     def test_running_app_quits_only_after_checks_and_relaunches_after_swap(self):
         res = self._run_install(APP_RUNNING="1")

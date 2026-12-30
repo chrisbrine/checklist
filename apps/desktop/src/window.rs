@@ -145,6 +145,8 @@ impl WindowState {
         let Some(probe) = &self.probe else {
             return Ok(());
         };
+        #[cfg(checklist_mac_bundle)]
+        Hooks::verify_window()?;
         let real = probe.verified.is_none();
         let verified = probe
             .verified
@@ -201,8 +203,12 @@ pub fn run(
     };
     let assets = Arc::new(assets);
     let script = ipc::bootstrap(view, probe.as_ref());
+    #[cfg(checklist_mac_bundle)]
+    let script = script + "\n" + include_str!("../../macos/Bridge/window.js");
     let mut context = WebContext::new(Some(profile.join("webview")));
     let web = mount(&win, &mut context, assets.clone(), proxy.clone(), script)?;
+    #[cfg(checklist_mac_bundle)]
+    Hooks::attach_window(&web, probe.is_some());
     if probe.is_some() {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(35)).await;
@@ -226,6 +232,10 @@ fn drive(
     let mut error = None;
     event_loop.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
+        #[cfg(checklist_mac_bundle)]
+        if gui.probe.is_none() && mac_event(&event, &win, flow) {
+            return;
+        }
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -252,6 +262,35 @@ fn drive(
         return Err(e);
     }
     report
+}
+
+// Keep the status item and global shortcut available when the window closes.
+#[cfg(checklist_mac_bundle)]
+fn mac_event(event: &Event<'_, Signal>, win: &Window, flow: &mut ControlFlow) -> bool {
+    match event {
+        Event::Opened { urls } => {
+            let files = urls
+                .iter()
+                .filter_map(|url| url.to_file_path().ok())
+                .collect();
+            Hooks::open_files(files);
+        }
+        Event::Reopen { .. } => {
+            win.set_visible(true);
+            win.set_minimized(false);
+            win.set_focus();
+        }
+        Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } => win.set_visible(false),
+        Event::WindowEvent {
+            event: WindowEvent::Destroyed,
+            ..
+        } => exit_loop(flow),
+        _ => return false,
+    }
+    true
 }
 
 fn exit_loop(flow: &mut ControlFlow) {

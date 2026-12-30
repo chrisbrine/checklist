@@ -67,7 +67,14 @@ fn pairing(args: &Args) -> Result<Option<Pair>> {
 }
 
 fn main() -> Result<()> {
+    #[cfg(checklist_mac_bundle)]
+    let args = auth::mac::args()?;
+    #[cfg(not(checklist_mac_bundle))]
     let args = Args::parse();
+    start(args)
+}
+
+fn start(args: Args) -> Result<()> {
     let assets = assets::Assets::load(&args.bundle, Some(&args.bundle_sha256))?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -147,6 +154,9 @@ fn prepare(
     roots: Option<String>,
 ) -> Result<Option<(Session, PathBuf)>> {
     let profile = state::profile(args.smoke_test)?;
+    // The signed app never shares private state with the standalone shell.
+    #[cfg(checklist_mac_bundle)]
+    let profile = profile.join("org.checklist.app");
     let dir = Arc::new(Directory::open(profile.clone())?);
     let lock = dir.lock().context("desktop profile already in use")?;
     let stream = args

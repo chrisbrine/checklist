@@ -1,0 +1,120 @@
+import AppKit
+import Carbon.HIToolbox
+import CryptoKit
+import Foundation
+import Quartz
+
+@main enum OwnerTests {
+    static let origin = "https://owner.invalid"
+    static let id = UUID().uuidString.lowercased()
+    static let pin = Installation(origin: origin, serverID: id, incarnation: id, authorityEpoch: "72")
+
+    static func rejected(_ operation: () throws -> Void) {
+        do { try operation(); fatalError("Unexpected owner-store acceptance") }
+        catch {}
+    }
+
+    @MainActor static func main() throws {
+        precondition(Export.allowed("Checklist-export-\(id).tar"))
+        precondition(Export.allowed("Checklist-backup-receipt.json"))
+        precondition(Export.allowed("Checklist-project.json"))
+        precondition(!Export.allowed("../Checklist-project.json"))
+        precondition(!Export.allowed("Checklist-export-../../secret.tar"))
+        precondition(!Export.allowed("Checklist-export-\(id).app"))
+        let root = URL(filePath: CommandLine.arguments[1]).appending(path: "test-owner")
+        try checkCapture(in: root.deletingLastPathComponent())
+        try checkAppKit(in: root.deletingLastPathComponent())
+        let store = PrivateFileStore(root: root, bundleID: "org.checklist.test")
+        let pinKey = "pin:" + origin
+        let encoded = try JSONEncoder().encode(pin)
+        try store.write(encoded, to: pinKey)
+        rejected { _ = try Owner(store: store, origin: origin) }
+        let record = try fixture()
+        try store.write(record, to: pin.account)
+        let owner = try Owner(store: store, origin: origin)
+        try checkJournal(owner)
+        precondition(owner.device.binding.refresh == "first")
+        rejected { _ = try owner.device.signer() }
+        rejected { _ = try Owner(store: store, origin: "https://elsewhere.invalid") }
+        rejected { _ = try Owner(store: .init(root: root, bundleID: "other"), origin: origin) }
+        try owner.replaceRefresh(nil, expected: "first")
+        rejected { try owner.replaceRefresh("lost", expected: "first") }
+        try owner.replaceRefresh("second", expected: nil)
+        let read = try Owner(store: store, origin: origin)
+        precondition(read.device.binding.refresh == "second")
+        let data = try store.read(pin.account)!
+        let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        precondition(fields?["unknown"] as? String == "preserved")
+        let changed = Installation(origin: origin, serverID: id, incarnation: id, authorityEpoch: "73")
+        try store.write(JSONEncoder().encode(changed), to: pinKey)
+        rejected { try read.replaceRefresh("lost", expected: "second") }
+        try store.write(record, to: changed.account)
+        rejected { _ = try Owner(store: store, origin: origin) }
+        print("Owner store passed pin, scope, bundle, invalid key, rotation, stale update and rollback checks")
+    }
+
+    @MainActor static func checkAppKit(in folder: URL) throws {
+        let app = NSApplication.shared
+        let controller = MacWindow.shared
+        Menu.install(controller)
+        let file = app.mainMenu?.item(withTitle: "File")?.submenu
+        precondition(file?.item(withTitle: "New Ticket…")?.target === controller)
+        precondition(file?.item(withTitle: "New Project…")?.representedObject as? String == "project")
+        let navigate = app.mainMenu?.item(withTitle: "Navigate")?.submenu
+        precondition(navigate?.items.compactMap { $0.representedObject as? String }
+            == ["overview", "inbox", "switch", "search"])
+        precondition(controller.captureMenu().items.map(\.title) == [
+            "New Ticket…", "New Ticket from Clipboard…", "Open Checklist", "Quit Checklist"
+        ])
+        // Reserve a different key from the running app. Do not send keystrokes.
+        let key = QuickCaptureShortcut(keyCode: UInt32(kVK_F19),
+            modifiers: UInt32(controlKey | optionKey | shiftKey | cmdKey), label: "F19")
+        guard let shortcut = RegisteredCaptureShortcut(key, action: {}) else { throw ClientError.credentialMismatch }
+        shortcut.unregister()
+        controller.updateBadge(100)
+        precondition(app.dockTile.badgeLabel == "99+")
+        controller.updateBadge(0)
+        precondition(app.dockTile.badgeLabel?.isEmpty != false)
+        let fileURL = folder.appending(path: "preview.txt")
+        try Data("Checklist".utf8).write(to: fileURL, options: .withoutOverwriting)
+        let view = Preview.view(file: fileURL, frame: NSRect(x: 0, y: 0, width: 160, height: 100))
+        precondition((view.previewItem as? NSURL) == fileURL as NSURL)
+        view.previewItem = nil
+        print("AppKit menus, Carbon registration, Dock badge and Quick Look preview item passed")
+    }
+
+    static func checkJournal(_ owner: Owner) throws {
+        let fingerprint = Data(SHA256.hash(data: owner.device.key.publicKey))
+        rejected { _ = try owner.journalKey(fingerprint: fingerprint, create: false) }
+        rejected { _ = try owner.journalKey(fingerprint: Data(), create: true) }
+        let first = try owner.journalKey(fingerprint: fingerprint, create: true)
+        let second = try owner.journalKey(fingerprint: fingerprint, create: false)
+        precondition(first.count == 32 && first == second)
+    }
+
+    static func checkCapture(in folder: URL) throws {
+        let file = folder.appending(path: "example.bin")
+        let link = folder.appending(path: "example-link")
+        let data = Data([0, 1, 255])
+        try data.write(to: file, options: .withoutOverwriting)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let rows = try CaptureFiles.read([file.path])
+        precondition(rows == [["name": "example.bin", "bytes": data.base64EncodedString()]])
+        rejected { _ = try CaptureFiles.read([folder.path]) }
+        rejected { _ = try CaptureFiles.read([link.path]) }
+        let large = folder.appending(path: "large.bin")
+        try Data(count: 2 * 1024 * 1024 + 1).write(to: large, options: .withoutOverwriting)
+        rejected { _ = try CaptureFiles.read([large.path]) }
+        print("Finder capture passed byte preservation, name, directory, symlink and size checks")
+    }
+
+    static func fixture() throws -> Data {
+        let scope = Device.Scope(origin: origin, serverID: id, incarnation: id, authorityEpoch: "72",
+                                 issuer: id, issuerGeneration: "1")
+        let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(scope))
+        return try JSONSerialization.data(withJSONObject: [
+            "key": ["publicKey": "AA==", "sealedReference": "AA=="],
+            "binding": ["scope": fields, "refresh": "first"], "unknown": "preserved",
+        ])
+    }
+}

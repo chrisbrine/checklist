@@ -14,7 +14,7 @@ case "$incoming" in
     *) echo 'Invalid Mac deploy input directory' >&2; exit 1 ;;
 esac
 [[ "${incoming%/*}" == "$cache" && -d "$incoming" && ! -L "$incoming" ]]
-[[ "$mode" == check || "$mode" == prepare || "$mode" == install ]]
+[[ "$mode" == check || "$mode" == prepare || "$mode" == install || "$mode" == prepare-check || "$mode" == verify ]]
 exec 8>>"$incoming/.lease"
 /usr/bin/lockf -t 0 8
 [[ -d "$incoming/source/apps/macos" && ! -L "$incoming" ]]
@@ -36,7 +36,7 @@ export FLEET_CHECKLIST_MAC_LEASE_FD=9
 # --delete (CL-703). lane_sync.py moves removed and replaced files to the Mac Trash.
 lane_sync=(python3 -B "$incoming/lane_sync.py")
 warm=(--exclude apps/macos/.build --exclude .local)
-if [[ "$mode" == install ]]; then
+if [[ "$mode" == install || "$mode" == verify ]]; then
     [[ "$(cat "$incoming/checked-source")" == "$sha" ]]
     if ! difference="$("${lane_sync[@]}" diff "$incoming/source" "$repo" "${warm[@]}")"; then
         printf '%s\n' "$difference" | head -n 20 >&2
@@ -47,7 +47,14 @@ if [[ "$mode" == install ]]; then
     if [[ -f "$incoming/permits.plist" ]]; then
         permits="$incoming/permits.plist"
     fi
-    bash "$repo/apps/macos/scripts/mac_stage_and_install.sh" "$repo" /Library/ChecklistMachine/checklist "$permits"
+    if [[ "$mode" == verify || -d "$incoming/source/apps/desktop" ]]; then
+        [[ "$(cat "$incoming/checked-mode")" == "$mode" ]]
+        (cd "$incoming/products" && shasum -a 256 -c SHA256SUMS)
+        export TMPDIR="$incoming/tmp"
+        bash "$repo/apps/macos/scripts/mac_stage_and_install.sh" "$repo" "$incoming/products/checklist" "$permits" "$mode"
+    else
+        bash "$repo/apps/macos/scripts/mac_stage_and_install.sh" "$repo" /Library/ChecklistMachine/checklist "$permits"
+    fi
     exit 0
 fi
 
@@ -56,7 +63,12 @@ sync_started=$SECONDS
 printf 'Synced commit %s into the warm workspace in %s s\n' "$sha" "$((SECONDS - sync_started))"
 
 cd "$repo/apps/macos"
-if [[ -f scripts/check_deploy.py ]]; then
+if [[ "$mode" == prepare-check ]]; then
+    # This stage ships only the Rust host and its native bridge. Test those
+    # below, independently of the installed SwiftUI client's debug receipt.
+    [[ -d "$incoming/source/apps/desktop" ]]
+    python3 -B -m unittest discover -s scripts -p 'test_*.py'
+elif [[ -f scripts/check_deploy.py ]]; then
     if [[ "$mode" == check ]]; then
         python3 -B scripts/check_deploy.py --check-only
     else
@@ -68,7 +80,14 @@ else
     (cd scripts && python3 -B -m unittest test_stage.py)
 fi
 
-if [[ -d "$incoming/cli/server" ]]; then
+if [[ -d "$incoming/source/apps/desktop" ]]; then
+    bash scripts/build_mac_desktop.sh "$incoming"
+    if [[ "$mode" == prepare-check ]]; then
+        echo verify > "$incoming/checked-mode"
+    else
+        echo install > "$incoming/checked-mode"
+    fi
+elif [[ -d "$incoming/cli/server" ]]; then
     bash "$repo/apps/macos/scripts/build_mac_cli.sh" "$incoming/cli/server" "$incoming/cli"
 fi
 

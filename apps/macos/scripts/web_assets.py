@@ -46,6 +46,17 @@ def verify(root):
     return len(names) - 1
 
 
+def verify_desktop(root):
+    count = verify(root)
+    required = {"desktop-adapter.js", "host.js", "index.html", "main.js",
+                "checklist_web_core.js", "checklist_web_core_bg.wasm"}
+    if not required.issubset(os.listdir(root)):
+        raise ValueError("Missing desktop entry point or shared Wasm core")
+    if not content(root / "checklist_web_core_bg.wasm").startswith(b"\0asm\x01\0\0\0"):
+        raise ValueError("Invalid shared Wasm core")
+    return count
+
+
 def copy_release(source, destination):
     started = time.monotonic()
     verify(source)

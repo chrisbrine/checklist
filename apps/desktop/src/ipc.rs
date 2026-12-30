@@ -54,7 +54,17 @@ fn modifier() -> &'static str {
 pub fn bootstrap(view: Uuid, smoke: Option<&crate::window::Probe>) -> String {
     let probe = match smoke {
         None => "",
-        Some(p) if p.verified.is_none() => include_str!("service-probe.js"),
+        #[cfg(checklist_mac_bundle)]
+        Some(p) if p.verified.is_none() => concat!(
+            include_str!("service-probe.js"),
+            include_str!("../../macos/Bridge/workspace-probe.js"),
+            "\nawait place(\"smoke-receipt\");"
+        ),
+        #[cfg(not(checklist_mac_bundle))]
+        Some(p) if p.verified.is_none() => concat!(
+            include_str!("service-probe.js"),
+            "\nawait place(\"smoke-receipt\");"
+        ),
         Some(_) => include_str!("probe.js"),
     };
     include_str!("bootstrap.js")

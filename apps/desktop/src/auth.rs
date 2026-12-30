@@ -17,6 +17,10 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+#[cfg(checklist_mac_bundle)]
+#[path = "../../macos/Bridge/mac.rs"]
+pub(crate) mod mac;
+
 #[derive(Deserialize, Serialize, PartialEq)]
 struct Service {
     server_id: Uuid,
@@ -102,6 +106,8 @@ impl Session {
         let base = self.transport.origin();
         let service: Service =
             read_success(self.clients.pooled.get(format!("{base}/v1/service"))).await?;
+        #[cfg(checklist_mac_bundle)]
+        mac::resume(self, &service)?;
         let (tokens, proof) = match pair {
             Some(p) => self.pair(&service, p).await?,
             None => self.refresh(&service).await?,
