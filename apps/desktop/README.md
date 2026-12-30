@@ -52,7 +52,7 @@ Use an isolated, disposable PostgreSQL 19 cluster on IPv4 loopback with permissi
 
 ```sh
 export CHECKLIST_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:59836/postgres?sslmode=disable"
-python3 apps/desktop/tests/service/build.py
+python3 apps/desktop/fixtures/service/build.py
 server/target/debug/desktop-service-test > "$TMPDIR/fixture.pem"
 ```
 
