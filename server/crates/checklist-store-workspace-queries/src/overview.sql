@@ -11,12 +11,15 @@ WITH RECURSIVE selection AS MATERIALIZED (
         THEN (t.details->>'completed_at')::timestamptz ELSE t.closed_at END AS completed_at) completion
     WHERE t.project_id::text=ANY($1::text[]) AND NOT t.purged AND NOT t.trashed
 ), project_counts AS (
-    SELECT project.id, count(t.id) AS ticket_count
+    SELECT project.id, COALESCE(c.ticket_count, 0)::bigint AS ticket_count
     FROM unnest($1::text[]) AS project(id)
-    LEFT JOIN tickets t ON t.project_id=project.id AND NOT t.archived
-        AND coalesce(t.category,'') NOT IN ('done','completed','canceled','cancelled')
+    LEFT JOIN (
+        SELECT tc.project_id, sum(tc.ticket_count)::bigint AS ticket_count
+        FROM checklist.ticket_category_counters tc
+        WHERE tc.project_id = ANY($1::text[]) AND tc.bucket = 'open'
+        GROUP BY tc.project_id
+    ) c ON c.project_id = project.id
     WHERE EXISTS (SELECT FROM selection WHERE surface='project_counts')
-    GROUP BY project.id
 ), eligible AS NOT MATERIALIZED (
     SELECT t.* FROM tickets t
     WHERE NOT t.archived AND t.readiness='ready' AND t.active_attempt_id IS NULL
@@ -90,11 +93,17 @@ WITH RECURSIVE selection AS MATERIALIZED (
                 OR t.details#>'{work_health,wait_overdue}'='true'
                 OR t.details#>>'{work_health,open,silence_id}' IS NOT NULL) END AS current) attention
 ), reviews AS NOT MATERIALIZED (
-    SELECT r.*,t.title,t.key,
-        row_number() OVER (PARTITION BY r.project_id ORDER BY r.created_at DESC,r.id DESC) AS project_rank
-    FROM checklist.reviews r JOIN checklist.tickets t ON (t.project_id,t.id)=(r.project_id,r.task_id)
-    WHERE r.project_id::text=ANY($1::text[]) AND NOT t.purged
-        AND EXISTS (SELECT FROM selection WHERE surface='recent_reviews')
+    SELECT r.id,r.project_id,r.task_id,r.verdict,r.actor,r.created_at,r.title,r.key
+    FROM unnest($1::text[]) AS proj(id)
+    CROSS JOIN LATERAL (
+        SELECT r.id,r.project_id,r.task_id,r.verdict,r.actor,r.created_at,t.title,t.key
+        FROM checklist.reviews r
+        JOIN checklist.tickets t ON (t.project_id,t.id)=(r.project_id,r.task_id)
+        WHERE r.project_id=proj.id AND NOT t.purged
+        ORDER BY r.created_at DESC, r.id DESC
+        LIMIT 3
+    ) r
+    WHERE EXISTS (SELECT FROM selection WHERE surface='recent_reviews')
 ), candidates(surface,project_id,id,occurred,data) AS (
     SELECT h.surface,h.project_id,h.id,h.updated_at,h.data FROM health h
     WHERE EXISTS (SELECT FROM selection s WHERE s.surface=h.surface)
@@ -117,7 +126,7 @@ WITH RECURSIVE selection AS MATERIALIZED (
     SELECT 'recent_reviews',r.project_id,r.id,r.created_at,jsonb_build_object(
         'id',r.id,'project_id',r.project_id,'task_id',r.task_id,'task_title',left(r.title,256),
         'task_key',left(r.key,128),'verdict',r.verdict,'actor',r.actor,'created_at',r.created_at)
-    FROM reviews r WHERE r.project_rank<=3
+    FROM reviews r
 ), ranked AS (
     SELECT c.surface,c.id,c.data,
         row_number() OVER(PARTITION BY surface ORDER BY occurred DESC NULLS LAST,project_id DESC,id DESC) AS ordinal

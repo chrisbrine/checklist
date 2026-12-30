@@ -12,11 +12,25 @@ SELECT
         FROM unnest($3::text[]) AS keys(key)
         CROSS JOIN LATERAL (
             SELECT 1
-            FROM checklist.epic_refs_to(keys.key) r
+            FROM checklist.epic_refs_to_values(keys.key) r
             WHERE NOT (r.source_project_id IS NOT DISTINCT FROM $1::text
                 AND ((r.source_kind = 'record' AND r.source_id = $2::text)
                   OR (r.source_kind = 'event'
                     AND r.source_id IN (SELECT unnest($4::text[]) COLLATE "C"))))
             LIMIT 1
         ) AS foreign_edge
+    ) OR EXISTS(
+        SELECT 1
+        FROM unnest($3::text[]) AS keys(key)
+        CROSS JOIN LATERAL (
+            SELECT d.target::text AS key
+            FROM (SELECT t.id, t.target FROM checklist.epic_ref_targets t WHERE t.target = keys.key OFFSET 0) d
+            WHERE EXISTS (SELECT 1 FROM checklist.epic_ref_shape_keys h WHERE h.target = d.id)
+            LIMIT 1
+        ) AS sk
+        CROSS JOIN LATERAL checklist.epic_refs_to_keys_if_any(sk.key) r
+        WHERE NOT (r.source_project_id IS NOT DISTINCT FROM $1::text
+            AND ((r.source_kind = 'record' AND r.source_id = $2::text)
+              OR (r.source_kind = 'event'
+                AND r.source_id IN (SELECT unnest($4::text[]) COLLATE "C"))))
     )

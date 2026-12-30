@@ -1,5 +1,23 @@
 (
   NOT EXISTS(
+    WITH valid_attachments AS MATERIALIZED (
+      SELECT DISTINCT a.id::text AS att_id, encode(a.sha256,'hex') AS sha
+      FROM checklist.attachments a
+      JOIN checklist.object_references r
+        ON r.project_id=a.project_id AND r.ticket_id=a.task_id
+       AND r.ref_kind='attachment' AND r.ref_id=a.id
+       AND r.representation='original' AND r.active
+      JOIN checklist.objects o ON o.id=r.object_id
+      WHERE a.project_id=m.project_id AND a.task_id=m.task_id
+        AND a.mode='managed' AND a.availability='available' AND NOT a.unlinked
+        AND o.project_id=a.project_id AND o.ticket_id=a.task_id
+        AND o.bucket_role='managed' AND o.state='available'
+        AND o.sha256=a.sha256 AND o.size=a.size
+        AND (a.details->>'review_object_id' IS NULL
+             OR o.id = CASE WHEN pg_input_is_valid(a.details->>'review_object_id','uuid')
+                 AND (a.details->>'review_object_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                 THEN (a.details->>'review_object_id')::uuid END)
+    )
     SELECT 1 FROM (
       SELECT ref->>'artifact_id' AS att_id, ref->>'sha256' AS sha,
              (jsonb_typeof(ref)='object') AS is_obj
@@ -19,26 +37,9 @@
       ) item
       WHERE item->>'kind' IN ('attachment','check_runner_report')
     ) ma
-    WHERE NOT ma.is_obj OR ma.att_id IS NULL OR ma.sha IS NULL
-      OR NOT EXISTS(
-        SELECT 1 FROM checklist.attachments a
-        WHERE a.project_id=m.project_id AND a.task_id=m.task_id
-          AND a.id=btrim(ma.att_id) AND a.mode='managed'
-          AND a.availability='available' AND NOT a.unlinked
-          AND encode(a.sha256,'hex')=btrim(ma.sha)
-          AND EXISTS(
-            SELECT 1 FROM checklist.object_references r
-            JOIN checklist.objects o ON o.id=r.object_id
-            WHERE r.project_id=a.project_id AND r.ticket_id=a.task_id
-              AND r.ref_kind='attachment' AND r.ref_id=a.id
-              AND r.representation='original' AND r.active
-              AND o.project_id=a.project_id AND o.ticket_id=a.task_id
-              AND o.bucket_role='managed' AND o.state='available'
-              AND o.sha256=a.sha256 AND o.size=a.size
-              AND (a.details->>'review_object_id' IS NULL
-                   OR a.details->>'review_object_id'=o.id::text)
-          )
-      )
+    LEFT JOIN valid_attachments va
+      ON ma.is_obj AND va.att_id=btrim(ma.att_id) AND va.sha=btrim(ma.sha)
+    WHERE va.att_id IS NULL
   )
   AND (
     m.details->'evidence'->>'kind' IS DISTINCT FROM 'source'
@@ -68,7 +69,9 @@
                   ON r.object_id=o.id AND r.project_id=o.project_id AND r.ticket_id=o.ticket_id
                 JOIN checklist.attachments a
                   ON a.id=r.ref_id AND a.project_id=o.project_id AND a.task_id=o.ticket_id
-                WHERE o.id::text=w.details->>'archive_object_id'
+                WHERE o.id = CASE WHEN pg_input_is_valid(w.details->>'archive_object_id','uuid')
+                    AND (w.details->>'archive_object_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                    THEN (w.details->>'archive_object_id')::uuid END
                   AND o.id<>'00000000-0000-0000-0000-000000000000'::uuid
                   AND o.project_id=m.project_id AND o.ticket_id=m.task_id
                   AND o.object_version BETWEEN 1 AND 9007199254740991

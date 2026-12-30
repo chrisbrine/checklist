@@ -225,17 +225,32 @@ impl AdmissionStore {
             return Err(Error::InvalidInput);
         }
         let (mut tx, _) = self.begin(Lane::Write).await?;
-        let retired = sqlx::query!(
-            "WITH due AS (
-                SELECT principal,command_id FROM checklist.commands
-                WHERE state IN ('succeeded','failed') AND protected_refcount = 0
+        let retired = sqlx::query(
+            "WITH due_ok AS (
+                SELECT ctid, replay_until, principal, command_id FROM checklist.commands
+                WHERE protected_refcount = 0 AND state = 'succeeded'
+                  AND replay_until IS NOT NULL AND replay_until >= $2::timestamptz
                   AND replay_until <= statement_timestamp()
-                ORDER BY replay_until,principal,command_id LIMIT $1 FOR UPDATE SKIP LOCKED
+                ORDER BY replay_until, principal, command_id LIMIT $1 FOR UPDATE SKIP LOCKED
+             ), due_err AS (
+                SELECT ctid, replay_until, principal, command_id FROM checklist.commands
+                WHERE protected_refcount = 0 AND state = 'failed'
+                  AND replay_until IS NOT NULL AND replay_until >= $2::timestamptz
+                  AND replay_until <= statement_timestamp()
+                ORDER BY replay_until, principal, command_id LIMIT $1 FOR UPDATE SKIP LOCKED
+             ), picked AS (
+                SELECT ctid FROM (
+                    SELECT ctid, replay_until, principal, command_id FROM due_ok
+                    UNION ALL
+                    SELECT ctid, replay_until, principal, command_id FROM due_err
+                ) due
+                ORDER BY replay_until, principal, command_id LIMIT $1
              )
              UPDATE checklist.commands c SET state = 'expired', result = NULL, payload_id = NULL
-             FROM due WHERE (c.principal,c.command_id) = (due.principal,due.command_id)",
-            i64::from(limit)
+             FROM picked WHERE c.ctid = picked.ctid",
         )
+        .bind(i64::from(limit))
+        .bind("-infinity")
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

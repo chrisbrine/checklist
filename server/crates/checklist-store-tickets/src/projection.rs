@@ -68,7 +68,6 @@ struct Fetched {
     prereqs: HashMap<String, Vec<Value>>,
     attention: HashSet<String>,
     canonicals: HashMap<String, String>,
-    reasons: HashMap<String, Value>,
     sources: HashMap<String, Value>,
 }
 
@@ -105,9 +104,6 @@ async fn fetch_sections(
     if fields.canonical_task_id {
         let duplicates = matching(|t| !t["duplicate_of_task_id"].is_null());
         fetched.canonicals = relations::canonical_many(db, p, &duplicates).await?;
-    }
-    if fields.status_reason {
-        fetched.reasons = queries::status_reason_many(db, p, tasks, ids).await?;
     }
     Ok(fetched)
 }
@@ -164,9 +160,6 @@ fn apply_status_and_links(
             fetched.canonicals.remove(id).ok_or(Error::Conflict)?
         };
         task["canonical_task_id"] = json!(canonical);
-    }
-    if let Some(reason) = fetched.reasons.remove(id) {
-        task["status_reason"] = reason;
     }
     if let Some(source) = fetched.sources.remove(id) {
         task["source"] = source;

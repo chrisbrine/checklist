@@ -7,8 +7,8 @@ use crate::{
 };
 use checklist_domain::protocol::{ReadKind, ReadQuery};
 use checklist_store_core::Error;
-use checklist_store_workspace_queries::SelectionAudience;
-use checklist_wire_people::{ActivityData, ActivityRow, decode_workspace_activity};
+use checklist_store_workspace_queries::{ActivityAnchor, ActivityEventRow, SelectionAudience};
+use checklist_wire_people::decode_workspace_activity;
 use serde_json::{Value, json};
 
 struct TestCodec;
@@ -43,15 +43,15 @@ impl ActivityCursorCodec for TestCodec {
     }
 }
 
-fn sample_row(id: &str, reason: Option<&str>) -> ActivityRow {
-    ActivityRow {
+fn sample_row(id: &str, seq: i64, reason: Option<&str>) -> ActivityEventRow {
+    ActivityEventRow {
         id: id.to_owned(),
         project_id: "proj-a".to_owned(),
         kind: "ticket_updated".to_owned(),
         created_at: "2026-12-26T10:00:00Z".to_owned(),
-        data: ActivityData {
-            reason: reason.map(str::to_owned),
-        },
+        cursor_at: "2026-12-26 10:00:00+00".to_owned(),
+        seq,
+        reason: reason.map(str::to_owned),
         task_id: Some("task-1".to_owned()),
     }
 }
@@ -89,24 +89,31 @@ fn recognizes_people_read_kinds_and_ticket_slice_visibility() {
 }
 
 #[test]
-fn activity_cursor_round_trips_and_rejects_malformed_or_invalid_offsets() {
+fn activity_cursor_round_trips_and_rejects_malformed_or_invalid_anchors() {
     let state = CursorState {
         head: 500,
         basis: "visible".into(),
-        offset: 50,
-        prev: Some(0),
+        total: Some(12),
+        after: Some(ActivityAnchor {
+            occurred_at: "2026-12-26 10:00:00+00".into(),
+            seq: 420,
+        }),
+        prev: None,
+        has_prev: true,
     };
     let bytes = encode_cursor(&state).unwrap();
     assert_eq!(decode_cursor(&bytes).unwrap(), state);
 
     for bad in [
         b"[]".as_slice(),
-        b"[500,0,null]",
-        br#"[500,0,null,""]"#,
-        br#"[500,-1,null,"visible"]"#,
-        br#"[500,10,10,"visible"]"#,
-        br#"[500,10,-1,"visible"]"#,
-        br#"[500,0,0,"visible"]"#,
+        br#"[0,"visible",12,null,null,false]"#,
+        br#"[500,"",12,null,null,false]"#,
+        br#"[500,"visible",null,null,null,false]"#,
+        br#"[500,"visible",-1,null,null,false]"#,
+        br#"[500,"visible",12,null,null,true]"#,
+        br#"[500,"visible",12,{"occurred_at":"2026-12-26 10:00:00+00","seq":10},null,false]"#,
+        br#"[500,"visible",12,{"occurred_at":"","seq":10},null,true]"#,
+        br#"[500,"visible",12,{"occurred_at":"2026-12-26 10:00:00+00","seq":0},null,true]"#,
         b"not-json",
     ] {
         assert!(matches!(decode_cursor(bad), Err(Error::CursorReset)));
@@ -116,7 +123,7 @@ fn activity_cursor_round_trips_and_rejects_malformed_or_invalid_offsets() {
 #[test]
 fn activity_page_resumes_after_last_emitted_row_on_byte_limit() {
     let norm = json!([
-        "workspace-activity-v1",
+        "workspace-activity-v2",
         "browser",
         null,
         "",
@@ -126,17 +133,19 @@ fn activity_page_resumes_after_last_emitted_row_on_byte_limit() {
         ["proj-a"]
     ]);
     let rows = vec![
-        sample_row("e1", Some(&"a".repeat(200))),
-        sample_row("e2", Some(&"b".repeat(200))),
-        sample_row("e3", Some(&"c".repeat(200))),
+        sample_row("e1", 103, Some(&"a".repeat(200))),
+        sample_row("e2", 102, Some(&"b".repeat(200))),
+        sample_row("e3", 101, Some(&"c".repeat(200))),
     ];
     let spec = PageBuildSpec {
         project: None,
         state: CursorState {
-            head: 100,
+            head: 103,
             basis: "stable".into(),
-            offset: 0,
+            total: None,
+            after: None,
             prev: None,
+            has_prev: false,
         },
         now: 1_766_760_000,
         limit: 5,
@@ -149,10 +158,15 @@ fn activity_page_resumes_after_last_emitted_row_on_byte_limit() {
     assert!(page.previous_cursor.is_none());
     let next_token = page.next_cursor.as_deref().unwrap();
     let next_state = decode_cursor(&TestCodec.open(&norm, spec.now, next_token).unwrap()).unwrap();
-    assert_eq!(next_state.head, 100);
+    assert_eq!(next_state.head, 103);
     assert_eq!(next_state.basis, spec.state.basis);
-    assert_eq!(next_state.offset, page.rows.len() as i64);
-    assert_eq!(next_state.prev, Some(0));
+    assert_eq!(next_state.total, Some(3));
+    assert_eq!(
+        next_state.after,
+        Some(rows[page.rows.len() - 1].anchor())
+    );
+    assert_eq!(next_state.prev, None);
+    assert!(next_state.has_prev);
 
     // Decodes cleanly through the portable Wasm/wire decoder
     let body = json!({"data": page}).to_string();

@@ -23,24 +23,13 @@ CROSS JOIN LATERAL (SELECT
   END), '') AS text
 ) legacy_sr
 LEFT JOIN LATERAL (
-  SELECT nullif(btrim(ev.payload->>'reason'), '') AS text
-  FROM (
-    SELECT e.kind, e.payload
-    FROM checklist.events e
-    WHERE e.project_id = t.project_id
-      AND e.entity_id = t.id
-      AND e.occurred_at >= COALESCE(t.created_at, '-infinity'::timestamptz)
-      AND e.kind IN (
-        'task_transitioned', 'status_changed', 'status_remapped', 'work_claimed',
-        'work_released', 'work_submitted', 'claim_revoked', 'work_released_native_closure',
-        'review_requested', 'review_reject', 'human_approval_reject', 'task_completed')
-    ORDER BY e.seq DESC
-    LIMIT 1
-  ) ev
-  WHERE CASE
-    WHEN ev.payload ? 'to_status_id' THEN ev.payload->>'to_status_id' = t.status_id
-    WHEN ev.kind = 'work_released' THEN s.category IN ('queued', 'review')
-    ELSE true END
+  SELECT nullif(btrim(t.status_reason->>'text'), '') AS text
+  WHERE t.status_reason IS NOT NULL
+    AND (t.status_reason->>'at')::timestamptz >= COALESCE(t.created_at, '-infinity'::timestamptz)
+    AND CASE
+      WHEN (t.status_reason->'has_to_status_id') = 'true'::jsonb THEN t.status_reason->>'to_status_id' = t.status_id
+      WHEN t.status_reason->>'kind' = 'work_released' THEN s.category IN ('queued', 'review')
+      ELSE true END
 ) sr ON true
 LEFT JOIN LATERAL (
   SELECT jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'color', g.color)

@@ -28,7 +28,9 @@ LEFT JOIN LATERAL (
         AND s.value->>'attachment_revision' ~ '^[1-9][0-9]{0,18}$'
         AND s.value->'attachment_revision' BETWEEN '1'::jsonb AND to_jsonb(a.revision)
         AND to_jsonb(o.size)=s.value->'size' AND encode(o.sha256,'hex')=s.value->>'sha256'
-        AND (NOT s.value ? 'object_id' OR s.value->>'object_id'=o.id::text)
+        AND (NOT s.value ? 'object_id' OR o.id = CASE WHEN pg_input_is_valid(s.value->>'object_id','uuid')
+            AND (s.value->>'object_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN (s.value->>'object_id')::uuid END)
         AND NOT EXISTS (SELECT FROM checklist.object_removal_intents d
             WHERE d.object_id=o.id AND d.state='admitted')
         AND NOT EXISTS (SELECT 1 FROM checklist.object_references competing

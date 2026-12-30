@@ -176,8 +176,8 @@ WITH dropped AS (DELETE FROM checklist.epic_ref_sources s WHERE s.source_project
 -- @migration_hash: cba0d2addeb64ed4
 -- @prosrc_hash: b40e11b0a1bcdefe
 -- @function: epic_ref_install_dual_readers/0
--- @migration_hash: 349113c461df4c08
--- @prosrc_hash: fd8c459749ba2114
+-- @migration_hash: e12207ae18bbec32
+-- @prosrc_hash: ffd52a3dc003ad77
 -- @function: epic_ref_install_dual_writers/0
 -- @migration_hash: fb994d60de34a190
 -- @prosrc_hash: b74512265ede6f13
@@ -311,8 +311,8 @@ SELECT t.id, t.target::text AS target FROM unnest($1::text[]) tok JOIN checklist
 -- @migration_hash: 66ca038ea6a7f2f7
 -- @prosrc_hash: a8c487097e885ffc
 -- @function: epic_reference_masked/2
--- @migration_hash: cd04c4c1308e83e7
--- @prosrc_hash: 50a2fadbdb726da9
+-- @migration_hash: 6498debfe934a0f3
+-- @prosrc_hash: 19cc3b4406043252
 -- @function: epic_reference_source_id/3
 -- @migration_hash: 16f852660445ec3b
 -- @prosrc_hash: 6c005723d9b6ab0e
@@ -328,10 +328,25 @@ SELECT t.id, t.target::text AS target FROM unnest($1::text[]) tok JOIN checklist
 -- @stmt: epic_refs_from.source
 SELECT * FROM checklist.epic_refs_from($1::text, $2::text, $3::text);
 -- @function: epic_refs_to/1
--- @migration_hash: 06f55eaddc9b7b02
--- @prosrc_hash: f1ab4e16c61ee9c4
+-- @migration_hash: a5efa236b865d0e1
+-- @prosrc_hash: db47cd42bb318e0c
 -- @stmt: epic_refs_to.probe
 SELECT * FROM checklist.epic_refs_to($1::text);
+-- @function: epic_refs_to_keys/1
+-- @migration_hash: 1116ca9f3a402c7b
+-- @prosrc_hash: df5a1cda3353a84d
+-- @stmt: epic_refs_to_keys.probe
+SELECT * FROM checklist.epic_refs_to_keys($1::text);
+-- @function: epic_refs_to_keys_if_any/1
+-- @migration_hash: 3ccbb8b6d830c80b
+-- @prosrc_hash: 2b9da153a292b1ef
+-- @stmt: epic_refs_to_keys_if_any.exists
+SELECT EXISTS (SELECT 1 FROM (SELECT d.id FROM checklist.epic_ref_targets d WHERE d.target = $1::text OFFSET 0) t JOIN checklist.epic_ref_shape_keys h ON h.target = t.id);
+-- @function: epic_refs_to_values/1
+-- @migration_hash: 1db13caa79b996a6
+-- @prosrc_hash: 43825b8d99cf7df1
+-- @stmt: epic_refs_to_values.probe
+SELECT * FROM checklist.epic_refs_to_values($1::text);
 -- @function: event_month_retirement_age/2
 -- @migration_hash: 4b77ff5b3a07f7ee
 -- @prosrc_hash: 5d653a9bd7c006f7
@@ -424,6 +439,18 @@ SELECT 1 FROM checklist.retired_epic_targets WHERE target=ANY($1::text[]);
 -- @function: object_authority/7
 -- @migration_hash: d1efa079d6b8434f
 -- @prosrc_hash: 932b9f738743893c
+-- @function: object_byte_counter_adjust/2
+-- @migration_hash: 9816bf2dd1dc3784
+-- @prosrc_hash: d3eafb9f83485467
+-- @stmt: object_byte_counter_adjust.upsert
+INSERT INTO checklist.object_byte_counters(project_key,total_bytes) VALUES($1::text,$2::bigint) ON CONFLICT (project_key) DO UPDATE SET total_bytes=checklist.object_byte_counters.total_bytes+EXCLUDED.total_bytes;
+-- @stmt: object_byte_counter_adjust.decrement
+UPDATE checklist.object_byte_counters SET total_bytes=total_bytes+$2::bigint WHERE project_key=$1::text;
+-- @stmt: object_byte_counter_adjust.prune_zero
+DELETE FROM checklist.object_byte_counters WHERE project_key=$1::text AND total_bytes=0;
+-- @function: object_byte_counters_changed/0
+-- @migration_hash: 7354cec82573a778
+-- @prosrc_hash: ecd74fbc5cc14f8b
 -- @function: object_sealed_backup_exists/3
 -- @migration_hash: 34b203919be148d8
 -- @prosrc_hash: 805d65a2e133f59e
@@ -502,6 +529,11 @@ SELECT FROM checklist.storage_jobs WHERE id=$1::text AND kind IN ('ticket_object
 -- @prosrc_hash: 5e8e79f48ed655d5
 -- @stmt: storage_job_kind_reference_match.update
 UPDATE checklist.storage_job_items SET reference_match=reference_match WHERE job_id=$1::text;
+-- @function: sync_ticket_status_reason/0
+-- @migration_hash: 57a7e3224f78877b
+-- @prosrc_hash: cb1344850f074e39
+-- @stmt: sync_ticket_status_reason.update
+UPDATE checklist.tickets SET status_reason=$1::jsonb,status_reason_seq=$2::bigint WHERE project_id=$3::text AND id=$4::text AND status_reason_seq<=$2::bigint;
 -- @function: ticket_category_counters_status_changed/0
 -- @migration_hash: 839574bfd4922b80
 -- @prosrc_hash: 8811db081a1627fd

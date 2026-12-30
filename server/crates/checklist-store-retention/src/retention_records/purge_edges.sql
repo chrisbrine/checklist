@@ -4,7 +4,19 @@
 WITH edges AS (
     SELECT e.source_id, e.source_project_id AS project, e.target
       FROM unnest($1::text[]) AS keys(key)
-      CROSS JOIN LATERAL checklist.epic_refs_to(keys.key) e
+      CROSS JOIN LATERAL checklist.epic_refs_to_values(keys.key) e
+     WHERE e.source_kind='record'
+    UNION
+    SELECT e.source_id, e.source_project_id AS project, e.target
+      FROM unnest($1::text[]) AS keys(key)
+      CROSS JOIN LATERAL (
+          SELECT d.target::text AS key
+          FROM checklist.epic_ref_targets d
+          WHERE d.target = keys.key
+            AND EXISTS (SELECT 1 FROM checklist.epic_ref_shape_keys h WHERE h.target = d.id)
+          LIMIT 1
+      ) sk
+      CROSS JOIN LATERAL checklist.epic_refs_to_keys_if_any(sk.key) e
      WHERE e.source_kind='record'
     UNION
     -- Keep an archive descriptor page and the job that owns it together.

@@ -80,6 +80,86 @@ async fn owner_activity_pages_matching_events_with_scope_and_window_fences() {
     server.abort();
 }
 
+async fn seed_historical_monthly_events(pool: &sqlx::PgPool) {
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS checklist.events_2025_10 PARTITION OF checklist.events \
+             FOR VALUES FROM ('2025-10-01 00:00:00+00') TO ('2025-11-01 00:00:00+00');
+         CREATE TABLE IF NOT EXISTS checklist.events_2025_11 PARTITION OF checklist.events \
+             FOR VALUES FROM ('2025-11-01 00:00:00+00') TO ('2025-12-01 00:00:00+00');
+         CREATE TABLE IF NOT EXISTS checklist.events_2025_12 PARTITION OF checklist.events \
+             FOR VALUES FROM ('2025-12-01 00:00:00+00') TO ('2026-01-01 00:00:00+00');",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH rows(seq, occurred_at, reason) AS (VALUES
+             (501::bigint, '2025-10-15T10:00:00Z'::timestamptz, 'M10-a'),
+             (502::bigint, '2025-10-20T10:00:00Z'::timestamptz, 'M10-b'),
+             (503::bigint, '2025-11-15T10:00:00Z'::timestamptz, 'M11-a'),
+             (504::bigint, '2025-12-10T10:00:00Z'::timestamptz, 'M12-a'),
+             (505::bigint, '2025-12-20T10:00:00Z'::timestamptz, 'M12-b')
+         ), ids AS (
+             INSERT INTO checklist.event_ids(id, seq, occurred_at)
+             SELECT gen_random_uuid()::text, seq, occurred_at FROM rows
+             RETURNING id, seq, occurred_at
+         )
+         INSERT INTO checklist.events(seq, occurred_at, id, project_id, entity_id, actor, kind, \
+             entity_kind, entity_revision, visibility, payload)
+         SELECT ids.seq, ids.occurred_at, ids.id, $1, $1, 'fixture-owner', 'task_completed', \
+             'project', 1, 'project', jsonb_build_object('reason', rows.reason)
+         FROM ids JOIN rows ON rows.seq = ids.seq",
+    )
+    .bind(PROJECT)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE checklist.installation SET event_head = GREATEST(event_head, 505)")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn fetch_activity_page(read: &Reader, cursor: Option<&str>) -> Value {
+    let mut url = read.url.clone();
+    url.query_pairs_mut().extend_pairs([("surface", "activity"), ("limit", "2")]);
+    if let Some(c) = cursor {
+        url.query_pairs_mut().append_pair("cursor", c);
+    }
+    let resp = read.client.get(url).bearer_auth(&read.bearer).send().await.unwrap();
+    data(resp).await
+}
+
+fn append_page_reasons(page: &Value, seen: &mut Vec<String>) {
+    assert_eq!(page["total"], 5);
+    let rows = page["rows"].as_array().unwrap();
+    seen.extend(rows.iter().map(|r| r["data"]["reason"].as_str().unwrap().to_owned()));
+}
+
+async fn walk_activity_pages(read: &Reader) -> Vec<String> {
+    let (mut cursor, mut seen) = (None::<String>, Vec::new());
+    for _ in 0..10 {
+        let page = fetch_activity_page(read, cursor.as_deref()).await;
+        append_page_reasons(&page, &mut seen);
+        let Some(next) = page["next_cursor"].as_str() else {
+            break;
+        };
+        cursor = Some(next.to_owned());
+    }
+    seen
+}
+
+#[checklist_test_pg::pg_test]
+async fn owner_activity_walks_multiple_monthly_partitions_newest_first() {
+    let fixture = Fixture::new().await;
+    fixture.store.prepare_event_window().await.unwrap();
+    seed_historical_monthly_events(&fixture.pool).await;
+    let (read, server) = open_reader(&fixture).await;
+    let seen = walk_activity_pages(&read).await;
+    assert_eq!(seen, vec!["M12-b", "M12-a", "M11-a", "M10-b", "M10-a"]);
+    server.abort();
+}
+
 async fn check_pages(read: &Reader, next: &str) {
     let second = read.page(None, "MATCH", Some(next)).await;
     assert_eq!(second["total"], 2);

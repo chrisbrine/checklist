@@ -93,8 +93,9 @@ pub async fn reconcile_selected(
              lease_until = NULL, last_error_code = $1
          FROM checklist.operations o
          WHERE j.kind = 'operation' AND j.state IN ('ready','leased')
-           AND o.id = CASE WHEN pg_input_is_valid(j.target_id, 'uuid') THEN j.target_id::uuid END
-           AND j.target_id = o.id::text
+           AND o.id = CASE WHEN pg_input_is_valid(j.target_id, 'uuid')
+               AND j.target_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+               THEN j.target_id::uuid END
            AND o.state IN ('failed','succeeded') AND NOT (o.method=ANY($2::text[]))",
     )
     .bind(code)

@@ -162,7 +162,7 @@ async fn verify_task_field_gates(seeded: &Seeded, state: &ReadState<'_>, counted
             4usize,
         ),
         (&["title", "active_attention"][..], 4usize),
-        (&["title", "status_reason"][..], 4usize),
+        (&["title", "status_reason"][..], 3usize),
         (&["title", "canonical_task_id"][..], 4usize),
     ] {
         let (projected, queries) = count_task_list(

@@ -7,11 +7,11 @@ use crate::{
 use checklist_domain::protocol::{PAGE_BYTES, ReadKind};
 use checklist_store_core::Error;
 use checklist_store_workspace_queries::{
-    SelectionAudience, scoped_projects, validate_activity_filter,
+    ActivitySliceRequest, SelectionAudience, activity_visibility_basis, read_activity_slice,
+    scoped_projects, validate_activity_filter,
 };
-use checklist_wire_people::ActivityRow;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, types::Json};
+use sqlx::PgConnection;
 
 #[derive(sqlx::FromRow)]
 struct InstallationWindow {
@@ -19,13 +19,6 @@ struct InstallationWindow {
     head: i64,
     epoch: i64,
     now: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct RawActivityPage {
-    total: i64,
-    basis: String,
-    rows: Json<Vec<ActivityRow>>,
 }
 
 struct ActivityFetch<'a> {
@@ -78,22 +71,33 @@ async fn project_activity_page(
         }
         return serialize_page(empty_page(project));
     }
-    let raw = fetch_rows(db, &fetch, window.floor).await?;
-    if !fetch.state.basis.is_empty() && fetch.state.basis != raw.basis {
+    let basis = activity_visibility_basis(db, fetch.projects).await?;
+    if !fetch.state.basis.is_empty() && fetch.state.basis != basis {
+        return Err(Error::CursorReset);
+    }
+    let req = ActivitySliceRequest {
+        projects: fetch.projects,
+        floor: window.floor,
+        head: fetch.state.head,
+        text: fetch.text,
+        limit: fetch.limit,
+        owner: fetch.audience == SelectionAudience::Owner,
+        after: fetch.state.after.as_ref(),
+        frozen_total: fetch.state.total,
+    };
+    let slice = read_activity_slice(db, &req).await?;
+    if fetch.state.after.is_some() && slice.rows.is_empty() {
         return Err(Error::CursorReset);
     }
     let spec = PageBuildSpec {
         project,
-        state: CursorState {
-            basis: raw.basis,
-            ..fetch.state
-        },
+        state: CursorState { basis, ..fetch.state },
         now: window.now,
         limit: fetch.limit,
-        total: raw.total,
+        total: slice.total,
         cap: PAGE_BYTES,
     };
-    serialize_page(build_activity_page(&spec, norm, codec, raw.rows.0)?)
+    serialize_page(build_activity_page(&spec, norm, codec, slice.rows)?)
 }
 
 async fn installation_window(db: &mut PgConnection) -> Result<InstallationWindow, Error> {
@@ -136,7 +140,7 @@ fn normalized_scope(
         SelectionAudience::Browser => "browser",
     };
     json!([
-        "workspace-activity-v1",
+        "workspace-activity-v2",
         audience,
         scope.project,
         text,
@@ -157,8 +161,10 @@ fn open_cursor_state(
         return Ok(CursorState {
             head: window.head,
             basis: String::new(),
-            offset: 0,
+            total: None,
+            after: None,
             prev: None,
+            has_prev: false,
         });
     };
     let bytes = codec.open(norm, window.now, token)?;
@@ -167,34 +173,4 @@ fn open_cursor_state(
         return Err(Error::CursorReset);
     }
     Ok(state)
-}
-
-async fn fetch_rows(
-    db: &mut PgConnection,
-    fetch: &ActivityFetch<'_>,
-    floor: i64,
-) -> Result<RawActivityPage, Error> {
-    // Imported events can arrive out of timestamp order. Use the retained
-    // sequence range rather than assuming the two endpoints are time extrema.
-    let (start, end): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT min(occurred_at)::text, max(occurred_at)::text FROM checklist.event_ids
-         WHERE seq > $1 AND seq <= $2",
-    )
-    .bind(floor)
-    .bind(fetch.state.head)
-    .fetch_one(&mut *db)
-    .await?;
-    let raw: RawActivityPage = sqlx::query_as(include_str!("activity.sql"))
-        .bind(fetch.projects)
-        .bind(fetch.state.head)
-        .bind(fetch.text)
-        .bind(fetch.state.offset)
-        .bind(fetch.limit as i64)
-        .bind(fetch.audience == SelectionAudience::Owner)
-        .bind(start)
-        .bind(end)
-        .bind(floor)
-        .fetch_one(db)
-        .await?;
-    Ok(raw)
 }

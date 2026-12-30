@@ -1,6 +1,7 @@
 //! Shared workspace read predicates and SQL shared by owner, project, people and overview stores.
 
 mod activity;
+mod activity_cursor;
 mod overview;
 pub mod related_text;
 mod summary;
@@ -9,7 +10,11 @@ pub mod ticket_page;
 #[cfg(test)]
 mod tests;
 
-pub use activity::{ACTIVITY_SQL, MAX_ACTIVITY_ROWS, MAX_SEARCH_BYTES, validate_activity_filter};
+pub use activity::{activity_visibility_basis, read_activity_slice};
+pub use activity_cursor::{
+    ActivityAnchor, ActivityEventRow, ActivitySlice, ActivitySliceRequest, MAX_ACTIVITY_ROWS,
+    MAX_SEARCH_BYTES, OwnerActivityCursor, project_owner_activity_row, validate_activity_filter,
+};
 pub use overview::{
     OVERVIEW_SQL, OVERVIEW_SURFACES, OverviewGroupRow, overview_surface, requested_surfaces,
     scoped_projects, validate_since,

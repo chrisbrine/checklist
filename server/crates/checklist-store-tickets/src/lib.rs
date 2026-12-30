@@ -21,7 +21,16 @@ macro_rules! sql_ticket_select { () => { "SELECT t.details || jsonb_strip_nulls(
     'brief',t.brief,'kind',t.kind,'readiness',t.readiness,'priority',t.priority,'order',t.sort_order,
     'revision',t.revision,'archived',t.archived,'trashed',t.trashed,'created_at',t.created_at,
     'updated_at',t.updated_at,'active_attempt_id',t.active_attempt_id,'current_manifest_id',t.current_manifest_id,
-    'status_name',s.name,'status_category',s.category,'status',s.name))
+    'status_name',s.name,'status_category',s.category,'status',s.name,
+    'status_reason',CASE WHEN t.status_reason IS NOT NULL
+      AND (CASE WHEN (t.status_reason->'has_to_status_id')='true'::jsonb
+                THEN t.status_reason->>'to_status_id'=t.status_id
+                WHEN t.status_reason->>'kind'='work_released'
+                THEN s.category IN ('queued','review') ELSE true END)
+      THEN jsonb_build_object('text',t.status_reason->>'text','actor',t.status_reason->>'actor',
+          'actor_display',COALESCE(t.status_reason->>'actor_display',
+              CASE WHEN (t.status_reason->'owner_proof')='true'::jsonb THEN 'You' ELSE 'Agent' END),
+          'at',t.status_reason->'at') END))
     || CASE WHEN t.purged THEN '{\"purged\":true}'::jsonb ELSE '{}'::jsonb END
     FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id" }; }
 

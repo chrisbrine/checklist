@@ -5,7 +5,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 const OBJECTS_ALL: &str = concat!(
-    "WITH target_objects AS NOT MATERIALIZED (
+    "WITH target_objects AS MATERIALIZED (
         SELECT * FROM checklist.objects
         WHERE project_id=$1 AND ticket_id=$2 AND bucket_role='managed' AND state='available'
     ) ",

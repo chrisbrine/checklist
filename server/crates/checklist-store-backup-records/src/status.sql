@@ -12,7 +12,9 @@ WITH verified AS MATERIALIZED (
     SELECT o.id,o.project_id,t.id AS task_id,c.sha256,o.object_version,l.created_at,
            p.name AS project_name,t.key AS ticket_key,c.locator->>'key' AS relative_path
     FROM latest l
-    JOIN checklist.installation i ON l.details->>'failure_incarnation'=i.incarnation::text
+    JOIN checklist.installation i ON i.incarnation = CASE WHEN pg_input_is_valid(l.details->>'failure_incarnation','uuid')
+        AND (l.details->>'failure_incarnation') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        THEN (l.details->>'failure_incarnation')::uuid END
     JOIN checklist.backup_capture_locators c ON c.backup_id=l.id
        AND c.object_id=(CASE WHEN pg_input_is_valid(l.details->>'failure_object_id','uuid')
                             THEN (l.details->>'failure_object_id')::uuid END)
@@ -78,7 +80,9 @@ WITH verified AS MATERIALIZED (
 ), current_failures AS MATERIALIZED (
     SELECT g.id,g.details,o.command_id
     FROM checklist.backup_generations g
-    JOIN checklist.installation i ON g.details->>'failure_incarnation'=i.incarnation::text
+    JOIN checklist.installation i ON i.incarnation = CASE WHEN pg_input_is_valid(g.details->>'failure_incarnation','uuid')
+        AND (g.details->>'failure_incarnation') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        THEN (g.details->>'failure_incarnation')::uuid END
     JOIN checklist.operations o ON o.id=CASE WHEN pg_input_is_valid(g.id,'uuid') THEN g.id::uuid END
           AND o.incarnation=i.incarnation
           AND o.method='backup_create' AND o.state='failed'
@@ -110,8 +114,13 @@ WITH verified AS MATERIALIZED (
 ), rehearsals AS (
     SELECT result.data->'verified_at' AS verified_at, g.id AS backup_id
     FROM checklist.operations o JOIN checklist.installation i ON i.incarnation=o.incarnation
-    JOIN checklist.owner_proofs p ON p.challenge_id::text=o.intent->>'owner_proof_id'
-      AND p.command_id::text=o.command_id AND p.principal=o.principal AND p.incarnation=i.incarnation
+    JOIN checklist.owner_proofs p ON p.challenge_id = CASE WHEN pg_input_is_valid(o.intent->>'owner_proof_id','uuid')
+        AND (o.intent->>'owner_proof_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        THEN (o.intent->>'owner_proof_id')::uuid END
+      AND p.command_id = CASE WHEN pg_input_is_valid(o.command_id,'uuid')
+        AND o.command_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        THEN o.command_id::uuid END
+      AND p.principal=o.principal AND p.incarnation=i.incarnation
       AND p.action='restore_preview' AND p.project_id IS NULL
     JOIN checklist.commands c ON (c.principal,c.command_id,c.incarnation)=(o.principal,o.command_id,i.incarnation)
       AND c.state='succeeded' AND c.semantic_committed AND c.method='restore_preview' AND c.project_id IS NULL
@@ -133,7 +142,7 @@ SELECT jsonb_strip_nulls(jsonb_build_object(
     'last_verified_rehearsal',(
         SELECT jsonb_build_object('backup_id',backup_id,'verified_at',verified_at,'status','verified')
         FROM rehearsals),
-    'managed_bytes',(SELECT coalesce(sum(size),0) FROM checklist.objects WHERE bucket_role='managed' AND state='available'),
+    'managed_bytes',(SELECT coalesce(sum(total_bytes),0)::bigint FROM checklist.object_byte_counters),
     'retained_bytes',(SELECT CASE WHEN count(*)=count(logical_bytes) THEN coalesce(sum(logical_bytes),0) END FROM verified)
 )) || jsonb_build_object(
     'backup_capacity_attention',(SELECT document FROM capacity_attention),

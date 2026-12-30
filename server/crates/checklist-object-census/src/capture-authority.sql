@@ -18,8 +18,10 @@ WITH RECURSIVE capture_refs AS NOT MATERIALIZED (
 ), native_archives AS NOT MATERIALIZED (
     SELECT w.id,w.task_id,o.id AS object_id,a.id IS NOT NULL AS owned_by_attachment
     FROM checklist.workflow_records w
-    JOIN checklist.objects o ON o.id=CASE WHEN pg_input_is_valid(w.id,'uuid') THEN w.id::uuid END
-        AND o.id::text=w.id AND w.details->>'archive_object_id'=w.id
+    JOIN checklist.objects o ON o.id=CASE WHEN pg_input_is_valid(w.id,'uuid')
+            AND w.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN w.id::uuid END
+        AND w.details->>'archive_object_id'=w.id
         AND (o.project_id,o.ticket_id)=(w.project_id,w.task_id)
         AND o.bucket_role='managed' AND o.kind='source_capture'
     LEFT JOIN checklist.attachments a ON (a.project_id,a.id,a.task_id)=

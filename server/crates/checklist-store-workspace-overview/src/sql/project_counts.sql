@@ -2,15 +2,11 @@
 -- (CL-901 Advice #1 and CL-909 handoff: open tickets DESC, natural name ASC, storage_order ASC, id ASC).
 -- $1 projects (text[], active and <= 2048), $2 offset (bigint), $3 limit (bigint).
 WITH open_counts AS (
-    SELECT t.project_id, count(*)::bigint AS ticket_count
-    FROM checklist.tickets t
-    JOIN checklist.statuses s ON (s.project_id, s.id) = (t.project_id, t.status_id)
-    WHERE t.project_id = ANY($1::text[])
-      AND NOT t.purged
-      AND NOT t.trashed
-      AND NOT t.archived
-      AND COALESCE(s.category, '') NOT IN ('done', 'completed', 'canceled', 'cancelled')
-    GROUP BY t.project_id
+    SELECT c.project_id, sum(c.ticket_count)::bigint AS ticket_count
+    FROM checklist.ticket_category_counters c
+    WHERE c.project_id = ANY($1::text[])
+      AND c.bucket = 'open'
+    GROUP BY c.project_id
 ),
 ranked AS (
     SELECT p.id::text AS id,

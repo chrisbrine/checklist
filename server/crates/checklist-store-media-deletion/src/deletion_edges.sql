@@ -60,7 +60,7 @@ WITH journal AS NOT MATERIALIZED (
     SELECT checklist.epic_reference_source_id('tickets','record',jsonb_build_object('id',t.id))
     FROM (SELECT DISTINCT id COLLATE "C" AS id FROM owned) o
     JOIN checklist.tickets t ON t.project_id=$1 AND t.id=o.id
-    WHERE NOT checklist.retention_references(to_jsonb(t)-'id',(SELECT ids FROM owned_tokens))
+    WHERE NOT checklist.retention_references(to_jsonb(t)-'id'-'status_reason'-'status_reason_seq',(SELECT ids FROM owned_tokens))
     UNION ALL
     -- Managed bytes can have the same raw identity as a capture attachment.
     SELECT checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id))
@@ -72,12 +72,16 @@ WITH journal AS NOT MATERIALIZED (
         ) a
         CROSS JOIN LATERAL (
             SELECT o.id FROM checklist.objects o
-             WHERE pg_input_is_valid(a.id,'uuid') AND o.id=a.id::uuid
-               AND o.project_id=$1 AND o.id::text=a.id
+             WHERE pg_input_is_valid(a.id,'uuid')
+               AND a.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+               AND o.id=a.id::uuid
+               AND o.project_id=$1
             UNION
             SELECT o.id FROM checklist.objects o
-             WHERE pg_input_is_valid(a.id,'uuid') AND o.object_series_id=a.id::uuid
-               AND o.project_id=$1 AND o.object_series_id::text=a.id
+             WHERE pg_input_is_valid(a.id,'uuid')
+               AND a.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+               AND o.object_series_id=a.id::uuid
+               AND o.project_id=$1
         ) o
         GROUP BY o.id
     ) matched
@@ -109,10 +113,22 @@ WITH journal AS NOT MATERIALIZED (
     FROM (SELECT DISTINCT id FROM selected) s
     CROSS JOIN LATERAL (
         SELECT r.source_id,r.source_project_id
-        FROM checklist.epic_refs_to(s.id) r
+        FROM checklist.epic_refs_to_values(s.id) r
         WHERE r.source_kind='record'
         OFFSET 0
     ) r
+    UNION ALL
+    SELECT r.source_id,r.source_project_id
+    FROM (SELECT DISTINCT id FROM selected) s
+    CROSS JOIN LATERAL (
+        SELECT d.target::text AS id
+        FROM checklist.epic_ref_targets d
+        WHERE d.target = s.id
+          AND EXISTS (SELECT 1 FROM checklist.epic_ref_shape_keys h WHERE h.target = d.id)
+        LIMIT 1
+    ) sk
+    CROSS JOIN LATERAL checklist.epic_refs_to_keys_if_any(sk.id) r
+    WHERE r.source_kind='record'
 ), referencing_media AS (
     SELECT 'media_round' AS family,m.id::text AS id FROM checklist.media_records m
     WHERE m.project_id=$1 AND m.family='media_round' AND m.state IS DISTINCT FROM 'tombstone'
@@ -127,20 +143,27 @@ WITH journal AS NOT MATERIALIZED (
     UNION ALL
     SELECT u.source_id,$1 FROM checklist.epic_unproven_sources u
     WHERE u.source_kind='record' AND (u.source_project_id=$1 OR u.source_project_id IS NULL)
+), unknown_record_ref AS (
+    SELECT 'record' AS family, min(r.source_id::text COLLATE "C") AS id
+    FROM unknown_sources r
+    WHERE r.source_project_id IS DISTINCT FROM $1 OR (
+        -- A point lookup avoids rebuilding the full owned-source set every batch.
+        (SELECT j.source_id FROM journal j WHERE j.source_id=r.source_id LIMIT 1) IS NULL
+        AND NOT EXISTS (SELECT FROM supplied_sources s WHERE s.id=r.source_id)
+        AND NOT EXISTS (SELECT FROM secondary_sources s WHERE s.id=r.source_id))
+    HAVING count(*) > 0
+), unknown_media_ref AS (
+    SELECT m.family, m.id::text AS id FROM checklist.media_records m
+    WHERE m.project_id=$1 AND m.payload_id IS NOT NULL
+      AND m.state IS DISTINCT FROM 'tombstone'
+      AND (SELECT member.id FROM media member WHERE member.id=m.id LIMIT 1) IS NULL
+      AND checklist.retention_references(checklist.retention_receipt_payload(m.payload_id),(SELECT ids FROM selected_tokens))
+    ORDER BY m.id COLLATE "C" LIMIT 1
 ), unknown_refs AS (
-    SELECT family,id FROM (
-        SELECT 'record' AS family,r.source_id::text AS id FROM unknown_sources r
-        WHERE r.source_project_id IS DISTINCT FROM $1 OR (
-            -- A point lookup avoids rebuilding the full owned-source set every batch.
-            (SELECT j.source_id FROM journal j WHERE j.source_id=r.source_id LIMIT 1) IS NULL
-            AND NOT EXISTS (SELECT FROM supplied_sources s WHERE s.id=r.source_id)
-            AND NOT EXISTS (SELECT FROM secondary_sources s WHERE s.id=r.source_id))
+    SELECT family, id FROM (
+        SELECT family, id FROM unknown_record_ref
         UNION ALL
-        SELECT m.family,m.id::text FROM checklist.media_records m
-        WHERE m.project_id=$1 AND m.payload_id IS NOT NULL
-          AND m.state IS DISTINCT FROM 'tombstone'
-          AND (SELECT member.id FROM media member WHERE member.id=m.id LIMIT 1) IS NULL
-          AND checklist.retention_references(checklist.retention_receipt_payload(m.payload_id),(SELECT ids FROM selected_tokens))
+        SELECT family, id FROM unknown_media_ref
     ) refs
     ORDER BY id COLLATE "C" LIMIT 1
 )

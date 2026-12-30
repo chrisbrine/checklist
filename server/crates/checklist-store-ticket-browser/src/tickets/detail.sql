@@ -64,27 +64,16 @@ LEFT JOIN checklist.manifests m
 LEFT JOIN checklist.attempts aa
   ON (aa.project_id, aa.task_id, aa.id) = (t.project_id, t.id, t.active_attempt_id) AND aa.state = 'active'
 LEFT JOIN LATERAL (
-  SELECT nullif(btrim(ev.payload->>'reason'), '') AS text,
-         CASE WHEN ev.owner_proof_id IS NOT NULL THEN 'Owner'
-              ELSE COALESCE(nullif(btrim(ev.payload->>'actor_display'), ''),
-                            CASE WHEN $3::boolean THEN nullif(btrim(ev.actor), '') END) END AS actor,
-         to_jsonb(ev.occurred_at) #>> '{}' AS at
-  FROM (
-    SELECT e.kind, e.payload, e.actor, e.owner_proof_id, e.occurred_at
-    FROM checklist.events e
-    WHERE e.project_id = t.project_id
-      AND e.entity_id = t.id
-      AND e.occurred_at >= COALESCE(t.created_at, '-infinity'::timestamptz)
-      AND e.kind IN (
-        'task_transitioned', 'status_changed', 'status_remapped', 'work_claimed',
-        'work_released', 'work_submitted', 'claim_revoked', 'work_released_native_closure',
-        'review_requested', 'review_reject', 'human_approval_reject', 'task_completed')
-    ORDER BY e.seq DESC
-    LIMIT 1
-  ) ev
-  WHERE CASE
-    WHEN ev.payload ? 'to_status_id' THEN ev.payload->>'to_status_id' = t.status_id
-    WHEN ev.kind = 'work_released' THEN s.category IN ('queued', 'review')
-    ELSE true END
+  SELECT nullif(btrim(t.status_reason->>'text'), '') AS text,
+         CASE WHEN (t.status_reason->'owner_proof') = 'true'::jsonb THEN 'Owner'
+              ELSE COALESCE(nullif(btrim(t.status_reason->>'actor_display'), ''),
+                            CASE WHEN $3::boolean THEN nullif(btrim(t.status_reason->>'actor'), '') END) END AS actor,
+         t.status_reason->>'at' AS at
+  WHERE t.status_reason IS NOT NULL
+    AND (t.status_reason->>'at')::timestamptz >= COALESCE(t.created_at, '-infinity'::timestamptz)
+    AND CASE
+      WHEN (t.status_reason->'has_to_status_id') = 'true'::jsonb THEN t.status_reason->>'to_status_id' = t.status_id
+      WHEN t.status_reason->>'kind' = 'work_released' THEN s.category IN ('queued', 'review')
+      ELSE true END
 ) sr ON true
 WHERE t.project_id = $1 AND t.id = $2 AND NOT t.purged

@@ -3,6 +3,8 @@
 mod epic_reference_lifecycle;
 #[path = "projects/epic_reference_trigger.rs"]
 mod epic_reference_trigger;
+#[path = "projects/migration_070272.rs"]
+mod migration_070272;
 pub use checklist_difftest_support::identity as identity_fixture;
 #[path = "projects/scenarios.rs"]
 mod scenarios;
@@ -187,4 +189,24 @@ async fn epic_reference_hold_fence_reads_only_covered_objects() {
 #[checklist_test_pg::pg_test]
 async fn epic_reference_policy_save_rewrites_only_changed_retain_until() {
     epic_reference_lifecycle::policy_save_rewrites_only_changed_retain_until().await;
+}
+
+#[checklist_test_pg::pg_test]
+async fn migration_070272_forward_upgrade_indexes_and_backfills() {
+    migration_070272::forward_upgrade_indexes_and_backfills().await;
+}
+
+#[checklist_test_pg::pg_test]
+async fn migration_070272_status_reason_trigger_sync_clear_and_epic_masking() {
+    migration_070272::status_reason_trigger_sync_clear_and_epic_masking().await;
+}
+
+#[checklist_test_pg::pg_test]
+async fn migration_070272_object_byte_counters_parity() {
+    migration_070272::object_byte_counters_parity().await;
+}
+
+#[checklist_test_pg::pg_test]
+async fn migration_070272_epic_refs_value_vs_key_split() {
+    migration_070272::epic_refs_value_vs_key_split().await;
 }

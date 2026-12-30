@@ -45,20 +45,6 @@ ticket = "CL-691"
 max_worst_cost = 112.0
 
 [[allow]]
-id = "7f4eec26bfe2"
-rule = "correlated_subplan_seq"
-reason = "Pre-B5 media deletion query (correlated_subplan_seq) at inventory.rs"
-ticket = "CL-691"
-max_worst_cost = 15790.0
-
-[[allow]]
-id = "0b17717a99dc"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at settlement.rs"
-ticket = "CL-691"
-max_worst_cost = 665.0
-
-[[allow]]
 id = "0d00dac59de9"
 rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at operation.rs"
@@ -66,18 +52,18 @@ ticket = "CL-691"
 max_worst_cost = 38.0
 
 [[allow]]
-id = "15f507c5e0fb"
-rule = "limit_hope"
-reason = "Retention object inventory per-key epic_refs_to probe under real production L3 stats (shape-key fan-out estimate ~259k rows while real object probes are never JSON keys; real execution <=0.1 ms/object) at retention_records/bytes/inventory.rs"
-ticket = "CL-803"
-max_worst_cost = 380000.0
-
-[[allow]]
 id = "1cdbf8e59633"
 rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at fence.rs"
 ticket = "CL-691"
 max_worst_cost = 28.0
+
+[[allow]]
+id = "1d6a77b21ae7"
+rule = "limit_hope"
+reason = "Epic deletion proof probes each key once under LIMIT 1 via epic_refs_to_values + guarded epic_refs_to_keys_if_any (CL-1005 reduced from 56,000 to 6,192 via shape-key split) at epics/delete_proof.sql"
+ticket = "CL-1005"
+max_worst_cost = 8000.0
 
 [[allow]]
 id = "1eb5f74f6bd7"
@@ -122,25 +108,11 @@ ticket = "CL-691"
 max_worst_cost = 1531.0
 
 [[allow]]
-id = "2af215080f83"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at retained_inspection.rs"
-ticket = "CL-691"
-max_worst_cost = 6396.0
-
-[[allow]]
 id = "2c6da3f7b232"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
 ticket = "CL-691"
 max_worst_cost = 36.0
-
-[[allow]]
-id = "32a0962fe432"
-rule = "unpruned_partitions"
-reason = "Pre-CL-695 ticket/browser event read (unpruned_partitions) at queries.rs"
-ticket = "CL-695"
-max_worst_cost = 173.0
 
 [[allow]]
 id = "32edee0ae024"
@@ -155,27 +127,6 @@ rule = "unpruned_partitions"
 reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
 ticket = "CL-691"
 max_worst_cost = 100.0
-
-[[allow]]
-id = "48ee4ba30572"
-rule = "limit_hope"
-reason = "Cleanup schedule per-key epic_refs_to probe under real production L3 stats (shape-key fan-out estimate while real object probes are never JSON keys; real execution <=0.1 ms/object) at cleanup/schedule.rs"
-ticket = "CL-803"
-max_worst_cost = 365000.0
-
-[[allow]]
-id = "3dab2a49c6e3"
-rule = "large_sort"
-reason = "Post-B1/B5 media deletion inventory (large_sort; real production L3 stats estimate shape-key fan-out on epic_refs_to, real execution <1 ms and 25 kB sorts) at inventory.rs"
-ticket = "CL-803"
-max_worst_cost = 125000000.0
-
-[[allow]]
-id = "3dab2a49c6e3"
-rule = "uuid_text_cast"
-reason = "Post-B1/B5 media deletion inventory (uuid_text_cast; real production L3 stats estimate shape-key fan-out on epic_refs_to, real execution <1 ms) at inventory.rs"
-ticket = "CL-803"
-max_worst_cost = 125000000.0
 
 [[allow]]
 id = "528b3e3e1627"
@@ -213,32 +164,11 @@ ticket = "CL-691"
 max_worst_cost = 93.0
 
 [[allow]]
-id = "30fffde275bf"
-rule = "limit_hope"
-reason = "Epic deletion proof probes each key once under LIMIT 1 (CL-768/CL-803; real production L3 stats estimate shape-key fan-out on epic_refs_to, real execution ~100 ms for 10,001 keys) at epics/delete.rs"
-ticket = "CL-803"
-max_worst_cost = 56000.0
-
-[[allow]]
-id = "7647e4adac4b"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop uploads (uuid_text_cast) at evidence_attachment.rs"
-ticket = "CL-691"
-max_worst_cost = 53.0
-
-[[allow]]
 id = "7ae7e9b462a0"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
 ticket = "CL-691"
 max_worst_cost = 94.0
-
-[[allow]]
-id = "7afdb5a7196c"
-rule = "uuid_text_cast"
-reason = "Pre-B7 owner_proofs uuid-as-text lookup (uuid_text_cast) at completion.rs"
-ticket = "CL-691"
-max_worst_cost = 42.0
 
 [[allow]]
 id = "69e979134b38.12"
@@ -253,41 +183,6 @@ rule = "seq_scan_large"
 reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
 ticket = "CL-691"
 max_worst_cost = 719.0
-
-[[allow]]
-id = "7d9b26d7620d"
-rule = "index_filter_heavy"
-reason = "Pre-B7/B8 admission/reconciliation query (index_filter_heavy)"
-ticket = "CL-691"
-max_worst_cost = 5695.0
-
-[[allow]]
-id = "7d9b26d7620d"
-rule = "limit_hope"
-reason = "Pre-B7/B8 admission/reconciliation query (limit_hope)"
-ticket = "CL-691"
-max_worst_cost = 5695.0
-
-[[allow]]
-id = "7d9b26d7620d"
-rule = "seq_scan_large"
-reason = "Pre-B7/B8 admission/reconciliation query (seq_scan_large)"
-ticket = "CL-691"
-max_worst_cost = 5695.0
-
-[[allow]]
-id = "85e919c0de69"
-rule = "limit_hope"
-reason = "Pre-B7/CL-695 owner inbox read (limit_hope) at eligibility.rs"
-ticket = "CL-691"
-max_worst_cost = 13370.0
-
-[[allow]]
-id = "85e919c0de69"
-rule = "uuid_text_cast"
-reason = "Pre-B7/CL-695 owner inbox read (uuid_text_cast) at eligibility.rs"
-ticket = "CL-691"
-max_worst_cost = 13370.0
 
 [[allow]]
 id = "866653e8a701"
@@ -309,13 +204,6 @@ rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop owner_proofs (uuid_text_cast) at portable.rs"
 ticket = "CL-691"
 max_worst_cost = 22.0
-
-[[allow]]
-id = "948379505e85"
-rule = "uuid_text_cast"
-reason = "Pre-B7/CL-695 owner inbox read (uuid_text_cast) at eligibility.rs"
-ticket = "CL-691"
-max_worst_cost = 13370.0
 
 [[allow]]
 id = "FN.operation_semantic_commits_for.join"
@@ -367,20 +255,6 @@ ticket = "CL-691"
 max_worst_cost = 5450.0
 
 [[allow]]
-id = "2f1a67e2a1df"
-rule = "unpruned_partitions"
-reason = "Pre-B7/CL-695 owner inbox read (unpruned_partitions) at ticket_history.rs"
-ticket = "CL-691"
-max_worst_cost = 642.0
-
-[[allow]]
-id = "2f1a67e2a1df"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop objects (uuid_text_cast) at ticket_history.rs"
-ticket = "CL-691"
-max_worst_cost = 582.0
-
-[[allow]]
 id = "a9270096298f"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
@@ -393,13 +267,6 @@ rule = "seq_scan_large"
 reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
 ticket = "CL-691"
 max_worst_cost = 5460.0
-
-[[allow]]
-id = "b856f7bcf9e1"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan operations (uuid_text_cast) at lib.rs"
-ticket = "CL-691"
-max_worst_cost = 40.0
 
 [[allow]]
 id = "b9792707bb8e"
@@ -423,25 +290,11 @@ ticket = "CL-691"
 max_worst_cost = 142.0
 
 [[allow]]
-id = "c68a2f7a1358"
-rule = "limit_hope"
-reason = "Retention object inventory per-key epic_refs_to probe under real production L3 stats (shape-key fan-out estimate while real object probes are never JSON keys; real execution <=0.1 ms/object) at retention_records/bytes/inventory.rs"
-ticket = "CL-803"
-max_worst_cost = 380000.0
-
-[[allow]]
 id = "c6ae5c7e0ec4"
 rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop owner_proofs (uuid_text_cast) at restore.rs"
 ticket = "CL-691"
 max_worst_cost = 30.0
-
-[[allow]]
-id = "cbefbd916a4f"
-rule = "unpruned_partitions"
-reason = "Pre-B7/CL-695 owner inbox read (unpruned_partitions) at ticket_context.rs"
-ticket = "CL-691"
-max_worst_cost = 443.0
 
 [[allow]]
 id = "cc25337cfb48"
@@ -465,20 +318,6 @@ ticket = "CL-691"
 max_worst_cost = 127.0
 
 [[allow]]
-id = "e7faa7d9828c"
-rule = "uuid_text_cast"
-reason = "Pre-B7 owner_proofs uuid-as-text lookup (uuid_text_cast) at outcomes.rs"
-ticket = "CL-691"
-max_worst_cost = 7218.0
-
-[[allow]]
-id = "f08bed5f2e8c"
-rule = "large_sort"
-reason = "Purge edges per-key epic_refs_to UNION under real production L3 stats (shape-key fan-out estimate ~87k rows while real 568-key execution is ~4 ms and ~132 kB quicksort) at retention_records/purge/graph.rs"
-ticket = "CL-803"
-max_worst_cost = 675000.0
-
-[[allow]]
 id = "f1812394df33"
 rule = "index_filter_heavy"
 reason = "Pre-B5 offline backup delta scan (index_filter_heavy; re-hashed from e1ea19c054e1) at lib.rs"
@@ -498,13 +337,6 @@ rule = "seq_scan_large"
 reason = "Pre-B5 offline backup delta scan (seq_scan_large; re-hashed from e1ea19c054e1) at lib.rs"
 ticket = "CL-691"
 max_worst_cost = 18965.0
-
-[[allow]]
-id = "f5290f5b1f36"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at inventory.rs"
-ticket = "CL-691"
-max_worst_cost = 7554.0
 
 [[allow]]
 id = "345b0326d5d3"
@@ -535,43 +367,8 @@ ticket = "CL-691"
 max_worst_cost = 17628.0
 
 [[allow]]
-id = "f757aed0e57d"
-rule = "index_filter_heavy"
-reason = "Pre-B7/CL-695 owner inbox read (index_filter_heavy) at activity.rs"
-ticket = "CL-691"
-max_worst_cost = 32625.0
-
-[[allow]]
-id = "f757aed0e57d"
-rule = "unpruned_partitions"
-reason = "Pre-B7/CL-695 owner inbox events scan without occurred_at bound (unpruned_partitions) at activity.rs"
-ticket = "CL-691"
-max_worst_cost = 30006.0
-
-[[allow]]
-id = "f8f0a2751fbd"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan operations (uuid_text_cast) at lib.rs"
-ticket = "CL-691"
-max_worst_cost = 126.0
-
-[[allow]]
 id = "fc748d4cea61"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 baseline plan (unpruned_partitions) at phases.rs"
 ticket = "CL-691"
 max_worst_cost = 112.0
-
-[[allow]]
-id = "fd0b2feea371"
-rule = "seq_scan_large"
-reason = "Pre-B5 backup/restore query (seq_scan_large) at attention.rs"
-ticket = "CL-691"
-max_worst_cost = 6321.0
-
-[[allow]]
-id = "fd0b2feea371"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop installation (uuid_text_cast) at attention.rs"
-ticket = "CL-691"
-max_worst_cost = 5807.0

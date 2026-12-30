@@ -1,18 +1,40 @@
-WITH matching AS NOT MATERIALIZED (
-    SELECT e.id,e.project_id,e.kind,e.occurred_at,e.seq,
-        CASE WHEN jsonb_typeof(e.payload->'reason')='string' THEN e.payload->>'reason' END AS reason
-    FROM checklist.events e WHERE e.project_id::text=ANY($1::text[])
-        AND e.seq<=$2 AND e.visibility IN ('project','owner','session','conversation')
-), filtered AS NOT MATERIALIZED (
-    SELECT * FROM matching WHERE $3='' OR strpos(lower(kind),lower($3))>0
-        OR strpos(lower(replace(kind,'_',' ')),lower($3))>0
-        OR strpos(lower(reason),lower($3))>0
-), page AS (
-    SELECT * FROM filtered ORDER BY occurred_at DESC,seq DESC OFFSET $4 LIMIT $5
-)
-SELECT (SELECT count(*) FROM filtered) AS total,
-    COALESCE(jsonb_agg(jsonb_build_object(
-        'id',id,'project_id',project_id,'kind',left(kind,128),'occurred_at',occurred_at,
-        'data',jsonb_strip_nulls(jsonb_build_object('reason',left(reason,256)))
-    ) ORDER BY occurred_at DESC,seq DESC),'[]'::jsonb) AS rows
-FROM page
+-- Fetch one bounded newest-first batch inside a single monthly partition window
+-- [start_at, end_at) using events_project_activity_idx with zero heap filter on events.
+-- $1 projects, $2 start_at, $3 end_at, $4 batch_limit.
+SELECT raw.id::text AS id,
+       raw.project_id::text AS project_id,
+       to_jsonb(raw.occurred_at) #>> '{}' AS created_at,
+       raw.occurred_at::text AS cursor_at,
+       raw.seq::bigint AS seq,
+       raw.visibility,
+       t.id::text AS task_id,
+       (t.id IS NOT NULL
+        AND raw.occurred_at >= COALESCE(t.created_at, '-infinity'::timestamptz)) AS browser_visible,
+       left(raw.kind, 128) AS kind,
+       CASE WHEN jsonb_typeof(raw.payload->'reason') = 'string'
+            THEN NULLIF(left(raw.payload->>'reason', 256), '') END AS reason
+FROM (
+    SELECT e.id, e.project_id, e.occurred_at, e.seq, e.entity_kind, e.entity_id,
+           e.visibility, e.kind, e.payload
+    FROM unnest($1::text[]) AS allowed(project_id)
+    CROSS JOIN LATERAL (
+        SELECT ev.id, ev.project_id, ev.occurred_at, ev.seq,
+               ev.entity_kind, ev.entity_id, ev.visibility, ev.kind, ev.payload
+        FROM checklist.events ev
+        WHERE ev.project_id = allowed.project_id
+          AND ev.project_id IS NOT NULL
+          AND ev.visibility IN ('project', 'owner', 'session', 'conversation')
+          AND ev.occurred_at >= $2::timestamptz
+          AND ev.occurred_at < $3::timestamptz
+          /*AFTER*/
+        ORDER BY ev.occurred_at DESC, ev.seq DESC
+        LIMIT $4::bigint
+    ) e
+    ORDER BY e.occurred_at DESC, e.seq DESC
+    LIMIT $4::bigint
+) raw
+LEFT JOIN checklist.tickets t
+  ON raw.entity_kind IN ('task', 'ticket')
+ AND (t.project_id, t.id) = (raw.project_id, raw.entity_id)
+ AND NOT t.trashed AND NOT t.purged
+ORDER BY raw.occurred_at DESC, raw.seq DESC

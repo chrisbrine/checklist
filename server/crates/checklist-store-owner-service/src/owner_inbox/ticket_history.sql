@@ -47,7 +47,10 @@ records(family, record_id, occurred, data) AS (
                 AND ref.ref_kind='attachment' AND ref.representation='original'
                 AND (NOT ref.active OR artifact.availability='available')
             JOIN checklist.objects o ON (o.project_id,o.ticket_id,o.id)=(ref.project_id,ref.ticket_id,ref.object_id)
-                AND o.id::text=artifact.details->>'review_object_id' AND o.bucket_role='managed' AND o.state='available'
+                AND o.id = CASE WHEN pg_input_is_valid(artifact.details->>'review_object_id','uuid')
+                    AND (artifact.details->>'review_object_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                    THEN (artifact.details->>'review_object_id')::uuid END
+                AND o.bucket_role='managed' AND o.state='available'
                 AND o.provider_version IS NULL
             WHERE $3::text IS NULL AND (artifact.project_id,artifact.task_id)=(r.project_id,r.task_id) AND artifact.mode='managed' AND NOT artifact.unlinked
                 AND (artifact.details->>'review_attempt_id',artifact.details->>'review_request_id',artifact.details->>'target_manifest_id')
@@ -102,7 +105,7 @@ records(family, record_id, occurred, data) AS (
             WHERE s.project_id=r.project_id AND s.request_id=r.id ORDER BY s.created_at DESC,s.id DESC LIMIT 1))
     FROM checklist.human_requests r WHERE r.project_id=$1 AND r.task_id=$2
 {worker_records}
-), normalized AS NOT MATERIALIZED (
+), normalized AS MATERIALIZED (
     -- Worker history and attachment reads exclude trashed tickets; so does
     -- a worker's records page.
     SELECT family,record_id,coalesce(occurred,'-infinity') AS occurred,data FROM records

@@ -15,11 +15,22 @@ pub async fn prune_retired_capture_locators(
         return Err(Error::InvalidInput);
     }
     let retired_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id::text
-         FROM checklist.backup_generations
-         WHERE state = 'retired'
-         ORDER BY created_at, id",
+        "SELECT g.id::text
+         FROM checklist.backup_generations g
+         JOIN LATERAL (
+             SELECT 1
+             FROM checklist.backup_capture_locators l
+             WHERE l.backup_id = g.id
+               AND l.object_id >= $1
+               AND l.object_id <= $2
+             LIMIT $3
+         ) has_locators ON true
+         WHERE g.state = 'retired'
+         ORDER BY g.created_at, g.id",
     )
+    .bind(Uuid::nil())
+    .bind(Uuid::max())
+    .bind(1_i64)
     .fetch_all(&mut *db)
     .await?;
     let mut remaining = u64::from(limit);

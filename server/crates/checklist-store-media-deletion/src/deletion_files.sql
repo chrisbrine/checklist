@@ -40,6 +40,31 @@ WITH owned_refs AS MATERIALIZED (
     WHERE ids.object_id IS NOT NULL AND ids.representation IS NOT NULL
       AND NOT EXISTS (SELECT FROM kept_objects k WHERE k.object_id=ids.object_id)
     GROUP BY ids.object_id
+), active_holds AS MATERIALIZED (
+    SELECT h.object_id,
+           bool_or(h.kind='keep_original') AS has_keep_original,
+           bool_or(h.kind='reader') AS has_reader
+    FROM selected s
+    JOIN checklist.storage_holds h ON h.object_id=s.object_id
+    WHERE h.state='active'
+      AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())
+      AND h.kind IN ('keep_original','reader')
+    GROUP BY h.object_id
+), shared_refs AS MATERIALIZED (
+    SELECT DISTINCT s.object_id
+    FROM selected s
+    JOIN checklist.objects o ON o.id=s.object_id
+    JOIN checklist.object_references r ON r.object_id=s.object_id
+    WHERE r.active
+      -- The head of the file's own version series is no use of the file.
+      AND NOT (r.ref_kind='object_series' AND r.representation='current'
+          AND o.object_series_id = CASE WHEN pg_input_is_valid(r.ref_id,'uuid')
+              AND r.ref_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              THEN r.ref_id::uuid END)
+      AND NOT (r.project_id IS NOT DISTINCT FROM $1::text AND (
+          (r.ref_id=ANY($2) AND r.ref_kind IN ('media_item_target','media_intake_row','media_candidate'))
+          OR (r.ref_id=ANY($4) AND r.ref_kind='attachment')
+          OR (r.ref_id=ANY($5) AND r.ref_kind IN ('attachment_import','storage_job'))))
 )
 SELECT o.id AS object_id,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256,
     o.kind,selected.representation,o.ticket_id::text,
@@ -49,25 +74,13 @@ SELECT o.id AS object_id,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex'
         WHEN selected.representation IN ('staging','staging_original','staging_preview','partial_original','partial_preview')
             THEN 'staging_requires_import_recovery'
         WHEN o.state NOT IN ('available','trash_pending') THEN 'original_unavailable'
-        WHEN selected.keep_original OR o.hold OR EXISTS (
-            SELECT FROM checklist.storage_holds h WHERE h.object_id=o.id AND h.state='active'
-            AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp()) AND h.kind='keep_original'
-        ) THEN 'keep_original'
-        WHEN EXISTS (
-            SELECT FROM checklist.object_references r WHERE r.object_id=o.id AND r.active
-            -- The head of the file's own version series is no use of the file.
-            AND NOT (r.ref_kind='object_series' AND r.representation='current'
-                AND r.ref_id=o.object_series_id::text)
-            AND NOT (r.project_id IS NOT DISTINCT FROM $1::text AND (
-                (r.ref_id=ANY($2) AND r.ref_kind IN ('media_item_target','media_intake_row','media_candidate'))
-                OR (r.ref_id=ANY($4) AND r.ref_kind='attachment')
-                OR (r.ref_id=ANY($5) AND r.ref_kind IN ('attachment_import','storage_job'))))
-        ) THEN 'shared_reference'
-        WHEN EXISTS (
-            SELECT FROM checklist.storage_holds h WHERE h.object_id=o.id AND h.state='active'
-            AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp()) AND h.kind='reader'
-        ) THEN 'reader_hold'
+        WHEN selected.keep_original OR o.hold OR COALESCE(ah.has_keep_original,false) THEN 'keep_original'
+        WHEN sr.object_id IS NOT NULL THEN 'shared_reference'
+        WHEN COALESCE(ah.has_reader,false) THEN 'reader_hold'
         ELSE 'backup_required'
     END AS reason
-FROM selected JOIN checklist.objects o ON o.id=selected.object_id
+FROM selected
+JOIN checklist.objects o ON o.id=selected.object_id
+LEFT JOIN active_holds ah ON ah.object_id=o.id
+LEFT JOIN shared_refs sr ON sr.object_id=o.id
 ORDER BY o.id LIMIT $3

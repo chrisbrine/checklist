@@ -19,7 +19,7 @@
                    OR EXISTS(SELECT FROM checklist.storage_holds h
                       WHERE h.project_id=a.project_id AND h.attachment_id=a.id AND h.state='active'
                         AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp()))
-                   OR ($3 AND EXISTS(SELECT FROM checklist.epic_refs_to(a.id) e
+                   OR ($3 AND (EXISTS(SELECT FROM checklist.epic_refs_to_values(a.id) e
                       WHERE e.source_kind='record'
                         AND (e.source_project_id IS DISTINCT FROM $1 OR e.source_id NOT IN (
                             checklist.epic_reference_source_id('attachments','record',to_jsonb(a)),
@@ -28,7 +28,10 @@
                             checklist.epic_reference_source_id('object_references','record',jsonb_build_object(
                                 'object_id',o.id,'ref_kind','object_series','ref_id',o.object_series_id,'representation','current')),
                             checklist.epic_reference_source_id('object_references','record',to_jsonb(r))
-                        ))))
+                        )))
+                      OR EXISTS(SELECT 1 FROM checklist.epic_ref_targets d
+                        JOIN checklist.epic_ref_shape_keys h ON h.target=d.id
+                        WHERE d.target=a.id)))
                )) AS protected_attachment
         FROM checklist.object_references r
         LEFT JOIN checklist.attachments a ON (a.project_id,a.id)=(r.project_id,r.ref_id)
@@ -51,7 +54,7 @@ SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o
          WHEN o.hold OR o.protected_attachment THEN 'held'
          WHEN o.foreign_reference OR ($3 AND o.link_count<>1) THEN 'shared_reference'
          WHEN EXISTS (SELECT FROM (VALUES (o.id::text),(o.object_key::text)) named(name)
-           CROSS JOIN LATERAL checklist.epic_refs_to(named.name) e
+           CROSS JOIN LATERAL checklist.epic_refs_to_values(named.name) e
            WHERE e.source_kind='record'
              AND NOT (e.source_project_id IS NOT DISTINCT FROM $1 AND e.source_id=ANY($7))
              AND e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id))
@@ -61,6 +64,9 @@ SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o
                       OR (own.ref_kind='object_series' AND own.representation='current'
                           AND own.ref_id=o.object_series_id::text))
                  AND e.source_id=checklist.epic_reference_source_id('object_references','record',to_jsonb(own))))
+           OR EXISTS (SELECT 1 FROM (VALUES (o.id::text),(o.object_key::text)) named(name)
+             JOIN checklist.epic_ref_targets d ON d.target=named.name
+             JOIN checklist.epic_ref_shape_keys h ON h.target=d.id)
            THEN 'shared_reference'
          WHEN EXISTS (SELECT FROM checklist.epic_unproven_sources
            WHERE source_kind<>'record' OR reason<>'payload_too_large' OR source_project_id IS NULL)

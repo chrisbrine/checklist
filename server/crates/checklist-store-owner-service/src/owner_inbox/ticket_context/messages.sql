@@ -11,5 +11,6 @@ WHERE m.project_id=$1 AND m.task_id=$2 AND $3::text IS NOT NULL
   AND NOT EXISTS (
     SELECT FROM checklist.events e
     WHERE e.project_id=m.project_id AND e.entity_id=m.id
+      AND e.occurred_at>=m.created_at
       AND e.entity_kind='message' AND e.kind='message_saved'
       AND NOT (e.visibility='project' OR e.visibility='session' AND e.visibility_key=$3))

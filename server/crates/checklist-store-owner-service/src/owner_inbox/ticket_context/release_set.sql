@@ -47,7 +47,10 @@ SELECT t.id::text AS id, t.revision::bigint AS revision,
              WHERE h.project_id=$1 AND h.task_id=t.id AND h.target_manifest_id=m.id
                AND h.id=v.details->>'human_request_id' AND rsp.id=v.details->>'human_response_id'
                AND rsp.origin='owner_verified' AND proof.action='human_request_answer'
-               AND proof.principal=v.actor AND proof.challenge_id::text=v.details->>'owner_proof_id')))) AS ready,
+               AND proof.principal=v.actor
+               AND proof.challenge_id = CASE WHEN pg_input_is_valid(v.details->>'owner_proof_id','uuid')
+                   AND (v.details->>'owner_proof_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                   THEN (v.details->>'owner_proof_id')::uuid END)))) AS ready,
   encode(m.digest,'hex') AS digest_hex,
   COALESCE(m.details->'evidence','null'::jsonb) AS evidence
 FROM checklist.tickets t
