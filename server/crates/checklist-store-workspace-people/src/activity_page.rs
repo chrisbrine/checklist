@@ -11,16 +11,18 @@ pub(crate) struct CursorState {
     pub(crate) basis: String,
     pub(crate) total: Option<i64>,
     pub(crate) after: Option<ActivityAnchor>,
-    pub(crate) prev: Option<ActivityAnchor>,
-    pub(crate) has_prev: bool,
+    pub(crate) before: Option<ActivityAnchor>,
 }
 
+#[derive(Clone)]
 pub(crate) struct PageBuildSpec<'a> {
     pub(crate) project: Option<&'a str>,
     pub(crate) state: CursorState,
     pub(crate) now: i64,
     pub(crate) limit: usize,
     pub(crate) total: i64,
+    pub(crate) has_more: bool,
+    pub(crate) has_prev: bool,
     pub(crate) cap: usize,
 }
 
@@ -30,39 +32,35 @@ pub(crate) fn encode_cursor(state: &CursorState) -> Result<Vec<u8>, Error> {
         &state.basis,
         state.total,
         &state.after,
-        &state.prev,
-        state.has_prev,
+        &state.before,
     ))
     .map_err(|_| Error::Conflict)
 }
 
-fn valid_anchor_pair(
+fn valid_cursor_direction(
     after: Option<&ActivityAnchor>,
-    prev: Option<&ActivityAnchor>,
-    has_prev: bool,
+    before: Option<&ActivityAnchor>,
 ) -> bool {
     let valid = |a: &ActivityAnchor| !a.occurred_at.is_empty() && a.seq > 0;
-    let link_ok = if has_prev {
-        after.is_some()
-    } else {
-        after.is_none() && prev.is_none()
-    };
-    link_ok && after.is_none_or(valid) && prev.is_none_or(valid)
+    match (after, before) {
+        (Some(a), None) => valid(a),
+        (None, Some(b)) => valid(b),
+        _ => false,
+    }
 }
 
 pub(crate) fn decode_cursor(bytes: &[u8]) -> Result<CursorState, Error> {
-    let (head, basis, total, after, prev, has_prev): (
+    let (head, basis, total, after, before): (
         i64,
         String,
         Option<i64>,
         Option<ActivityAnchor>,
         Option<ActivityAnchor>,
-        bool,
     ) = serde_json::from_slice(bytes).map_err(|_| Error::CursorReset)?;
     if head <= 0
         || basis.is_empty()
         || total.is_none_or(|t| t < 0)
-        || !valid_anchor_pair(after.as_ref(), prev.as_ref(), has_prev)
+        || !valid_cursor_direction(after.as_ref(), before.as_ref())
     {
         return Err(Error::CursorReset);
     }
@@ -71,8 +69,7 @@ pub(crate) fn decode_cursor(bytes: &[u8]) -> Result<CursorState, Error> {
         basis,
         total,
         after,
-        prev,
-        has_prev,
+        before,
     })
 }
 
@@ -81,14 +78,12 @@ fn seal_cursor(
     norm: &Value,
     spec: &PageBuildSpec<'_>,
     after: Option<ActivityAnchor>,
-    prev: Option<ActivityAnchor>,
-    has_prev: bool,
+    before: Option<ActivityAnchor>,
 ) -> Result<String, Error> {
     let state = CursorState {
         total: Some(spec.total.max(0)),
         after,
-        prev,
-        has_prev,
+        before,
         ..spec.state.clone()
     };
     codec.seal(norm, spec.now, &encode_cursor(&state)?)
@@ -100,27 +95,29 @@ pub(crate) fn build_activity_page(
     codec: &impl ActivityCursorCodec,
     events: Vec<ActivityEventRow>,
 ) -> Result<ActivityPage, Error> {
-    let prev_cursor = seal_previous(spec, norm, codec)?;
     let anchors: Vec<ActivityAnchor> = events.iter().map(ActivityEventRow::anchor).collect();
+    let prev_cursor = if spec.has_prev {
+        anchors
+            .first()
+            .cloned()
+            .map(|first| seal_cursor(codec, norm, spec, None, Some(first)))
+            .transpose()?
+    } else {
+        None
+    };
     let mut rows: Vec<ActivityRow> = events.into_iter().map(to_wire_row).collect();
-    let sample_anchor = anchors.last().cloned();
-    let sample_next = sample_anchor
-        .map(|a| seal_cursor(codec, norm, spec, Some(a), spec.state.after.clone(), true))
+    let sample_next = anchors
+        .last()
+        .cloned()
+        .map(|last| seal_cursor(codec, norm, spec, Some(last), None))
         .transpose()?
         .unwrap_or_default();
     let count = fit_activity_rows(spec, &rows, prev_cursor.as_deref(), &sample_next)?;
-    let has_more = count < rows.len();
+    let has_more = count < rows.len() || (count > 0 && spec.has_more);
     rows.truncate(count);
     let next_cursor = if has_more {
         let last = anchors.get(count.saturating_sub(1)).cloned();
-        Some(seal_cursor(
-            codec,
-            norm,
-            spec,
-            last,
-            spec.state.after.clone(),
-            true,
-        )?)
+        Some(seal_cursor(codec, norm, spec, last, None)?)
     } else {
         None
     };
@@ -146,19 +143,6 @@ fn to_wire_row(row: ActivityEventRow) -> ActivityRow {
         data: ActivityData { reason: row.reason },
         task_id: row.task_id,
     }
-}
-
-fn seal_previous(
-    spec: &PageBuildSpec<'_>,
-    norm: &Value,
-    codec: &impl ActivityCursorCodec,
-) -> Result<Option<String>, Error> {
-    if !spec.state.has_prev {
-        return Ok(None);
-    }
-    let has_prev = spec.state.prev.is_some();
-    let token = seal_cursor(codec, norm, spec, spec.state.prev.clone(), None, has_prev)?;
-    Ok(Some(token))
 }
 
 fn fit_activity_rows(
@@ -211,7 +195,7 @@ fn count_fitting(
     let max_take = spec.limit.min(MAX_ACTIVITY_ROWS);
     for (idx, row) in rows.iter().take(max_take).enumerate() {
         used += value_bytes(row)? + usize::from(idx > 0);
-        let more_after = idx + 1 < rows.len();
+        let more_after = idx + 1 < rows.len() || spec.has_more;
         let overhead = if more_after { cont_bytes } else { empty_bytes };
         if used + overhead <= spec.cap {
             fitting = idx + 1;

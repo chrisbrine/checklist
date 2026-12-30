@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 #[path = "activity.rs"]
 mod activity;
+#[path = "activity_multipage.rs"]
+mod activity_multipage;
 use activity::{Reader, data, open_seeded, revoke_other_owner};
 
 #[test]

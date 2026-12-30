@@ -72,15 +72,15 @@ WITH journal AS NOT MATERIALIZED (
         ) a
         CROSS JOIN LATERAL (
             SELECT o.id FROM checklist.objects o
-             WHERE pg_input_is_valid(a.id,'uuid')
-               AND a.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-               AND o.id=a.id::uuid
+             WHERE o.id = CASE WHEN pg_input_is_valid(a.id,'uuid')
+                   AND a.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                   THEN a.id::uuid END
                AND o.project_id=$1
             UNION
             SELECT o.id FROM checklist.objects o
-             WHERE pg_input_is_valid(a.id,'uuid')
-               AND a.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-               AND o.object_series_id=a.id::uuid
+             WHERE o.object_series_id = CASE WHEN pg_input_is_valid(a.id,'uuid')
+                   AND a.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                   THEN a.id::uuid END
                AND o.project_id=$1
         ) o
         GROUP BY o.id

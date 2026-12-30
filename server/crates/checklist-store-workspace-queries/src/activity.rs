@@ -1,96 +1,81 @@
 use crate::activity_cursor::{
-    ActivityAnchor, ActivityEventRow, ActivitySlice, ActivitySliceRequest,
+    ActivityAnchor, ActivityEventRow, ActivitySlice, ActivitySliceRequest, MonthWindow,
+    RawEventRow, matches_text,
 };
 use checklist_store_core::Error;
 use sqlx::PgConnection;
 
 const MIN_BATCH: i64 = 64;
 const MAX_BATCH: i64 = 500;
+const ACTIVITY_SQL: &str = include_str!("activity.sql");
 
-#[derive(sqlx::FromRow)]
-struct RawEventRow {
-    id: String,
-    project_id: String,
-    created_at: String,
-    cursor_at: String,
-    seq: i64,
-    visibility: String,
-    task_id: Option<String>,
-    browser_visible: bool,
-    kind: String,
-    reason: Option<String>,
-}
-
-#[derive(sqlx::FromRow)]
-struct MonthWindow {
-    start_at: String,
-    end_at: String,
-    contains_after: bool,
-    strictly_older: bool,
-}
-
-/// Compact digest of trashed/purged tickets in `projects` used to invalidate
-/// Activity cursors when trash/restore changes event membership or ticket links.
-pub async fn activity_visibility_basis(
-    db: &mut PgConnection,
-    projects: &[String],
-) -> Result<String, Error> {
-    let basis: String = sqlx::query_scalar(
-        "SELECT COALESCE(
-             encode(
-                 checklist.owner_inbox_digest(
-                     convert_to(
-                         project_id || ':' || id || ':' || trashed::text || ':' || purged::text,
-                         'UTF8'
-                     ) ORDER BY project_id COLLATE \"C\", id COLLATE \"C\"
-                 ),
-                 'hex'
-             ),
-             'clean'
-         )
-         FROM checklist.tickets
-         WHERE project_id = ANY($1::text[]) AND (trashed OR purged)",
-    )
-    .bind(projects)
-    .fetch_one(db)
-    .await?;
-    Ok(basis)
-}
-
-/// Walk `checklist.events` monthly partitions newest-first using keyset pagination over
-/// `(occurred_at, seq)`, stopping as soon as `limit + 1` matching rows are collected.
+/// Walk `checklist.events` monthly partitions using bidirectional keyset pagination over
+/// `(occurred_at, seq)`: newest-first (`DESC`) for initial/`after` reads, oldest-to-newest
+/// (`ASC` via backward index scan) for `before` reads (then reversed back to newest-first).
 pub async fn read_activity_slice(
     db: &mut PgConnection,
     req: &ActivitySliceRequest<'_>,
 ) -> Result<ActivitySlice, Error> {
+    if req.after.is_some() && req.before.is_some() {
+        return Err(Error::CursorReset);
+    }
     if req.projects.is_empty() || req.head <= req.floor {
         return Ok(ActivitySlice {
             rows: Vec::new(),
             total: 0,
+            has_more: false,
+            has_prev: false,
         });
     }
-    let windows = list_month_windows(db, req.floor, req.head, req.after).await?;
-    let collected = collect_window_rows(db, req, &windows).await?;
-    let total = resolve_activity_total(db, req, &windows, collected.len()).await?;
+    let anchor = req.after.or(req.before);
+    let windows = list_month_windows(db, req.floor, req.head, anchor).await?;
+    let (rows, has_more, has_prev) = collect_page_rows(db, req, &windows).await?;
+    let total = resolve_activity_total(db, req, &windows, rows.len(), has_more).await?;
     Ok(ActivitySlice {
-        rows: collected,
+        rows,
         total,
+        has_more,
+        has_prev,
     })
+}
+
+async fn collect_page_rows(
+    db: &mut PgConnection,
+    req: &ActivitySliceRequest<'_>,
+    windows: &[MonthWindow],
+) -> Result<(Vec<ActivityEventRow>, bool, bool), Error> {
+    let backward = req.before.is_some();
+    let mut collected = collect_window_rows(db, req, windows, backward).await?;
+    let exceeded = collected.len() > req.limit;
+    collected.truncate(req.limit);
+    if backward {
+        collected.reverse();
+        let has_more = !collected.is_empty();
+        Ok((collected, has_more, exceeded))
+    } else {
+        Ok((collected, exceeded, req.after.is_some()))
+    }
 }
 
 async fn collect_window_rows(
     db: &mut PgConnection,
     req: &ActivitySliceRequest<'_>,
     windows: &[MonthWindow],
+    backward: bool,
 ) -> Result<Vec<ActivityEventRow>, Error> {
     let target = req.limit + 1;
     let needle = req.text.to_lowercase();
     let mut collected = Vec::with_capacity(target);
-    for win in windows {
-        if req.after.is_some() && !win.contains_after {
+    let ordered: Vec<&MonthWindow> = if backward {
+        windows.iter().rev().collect()
+    } else {
+        windows.iter().collect()
+    };
+    for win in ordered {
+        if !window_in_direction(win, req, backward) {
             continue;
         }
-        walk_month_window(db, req, win, &needle, &mut collected).await?;
+        walk_month_window(db, req, win, backward, &needle, &mut collected).await?;
         if collected.len() >= target {
             break;
         }
@@ -98,17 +83,26 @@ async fn collect_window_rows(
     Ok(collected)
 }
 
+fn window_in_direction(win: &MonthWindow, req: &ActivitySliceRequest<'_>, backward: bool) -> bool {
+    if backward {
+        win.contains_before
+    } else {
+        req.after.is_none() || win.contains_after
+    }
+}
+
 async fn resolve_activity_total(
     db: &mut PgConnection,
     req: &ActivitySliceRequest<'_>,
     windows: &[MonthWindow],
-    collected_len: usize,
+    rows_len: usize,
+    has_more: bool,
 ) -> Result<i64, Error> {
     if let Some(total) = req.frozen_total {
         return Ok(total);
     }
-    if collected_len <= req.limit {
-        return Ok(collected_len as i64);
+    if req.after.is_none() && req.before.is_none() && !has_more {
+        return Ok(rows_len as i64);
     }
     count_all_windows(db, req, windows).await
 }
@@ -117,15 +111,18 @@ async fn list_month_windows(
     db: &mut PgConnection,
     floor: i64,
     head: i64,
-    after: Option<&ActivityAnchor>,
+    anchor: Option<&ActivityAnchor>,
 ) -> Result<Vec<MonthWindow>, Error> {
-    let after_at = after.map(|a| a.occurred_at.as_str());
+    let anchor_at = anchor.map(|a| a.occurred_at.as_str());
     Ok(sqlx::query_as(
         "SELECT win.month_start::text AS start_at,
                 ((win.month_start AT TIME ZONE 'UTC' + interval '1 month') AT TIME ZONE 'UTC')::text AS end_at,
                 ($3::timestamptz IS NULL OR win.month_start <= $3::timestamptz) AS contains_after,
                 ($3::timestamptz IS NOT NULL
-                 AND ((win.month_start AT TIME ZONE 'UTC' + interval '1 month') AT TIME ZONE 'UTC') <= $3::timestamptz) AS strictly_older
+                 AND ((win.month_start AT TIME ZONE 'UTC' + interval '1 month') AT TIME ZONE 'UTC') <= $3::timestamptz) AS strictly_older,
+                ($3::timestamptz IS NULL
+                 OR ((win.month_start AT TIME ZONE 'UTC' + interval '1 month') AT TIME ZONE 'UTC') > $3::timestamptz) AS contains_before,
+                ($3::timestamptz IS NOT NULL AND win.month_start > $3::timestamptz) AS strictly_newer
          FROM (
              SELECT make_timestamptz(
                         split_part(c.relname, '_', 2)::int,
@@ -146,7 +143,7 @@ async fn list_month_windows(
     )
     .bind(floor)
     .bind(head)
-    .bind(after_at)
+    .bind(anchor_at)
     .fetch_all(db)
     .await?)
 }
@@ -155,22 +152,19 @@ async fn walk_month_window(
     db: &mut PgConnection,
     req: &ActivitySliceRequest<'_>,
     win: &MonthWindow,
+    backward: bool,
     needle: &str,
     out: &mut Vec<ActivityEventRow>,
 ) -> Result<(), Error> {
     let target = req.limit + 1;
-    let mut cursor = if win.strictly_older {
-        None
-    } else {
-        req.after.cloned()
-    };
+    let mut cursor = initial_window_cursor(req, win, backward);
     loop {
         let need = target.saturating_sub(out.len());
         if need == 0 {
             return Ok(());
         }
         let batch_limit = ((need as i64) * 4).clamp(MIN_BATCH, MAX_BATCH);
-        let batch = fetch_batch(db, req.projects, win, batch_limit, cursor.as_ref()).await?;
+        let batch = fetch_batch(db, req.projects, win, batch_limit, backward, cursor.as_ref()).await?;
         let raw_len = batch.len() as i64;
         let next_anchor = batch.last().map(|r| ActivityAnchor {
             occurred_at: r.cursor_at.clone(),
@@ -184,41 +178,44 @@ async fn walk_month_window(
     }
 }
 
+fn initial_window_cursor(
+    req: &ActivitySliceRequest<'_>,
+    win: &MonthWindow,
+    backward: bool,
+) -> Option<ActivityAnchor> {
+    if backward {
+        if win.strictly_newer { None } else { req.before.cloned() }
+    } else if win.strictly_older {
+        None
+    } else {
+        req.after.cloned()
+    }
+}
+
 async fn fetch_batch(
     db: &mut PgConnection,
     projects: &[String],
     win: &MonthWindow,
     batch_limit: i64,
-    after: Option<&ActivityAnchor>,
+    backward: bool,
+    anchor: Option<&ActivityAnchor>,
 ) -> Result<Vec<RawEventRow>, Error> {
-    let base = include_str!("activity.sql");
-    match after {
-        None => {
-            let sql = base.replace("/*AFTER*/", "");
-            Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(projects)
-                .bind(&win.start_at)
-                .bind(&win.end_at)
-                .bind(batch_limit)
-                .fetch_all(db)
-                .await?)
-        }
-        Some(anchor) => {
-            let sql = base.replace(
-                "/*AFTER*/",
-                "AND (ev.occurred_at, ev.seq) < ($5::timestamptz, $6::bigint)",
-            );
-            Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(projects)
-                .bind(&win.start_at)
-                .bind(&win.end_at)
-                .bind(batch_limit)
-                .bind(&anchor.occurred_at)
-                .bind(anchor.seq)
-                .fetch_all(db)
-                .await?)
-        }
+    let dir = if backward { "ASC" } else { "DESC" };
+    let bound = match (anchor.is_some(), backward) {
+        (false, _) => "",
+        (true, true) => "AND (ev.occurred_at, ev.seq) > ($5::timestamptz, $6::bigint)",
+        (true, false) => "AND (ev.occurred_at, ev.seq) < ($5::timestamptz, $6::bigint)",
+    };
+    let sql = ACTIVITY_SQL.replace("/*BOUND*/", bound).replace("/*DIR*/", dir);
+    let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(projects)
+        .bind(&win.start_at)
+        .bind(&win.end_at)
+        .bind(batch_limit);
+    if let Some(pos) = anchor {
+        query = query.bind(&pos.occurred_at).bind(pos.seq);
     }
+    Ok(query.fetch_all(db).await?)
 }
 
 fn append_matching(
@@ -251,17 +248,6 @@ fn append_matching(
             reason: row.reason,
         });
     }
-}
-
-fn matches_text(kind: &str, reason: Option<&str>, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let kind_lower = kind.to_lowercase();
-    if kind_lower.contains(needle) || kind_lower.replace('_', " ").contains(needle) {
-        return true;
-    }
-    reason.is_some_and(|r| r.to_lowercase().contains(needle))
 }
 
 async fn count_all_windows(

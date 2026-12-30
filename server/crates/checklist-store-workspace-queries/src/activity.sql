@@ -1,5 +1,5 @@
--- Fetch one bounded newest-first batch inside a single monthly partition window
--- [start_at, end_at) using events_project_activity_idx with zero heap filter on events.
+-- Fetch one bounded batch inside a single monthly partition window [start_at, end_at)
+-- using events_project_activity_idx (forward DESC or backward ASC index scan).
 -- $1 projects, $2 start_at, $3 end_at, $4 batch_limit.
 SELECT raw.id::text AS id,
        raw.project_id::text AS project_id,
@@ -26,15 +26,15 @@ FROM (
           AND ev.visibility IN ('project', 'owner', 'session', 'conversation')
           AND ev.occurred_at >= $2::timestamptz
           AND ev.occurred_at < $3::timestamptz
-          /*AFTER*/
-        ORDER BY ev.occurred_at DESC, ev.seq DESC
+          /*BOUND*/
+        ORDER BY ev.occurred_at /*DIR*/, ev.seq /*DIR*/
         LIMIT $4::bigint
     ) e
-    ORDER BY e.occurred_at DESC, e.seq DESC
+    ORDER BY e.occurred_at /*DIR*/, e.seq /*DIR*/
     LIMIT $4::bigint
 ) raw
 LEFT JOIN checklist.tickets t
   ON raw.entity_kind IN ('task', 'ticket')
  AND (t.project_id, t.id) = (raw.project_id, raw.entity_id)
  AND NOT t.trashed AND NOT t.purged
-ORDER BY raw.occurred_at DESC, raw.seq DESC
+ORDER BY raw.occurred_at /*DIR*/, raw.seq /*DIR*/

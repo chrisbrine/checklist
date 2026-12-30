@@ -10,10 +10,11 @@ pub mod ticket_page;
 #[cfg(test)]
 mod tests;
 
-pub use activity::{activity_visibility_basis, read_activity_slice};
+pub use activity::read_activity_slice;
 pub use activity_cursor::{
     ActivityAnchor, ActivityEventRow, ActivitySlice, ActivitySliceRequest, MAX_ACTIVITY_ROWS,
-    MAX_SEARCH_BYTES, OwnerActivityCursor, project_owner_activity_row, validate_activity_filter,
+    MAX_SEARCH_BYTES, OwnerActivityCursor, activity_visibility_basis, project_owner_activity_row,
+    validate_activity_filter,
 };
 pub use overview::{
     OVERVIEW_SQL, OVERVIEW_SURFACES, OverviewGroupRow, overview_surface, requested_surfaces,

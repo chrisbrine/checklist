@@ -90,7 +90,7 @@ fn recognizes_people_read_kinds_and_ticket_slice_visibility() {
 
 #[test]
 fn activity_cursor_round_trips_and_rejects_malformed_or_invalid_anchors() {
-    let state = CursorState {
+    let after_state = CursorState {
         head: 500,
         basis: "visible".into(),
         total: Some(12),
@@ -98,25 +98,51 @@ fn activity_cursor_round_trips_and_rejects_malformed_or_invalid_anchors() {
             occurred_at: "2026-12-26 10:00:00+00".into(),
             seq: 420,
         }),
-        prev: None,
-        has_prev: true,
+        before: None,
     };
-    let bytes = encode_cursor(&state).unwrap();
-    assert_eq!(decode_cursor(&bytes).unwrap(), state);
+    assert_eq!(decode_cursor(&encode_cursor(&after_state).unwrap()).unwrap(), after_state);
+    let before_state = CursorState {
+        after: None,
+        before: Some(ActivityAnchor {
+            occurred_at: "2026-12-26 10:00:00+00".into(),
+            seq: 421,
+        }),
+        ..after_state
+    };
+    assert_eq!(decode_cursor(&encode_cursor(&before_state).unwrap()).unwrap(), before_state);
 
     for bad in [
         b"[]".as_slice(),
-        br#"[0,"visible",12,null,null,false]"#,
-        br#"[500,"",12,null,null,false]"#,
-        br#"[500,"visible",null,null,null,false]"#,
-        br#"[500,"visible",-1,null,null,false]"#,
-        br#"[500,"visible",12,null,null,true]"#,
-        br#"[500,"visible",12,{"occurred_at":"2026-12-26 10:00:00+00","seq":10},null,false]"#,
-        br#"[500,"visible",12,{"occurred_at":"","seq":10},null,true]"#,
-        br#"[500,"visible",12,{"occurred_at":"2026-12-26 10:00:00+00","seq":0},null,true]"#,
+        br#"[0,"visible",12,{"occurred_at":"2026-12-26 10:00:00+00","seq":10},null]"#,
+        br#"[500,"",12,{"occurred_at":"2026-12-26 10:00:00+00","seq":10},null]"#,
+        br#"[500,"visible",null,{"occurred_at":"2026-12-26 10:00:00+00","seq":10},null]"#,
+        br#"[500,"visible",-1,{"occurred_at":"2026-12-26 10:00:00+00","seq":10},null]"#,
+        br#"[500,"visible",12,null,null]"#,
+        br#"[500,"visible",12,{"occurred_at":"2026-12-26 10:00:00+00","seq":10},{"occurred_at":"2026-12-26 10:00:00+00","seq":11}]"#,
+        br#"[500,"visible",12,{"occurred_at":"","seq":10},null]"#,
+        br#"[500,"visible",12,null,{"occurred_at":"2026-12-26 10:00:00+00","seq":0}]"#,
         b"not-json",
     ] {
         assert!(matches!(decode_cursor(bad), Err(Error::CursorReset)));
+    }
+}
+
+fn sample_spec(cap: usize, total: i64, has_more: bool, has_prev: bool) -> PageBuildSpec<'static> {
+    PageBuildSpec {
+        project: None,
+        state: CursorState {
+            head: 103,
+            basis: "stable".into(),
+            total: None,
+            after: None,
+            before: None,
+        },
+        now: 1_766_760_000,
+        limit: 5,
+        total,
+        has_more,
+        has_prev,
+        cap,
     }
 }
 
@@ -137,21 +163,7 @@ fn activity_page_resumes_after_last_emitted_row_on_byte_limit() {
         sample_row("e2", 102, Some(&"b".repeat(200))),
         sample_row("e3", 101, Some(&"c".repeat(200))),
     ];
-    let spec = PageBuildSpec {
-        project: None,
-        state: CursorState {
-            head: 103,
-            basis: "stable".into(),
-            total: None,
-            after: None,
-            prev: None,
-            has_prev: false,
-        },
-        now: 1_766_760_000,
-        limit: 5,
-        total: 3,
-        cap: 1100,
-    };
+    let spec = sample_spec(1100, 3, false, false);
     let page = build_activity_page(&spec, &norm, &TestCodec, rows.clone()).unwrap();
     assert!(page.rows.len() < 3 && !page.rows.is_empty());
     assert!(page.has_more);
@@ -165,8 +177,7 @@ fn activity_page_resumes_after_last_emitted_row_on_byte_limit() {
         next_state.after,
         Some(rows[page.rows.len() - 1].anchor())
     );
-    assert_eq!(next_state.prev, None);
-    assert!(next_state.has_prev);
+    assert_eq!(next_state.before, None);
 
     // Decodes cleanly through the portable Wasm/wire decoder
     let body = json!({"data": page}).to_string();
@@ -179,6 +190,25 @@ fn activity_page_resumes_after_last_emitted_row_on_byte_limit() {
         build_activity_page(&tiny, &norm, &TestCodec, rows),
         Err(Error::ResultTooLarge)
     ));
+}
+
+#[test]
+fn activity_page_seals_before_cursor_when_has_prev_is_true() {
+    let norm = json!(["workspace-activity-v2", "browser", null, "", 5, 1, 1, ["proj-a"]]);
+    let rows = vec![
+        sample_row("e1", 103, Some("newer")),
+        sample_row("e2", 102, Some("older")),
+    ];
+    let spec = sample_spec(4096, 4, true, true);
+    let page = build_activity_page(&spec, &norm, &TestCodec, rows.clone()).unwrap();
+    let prev_tok = page.previous_cursor.as_deref().unwrap();
+    let prev_state = decode_cursor(&TestCodec.open(&norm, spec.now, prev_tok).unwrap()).unwrap();
+    assert_eq!(prev_state.before, Some(rows[0].anchor()));
+    assert_eq!(prev_state.after, None);
+    let next_tok = page.next_cursor.as_deref().unwrap();
+    let next_state = decode_cursor(&TestCodec.open(&norm, spec.now, next_tok).unwrap()).unwrap();
+    assert_eq!(next_state.after, Some(rows[1].anchor()));
+    assert_eq!(next_state.before, None);
 }
 
 #[test]

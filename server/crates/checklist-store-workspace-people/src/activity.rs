@@ -83,10 +83,11 @@ async fn project_activity_page(
         limit: fetch.limit,
         owner: fetch.audience == SelectionAudience::Owner,
         after: fetch.state.after.as_ref(),
+        before: fetch.state.before.as_ref(),
         frozen_total: fetch.state.total,
     };
     let slice = read_activity_slice(db, &req).await?;
-    if fetch.state.after.is_some() && slice.rows.is_empty() {
+    if (fetch.state.after.is_some() || fetch.state.before.is_some()) && slice.rows.is_empty() {
         return Err(Error::CursorReset);
     }
     let spec = PageBuildSpec {
@@ -95,6 +96,8 @@ async fn project_activity_page(
         now: window.now,
         limit: fetch.limit,
         total: slice.total,
+        has_more: slice.has_more,
+        has_prev: slice.has_prev,
         cap: PAGE_BYTES,
     };
     serialize_page(build_activity_page(&spec, norm, codec, slice.rows)?)
@@ -163,8 +166,7 @@ fn open_cursor_state(
             basis: String::new(),
             total: None,
             after: None,
-            prev: None,
-            has_prev: false,
+            before: None,
         });
     };
     let bytes = codec.open(norm, window.now, token)?;

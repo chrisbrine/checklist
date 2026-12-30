@@ -184,7 +184,7 @@ async fn object_answers(pool: &PgPool) -> Vec<String> {
 }
 
 /// A cleanup schedule frozen and read back in a transaction that is rolled back.
-async fn schedule(pool: &PgPool) -> Option<String> {
+pub(crate) async fn schedule(pool: &PgPool) -> Option<String> {
     let mut tx = pool.begin().await.expect("schedule transaction");
     let id = uuid::Uuid::new_v4();
     let digest = [7_u8; 32];

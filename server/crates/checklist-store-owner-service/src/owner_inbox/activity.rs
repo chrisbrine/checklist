@@ -2,7 +2,7 @@ use super::{WorkspaceCursorKey, WorkspaceSnapshot, scoped_projects};
 use checklist_domain::identity::Digest;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_workspace_queries::{
-    ActivityEventRow, ActivitySliceRequest, OwnerActivityCursor, SelectionAudience,
+    ActivitySlice, ActivitySliceRequest, OwnerActivityCursor, SelectionAudience,
     project_owner_activity_row, read_activity_slice, validate_activity_filter,
 };
 use serde::Deserialize;
@@ -63,15 +63,14 @@ pub async fn workspace_activity(
         limit,
         owner: true,
         after: cur.after.as_ref(),
+        before: cur.before.as_ref(),
         frozen_total: cur.total,
     };
-    let mut slice = read_activity_slice(&mut db, &req).await?;
-    if cur.after.is_some() && slice.rows.is_empty() {
+    let slice = read_activity_slice(&mut db, &req).await?;
+    if (cur.after.is_some() || cur.before.is_some()) && slice.rows.is_empty() {
         return Err(Error::CursorReset.into());
     }
-    let has_more = slice.rows.len() > limit;
-    slice.rows.truncate(limit);
-    let data = build_response(key, &scope, &cur, slice.rows, slice.total, has_more)?;
+    let data = build_response(key, &scope, &cur, slice)?;
     db.commit().await.map_err(Error::from)?;
     Ok(data)
 }
@@ -98,27 +97,24 @@ fn build_response(
     key: &WorkspaceCursorKey,
     scope: &Digest,
     cur: &OwnerActivityCursor,
-    rows: Vec<ActivityEventRow>,
-    total: i64,
-    has_more: bool,
+    slice: ActivitySlice,
 ) -> Result<Value, Error> {
-    let snap = format!("{}:{total}", cur.head);
-    let next_cursor = if has_more {
-        let last = rows.last().ok_or(Error::Conflict)?.anchor();
-        let after = OwnerActivityCursor::encode_link(Some(&last), cur.after.as_ref(), true)?;
-        Some(key.seal(scope, after, snap.clone())?)
+    let snap = format!("{}:{}", cur.head, slice.total);
+    let next_cursor = if slice.has_more {
+        let last = slice.rows.last().ok_or(Error::Conflict)?.anchor();
+        Some(key.seal(scope, OwnerActivityCursor::encode_next(&last)?, snap.clone())?)
     } else {
         None
     };
-    let previous_cursor = if cur.has_prev {
-        let after = OwnerActivityCursor::encode_link(cur.prev.as_ref(), None, cur.prev.is_some())?;
-        Some(key.seal(scope, after, snap)?)
+    let previous_cursor = if slice.has_prev {
+        let first = slice.rows.first().ok_or(Error::Conflict)?.anchor();
+        Some(key.seal(scope, OwnerActivityCursor::encode_prev(&first)?, snap)?)
     } else {
         None
     };
-    let projected: Vec<Value> = rows.into_iter().map(project_owner_activity_row).collect();
+    let projected: Vec<Value> = slice.rows.into_iter().map(project_owner_activity_row).collect();
     Ok(json!({
-        "workspace_version": 1, "surface": "activity", "total": total, "rows": projected,
+        "workspace_version": 1, "surface": "activity", "total": slice.total, "rows": projected,
         "has_more": next_cursor.is_some(), "next_cursor": next_cursor, "previous_cursor": previous_cursor,
     }))
 }

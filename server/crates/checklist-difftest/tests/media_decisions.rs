@@ -5,6 +5,8 @@ mod bulk;
 mod captures;
 #[path = "media_decisions/continued.rs"]
 mod continued;
+#[path = "media_decisions/deletion_files_3vl.rs"]
+mod deletion_files_3vl;
 #[path = "media_decisions/harness.rs"]
 mod harness;
 #[path = "media_decisions/history.rs"]
@@ -65,4 +67,9 @@ async fn staged_owner_publication_binds_the_ready_set() {
 #[checklist_test_pg::pg_test]
 async fn inline_text_is_inspectable_on_both_sides_of_publication() {
     owner_context::inline_evidence().await;
+}
+
+#[checklist_test_pg::pg_test]
+async fn deletion_files_flags_non_uuid_object_series_ref_as_shared() {
+    deletion_files_3vl::non_uuid_object_series_ref_blocks_deletion().await;
 }

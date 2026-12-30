@@ -58,9 +58,9 @@ WITH owned_refs AS MATERIALIZED (
     WHERE r.active
       -- The head of the file's own version series is no use of the file.
       AND NOT (r.ref_kind='object_series' AND r.representation='current'
-          AND o.object_series_id = CASE WHEN pg_input_is_valid(r.ref_id,'uuid')
+          AND COALESCE(o.object_series_id = CASE WHEN pg_input_is_valid(r.ref_id,'uuid')
               AND r.ref_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-              THEN r.ref_id::uuid END)
+              THEN r.ref_id::uuid END, false))
       AND NOT (r.project_id IS NOT DISTINCT FROM $1::text AND (
           (r.ref_id=ANY($2) AND r.ref_kind IN ('media_item_target','media_intake_row','media_candidate'))
           OR (r.ref_id=ANY($4) AND r.ref_kind='attachment')

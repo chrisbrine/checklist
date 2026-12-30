@@ -75,7 +75,16 @@ WITH mark AS MATERIALIZED (
            WHEN proof.unproved THEN 'reference_unproved'
            WHEN EXISTS (
                SELECT FROM (VALUES (o.id::text),(o.object_key)) named(target)
-               CROSS JOIN LATERAL checklist.epic_refs_to_values(named.target) e
+               CROSS JOIN LATERAL (
+                   SELECT e.source_kind, e.source_id
+                   FROM checklist.epic_refs_to_values(named.target) e
+                   UNION ALL
+                   SELECT e.source_kind, e.source_id
+                   FROM (SELECT d.target::text AS target
+                         FROM (SELECT t.id, t.target FROM checklist.epic_ref_targets t WHERE t.target=named.target OFFSET 0) d
+                         WHERE EXISTS (SELECT 1 FROM checklist.epic_ref_shape_keys h WHERE h.target=d.id) LIMIT 1) sk
+                   CROSS JOIN LATERAL checklist.epic_refs_to_keys_if_any(sk.target) e
+               ) e
                WHERE e.source_kind='record' AND e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id))
                  AND NOT EXISTS (
                      SELECT FROM checklist.storage_holds h WHERE h.object_id=o.id
@@ -89,10 +98,6 @@ WITH mark AS MATERIALIZED (
                              AND r.ticket_id IS NOT DISTINCT FROM o.ticket_id) OR NOT r.active)
                        AND e.source_id=checklist.epic_reference_source_id('object_references','record',to_jsonb(r))
                  )
-           ) OR EXISTS (
-               SELECT 1 FROM (VALUES (o.id::text),(o.object_key)) named(target)
-               JOIN checklist.epic_ref_targets d ON d.target=named.target
-               JOIN checklist.epic_ref_shape_keys h ON h.target=d.id
            ) THEN 'retained_reference'
            WHEN o.retain_until>mark.at THEN 'not_due'
            WHEN NOT EXISTS (

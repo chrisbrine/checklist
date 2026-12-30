@@ -155,3 +155,119 @@ async fn activity_trash_and_restore_reset_both_directions_with_rows_remaining() 
         reset(get_browser(&http, &reader, link).await).await;
     }
 }
+
+async fn seed_multipage_browser_activity(f: &Fixture) {
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS checklist.events_2025_06 PARTITION OF checklist.events
+             FOR VALUES FROM ('2025-06-01 00:00:00+00') TO ('2025-07-01 00:00:00+00');
+         CREATE TABLE IF NOT EXISTS checklist.events_2025_07 PARTITION OF checklist.events
+             FOR VALUES FROM ('2025-07-01 00:00:00+00') TO ('2025-08-01 00:00:00+00');
+         CREATE TABLE IF NOT EXISTS checklist.events_2025_08 PARTITION OF checklist.events
+             FOR VALUES FROM ('2025-08-01 00:00:00+00') TO ('2025-09-01 00:00:00+00');
+         CREATE TABLE IF NOT EXISTS checklist.events_2025_09 PARTITION OF checklist.events
+             FOR VALUES FROM ('2025-09-01 00:00:00+00') TO ('2025-10-01 00:00:00+00');
+         WITH items(seq, at, label) AS (VALUES
+             (901::bigint, '2025-06-12T08:00:00Z'::timestamptz, 'B-01'),
+             (902::bigint, '2025-06-12T08:00:00Z'::timestamptz, 'B-02-tie'),
+             (903::bigint, '2025-08-01T00:00:00Z'::timestamptz, 'B-03-edge'),
+             (904::bigint, '2025-08-18T12:00:00Z'::timestamptz, 'B-04'),
+             (905::bigint, '2025-08-18T12:00:00Z'::timestamptz, 'B-05-tie'),
+             (906::bigint, '2025-09-05T09:00:00Z'::timestamptz, 'B-06'),
+             (907::bigint, '2025-09-14T15:00:00Z'::timestamptz, 'B-07'),
+             (908::bigint, '2025-09-22T19:00:00Z'::timestamptz, 'B-08')
+         ), inserted AS (
+             INSERT INTO checklist.event_ids(id, seq, occurred_at)
+             SELECT gen_random_uuid()::text, seq, at FROM items
+             RETURNING id, seq, occurred_at
+         )
+         INSERT INTO checklist.events(seq, occurred_at, id, project_id, entity_id, actor, kind,
+             entity_kind, entity_revision, visibility, payload)
+         SELECT inserted.seq, inserted.occurred_at, inserted.id, 'project-identity', 'task-done',
+             'fixture', 'ticket_updated', 'task', 1, 'project', jsonb_build_object('reason', items.label)
+         FROM inserted JOIN items ON items.seq = inserted.seq;
+         UPDATE checklist.installation SET event_head = GREATEST(event_head, 908);",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+}
+
+fn browser_reasons(page: &Value) -> Vec<String> {
+    page["data"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["data"]["reason"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn walk_browser_forward(http: &Http, reader: &Reader, base: &str, want: &[&[&str]; 4]) -> Value {
+    let mut url = base.to_owned();
+    let mut last_page = Value::Null;
+    for (idx, slice) in want.iter().enumerate() {
+        let (page, _) = browser_json(http, reader, &url).await;
+        assert_eq!(page["data"]["total"], "8");
+        assert_eq!(browser_reasons(&page), *slice);
+        assert_eq!(page["data"]["has_more"], idx < 3);
+        assert_eq!(page["data"]["previous_cursor"].is_string(), idx > 0);
+        if idx < 3 {
+            url = continuation(base, &page, "next_cursor");
+        } else {
+            assert_eq!(page["data"]["next_cursor"], Value::Null);
+            last_page = page;
+        }
+    }
+    last_page
+}
+
+async fn walk_browser_backward(
+    http: &Http,
+    reader: &Reader,
+    base: &str,
+    last_page: &Value,
+    want: &[&[&str]; 4],
+) {
+    let mut back_url = continuation(base, last_page, "previous_cursor");
+    for idx in [2usize, 1, 0] {
+        let (page, _) = browser_json(http, reader, &back_url).await;
+        assert_eq!(page["data"]["total"], "8");
+        assert_eq!(browser_reasons(&page), want[idx]);
+        assert_eq!(page["data"]["has_more"], true);
+        assert!(page["data"]["next_cursor"].is_string());
+        if idx > 0 {
+            back_url = continuation(base, &page, "previous_cursor");
+        } else {
+            assert_eq!(page["data"]["previous_cursor"], Value::Null);
+            let fwd = continuation(base, &page, "next_cursor");
+            assert_eq!(browser_reasons(&browser_json(http, reader, &fwd).await.0), want[1]);
+        }
+    }
+}
+
+async fn verify_browser_roundtrip(http: &Http, reader: &Reader, base: &str) {
+    let want: [&[&str]; 4] = [
+        &["B-08", "B-07"],
+        &["B-06", "B-05-tie"],
+        &["B-04", "B-03-edge"],
+        &["B-02-tie", "B-01"],
+    ];
+    let last_page = walk_browser_forward(http, reader, base, &want).await;
+    walk_browser_backward(http, reader, base, &last_page, &want).await;
+}
+
+#[checklist_test_pg::pg_test]
+async fn workspace_people_activity_walks_four_pages_forward_and_backward() {
+    let (f, http, _running) = start_people_fixture().await;
+    seed_multipage_browser_activity(&f).await;
+    let reader = enroll_single(
+        &f,
+        json!(["projects_read", "ticket_detail_read", "events_read"]),
+        96,
+    )
+    .await;
+    let base = format!(
+        "/v1/workspace/activity?project_id={}&text=B-0&limit=2",
+        selector(PROJECT)
+    );
+    verify_browser_roundtrip(&http, &reader, &base).await;
+}

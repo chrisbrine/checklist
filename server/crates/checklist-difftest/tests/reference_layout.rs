@@ -20,6 +20,8 @@ pub use checklist_difftest_support::identity as identity_fixture;
 mod live;
 #[path = "reference_layout/oracle.rs"]
 mod oracle;
+#[path = "reference_layout/shape_key_guards.rs"]
+mod shape_key_guards;
 
 #[checklist_test_pg::pg_test]
 async fn compact_layouts_match_oracle_edge_cases() {
@@ -59,4 +61,9 @@ async fn phase_c_guards_and_review_fixes_hold() {
 #[checklist_test_pg::pg_test]
 async fn orphan_gc_reclaims_unused_shapes_and_targets() {
     gc::orphan_gc_reclaims_shapes_and_targets().await;
+}
+
+#[checklist_test_pg::pg_test]
+async fn schedule_and_objects_shape_keys_enforce_exclusions_and_l0_gate() {
+    shape_key_guards::shape_keys_enforce_record_exclusions_and_l0_gate().await;
 }
