@@ -23,6 +23,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 pub const PATH: &str = "/v1/workspace";
+pub const OWNER_PATH: &str = "/v1/owner/workspace";
 
 #[derive(Clone)]
 struct Workspace {
@@ -38,7 +39,10 @@ pub fn router(
     cursors: WorkspaceCursorKey,
     respond: ProjectResponse,
 ) -> Router {
-    Router::new().route(PATH, get(read)).with_state(Workspace {
+    Router::new()
+        .route(PATH, get(read))
+        .route(OWNER_PATH, get(read))
+        .with_state(Workspace {
         store,
         identity,
         cursors: Arc::new(cursors),

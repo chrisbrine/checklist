@@ -208,6 +208,7 @@ const CLIENT_GET_PATHS: &[&str] = &[
     "/v1/service",
     "/v1/workspace/bootstrap",
     checklist_api_identity::owner_workspace::PATH,
+    checklist_api_identity::owner_workspace::OWNER_PATH,
     "/v1/orchestrator",
     "/v1/projects",
     "/v1/tickets",
@@ -418,7 +419,11 @@ mod route_tests {
     #[test]
     fn named_policy_and_session_queries_are_registered() {
         let routes = deployment_routes().unwrap();
-        for path in ["/v1/queries/policy_get", "/v1/queries/session_list"] {
+        for path in [
+            "/v1/owner/workspace",
+            "/v1/queries/policy_get",
+            "/v1/queries/session_list",
+        ] {
             assert!(
                 routes
                     .iter()

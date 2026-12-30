@@ -6,7 +6,7 @@ import {setNav} from "./layout.js";
 import {Lane, Reader} from "./loader.js";
 import {totalsPath} from "./needs-you-reads.js";
 import {ownerAllowed} from "./owner-actions.js";
-import {adminMenu, openAdmin} from "./owner-admin.js";
+import {adminMenu, openAdmin, syncAdmission} from "./owner-admin.js";
 import {modal, openActions} from "./owner-dialog.js";
 import {bindIntents} from "./owner-intents.js";
 import {createProject, projectForms} from "./owner-project-forms.js";
@@ -127,6 +127,7 @@ class OwnerShell {
     this.latestBackup = null;
     this.bulk.clear();
     this.count.abort();
+    syncAdmission(this.app, false);
     this.dismiss();
   }
 
@@ -161,6 +162,7 @@ class OwnerShell {
       this.bulk.clear();
     }
     this.projects = projects;
+    syncAdmission(this.app, true);
     void this.badge();
   }
 
@@ -182,8 +184,11 @@ class OwnerShell {
     }
   }
 
+  refreshAdmission() { syncAdmission(this.app, true); }
+
   refresh(method) {
     this.app.notify("Change saved.");
+    syncAdmission(this.app, true);
     if (method.startsWith("project_")) return void this.workspace.bootstrap(true);
     void this.badge();
     const parts = [this.app.main.load("passive")];

@@ -40,7 +40,7 @@ four times its bytes); a larger value returns `INVALID_INPUT`.
 | `GET /health/ready`, `GET /readyz`, `GET /metrics` | Operator | Dependency readiness and private metrics. |
 | `GET /v1/service` | Client | Pre-pairing installation identity, authority epoch, version and enabled capabilities. |
 | `GET /v1/workspace/bootstrap` | Client | Authenticated project projection and its event cursor. |
-| `GET /v1/workspace` | Client | Owner-device Needs You, Activity, Overview, and admission projections. |
+| `GET /v1/workspace`, `GET /v1/owner/workspace` | Client | Owner-device Needs You, Activity, Overview, and admission projections. |
 | `GET /v1/agents/roster`, `GET /v1/agents/{session_id}/overview` | Client | Owner-device grouped roster and scoped session overview. |
 | `GET /v1/projects/{project_id}/tickets/{task_ref}` | Client | A scoped resource. The manifest lists other typed resources. |
 | `GET /v1/queries/{name}`, `POST /v1/commands/{name}` | Manifest | These are route families. Forward only concrete names assigned a class by the manifest. |

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+import {projectSelector} from "./routes.js";
 import {fill, openPage, press, project, skip, submit} from "./testing/owner-browser.js";
 
 async function change({tab, sent}, panel, label, values, receipt = false) {
@@ -39,47 +40,114 @@ test("Chromium edits project symbol and accent, clears imported art and sends ca
 
 for (const kind of ["tag", "status"]) {
   test("Chromium creates, renames, reorders and retires a project " + kind, {skip}, async t => {
-    const session = await openPage(t, "tickets");
+    const {tab, sent} = await openPage(t, "tickets");
+    const taxonomyPath = "/v1/projects/" + projectSelector(project) + "/taxonomy";
+    const label = kind === "tag" ? "OrigTag" : "OrigStatus";
+    const statusRow = {id: "original", name: "OrigStatus", project_id: project, revision: "7", category: "queued"};
+    const tagRow = {id: "original", name: "OrigTag", project_id: project, revision: "7"};
+    await tab.run((path, sRow, tRow) => {
+      const next = window.fetch;
+      window.fetch = (url, init) => url === path ? Promise.resolve(Response.json({data: {item: {
+        project_id: sRow.project_id, statuses: [sRow, {...sRow, id: "other", name: "Other"}], tags: [tRow],
+      }}})) : next(url, init);
+    }, taxonomyPath, statusRow, tagRow);
     const options = {name: "Hold", color: "#562256", sort_order: 4};
     const fields = kind === "tag" ? options : {...options, category: "queued"};
     const id = {[kind + "_id"]: "original", expected_revision: 7};
     const move = kind === "tag" ? {} : {remap_target_status_id: "other", expected_task_revisions: '{"one":5}'};
-    const create = await change(session, settings, "New " + kind, fields);
-    assert.deepEqual(create.args, fields);
-    const update = {...id, name: "Recheck", color: "#102030", sort_order: 2};
-    const edit = await change(session, settings, "Edit " + kind, update);
-    assert.deepEqual(edit.args, update);
-    const retire = await change(session, settings, "Retire " + kind, {...id, ...move});
-    assert.deepEqual(retire.args, kind === "tag" ? id : {...id, remap_target_status_id: "other", expected_task_revisions: {one: 5}});
+    await press(tab, "Settings");
+    await press(tab, settings);
+    await press(tab, "Statuses and tags");
+    await press(tab, "New " + kind);
+    await submit(tab, fields);
+    assert.deepEqual(sent[0].args, fields);
+    await press(tab, "Settings");
+    await press(tab, settings);
+    await press(tab, "Statuses and tags");
+    await press(tab, "Edit " + label);
+    const update = {name: "Recheck", color: "#102030", sort_order: 2};
+    await fill(tab, update);
+    await tab.until("saved edit", text => document.querySelector("dialog[open]")?.innerText.includes(text), "Saved " + kind + ".");
+    assert.deepEqual(sent[1].args, kind === "tag" ? {...id, ...update} : {...id, ...update, category: "queued"});
+    await press(tab, "Reload");
+    await press(tab, "Retire " + label);
+    await fill(tab, move);
+    await tab.until("saved retire", text => document.querySelector("dialog[open]")?.innerText.includes(text), "Saved " + kind + ".");
+    await press(tab, "Close");
+    assert.deepEqual(sent[2].args, kind === "tag" ? id : {...id, remap_target_status_id: "other", expected_task_revisions: {one: 5}});
     for (const [index, action] of ["create", "edit", "retire"].entries()) {
-      assert.equal(session.sent[index].url, "/v1/commands/" + kind + "_" + action);
-      assert.equal(session.sent[index].project_id, project);
+      assert.equal(sent[index].url, "/v1/commands/" + kind + "_" + action);
+      assert.equal(sent[index].project_id, project);
     }
+    assert.deepEqual(tab.problems, []);
   });
 }
 
 test("Chromium previews policy, keeps provider routing and review gates, and binds application to proposal digest", {skip}, async t => {
-  const session = await openPage(t, "tickets");
-  const policy = {providers: ["gemini"], routing: {worker: "gemini"}, review_required: true, owner_approval: true};
-  const propose = await change(session, settings, "Propose policy", {expected_revision: 3, policy: JSON.stringify(policy)}, true);
-  assert.deepEqual(propose.args, {expected_revision: 3, policy});
-  const approval = {expected_revision: 3, proposal_id: "proposal", digest: "a".repeat(64), reason: "Reviewed"};
-  const apply = await change(session, settings, "Apply policy", approval);
-  assert.match(apply.url, /policy_apply$/);
-  assert.deepEqual(apply.args, approval);
+  const {tab, sent, media} = await openPage(t, "tickets");
+  const digest = "a".repeat(64);
+  const currentPolicy = {
+    routing_preset: "shared", allowed_providers: ["codex", "claude", "gemini"],
+    roles: Object.fromEntries(["coordinator", "implementer", "reviewer"].map(role => [role, {providers: ["gemini"]}])),
+    required_gates: ["review"], review_batch_policy: "complete_passing_independently", task_kind_overrides: [], lane_capacities: {},
+  };
+  media.readOwner = method => method === "policy_get" ? {revision: 5, policy: currentPolicy} : null;
+  media.command = (name, args) => name === "policy_propose" ? {
+    id: "proposal", project_id: project, project_revision: 3, policy_revision: 5, state: "proposed", mode: args.mode, digest,
+    policy: args.policy, affected_tasks: [], active_rounds: [], submitted_rounds: [], denied_future_claims: [], warning: "Review.",
+  } : null;
+  const settingsPath = "/v1/projects/" + projectSelector(project) + "/settings";
+  await tab.run((path, id) => {
+    const next = window.fetch;
+    window.fetch = (url, init) => url === path ? Promise.resolve(Response.json({data: {id, revision: 3, policy_revision: 5}})) : next(url, init);
+  }, settingsPath, project);
+  await press(tab, "Settings");
+  await press(tab, settings);
+  await press(tab, "Workflow and routing");
+  await tab.until("routing form", () => Boolean(document.querySelector('dialog[open] [name="routing_preset"]:enabled')));
+  await fill(tab, {codex: false, claude: false, gemini: true, human_approval: true, mode: "future_attempts"});
+  await tab.until("proposal preview", () => document.querySelector("dialog[open]")?.innerText.includes("Proposed policy"));
+  assert.match(sent[0].url, /policy_propose$/);
+  assert.equal(sent[0].args.expected_revision, 3);
+  assert.deepEqual(sent[0].args.policy.allowed_providers, ["gemini"]);
+  assert.deepEqual(sent[0].args.policy.required_gates, ["review", "human_approval"]);
+  await press(tab, "Apply policy");
+  await fill(tab, {reason: "Reviewed"});
+  await tab.until("apply receipt", () => Boolean(document.querySelector("dialog pre")));
+  await press(tab, "Close");
+  assert.match(sent[1].url, /policy_apply$/);
+  assert.deepEqual(sent[1].args, {expected_revision: 3, proposal_id: "proposal", digest, reason: "Reviewed"});
+  assert.deepEqual(tab.problems, []);
 });
 
 test("Chromium binds missing storage settlements and retention changes to exact records", {skip}, async t => {
-  const session = await openPage(t, "tickets");
+  const {tab, sent, media} = await openPage(t, "tickets");
   const missing = {family: "attachment", record_id: "rec", relative_path: "evidence/photo.png"};
-  const settle = await change(session, storage, "Confirm missing storage item", missing);
-  assert.deepEqual(settle.args, missing);
-  assert.equal(settle.project_id, project);
-  const save = await change(session, storage, "Save backup retention", {backup_keep_count: 11});
-  assert.deepEqual(save.args, {backup_keep_count: 11});
-  assert.equal(save.project_id, undefined);
-  const answer = {request_id: "req", response_id: "resp"};
-  assert.deepEqual((await change(session, storage, "Apply retention answer", answer)).args, answer);
+  media.readOwner = method => method === "storage_missing_list" ? {
+    project_id: project, files: [{...missing, project_id: project, revision: 4, state: "unsettled"}],
+  } : null;
+  await press(tab, "Settings");
+  await press(tab, storage);
+  await tab.until("storage dialog", () => document.querySelector("dialog[open]")?.innerText.includes("Missing files"));
+  assert.equal(await tab.run(() => document.querySelector("dialog[open]").innerText.includes("Apply retention answer")), false);
+  await press(tab, "Missing files");
+  await press(tab, "Confirm missing storage item");
+  await press(tab, "Confirm missing storage item");
+  await tab.until("loss recorded", () => document.querySelector("dialog[open]")?.innerText.includes("Loss recorded."));
+  await press(tab, "Close");
+  assert.match(sent[0].url, /storage_missing_settle$/);
+  assert.deepEqual(sent[0].args, {...missing, expected_revision: 4});
+  assert.equal(sent[0].project_id, project);
+  await press(tab, "Settings");
+  await press(tab, storage);
+  await press(tab, "Save backup retention");
+  await fill(tab, {backup_keep_count: 11});
+  await tab.until("retention receipt", () => Boolean(document.querySelector("dialog pre")));
+  await press(tab, "Close");
+  assert.match(sent[1].url, /backup_retention_set$/);
+  assert.deepEqual(sent[1].args, {backup_keep_count: 11});
+  assert.equal(sent[1].project_id, undefined);
+  assert.deepEqual(tab.problems, []);
 });
 
 test("Chromium creates, revises, adopts, enables, retires and restores review types", {skip}, async t => {

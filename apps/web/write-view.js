@@ -181,6 +181,7 @@ export class OwnerWrites {
     } catch (error) {
       if (error instanceof AccessRequired) return null;
       const {text, retry} = failure(error);
+      if (retry) this.app.owner?.refreshAdmission?.();
       if (!retry) this.#intents.delete(key);
       Object.assign(state, {busy: false, retry, tone: "warning", message: text});
       return null;

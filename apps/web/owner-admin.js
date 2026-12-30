@@ -1,3 +1,5 @@
+import {orchestrator, sessionHelp} from "./owner-admin-orchestrator.js";
+import {recentChanges, syncAdmission} from "./owner-admin-admission.js";
 import {desktopSettings, supported, windowAction} from "./desktop-workspace.js";
 import {button} from "./dom.js";
 import {ownerAllowed, ownerQuery} from "./owner-actions.js";
@@ -6,15 +8,27 @@ import {modal, openActions} from "./owner-dialog.js";
 import {newGroup} from "./owner-group-forms.js";
 import {integrationForms} from "./owner-integrations-forms.js";
 import {intakeForms, roundForms} from "./owner-media-actions.js";
-import {projectForms} from "./owner-project-forms.js";
+import {settingsForms} from "./owner-admin-settings.js";
+import {retentionControls} from "./owner-admin-retention.js";
+import {backupControls} from "./owner-admin-backup.js";
 import {storageForms} from "./owner-storage-actions.js";
 
+export {syncAdmission};
+
+function storage(app, project) {
+  const latest = app.owner.latestBackup;
+  const keep = ["diagnostics_summary", "backup_create", "backup_get", "backup_export", "export_project",
+    "backup_retention_get", "backup_retention_status"];
+  return [...backupControls(latest), ...storageForms(project.id, latest).filter(spec => keep.includes(spec.method)),
+    ...retentionControls()];
+}
+
 const areas = {
-  settings: ["Project settings", (_, project) => projectForms(project)],
+  settings: ["Project settings", (_, project) => settingsForms(project)],
   groups: ["Epics and Triages", () => [newGroup("epic"), newGroup("triage")]],
   integrations: ["Integrations", (app, project) => integrationForms(app, project.id)],
   devices: ["Devices and access", () => deviceForms()],
-  storage: ["Storage and backups", (app, project) => storageForms(project.id, app.owner.latestBackup)],
+  storage: ["Storage and backups", storage],
   rounds: ["Media rounds", (app, project) => roundForms(project.id, app.rounds.project === project.id ? app.rounds.header?.summary : null)],
   intake: ["Review types and intake", (_, project) => intakeForms(project.id)],
 };
@@ -24,8 +38,8 @@ async function showPanel(app, area, project, label, forms) {
   try {
     const panel = await app.adminPanel?.(area);
     let observed = project;
-    if (area === "settings" && !project.revision) {
-      const settings = await ownerQuery(app, "project_settings_get", {project_id: project.id}).catch(() => null);
+    if (area === "settings") {
+      const settings = await ownerQuery(app, "project_settings_get", {project_id: project.id});
       if (settings) observed = {...project, ...settings};
     }
     if (current === app.state && app.session.active && ownerAllowed(app, project.id)) {
@@ -53,6 +67,8 @@ export function adminMenu(app, updates) {
     body.append(button(label, () => { dialog.close(); open(); }, {className: "owner-option"}));
   }
   if (ownerAllowed(app)) {
+    option("Recent changes", () => recentChanges(app));
+    option("Installation orchestrator", () => orchestrator(app));
     for (const [key, [label]] of Object.entries(areas)) option(label, () => openAdmin(app, key));
     option("Integration status", () => void app.go({surface: "integrations"}));
   }
@@ -63,5 +79,6 @@ export function adminMenu(app, updates) {
     option("Quit Checklist", () => windowAction("quit"));
   }
   if (supported("desktop_settings")) option("Desktop settings", () => desktopSettings(app, modal(app, "Desktop settings").body));
+  option("Agent sessions and setup", () => sessionHelp(app));
   option("Appearance and updates", () => updates.open());
 }
