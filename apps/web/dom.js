@@ -4,12 +4,19 @@ let uniqueId = 0;
 const listenerSlots = new WeakMap();
 
 function bindSlot(node, slot, name, fn) {
+  // The same handler may move from a fresh drawing to a retained control.
+  fn.onBind?.(node);
+  const current = slot.get(name);
+  if (current) {
+    current.fn = fn;
+    return;
+  }
   const entry = {fn, wrap: event => entry.fn(event)};
   slot.set(name, entry);
   node.addEventListener(name, entry.wrap);
 }
 
-function attachListeners(node, on) {
+export function attachListeners(node, on) {
   const entries = Object.entries(on ?? {}).filter(([, fn]) => typeof fn === "function");
   if (!entries.length) return;
   const slot = new Map();
@@ -29,11 +36,7 @@ export function syncListeners(old, fresh) {
     old.removeEventListener(name, entry.wrap);
     target.delete(name);
   }
-  for (const [name, {fn}] of freshSlot ?? []) {
-    const current = target.get(name);
-    if (current) current.fn = fn;
-    else bindSlot(old, target, name, fn);
-  }
+  for (const [name, {fn}] of freshSlot ?? []) bindSlot(old, target, name, fn);
   if (!target.size) listenerSlots.delete(old);
 }
 

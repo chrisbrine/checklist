@@ -1,10 +1,13 @@
 import {noteAlias} from "./desktop-restored.js";
+import {attachListeners} from "./dom.js";
+import {settleField} from "./needs-you-fields.js";
 /* The native store can retain only scoped text. Browser drafts stay in memory. */
 import {conflict, conflictNotice} from "./draft-conflicts.js";
 
 const drafts = () => globalThis.window?.checklistDrafts;
 const pending = new Map();
 const versions = new Map();
+const bindings = new WeakMap();
 const changed = "Another window changed this draft. Its saved version is protected. Compare the edits before sending.";
 
 export function requestKey({project_id, id, revision}, field) {
@@ -42,8 +45,7 @@ function showConflict(key, snapshot) {
       const result = await drafts().resolve(key, text, snapshot);
       for (const field of document.querySelectorAll("[data-draft-key]")) {
         if (field.dataset.draftKey !== name) continue;
-        field.value = text;
-        field.dispatchEvent(new Event("input", {bubbles: true}));
+        bindings.get(field)?.apply(text);
       }
       return result;
     }, "Could not resolve the conflict. Both versions are retained.");
@@ -76,24 +78,39 @@ function enqueue(key, update, failure) {
 
 export function draftEvents(key, read, write, alias) {
   const store = drafts();
-  let version = 0;
+  // Passive redraws replace handlers on the same focused node. Preserve its
+  // edit history, but invalidate reads started by an earlier binding.
+  function bind(field) {
+    const state = bindings.get(field) ?? {generation: 0, edits: 0};
+    state.generation++;
+    state.apply = text => {
+      write(text, field);
+      settleField(field);
+    };
+    bindings.set(field, state);
+    return state;
+  }
+  async function focus({currentTarget}) {
+    const state = bindings.get(currentTarget) ?? bind(currentTarget);
+    if (!store || read() || currentTarget.readOnly || state.edits) return;
+    const {generation, edits} = state;
+    await enqueue(key, async () => {
+      const record = await (store.read ?? store.get)(key, await alias?.());
+      if (state.generation !== generation || state.edits !== edits || read() || !currentTarget.isConnected ||
+          currentTarget.dataset.draftKey !== JSON.stringify(key)) return;
+      const saved = typeof record === "string" ? record : record?.text;
+      if (saved) state.apply(saved);
+      return record;
+    }, "Could not restore this draft. Try focusing the field again.");
+  }
+  focus.onBind = bind;
   return {
-    async focus({currentTarget}) {
-      if (!store || read() || currentTarget.readOnly || version) return;
-      const before = version;
-      await enqueue(key, async () => {
-        const record = await (store.read ?? store.get)(key, await alias?.());
-        if (version !== before || read() || !currentTarget.isConnected ||
-            currentTarget.dataset.draftKey !== JSON.stringify(key)) return;
-        const saved = typeof record === "string" ? record : record?.text;
-        if (saved) write(saved);
-        return record;
-      }, "Could not restore this draft. Try focusing the field again.");
-    },
+    focus,
     input({currentTarget}) {
-      version++;
+      const state = bindings.get(currentTarget) ?? bind(currentTarget);
+      state.edits++;
       const text = currentTarget.value;
-      write(text);
+      write(text, currentTarget);
       if (store) return enqueue(key, expected => store.set(key, text, expected),
         "Draft not saved on this device. Copy your text before leaving this page.");
     },
@@ -143,8 +160,7 @@ export function bindNoteDraft(form, project, scope) {
   field.dataset.draftKey = JSON.stringify(key);
   field.after(draftWarning(key));
   const events = draftEvents(key, () => field.value, text => { field.value = text; }, () => noteAlias(scope));
-  field.addEventListener("focus", events.focus);
-  field.addEventListener("input", events.input);
+  attachListeners(field, events);
   return () => {
     const raw = field.value;
     return () => confirmed(key, raw);

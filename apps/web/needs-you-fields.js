@@ -26,5 +26,7 @@ export function choiceField(options) {
   return guarded(node, () => { node.checked = node.hasAttribute("checked"); });
 }
 
+export function settleField(node) { settlers.get(node)?.(); }
+
 /** After each drawing. */
-export function settleFields(root) { for (const node of root.querySelectorAll("textarea, input")) settlers.get(node)?.(); }
+export function settleFields(root) { for (const node of root.querySelectorAll("textarea, input")) settleField(node); }

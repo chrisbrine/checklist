@@ -203,7 +203,7 @@ export function formStatus(state, key) {
 export function textArea(state, field, label, {key, rows = 3, hint, onInput, onKeydown, ref} = {}) {
   const id = `${key}-${field}`;
   const draftKey = composerKey(key);
-  const listeners = draftEvents(draftKey, () => state.draft[field], text => {
+  const listeners = draftEvents(draftKey, () => state.draft[field], (text, input) => {
     state.draft[field] = text;
     input.value = text;
     onInput?.(text, input);

@@ -150,7 +150,7 @@ test("Chromium shows the winning and local draft and resolves only the displayed
   assert.equal(choice.value, "Winning A");
   assert.deepEqual(choice.calls[0], ["save", "Draft B", "5"]);
   assert.equal(choice.calls[1][2].generation, "2");
-  assert.deepEqual(choice.calls[2], ["save", "Winning A", "7"]);
+  assert.equal(choice.calls.length, 2, "resolution does not trigger a second save");
   assert.equal(choice.clear, true);
 });
 
