@@ -262,3 +262,48 @@ test("the Home Screen manifest is fetched with the session cookie", () => {
   assert.match(links[0], /\bhref="\/manifest\.webmanifest"/);
   assert.match(links[0], /\bcrossorigin="use-credentials"/);
 });
+
+test("desktop composer warns on refused saves and clears only the submitted raw version", async t => {
+  const old = globalThis.window;
+  t.after(() => { globalThis.window = old; });
+  let stored = "older", finish;
+  const cleared = [];
+  globalThis.window = {checklistDrafts: {
+    set(key, text) {
+      if (text.length > 16384) throw new Error("full");
+      stored = text;
+    },
+    clear(key, text) { cleared.push(text); if (stored === text) stored = null; },
+  }};
+  const {writes, calls} = await owner(t, body => new Promise(resolve => {
+    finish = () => resolve(Response.json(messageReceipt(body.command_id)));
+  }));
+  const key = "note:desktop";
+  const ctx = {key, label: "Note", action: "Send", writes, render() {},
+    send: body => writes.submit(key, "message_send", project, {task_id: "ticket", body}, ctx.render)};
+  const form = composer(ctx);
+  const warning = form.find(node => node.dataset.draftWarning);
+  globalThis.document.querySelectorAll = () => [warning];
+  t.after(() => { delete globalThis.document.querySelectorAll; });
+  const input = form.find(node => node.tag === "textarea");
+  const edit = value => input.handlers.input({currentTarget: {value}});
+  await edit("x".repeat(16385));
+  assert.equal(stored, "older");
+  assert.match(warning.textContent, /not saved/);
+  assert.match(composer(ctx).textContent, /not saved/);
+  const raw = "   note with whitespace \n";
+  for (const later of [null, "later edit"]) {
+    await edit(raw);
+    assert.equal(warning.hidden, true);
+    const sending = form.handlers.submit({preventDefault() {}});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.at(-1).body.args.body, raw.trim());
+    if (later) await edit(later);
+    finish();
+    await sending;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cleared.at(-1), raw);
+    assert.equal(stored, later);
+    assert.equal(writes.form(key).draft.body ?? null, later);
+  }
+});

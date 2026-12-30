@@ -121,7 +121,7 @@ async fn serve(socket: TcpStream, acceptor: TlsAcceptor, mock: Arc<Mutex<Mock>>)
                 Ok(None) => (
                     "text/event-stream",
                     concat!("event: ready\nid: smoke\ndata: {}\n\n",
-                           "event: change\nid: next\ndata: {\"project_id\":\"desktop-smoke\",\"projection\":\"tickets\"}\n\n").into(),
+                           "event: change\nid: next\ndata: {\"project_id\":\"desktop-smoke\",\"entity_kind\":\"request\",\"kind\":\"human_request_created\",\"entity_id\":\"ask\"}\n\n").into(),
                 ),
                 Err(_) => {
                     builder = builder.status(403);

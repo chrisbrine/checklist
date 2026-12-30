@@ -1,7 +1,7 @@
 /* The form of a request: one part for each question, with its choices or its text. In a desktop app each part also says whether the text is safe. */
 import {button, el, note} from "./dom.js";
 import {inspection, requestPicker} from "./owner-request-files.js";
-import {draftEvents, requestKey} from "./owner-drafts.js";
+import {draftEvents, draftWarning, requestKey} from "./owner-drafts.js";
 import {choiceField, textField} from "./needs-you-fields.js";
 import {isEqualText, isFileField, optionsOf, sizeText} from "./needs-you-model.js";
 import {commandWords, plain} from "./needs-you-text.js";
@@ -97,7 +97,7 @@ function question(pane, field, at) {
   const name = `ask-${at}`, mark = safety(pane, field, `${name}-safety`), before = pane.before.get(field.id), isAskedHere = field.command && field.command.text !== pane.detail.command?.text;
   return [prompt("legend", pane, field),
     isAskedHere ? commandPart(pane, field.command, `check:${field.id}`) : null, ...answerPart(pane, field, name, mark && mark.id),
-    before ? note(`Before: ${before}`, "small quiet") : null, mark];
+    draftWarning(requestKey(pane.summary, field.id)), before ? note(`Before: ${before}`, "small quiet") : null, mark];
 }
 
 /** What stands in one question now, or null when the page has no such question. */

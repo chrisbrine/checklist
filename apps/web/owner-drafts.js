@@ -1,4 +1,6 @@
 /* The native store can retain only scoped text. Browser drafts stay in memory. */
+import {el} from "./dom.js";
+
 const drafts = () => globalThis.window?.checklistDrafts;
 const pending = new Map();
 
@@ -8,10 +10,33 @@ export function requestKey({project_id, id, revision}, field) {
 
 export const composerKey = key => ["composer", key, "1", "body"];
 
-function enqueue(key, update) {
+const problems = new Map();
+
+export function draftWarning(key) {
+  if (!drafts()) return null;
+  const name = JSON.stringify(key);
+  const text = problems.get(name) ?? "";
+  return el("p", {className: "form-status warning", text, attrs: {role: "alert", hidden: !text},
+    data: {draftWarning: name}});
+}
+
+function report(name, message) {
+  if (message) problems.set(name, message);
+  else problems.delete(name);
+  for (const node of globalThis.document?.querySelectorAll?.("[data-draft-warning]") ?? []) {
+    if (node.dataset.draftWarning !== name) continue;
+    node.textContent = message;
+    node.hidden = !message;
+  }
+}
+
+function enqueue(key, update, failure) {
   const name = JSON.stringify(key);
   const prior = pending.get(name) ?? Promise.resolve();
-  const next = prior.then(update).catch(() => {}).finally(() => {
+  const next = prior.then(update).then(result => {
+    report(name, "");
+    return result;
+  }, () => report(name, failure)).finally(() => {
     if (pending.get(name) === next) pending.delete(name);
   });
   pending.set(name, next);
@@ -25,7 +50,7 @@ export function draftEvents(key, read, write) {
     async focus({currentTarget}) {
       if (!store || read() || currentTarget.readOnly) return;
       const before = version;
-      const saved = await enqueue(key, () => store.get(key));
+      const saved = await enqueue(key, () => store.get(key), "Could not restore this draft. Try focusing the field again.");
       if (!saved || version !== before || read() || !currentTarget.isConnected) return;
       if (currentTarget.dataset.draftKey === JSON.stringify(key)) write(saved);
     },
@@ -33,7 +58,8 @@ export function draftEvents(key, read, write) {
       version++;
       const text = currentTarget.value;
       write(text);
-      if (store) void enqueue(key, () => store.set(key, text));
+      if (store) return enqueue(key, () => store.set(key, text),
+        "Draft not saved on this device. Copy your text before leaving this page.");
     },
   };
 }
@@ -41,18 +67,50 @@ export function draftEvents(key, read, write) {
 function confirmed(key, text) {
   if (typeof text !== "string") return;
   const store = drafts();
-  if (store) void enqueue(key, () => store.clear(key, text));
+  if (store) void enqueue(key, () => store.clear(key, text), "Sent, but the saved draft could not be cleared.");
   const detail = {key, revision: key[2]};
   globalThis.document?.dispatchEvent?.(new CustomEvent("checklist:draft-confirmed", {detail}));
 }
 
-export function confirmDrafts({method, args, projectId}, key) {
-  if (method === "message_send" && /^(note|message):/.test(key)) return confirmed(composerKey(key), args.body);
-  if (!["human_request_answer", "human_request_cancel"].includes(method)) return;
+// Capture before rendering the busy form. Retain these exact values on retry,
+// separately from the trimmed, signed wire arguments.
+export function draftSnapshot({method, args, projectId}, key, body) {
+  if (method === "message_send" && /^(note|message):/.test(key)) {
+    return [[composerKey(key), body?.trim() === args.body ? body : args.body]];
+  }
+  if (!["human_request_answer", "human_request_cancel"].includes(method)) return [];
   const row = {project_id: projectId, id: args.request_id, revision: args.expected_revision};
+  const fields = [...(globalThis.document?.querySelectorAll?.("[data-draft-key]") ?? [])];
+  const snapshot = (parts, text) => {
+    const raw = fields.find(field => field.dataset.draftKey === JSON.stringify(parts))?.value;
+    return [parts, raw?.trim() === text ? raw : text];
+  };
+  const entries = [];
   for (const answer of args.answers ?? []) {
     const id = answer.question_id ?? answer.field_id;
-    if (id) confirmed(requestKey(row, id), answer.text ?? answer.custom_text);
+    if (id) entries.push(snapshot(requestKey(row, id), answer.text ?? answer.custom_text));
   }
-  confirmed(requestKey(row), args.explanation ?? args.reason);
+  entries.push(snapshot(requestKey(row), args.explanation ?? args.reason));
+  return entries;
+}
+
+export function confirmDrafts(intent, key) {
+  for (const [parts, text] of intent.snapshot ?? draftSnapshot(intent, key)) confirmed(parts, text);
+}
+
+// The full owner dialog has a random action key. Persist only its note body,
+// scoped to the selected project and destination, never other dialog fields.
+export function bindNoteDraft(form, project, scope) {
+  if (!drafts() || !scope) return null;
+  const key = composerKey("note:" + JSON.stringify([project, ...scope]));
+  const field = form.elements.namedItem("body");
+  field.dataset.draftKey = JSON.stringify(key);
+  field.after(draftWarning(key));
+  const events = draftEvents(key, () => field.value, text => { field.value = text; });
+  field.addEventListener("focus", events.focus);
+  field.addEventListener("input", events.input);
+  return () => {
+    const raw = field.value;
+    return () => confirmed(key, raw);
+  };
 }

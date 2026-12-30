@@ -126,7 +126,7 @@ export function messageForm({task_id, triage_id, message_id, session_id}) {
     const result = {...args, task_id, triage_id, correction_of: message_id};
     if (session) result.recipient = {kind: "session", session_id: session};
     return result;
-  });
+  }, {draftScope: [task_id, triage_id, message_id, session_id]});
 }
 
 export function manageFile(handle, row) {

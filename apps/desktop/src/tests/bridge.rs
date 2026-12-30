@@ -242,3 +242,27 @@ fn reissue_requires_the_right_project_and_real_reservation() {
     request["body"] = json!("{}");
     assert!(b.prepare_request(&request.to_string()).is_err());
 }
+
+#[test]
+fn native_stream_refreshes_dependent_surfaces_and_unknown_events() {
+    let mut bridge = bridge();
+    open(&mut bridge);
+    let raw = json!({"operation":"subscribe","version":"1","view":bridge.view(),"number":"2","after":"view_0"});
+    assert!(bridge.dispatch_sync(&raw.to_string()).ok);
+    for (entity, kind, expected) in [
+        ("request", "human_request_created", "needs_you"),
+        ("request", "human_request_answered", "tickets"),
+        ("message", "message_sent", "received"),
+        ("media_round", "opened", "media"),
+        ("project", "edited", "projects"),
+        ("new_kind", "new_action", "needs_you"),
+        ("new_kind", "new_action", "integration"),
+    ] {
+        let mut f = Frame::default();
+        f.event = "change".into();
+        f.data =
+            json!({"project_id":"p","entity_kind":entity,"entity_id":"x","kind":kind}).to_string();
+        let classes = events::project(&mut bridge, f).unwrap().classes.unwrap();
+        assert!(classes.iter().any(|class| class == expected));
+    }
+}

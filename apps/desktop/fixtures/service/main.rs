@@ -1,5 +1,6 @@
 //! Disposable loopback-only PostgreSQL 19 and checklist-server integration driver.
 //! Run a fresh process per device. No SQL or approval endpoint is built into the client.
+mod inbox;
 mod ingress;
 #[path = "../../../../server/crates/checklist-difftest/tests/browser_owner/mock_s3.rs"]
 mod mock_s3;
@@ -16,7 +17,7 @@ use checklist_store_runtime::{
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgConnectOptions};
 use std::sync::{Arc, LazyLock};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 const ADDRESS: &str = "127.0.0.1:59837";
@@ -115,7 +116,7 @@ impl Fixture {
             .execute(&self.pool).await.unwrap();
     }
 
-    fn registry(&self, s3: &mock_s3::MockS3Server) -> Registry {
+    async fn registry(&self, s3: &mock_s3::MockS3Server) -> Registry {
         static RESERVE: LazyLock<Arc<Semaphore>> =
             LazyLock::new(|| Arc::new(Semaphore::new(64 * 1024 * 1024)));
         let mut objects = s3.services(self);
@@ -150,7 +151,7 @@ impl Fixture {
         };
         Registry::new(
             config,
-            watch::channel(()).1,
+            inbox::wakes(&self.pool).await,
             |_, value| {
                 let mut response = Json(value).into_response();
                 response

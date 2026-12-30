@@ -15,13 +15,13 @@ manifest = ['[package]', 'name = "desktop-service-test"', 'version = "0.1.0"',
             'edition = "2024"', '[[bin]]', 'name = "desktop-service-test"',
             f'path = "{HERE / "main.rs"}"', '[dependencies]']
 for name in ("api-http", "api-registry", "domain", "server", "store-core", "store-runtime",
-             "store-migrations", "store-admission", "object-operations", "transfer-edge", "store-media-service"):
+             "store-events", "store-migrations", "store-admission", "object-operations", "transfer-edge", "store-media-service"):
     path = CRATES / ("checklist-" + name)
     package = tomllib.loads((path / "Cargo.toml").read_text())
     feature = ', features = ["difftest-fixture"]' if "difftest-fixture" in package.get("features", {}) else ""
     manifest.append(f'{package["package"]["name"]} = {{ path = "{path}"{feature} }}')
 for line in workspace.splitlines():
-    if line.split(" = ")[0] in {"axum", "axum-server", "tokio", "sqlx", "rustls", "rcgen",
+    if line.split(" = ")[0] in {"futures-util", "axum", "axum-server", "tokio", "sqlx", "rustls", "rcgen",
                                  "uuid", "reqwest", "serde_json"}:
         manifest.append(line)
 manifest.append(workspace[workspace.index("[profile.dev]"):])

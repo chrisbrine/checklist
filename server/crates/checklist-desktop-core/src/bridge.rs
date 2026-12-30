@@ -99,30 +99,6 @@ impl DesktopBridge {
         &self.transport
     }
 
-    /// Correlate a malformed message only when the envelope identifies a new request.
-    /// Consume its sequence number so it cannot later be replayed as a valid action.
-    pub fn reject_invalid(&mut self, raw: &str) -> Option<BridgeReply> {
-        #[derive(serde::Deserialize)]
-        struct Correlation<'a> {
-            version: &'a str,
-            view: &'a str,
-            number: &'a str,
-        }
-        let header: Correlation<'_> = serde_json::from_str(raw).ok()?;
-        let number = header.number.parse::<u64>().ok()?;
-        if header.version != crate::PROTOCOL_VERSION
-            || header.view != self.view.to_string()
-            || number.to_string() != header.number
-            || number <= self.last_number
-            || number > crate::MAX_REQUEST_NUMBER
-        {
-            return None;
-        }
-        self.last_number = number;
-        let error = DesktopError::InvalidProtocol("invalid or oversized desktop request");
-        Some(BridgeReply::failure(self.view, number, &error))
-    }
-
     /// Parse and route one IPC message while always preserving the parsed request number on error.
     pub(crate) fn prepare_request_tracked(
         &mut self,
@@ -136,6 +112,11 @@ impl DesktopBridge {
             ));
         }
         let req = BridgeRequest::parse(raw_json, self.view, self.last_number)
+            .inspect_err(|_| {
+                // Direct sync/async callers must consume valid correlations on
+                // malformed requests just like the native WebView dispatcher.
+                self.reject_invalid(raw_json);
+            })
             .map_err(|error| (pre_parse_number, error))?;
         let number = req.number;
         self.last_number = number;

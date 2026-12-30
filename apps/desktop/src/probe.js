@@ -1,6 +1,6 @@
 let changed = false;
 addEventListener("checklistChange", event => {
-  if (event.detail.project === "desktop-smoke" && event.detail.classes.includes("tickets")) changed = true;
+  if (event.detail.project === "desktop-smoke" && event.detail.classes.includes("needs_you")) changed = true;
 });
 const deadline = Date.now() + 20000;
 while (!document.getElementById("projects")?.textContent.includes("Native smoke")) {

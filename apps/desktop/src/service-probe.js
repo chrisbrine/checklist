@@ -47,4 +47,85 @@ const {data} = await write("/" + upload_id + "/reissue", {reservation_command_id
 if (!(await put(data.transfer)).ok) throw new Error("Reissued transfer failed");
 const {result} = await write("/" + upload_id + "/commit", {});
 if (result.state !== "published" || result.sha256 !== sha256) throw new Error("Publish failed");
+const binding = await import(new URL("./checklist_web_core.js", location.href).href);
+
+const observed = new Set();
+addEventListener("checklistChange", ({detail}) => {
+  if (detail.project === projectId && detail.kind === "request" && detail.classes.includes("needs_you")) {
+    observed.add(detail.id);
+  }
+});
+const nav = document.querySelector('[data-key="nav:inbox"]');
+nav.click();
+for (const [id, count] of [["answer", "1"], ["cancel", "2"]]) {
+  await waitFor(() => observed.has(id) && document.body.textContent.includes("Native inbox " + id)
+    && nav.querySelector(".owner-count")?.textContent === count);
+}
+
+const checkRequest = async (suffix, id, rev, expected, extra = {}) => {
+  const method = "human_request_" + suffix;
+  const commandId = crypto.randomUUID();
+  const args = {request_id: id, expected_revision: rev, form_revision: 1, ...extra};
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await host.write({method, projectId, args, commandId});
+    const scope = {method, command_id: commandId, project_id: projectId};
+    const {result} = host.decodeReceipt(binding, await response.text(), scope);
+    if (result.request_id !== id || result.state !== expected || result.revision !== String(rev + 1)) {
+      throw new Error("Unexpected request receipt");
+    }
+  }
+};
+await checkRequest("snooze", "cancel", 1, "pending", {snoozed: true});
+await checkRequest("cancel", "cancel", 2, "canceled");
+await checkRequest("answer", "answer", 1, "answered");
+const requests = await host.fetch(project + "/requests/answer");
+if (!requests.ok || !(await requests.text()).includes('"answered"')) throw new Error("Missing answer");
+
+// Drive the packaged composer through its normal input, persistence and submit listeners.
+document.querySelector('[data-key="nav:all"]').click();
+const ticket = await waitFor(() => {
+  const row = document.querySelector('button.ticket[data-key*="ticket-one"]');
+  if (!row) document.querySelectorAll('#list [aria-expanded="false"]').forEach(button => button.click());
+  return row;
+});
+ticket.click();
+const notes = await waitFor(() => document.querySelector('#detail [data-segment="notes"]'));
+notes.click();
+const note = "Note __COMMAND__";
+const trigger = await waitFor(() => document.querySelector('[data-key="notes:focus-strip"]'));
+trigger.click();
+const field = await waitFor(() => document.querySelector('dialog[open] form[data-owner="message_send"] textarea[data-draft-key]'));
+const ui = field.closest("form");
+const edit = text => {
+  field.value = text;
+  field.dispatchEvent(new Event("input", {bubbles: true}));
+};
+edit("x".repeat(16385));
+const alert = ui.querySelector("[data-draft-warning]");
+await waitFor(() => !alert.hidden);
+edit("  " + note + "\n");
+await waitFor(() => alert.hidden);
+ui.requestSubmit();
+await waitFor(() => !ui.closest("dialog")?.open);
+const draftKey = JSON.parse(field.dataset.draftKey);
+const deadline = Date.now() + 3000;
+while (await window.checklistDrafts.get(draftKey)) {
+  if (Date.now() > deadline) throw new Error("Confirmed draft remained");
+  await new Promise(resolve => setTimeout(resolve, 50));
+}
+const history = await host.fetch(project + "/history?task_id=ticket-one&limit=50");
+if (!history.ok || !(await history.text()).includes(note)) throw new Error("Missing note");
+const messageId = crypto.randomUUID();
+const method = "message_send";
+const args = {task_id: "ticket-one", body: "Replay __COMMAND__"};
+let original;
+for (let attempt = 0; attempt < 2; attempt++) {
+  const response = await host.write({method, projectId, args, commandId: messageId});
+  const scope = {method, command_id: messageId, project_id: projectId};
+  const receipt = host.decodeReceipt(binding, await response.text(), scope);
+  if (!receipt.result.message_id || (original && original !== receipt.result.message_id)) {
+    throw new Error("Unexpected message replay");
+  }
+  original = receipt.result.message_id;
+}
 await place("smoke-receipt");

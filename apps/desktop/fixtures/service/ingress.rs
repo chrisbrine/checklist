@@ -63,6 +63,7 @@ async fn forward(State(upstream): State<Upstream>, req: Request) -> Result<Respo
             reply = reply.header(key, value);
         }
     }
+    super::inbox::observe(&parts.uri, &upstream.fixture);
     let bytes = res.bytes().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
     Ok(reply.body(Body::from(bytes)).unwrap())
 }
@@ -85,8 +86,14 @@ pub async fn serve(fixture: Arc<Fixture>, s3: &MockS3Server) {
         .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
         .build()
         .unwrap();
-    let registry = fixture.registry(s3);
-    let streams = registry.routers().streams;
+    let registry = fixture.registry(s3).await;
+    let streams = registry
+        .routers()
+        .streams
+        .layer(axum::middleware::from_fn_with_state(
+            fixture.clone(),
+            super::inbox::interrupt,
+        ));
     let server = checklist_server::base::serve_browser_ingress_fixture(
         api,
         tls.clone(),

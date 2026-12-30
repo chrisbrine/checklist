@@ -8,7 +8,7 @@ import {actionOf, browserActions, commandFor, isFileField, isOpen, missingLabels
 import {ownerAllowed} from "./owner-actions.js";
 import {bindEvidence} from "./owner-request-files.js";
 import {Popover, menuRow} from "./popover.js";
-import {draftEvents, requestKey} from "./owner-drafts.js";
+import {draftEvents, draftWarning, requestKey} from "./owner-drafts.js";
 import {formStatus, unresolvedNotice} from "./write-view.js";
 
 const modeWords = {
@@ -182,7 +182,7 @@ function noteField(pane, label, isLarge = false) {
   const read = () => pane.draft.note;
   const area = textField("textarea", {className: isLarge ? "ask-text large" : "ask-text", attrs: {id: "ask-note", rows: isLarge ? 3 : 2, readonly: pane.commands.isBusy},
     data: {key: "note", draftKey: JSON.stringify(draft)}, on: draftEvents(draft, read, text => pane.writeNote(text))}, read);
-  return el("div", {className: "ask-note"}, el("label", {text: label, attrs: {for: "ask-note"}}), area);
+  return el("div", {className: "ask-note"}, el("label", {text: label, attrs: {for: "ask-note"}}), area, draftWarning(draft));
 }
 
 /** The note that goes with an answer. When something was not checked, it is the reason. */

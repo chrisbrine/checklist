@@ -1,5 +1,6 @@
 /* One accessible dialog for short forms, related actions, and read-only receipts. */
 import {button, el, note} from "./dom.js";
+import {bindNoteDraft} from "./owner-drafts.js";
 import {OwnerActions, ownerAllowed} from "./owner-actions.js";
 
 export const field = (name, label, type = "text", value, required = false) => ({name, label, type, value, required});
@@ -103,6 +104,7 @@ async function runForm(view, spec, controls, work, input) {
   status.textContent = spec.inspect || spec.next ? "Loading…" : "Saving…";
   try {
     await execute(view, spec, work, input, project);
+    controls.confirmDraft?.();
   } catch (error) {
     if (!dialog.open) return;
     status.textContent = error.message || "Could not save this change.";
@@ -123,13 +125,17 @@ function showForm(view, spec) {
     spec.hint ? note(spec.hint, "hint") : null, fieldset, status, submit);
   const work = new OwnerActions(view.app, "owner:" + crypto.randomUUID());
   view.dialog.addEventListener("close", () => work.close(), {once: true});
-  let input;
+  const snapshot = bindNoteDraft(form, view.project, spec.draftScope);
+  let input, confirmDraft;
   form.addEventListener("submit", event => {
     event.preventDefault();
     if (submit.disabled) return;
     try {
-      if (!work.locked) input = values(form, spec.fields);
-      void runForm(view, spec, {status, submit, fieldset}, work, input);
+      if (!work.locked) {
+        input = values(form, spec.fields);
+        confirmDraft = snapshot?.();
+      }
+      void runForm(view, spec, {status, submit, fieldset, confirmDraft}, work, input);
     } catch (error) { status.textContent = error.message; }
   });
   view.body.replaceChildren(form);

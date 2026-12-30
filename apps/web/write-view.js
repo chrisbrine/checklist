@@ -5,7 +5,7 @@
  */
 import {button, el, note} from "./dom.js";
 import {host, isOwnerCommandMethod} from "./host.js";
-import {composerKey, confirmDrafts, draftEvents} from "./owner-drafts.js";
+import {composerKey, confirmDrafts, draftEvents, draftSnapshot, draftWarning} from "./owner-drafts.js";
 import {Lane} from "./loader.js";
 import {AccessRequired, CapabilityRefused, ReadRefused, TemporaryReadFailure, writeText} from "./read.js";
 
@@ -110,6 +110,7 @@ export class OwnerWrites {
     const known = this.#intents.get(key);
     if (known && (known.path ?? null) === path && known.method === method && known.projectId === projectId && known.body === body) return known;
     const intent = {method, projectId, args, body, ...(path ? {path} : {}), commandId: reservedId ?? commandId()};
+    intent.snapshot = draftSnapshot(intent, key, this.form(key).draft.body);
     this.#intents.set(key, intent);
     return intent;
   }
@@ -173,7 +174,8 @@ export class OwnerWrites {
     try {
       const receipt = await this.#send(intent, lane);
       this.#intents.delete(key);
-      Object.assign(state, {draft: {}, busy: false, retry: false, validation: false, tone: "done", message: receiptText(method, receipt.result, args)});
+      const newer = method === "message_send" && intent.snapshot.length && state.draft.body !== intent.snapshot[0][1];
+      Object.assign(state, {draft: newer ? state.draft : {}, busy: false, retry: false, validation: false, tone: "done", message: receiptText(method, receipt.result, args)});
       confirmDrafts(intent, key);
       return receipt;
     } catch (error) {
@@ -214,7 +216,7 @@ export function textArea(state, field, label, {key, rows = 3, hint, onInput, onK
   return el("div", {className: "field"},
     el("label", {text: label, attrs: {for: id}}),
     hint ? el("p", {className: "hint", text: hint, attrs: {id: `${id}-hint`}}) : null,
-    input);
+    input, draftWarning(draftKey));
 }
 
 /**

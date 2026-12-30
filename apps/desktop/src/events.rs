@@ -97,16 +97,59 @@ fn change(bridge: &mut DesktopBridge, v: Value) -> Option<BridgeEvent> {
     let kind = v["entity_kind"]
         .as_str()
         .or(v["kind"].as_str())
-        .unwrap_or("project");
+        .unwrap_or("unknown");
     let id = v["entity_id"].as_str().or(v["id"].as_str()).unwrap_or("*");
-    let classes = if let Some(values) = v["projections"].as_array() {
-        values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
+    bridge.emit_change(project, kind, id, classes(&v, kind))
+}
+
+fn classes(event: &Value, entity: &str) -> Vec<String> {
+    let projected = event["projections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    let names = if !projected.is_empty() {
+        projected
+    } else if let Some(name) = event["projection"].as_str() {
+        vec![name]
     } else {
-        vec![v["projection"].as_str().unwrap_or("tickets").to_owned()]
+        native_classes(entity, event["kind"].as_str().unwrap_or_default())
+            .split_whitespace()
+            .collect()
     };
-    bridge.emit_change(project, kind, id, classes)
+    names.into_iter().map(str::to_owned).collect()
+}
+
+// A native owner stream has no browser projection hints. Invalidate dependent
+// views conservatively when the relational context of an event is unavailable.
+fn native_classes(entity: &str, action: &str) -> &'static str {
+    if action.starts_with("human_request_") {
+        return "needs_you tickets history";
+    }
+    match entity {
+        "request" | "human_request" => "needs_you tickets history",
+        "task" | "ticket" => "tickets triages epics needs_you agents received history",
+        "project" | "project_settings" => "projects policy tickets agents history",
+        "policy" => "policy tickets history",
+        "status" | "tag" | "taxonomy" => "taxonomy tickets triages history",
+        "triage" | "group" => "triages tickets epics agents history",
+        "epic" => "epics tickets integration history",
+        "integration" => "integration tickets history",
+        _ => activity_classes(entity),
+    }
+}
+
+fn activity_classes(entity: &str) -> &'static str {
+    match entity {
+        "message" | "delivery" => "received agents history needs_you tickets",
+        "session" | "machine" => "agents received projects tickets history",
+        "attachment" | "object" => "media tickets history needs_you",
+        "review" | "review_request" | "manifest" | "finding" => "tickets needs_you history",
+        "attempt" | "batch" | "relation" => "tickets agents triages history",
+        name if name.starts_with("media_") => "media needs_you tickets history",
+        _ => {
+            "projects tickets triages epics policy taxonomy needs_you agents received history media integration"
+        }
+    }
 }

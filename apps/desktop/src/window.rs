@@ -156,7 +156,8 @@ impl WindowState {
             "rendered":self.page.rendered,"signature_verified":verified,
             "real_service":real, "read_back":real && self.page.confirmed,
             "upload_published":real && self.page.confirmed,
-            "event_received":!real && self.page.confirmed,"receipt_verified":self.page.confirmed,"passed":passed});
+            "event_received":self.page.confirmed, "inbox_reconnected":real && self.page.confirmed,
+            "communication_replay":real && self.page.confirmed, "draft_recovered":real && self.page.confirmed,"receipt_verified":self.page.confirmed,"passed":passed});
         println!("{report}");
         if let Some(path) = &probe.output {
             use std::io::Write;

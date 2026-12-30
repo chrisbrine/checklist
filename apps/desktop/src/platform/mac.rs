@@ -28,19 +28,31 @@ pub struct Device(SecKey);
 
 impl Device {
     pub fn open(label: &str, ephemeral: bool, existing: bool) -> Result<Self> {
-        if existing {
-            return Self::lookup(label, None);
-        }
+        // Only the disposable smoke profile can request an ephemeral signer.
         if ephemeral {
+            ensure!(!existing, "cannot reopen an ephemeral key");
             return Self::generate(label, false, false, None);
         }
-        // Refuse access errors instead of silently replacing a protected device.
-        match Self::generate(label, true, true, None) {
-            Err(error) if error.downcast_ref::<Unavailable>().is_some() => {
-                Self::generate(label, true, false, None)
-            }
-            result => result,
-        }
+        let key = if existing {
+            Self::lookup(label, None)?
+        } else {
+            Self::generate(label, true, true, None)?
+        };
+        key.require_enclave()?;
+        Ok(key)
+    }
+
+    fn require_enclave(&self) -> Result<()> {
+        let attrs = self.0.attributes();
+        // SAFETY: Security.framework owns the constant CFStrings and the
+        // dictionary retains its token while CFEqual compares the values.
+        let enclave = unsafe {
+            attrs.find(kSecAttrTokenID.to_void()).is_some_and(|token| {
+                core_foundation::base::CFEqual(*token, kSecAttrTokenIDSecureEnclave.to_void()) != 0
+            })
+        };
+        ensure!(enclave, "device key is not backed by Secure Enclave");
+        Ok(())
     }
 
     fn lookup(label: &str, keychain: Option<&SecKeychain>) -> Result<Self> {
@@ -65,6 +77,10 @@ impl Device {
         enclave: bool,
         chain: Option<&SecKeychain>,
     ) -> Result<Self> {
+        ensure!(
+            enclave || !permanent || (cfg!(test) && chain.is_some()),
+            "software signing is restricted to isolated tests"
+        );
         let label = CFString::new(label);
         let bits = CFNumber::from(256);
         let persist = CFBoolean::from(permanent);
@@ -121,10 +137,7 @@ impl Device {
             let key = SecKeyCreateRandomKey(dict.as_concrete_TypeRef(), &mut error);
             if !error.is_null() {
                 let error = core_foundation::error::CFError::wrap_under_create_rule(error);
-                if enclave && matches!(error.code(), -4 | -25291) {
-                    return Err(Unavailable.into());
-                }
-                anyhow::bail!("device key creation failed ({})", error.code());
+                return Err(creation_error(enclave, error.code()));
             }
             ensure!(!key.is_null(), "no signing handle");
             Ok(Self(SecKey::wrap_under_create_rule(key)))
@@ -151,14 +164,24 @@ impl Device {
     }
 }
 
-#[derive(Debug)]
-struct Unavailable;
-impl std::fmt::Display for Unavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secure Enclave unavailable")
+fn creation_error(enclave: bool, code: isize) -> anyhow::Error {
+    if enclave && matches!(code, -4 | -25291) {
+        return anyhow::anyhow!("Secure Enclave unavailable, cannot pair this Mac");
     }
+    anyhow::anyhow!("device key creation failed ({code})")
 }
-impl std::error::Error for Unavailable {}
+
+#[test]
+fn unavailable_enclave_blocks_pairing_without_software_fallback() {
+    for code in [-4, -25291] {
+        assert!(
+            creation_error(true, code)
+                .to_string()
+                .contains("cannot pair")
+        );
+    }
+    assert!(Device::generate("refused", true, false, None).is_err());
+}
 
 // Security.framework emits an X9.62 DER sequence. The wire uses fixed-width r || s.
 fn fixed_signature(bytes: &[u8]) -> Result<Signature> {
@@ -200,6 +223,7 @@ fn reopen_and_sign_with_private_keychain_handle() {
         .public()
         .unwrap();
     let key = Device::lookup(&name, Some(&chain)).unwrap();
+    assert!(key.require_enclave().is_err());
     let e = super::test_envelope();
     public.verify(&e, &key.sign(&e).unwrap()).unwrap();
 }

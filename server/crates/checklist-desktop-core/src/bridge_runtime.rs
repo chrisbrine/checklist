@@ -47,9 +47,38 @@ pub trait DesktopRuntime {
         classes: Vec<String>,
     ) -> Option<BridgeEvent>;
     fn emit_heartbeat(&self) -> Option<BridgeEvent>;
-    fn replace_projects(&mut self, projects: Vec<PageProject>) -> DesktopResult<Option<BridgeEvent>>;
+    fn replace_projects(
+        &mut self,
+        projects: Vec<PageProject>,
+    ) -> DesktopResult<Option<BridgeEvent>>;
     fn revoke_project(&mut self, project_id: &str) -> Option<BridgeEvent>;
     fn close(&mut self);
+}
+
+impl DesktopBridge {
+    /// Consume a malformed request's valid correlation so it cannot be replayed.
+    pub fn reject_invalid(&mut self, raw: &str) -> Option<BridgeReply> {
+        #[derive(serde::Deserialize)]
+        struct Correlation<'a> {
+            version: &'a str,
+            view: &'a str,
+            number: &'a str,
+        }
+        let header: Correlation<'_> = serde_json::from_str(raw).ok()?;
+        let number: u64 = header.number.parse().ok()?;
+        let valid =
+            header.version == crate::PROTOCOL_VERSION && header.view == self.view.to_string();
+        if !valid
+            || number.to_string() != header.number
+            || number <= self.last_number
+            || number > crate::MAX_REQUEST_NUMBER
+        {
+            return None;
+        }
+        self.last_number = number;
+        let error = DesktopError::InvalidProtocol("invalid or oversized desktop request");
+        Some(BridgeReply::failure(self.view, number, &error))
+    }
 }
 
 impl DesktopRuntime for DesktopBridge {
@@ -164,12 +193,18 @@ impl DesktopRuntime for DesktopBridge {
         })
     }
 
-    fn replace_projects(&mut self, projects: Vec<PageProject>) -> DesktopResult<Option<BridgeEvent>> {
-        Ok(self.scope.replace_projects(projects)?.then(|| self.reset_event()))
+    fn replace_projects(
+        &mut self,
+        projects: Vec<PageProject>,
+    ) -> DesktopResult<Option<BridgeEvent>> {
+        let changed = self.scope.replace_projects(projects)?;
+        Ok(changed.then(|| self.reset_event()))
     }
 
     fn revoke_project(&mut self, project_id: &str) -> Option<BridgeEvent> {
-        self.scope.revoke_project(project_id).then(|| self.reset_event())
+        self.scope
+            .revoke_project(project_id)
+            .then(|| self.reset_event())
     }
 
     fn close(&mut self) {
@@ -188,11 +223,23 @@ async fn execute_async(bridge: &mut DesktopBridge, raw_json: &str) -> BridgeRepl
 async fn execute_dispatch(bridge: &DesktopBridge, dispatch: BridgeDispatch) -> BridgeReply {
     match dispatch {
         BridgeDispatch::Reply(reply) => reply,
-        BridgeDispatch::HttpRead { number, path, validator, .. } => {
+        BridgeDispatch::HttpRead {
+            number,
+            path,
+            validator,
+            ..
+        } => {
             let out = bridge.transport.read(&path, Some(&validator)).await;
             format_transport_reply(bridge.view, number, out)
         }
-        BridgeDispatch::HttpCommand { number, method, command_id, project_id, args, .. } => {
+        BridgeDispatch::HttpCommand {
+            number,
+            method,
+            command_id,
+            project_id,
+            args,
+            ..
+        } => {
             let input = OwnerCommandInput {
                 method: &method,
                 command_id,
@@ -201,9 +248,17 @@ async fn execute_dispatch(bridge: &DesktopBridge, dispatch: BridgeDispatch) -> B
                 admission_proof: None,
                 envelope: None,
             };
-            format_transport_reply(bridge.view, number, bridge.transport.execute_command(&input).await)
+            let out = bridge.transport.execute_command(&input).await;
+            format_transport_reply(bridge.view, number, out)
         }
-        BridgeDispatch::HttpWrite { number, path, command_id, project_id, args, .. } => {
+        BridgeDispatch::HttpWrite {
+            number,
+            path,
+            command_id,
+            project_id,
+            args,
+            ..
+        } => {
             let input = OwnerHttpWriteInput {
                 path: &path,
                 command_id,
@@ -212,15 +267,14 @@ async fn execute_dispatch(bridge: &DesktopBridge, dispatch: BridgeDispatch) -> B
                 admission_proof: None,
                 envelope: None,
             };
-            format_transport_reply(bridge.view, number, bridge.transport.execute_http_write(&input).await)
+            let out = bridge.transport.execute_http_write(&input).await;
+            format_transport_reply(bridge.view, number, out)
         }
-        BridgeDispatch::HttpTransfer { number, .. } => BridgeReply::failure(
-            bridge.view,
-            number,
-            &DesktopError::UnsupportedOperation(
-                "transfer request must be executed by host object lane",
-            ),
-        ),
+        BridgeDispatch::HttpTransfer { number, .. } => {
+            let reason = "transfer request must be executed by host object lane";
+            let error = DesktopError::UnsupportedOperation(reason);
+            BridgeReply::failure(bridge.view, number, &error)
+        }
     }
 }
 

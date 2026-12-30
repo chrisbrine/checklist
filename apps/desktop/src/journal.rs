@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+pub(crate) mod receipt;
 mod retention;
 
 const JOURNAL: &str = "commands";
@@ -86,7 +87,7 @@ impl Intent {
                 "command ID reused with different arguments"
             );
             if let Some(reply) = &row.receipt {
-                return Ok(reply.clone());
+                return receipt::cached(reply, &self, id);
             }
         } else {
             retention::check(&session.state, id)?;
@@ -163,20 +164,7 @@ impl Pending {
             (reply.status < 300) == (status != "failed"),
             "inconsistent receipt status"
         );
-        let mut result = value["data"].take();
-        if let (Some(actual), Some(expected)) = (
-            result["project_id"].as_str(),
-            self.intent.project.as_deref(),
-        ) {
-            ensure!(actual == expected, "wrong receipt scope");
-        }
-        if let Some(revision) = result["revision"].as_u64() {
-            result["revision"] = json!(revision.to_string())
-        }
-        if self.intent.method()? == "upload_reserve" && status == "succeeded" {
-            ensure!(result.is_object(), "missing reservation");
-            result["reservation_command_id"] = json!(self.command);
-        }
+        let result = self.result(value["data"].take(), status, id)?;
         let page = if status == "failed" {
             json!({"error":{"code":value["error"]["code"]}})
         } else {
@@ -186,6 +174,25 @@ impl Pending {
         // replaces it with a view-local handle. Only the projection may reach IPC.
         reply.body = Some(page.to_string());
         Ok(reply)
+    }
+    fn result(&self, mut result: Value, status: &str, id: Uuid) -> Result<Value> {
+        if let (Some(actual), Some(expected)) = (
+            result["project_id"].as_str(),
+            self.intent.project.as_deref(),
+        ) {
+            ensure!(actual == expected, "wrong receipt scope");
+        }
+        if status == "succeeded" {
+            result = receipt::project(&self.intent, result, id)?;
+        }
+        if let Some(revision) = result["revision"].as_u64() {
+            result["revision"] = json!(revision.to_string())
+        }
+        if self.intent.method()? == "upload_reserve" && status == "succeeded" {
+            ensure!(result.is_object(), "missing reservation");
+            result["reservation_command_id"] = json!(self.command);
+        }
+        Ok(result)
     }
 }
 
