@@ -1,0 +1,54 @@
+[package]
+name = "checklist-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[dependencies]
+checklist-desktop-core = { path = "../../server/crates/checklist-desktop-core" }
+checklist-client-transport = { path = "../../server/crates/checklist-client-transport" }
+checklist-domain = { path = "../../server/crates/checklist-domain" }
+checklist-wire = { path = "../../server/crates/checklist-wire" }
+anyhow = "1"
+arboard = { version = "3", default-features = false }
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+notify-rust = "4"
+open = "5"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rfd = "0.17"
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = "0.38"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+uuid = { version = "=1.29.3", features = ["serde", "v4"] }
+wry = "0.58"
+zeroize = "1"
+time = { version = "0.3", features = ["parsing", "formatting"] }
+ring = "0.17"
+
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rcgen = "=0.14.10"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.dev]
+debug = 0
+
+[target.'cfg(windows)'.dependencies]
+checklist-client-session = { path = "../../server/crates/checklist-client-session" }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }

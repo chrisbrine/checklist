@@ -1,0 +1,248 @@
+use crate::{
+    assets::{Assets, DOCUMENT, SCHEME},
+    auth::Session,
+    ipc::{self, Page, Signal},
+    platform::hooks::Hooks,
+    runtime,
+};
+use anyhow::{Result, ensure};
+use checklist_desktop_core::{DesktopBridge, DesktopRuntime, DesktopScope, WindowGeometry};
+use serde_json::json;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tao::{
+    dpi::{LogicalPosition, LogicalSize},
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    platform::run_return::EventLoopExtRunReturn,
+    window::{Window, WindowBuilder},
+};
+use uuid::Uuid;
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
+
+pub struct Probe {
+    pub verified: Arc<AtomicBool>,
+    pub output: Option<PathBuf>,
+}
+
+fn builder(geometry: WindowGeometry) -> WindowBuilder {
+    let win = WindowBuilder::new()
+        .with_title("Checklist")
+        .with_inner_size(LogicalSize::new(geometry.width, geometry.height))
+        .with_min_inner_size(LogicalSize::new(480, 360))
+        .with_maximized(geometry.maximized);
+    if let (Some(x), Some(y)) = (geometry.x, geometry.y) {
+        return win.with_position(LogicalPosition::new(x, y));
+    }
+    win
+}
+
+fn geometry(win: &Window) -> WindowGeometry {
+    let scale = win.scale_factor();
+    let size = win.inner_size().to_logical::<u32>(scale);
+    let point = win
+        .outer_position()
+        .ok()
+        .map(|p| p.to_logical::<i32>(scale));
+    WindowGeometry {
+        width: size.width,
+        height: size.height,
+        x: point.map(|p| p.x),
+        y: point.map(|p| p.y),
+        maximized: win.is_maximized(),
+    }
+}
+
+fn mount(
+    window: &Window,
+    context: &mut WebContext,
+    assets: Arc<Assets>,
+    proxy: EventLoopProxy<Signal>,
+    script: String,
+) -> Result<WebView> {
+    let gate = proxy.clone();
+    let builder = WebViewBuilder::new_with_web_context(context)
+        .with_devtools(false)
+        .with_incognito(true)
+        .with_navigation_handler(|url| ipc::document(&url))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_download_started_handler(|_, _| false)
+        .with_asynchronous_custom_protocol(SCHEME.into(), move |_, req, responder| {
+            if req.uri().path() == "/main.js" {
+                let _ = gate.send_event(Signal::Entry(responder, req));
+            } else {
+                responder.respond(assets.serve(&req))
+            }
+        })
+        .with_ipc_handler(move |request| {
+            if ipc::document(&request.uri().to_string()) && request.body().len() <= 96 * 1024 * 1024
+            {
+                let _ = proxy.send_event(Signal::Message(request.into_body()));
+            }
+        })
+        .with_initialization_script(script)
+        .with_url(DOCUMENT);
+    #[cfg(windows)]
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        builder.with_https_scheme(true)
+    };
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        Ok(builder.build_gtk(window.default_vbox().expect("tao content box"))?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(builder.build(window)?)
+    }
+}
+
+struct WindowState {
+    page: Page,
+    entry: Option<(wry::RequestAsyncResponder, wry::http::Request<Vec<u8>>)>,
+    assets: Arc<Assets>,
+    probe: Option<Probe>,
+}
+
+impl WindowState {
+    fn signal(&mut self, web: &WebView, signal: Signal) -> Result<bool> {
+        match signal {
+            Signal::Timeout => anyhow::bail!("smoke test timed out"),
+            Signal::Entry(sender, req) => self.entry = Some((sender, req)),
+            other => self.page.process(web, other)?,
+        }
+        if self.page.ready
+            && let Some((sender, req)) = self.entry.take()
+        {
+            sender.respond(self.assets.serve(&req));
+        }
+        ensure!(
+            !self.page.bridge.is_closed(),
+            "desktop adapter reported failure"
+        );
+        Ok(self.probe.is_some() && self.page.confirmed)
+    }
+
+    fn finish(&self) -> Result<()> {
+        let Some(probe) = &self.probe else {
+            return Ok(());
+        };
+        let verified = probe.verified.load(Ordering::Acquire);
+        let passed = verified && self.page.confirmed;
+        let report = json!({"platform":std::env::consts::OS,"bundle_sha256":self.assets.digest,
+            "protocol":1,"opened":self.page.bridge.is_opened(),"adapter_ready":self.page.ready,
+            "rendered":self.page.rendered,"signature_verified":verified,
+            "event_received":self.page.confirmed,"receipt_verified":self.page.confirmed,"passed":passed});
+        println!("{report}");
+        if let Some(path) = &probe.output {
+            use std::io::Write;
+            std::fs::File::create_new(path)?.write_all(report.to_string().as_bytes())?;
+        }
+        ensure!(passed, "native smoke failed");
+        Ok(())
+    }
+}
+
+pub fn run(
+    session: Session,
+    scope: DesktopScope,
+    assets: Assets,
+    profile: PathBuf,
+    probe: Option<Probe>,
+) -> Result<()> {
+    let mut event_loop = EventLoopBuilder::<Signal>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let state = session.state.clone();
+    let win = builder(state.config().window()).build(&event_loop)?;
+    let view = Uuid::new_v4();
+    let hooks = Arc::new(Hooks::new(state.clone()));
+    let bridge = DesktopBridge::new(
+        view,
+        ipc::capabilities(),
+        scope,
+        session.transport.clone(),
+        hooks,
+    )?;
+    let (subscription, rx) = tokio::sync::watch::channel(false);
+    let worker = runtime::start(session, proxy.clone(), view, rx);
+    let page = Page {
+        bridge,
+        state: state.clone(),
+        worker,
+        subscription,
+        ready: false,
+        rendered: false,
+        confirmed: false,
+    };
+    let assets = Arc::new(assets);
+    let script = ipc::bootstrap(view, probe.is_some());
+    let mut context = WebContext::new(Some(profile.join("webview")));
+    let web = mount(&win, &mut context, assets.clone(), proxy.clone(), script)?;
+    if probe.is_some() {
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(35)).await;
+            let _ = proxy.send_event(Signal::Timeout);
+        });
+    }
+    let gui = WindowState {
+        page,
+        entry: None,
+        assets,
+        probe,
+    };
+    drive(gui, web, win, &mut event_loop)
+}
+fn drive(
+    mut gui: WindowState,
+    web: WebView,
+    win: Window,
+    event_loop: &mut tao::event_loop::EventLoop<Signal>,
+) -> Result<()> {
+    let mut error = None;
+    event_loop.run_return(|event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => exit_loop(flow),
+            Event::UserEvent(signal) => match gui.signal(&web, signal) {
+                Ok(false) => {}
+                Ok(true) => exit_loop(flow),
+                Err(e) => {
+                    error = Some(e);
+                    exit_loop(flow)
+                }
+            },
+            _ => {}
+        }
+    });
+    if gui.probe.is_none() {
+        gui.page
+            .state
+            .update(|c| Ok(c.with_window(geometry(&win))?))?
+    }
+    let report = gui.finish();
+    if let Some(e) = error {
+        return Err(e);
+    }
+    report
+}
+
+fn exit_loop(flow: &mut ControlFlow) {
+    *flow = ControlFlow::Exit;
+    // WebView2 can keep Tao in a nested message pump on noninteractive desktops.
+    #[cfg(windows)]
+    unsafe {
+        // SAFETY: invoked on this window's owning GUI thread. No pointers are passed.
+        windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+    }
+}
