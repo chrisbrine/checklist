@@ -135,6 +135,10 @@ fn protect_markers(store: &Store, tx: &Transaction) {
         tx.work().join(format!(".checklist-retiring-{id}")),
         tx.work().join(".GiT"),
         tx.staged().join(".CHECKLIST-workspace.json"),
+        tx.staged().join("Contents/.checklist-workſpace.json"),
+        tx.work().join(".CHECKLIſT-WORKSPACE.JſON"),
+        tx.work().join(".checkliﬅ-workspace.json"),
+        tx.staged().join(".checkliﬆ-workſpace.json"),
         parent.join(".checklist-workspace.json"),
     ] {
         fs::write(&path, b"protected").unwrap();

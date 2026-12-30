@@ -192,6 +192,17 @@ fn interrupted(name: &str) -> bool {
             .is_some_and(|(_, id)| nonce(id))
 }
 
+// Python casefold() against these two ASCII markers. These are the only
+// non-ASCII scalars whose full folds occur in either name (s, k, st).
+// Compatibility normalization would also match names the script permits.
+fn protected_marker(name: &str) -> bool {
+    let folded = name
+        .replace('ſ', "s")
+        .replace('K', "k")
+        .replace(['ﬅ', 'ﬆ'], "st");
+    folded.eq_ignore_ascii_case(".git") || folded.eq_ignore_ascii_case(".checklist-workspace.json")
+}
+
 type Inventory = BTreeMap<PathBuf, (u64, u64, u32, u64, i64, i64, std::time::SystemTime)>;
 
 fn inventory(root: &Path, entries: &mut Inventory) -> Result<()> {
@@ -202,10 +213,7 @@ fn inventory(root: &Path, entries: &mut Inventory) -> Result<()> {
         .and_then(|v| v.to_str())
         .context("invalid entry name")?;
     ensure!(
-        !matches!(
-            name.to_ascii_lowercase().as_str(),
-            ".git" | ".checklist-workspace.json"
-        ) && !interrupted(name),
+        !protected_marker(name) && !interrupted(name),
         "protected transaction entry"
     );
     entries.insert(
@@ -266,4 +274,39 @@ pub fn retire(item: &super::storage::Retirement) -> Result<()> {
     context.set_delete_method(DeleteMethod::NsFileManager);
     context.delete(work)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{interrupted, protected_marker};
+
+    #[test]
+    fn python_casefold_marker_equivalents() {
+        for name in [
+            ".GiT",
+            ".checklist-workſpace.json",
+            ".CHECKLIſT-WORKSPACE.JſON",
+            ".checkliﬅ-workspace.json",
+            ".checkliﬆ-workſpace.json",
+        ] {
+            assert!(protected_marker(name), "{name}");
+        }
+        for name in [
+            ".gİt",
+            ".gi\u{307}t",
+            ".ｇit",
+            ".checklist-workßpace.json",
+            ".checkliﬀ-workspace.json",
+            ".checkliﬁ-workspace.json",
+            ".checkliﬂ-workspace.json",
+            ".checkliﬃ-workspace.json",
+            ".checkliﬄ-workspace.json",
+            ".git.bak",
+        ] {
+            assert!(!protected_marker(name), "{name}");
+        }
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(!interrupted(&format!("saved-.checkliſt-trash-{id}.app")));
+        assert!(!interrupted(&format!(".checkliﬆ-retiring-{id}")));
+    }
 }
