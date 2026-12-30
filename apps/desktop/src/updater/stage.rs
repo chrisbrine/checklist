@@ -75,6 +75,8 @@ impl Installation {
             original: String::new(),
             #[cfg(target_os = "macos")]
             original_inode: 0,
+            #[cfg(target_os = "macos")]
+            targets: None,
             candidate: String::new(),
             release,
             web: None,
@@ -89,6 +91,10 @@ impl Installation {
             tx.original_inode = fs::metadata(&tx.installed)?.ino();
         }
         ensure!(!tx.work().try_exists()?, "staging conflict");
+        #[cfg(target_os = "macos")]
+        {
+            tx.targets = Some(super::mac::Targets::create(&tx)?);
+        }
         self.store.track(&tx)?;
         let result = self.prepare(&mut tx, feed, &doc).await;
         if let Err(error) = result {
@@ -131,8 +137,9 @@ impl Installation {
     }
 
     pub fn discard(&self, tx: &Transaction) -> Result<()> {
+        #[cfg(not(target_os = "macos"))]
         native::retire(&self.store.web(tx.id))?;
-        native::retire(&tx.work())?;
+        native::retire_work(&tx.retirement(false))?;
         self.store.untrack(tx)
     }
 }

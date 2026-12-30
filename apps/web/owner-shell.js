@@ -147,7 +147,6 @@ class OwnerShell {
     }
     this.projects = projects;
     void this.badge();
-    this.updates.workspaceReady();
   }
 
   onBatch(batch) {

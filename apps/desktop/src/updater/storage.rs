@@ -43,6 +43,9 @@ pub struct Web {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Retirement {
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    pub targets: Option<super::mac::Retired>,
     pub work: PathBuf,
     pub web: Option<Uuid>,
 }
@@ -55,6 +58,9 @@ pub struct Transaction {
     pub original: String,
     #[cfg(target_os = "macos")]
     pub original_inode: u64,
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    pub targets: Option<super::mac::Targets>,
     pub candidate: String,
     pub release: Release,
     pub web: Option<Web>,
@@ -64,6 +70,15 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    pub fn retirement(&self, success: bool) -> Retirement {
+        Retirement {
+            work: self.work(),
+            web: (!success && !cfg!(target_os = "macos")).then_some(self.id),
+            #[cfg(target_os = "macos")]
+            targets: self.targets.map(|targets| targets.retiring(success)),
+        }
+    }
+
     pub fn work(&self) -> PathBuf {
         self.installed
             .with_file_name(format!(".checklist-update-{}", self.id))
@@ -113,7 +128,7 @@ impl Ledger {
 
     pub fn finish(&mut self, success: bool) -> Result<()> {
         let tx = self.pending.take().context("no pending update")?;
-        let work = tx.work();
+        let mut retirement = tx.retirement(success);
         let web = if success {
             self.install(tx.release);
             self.failed = None;
@@ -122,10 +137,8 @@ impl Ledger {
             self.failed = Some(tx.release.digest);
             tx.web
         };
-        self.retire.push(Retirement {
-            work,
-            web: web.map(|w| w.id),
-        });
+        retirement.web = web.map(|w| w.id);
+        self.retire.push(retirement);
         Ok(())
     }
 }
@@ -143,10 +156,7 @@ impl Store {
             ledger.pending.is_none() && ledger.unfinished.is_none(),
             "update busy"
         );
-        ledger.unfinished = Some(Retirement {
-            work: tx.work(),
-            web: Some(tx.id),
-        });
+        ledger.unfinished = Some(tx.retirement(false));
         self.save(&ledger)
     }
 

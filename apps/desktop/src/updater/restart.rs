@@ -16,6 +16,10 @@ use uuid::Uuid;
 const HELPER: &str = "--checklist-restart-helper";
 const RECOVER: &str = "--checklist-recover-update";
 const TRIAL: &str = "CHECKLIST_DESKTOP_TRIAL";
+#[cfg(not(test))]
+const TRIAL_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const TRIAL_TIMEOUT: Duration = Duration::from_secs(5);
 const STEP: Duration = Duration::from_millis(100);
 
 fn profile() -> Result<PathBuf> {
@@ -135,7 +139,7 @@ pub(super) fn activate(
     if switched.is_ok() {
         let child = launch(tx, true).env(TRIAL, tx.id.to_string()).spawn();
         if let Ok(mut child) = child {
-            if healthy(store, &mut child, tx.id, Duration::from_secs(60)).unwrap_or(false) {
+            if healthy(store, &mut child, tx.id, TRIAL_TIMEOUT).unwrap_or(false) {
                 ledger.finish(true)?;
                 store.save(ledger)?;
                 return Ok(child);
@@ -232,14 +236,15 @@ pub fn rendered(store: &Store) -> Result<()> {
     Ok(())
 }
 
-pub fn cleanup(store: &Store) -> Result<()> {
+pub fn cleanup(store: &Store, installed: &Path) -> Result<()> {
     let _lock = store.0.lock()?;
     let mut ledger = store.ledger()?;
     if ledger.pending.is_some() {
         bail!("restart pending")
     }
     while let Some(item) = ledger.retire.last() {
-        check_work(&item.work)?;
+        check_work(&item.work, installed)?;
+        #[cfg(not(target_os = "macos"))]
         if let Some(id) = item.web {
             ensure!(
                 ledger.web.as_ref().is_none_or(|web| web.id != id),
@@ -247,7 +252,7 @@ pub fn cleanup(store: &Store) -> Result<()> {
             );
             native::retire(&store.web(id))?;
         }
-        native::retire(&item.work)?;
+        native::retire_work(item)?;
         ledger.retire.pop();
         store.save(&ledger)?;
     }
@@ -264,14 +269,14 @@ pub fn recover_download(store: &Store) -> Result<()> {
     Ok(())
 }
 
-fn check_work(path: &Path) -> Result<()> {
+fn check_work(path: &Path, installed: &Path) -> Result<()> {
     let id = path
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_prefix(".checklist-update-"))
         .context("unexpected update directory")?;
     ensure!(
-        Uuid::parse_str(id)?.to_string() == id && path.parent() == native::installed()?.parent(),
+        Uuid::parse_str(id)?.to_string() == id && path.parent() == installed.parent(),
         "wrong installation"
     );
     Ok(())

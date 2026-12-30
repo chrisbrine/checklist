@@ -17,7 +17,7 @@ fn tar(files: Vec<(&str, Vec<u8>)>) -> Vec<u8> {
     builder.into_inner().unwrap().finish().unwrap()
 }
 
-fn web() -> Vec<u8> {
+fn web(index: &str) -> Vec<u8> {
     let mut files = Vec::new();
     let mut manifest = Vec::new();
     for (name, media) in [
@@ -33,8 +33,9 @@ fn web() -> Vec<u8> {
         ("checklist_web_core_bg.wasm", "application/wasm"),
         ("style.css", "text/css; charset=utf-8"),
     ] {
-        manifest.push(json!({"path":name, "media_type":media, "bytes":name.len(), "sha256":Digest::hash(name.as_bytes())}));
-        files.push((name, name.as_bytes().to_vec()));
+        let body = if name == "index.html" { index } else { name };
+        manifest.push(json!({"path":name, "media_type":media, "bytes":body.len(), "sha256":Digest::hash(body.as_bytes())}));
+        files.push((name, body.as_bytes().to_vec()));
     }
     files.push((
         "manifest.json",
@@ -71,7 +72,7 @@ fn trial_child() {
 #[tokio::test]
 async fn signed_release_stages_paired_web_and_executable_and_launches() {
     let binary = fs::read(std::env::current_exe().unwrap()).unwrap();
-    let (pins, routes) = fixture(pack(binary), web());
+    let (pins, routes) = fixture(pack(binary), web("candidate"));
     let app = install(&pins);
     let root = app.store.0.path.parent().unwrap();
     let installed = root.join(format!("checklist-desktop{}", std::env::consts::EXE_SUFFIX));
@@ -135,6 +136,13 @@ fn restored_app() {
         return;
     };
     assert!(std::env::var_os("CHECKLIST_DESKTOP_TRIAL").is_none());
+    let store = Store::open(std::path::Path::new(&profile)).unwrap();
+    let web = store.ledger().unwrap().web.unwrap();
+    crate::assets::Assets::load(&store.web(web.id), Some(&web.pin)).unwrap();
+    assert_eq!(
+        fs::read(store.web(web.id).join("index.html")).unwrap(),
+        b"previous"
+    );
     Directory::open(profile.into())
         .unwrap()
         .write("restored", b"")
@@ -148,9 +156,7 @@ fn restart_helper() {
     };
     let launch = |tx: &crate::updater::storage::Transaction, trial| {
         if trial {
-            let mut command = Command::new(&tx.installed);
-            command.arg("--invalid-startup-option");
-            command
+            test_process(&tx.installed, "failed_first_render")
         } else {
             test_process(&tx.installed, "restored_app")
         }
@@ -163,7 +169,7 @@ fn restart_helper() {
 async fn staged_helper_waits_for_running_executable_and_relaunches_after_failure() {
     use std::io::Write;
     let binary = std::env::current_exe().unwrap();
-    let (pins, routes) = fixture(pack(fs::read(&binary).unwrap()), web());
+    let (pins, routes) = fixture(pack(fs::read(&binary).unwrap()), web("candidate"));
     let app = install(&pins);
     let root = app.store.0.path.parent().unwrap();
     let verify_owner = owner_records(root);
@@ -187,15 +193,19 @@ async fn staged_helper_waits_for_running_executable_and_relaunches_after_failure
     let Outcome::Staged(tx) = result else {
         panic!("missing stage")
     };
+    let prior = previous_web(&app.store);
     restart::persist(&app.store, &tx).unwrap();
     exercise_helper(root, &tx);
+    assert!(root.join("bootstrapped").exists());
     assert_eq!(native::verify(&installed).unwrap(), tx.original);
     assert_eq!(
         native::verify(&tx.work().join("rejected")).unwrap(),
         tx.candidate
     );
     let ledger = app.store.ledger().unwrap();
-    assert!(ledger.pending.is_none() && ledger.web.is_none());
+    assert!(ledger.pending.is_none());
+    let active = ledger.web.unwrap();
+    assert_eq!((active.id, active.pin), (prior.id, prior.pin));
     assert_eq!(ledger.failed.as_ref(), Some(&tx.release.digest));
     verify_owner();
     native::retire(&tx.work()).unwrap();
@@ -223,4 +233,45 @@ fn exercise_helper(root: &std::path::Path, tx: &crate::updater::storage::Transac
     assert!(old.wait().unwrap().success());
     assert!(helper.wait().unwrap().success());
     assert!(root.join("restored").exists());
+}
+
+fn previous_web(store: &Store) -> crate::updater::storage::Web {
+    let mut ledger = store.ledger().unwrap();
+    let file = store.0.path.join("old.tar.gz");
+    fs::write(&file, web("previous")).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let dest = Directory::open(store.web(id)).unwrap();
+    let pin = archive::web(&file, &dest.path).unwrap();
+    let prior = crate::updater::storage::Web { id, pin };
+    ledger.web = Some(prior.clone());
+    store.save(&ledger).unwrap();
+    prior
+}
+
+#[test]
+fn failed_first_render() {
+    let Some(profile) = std::env::var_os(FIXTURE) else {
+        return;
+    };
+    let root = std::path::Path::new(&profile);
+    let store = Store::open(root).unwrap();
+    let tx = store.ledger().unwrap().pending.unwrap();
+    assert_eq!(
+        std::env::var("CHECKLIST_DESKTOP_TRIAL").unwrap(),
+        tx.id.to_string()
+    );
+    let web = tx.web.unwrap();
+    crate::assets::Assets::load(&store.web(web.id), Some(&web.pin)).unwrap();
+    assert_eq!(
+        fs::read(store.web(web.id).join("index.html")).unwrap(),
+        b"candidate"
+    );
+    let bootstrap = Directory::open(root.to_owned()).unwrap();
+    let _lock = bootstrap.lock().unwrap();
+    bootstrap
+        .write("bootstrapped", b"first view failed")
+        .unwrap();
+    // The event loop survives a broken first view. No render acknowledgement.
+    std::thread::sleep(Wait::from_secs(30));
+    panic!("trial remained alive after the watchdog timeout");
 }

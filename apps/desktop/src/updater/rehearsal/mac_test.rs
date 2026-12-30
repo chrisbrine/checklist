@@ -55,8 +55,6 @@ async fn signed_app_update_launch_and_rollback() {
         .stage(&feed, doc, release, installed.clone())
         .await
         .unwrap();
-    task.abort();
-    let _ = task.await;
     let Outcome::Staged(tx) = staged else {
         panic!("missing staged app")
     };
@@ -84,9 +82,17 @@ async fn signed_app_update_launch_and_rollback() {
     verify_owner();
     assert_eq!(fs::metadata(&installed).unwrap().ino(), original);
     mac::validate(&installed).unwrap();
-    native::retire(&tx.work()).unwrap();
+    restart::cleanup(&app.store, &installed).unwrap();
     assert!(!tx.work().exists());
-    eprintln!("Retired transaction {}", tx.id);
+    eprintln!("Retired rejected transaction {}", tx.id);
+    let (doc, release) = feed.check(UpdateStream::Nightly, &pins).await.unwrap();
+    let staged = app.stage(&feed, doc, release, installed).await.unwrap();
+    task.abort();
+    let _ = task.await;
+    let Outcome::Staged(tx) = staged else {
+        panic!("missing retry")
+    };
+    retire_previous(&app.store, &tx);
 }
 
 fn fail_and_restore(store: &Store, tx: &Transaction) {
@@ -107,5 +113,78 @@ fn fail_and_restore(store: &Store, tx: &Transaction) {
     assert_eq!(
         store.ledger().unwrap().failed.as_ref(),
         Some(&tx.release.digest)
+    );
+}
+
+fn assert_held(store: &Store, tx: &Transaction) {
+    assert!(restart::cleanup(store, &tx.installed).is_err());
+    assert_eq!(
+        store.ledger().unwrap().retire.last().unwrap().work,
+        tx.work()
+    );
+    assert!(tx.work().exists());
+}
+
+fn protect_markers(store: &Store, tx: &Transaction) {
+    let parent = tx.installed.parent().unwrap();
+    let id = "0123456789abcdef0123456789abcdef";
+    for path in [
+        tx.work().join(format!("backup-.checklist-trash-{id}.app")),
+        tx.staged()
+            .join(format!(".previous.checklist-retiring-{id}")),
+        tx.work().join(format!(".checklist-retiring-{id}")),
+        tx.work().join(".GiT"),
+        tx.staged().join(".CHECKLIST-workspace.json"),
+        parent.join(".checklist-workspace.json"),
+    ] {
+        fs::write(&path, b"protected").unwrap();
+        assert_held(store, tx);
+        assert_eq!(fs::read(&path).unwrap(), b"protected");
+        fs::rename(path, parent.join(uuid::Uuid::new_v4().to_string())).unwrap();
+    }
+}
+
+fn protect_replacements(store: &Store, tx: &Transaction) {
+    let parent = tx.installed.parent().unwrap();
+    let saved = parent.join("held-app");
+    fs::rename(tx.staged(), &saved).unwrap();
+    assert_held(store, tx);
+    fs::create_dir(tx.staged()).unwrap();
+    assert_held(store, tx);
+    fs::rename(tx.staged(), parent.join("replacement-app")).unwrap();
+    fs::rename(saved, tx.staged()).unwrap();
+    let saved = parent.join("held-work");
+    fs::rename(tx.work(), &saved).unwrap();
+    fs::create_dir(tx.work()).unwrap();
+    // Even a matching prior bundle inside a replacement parent is held.
+    fs::rename(saved.join("Checklist.app"), tx.staged()).unwrap();
+    assert_held(store, tx);
+    fs::rename(tx.staged(), saved.join("Checklist.app")).unwrap();
+    fs::rename(tx.work(), parent.join("replacement-work")).unwrap();
+    fs::rename(saved, tx.work()).unwrap();
+}
+
+fn retire_previous(store: &Store, tx: &Transaction) {
+    use std::os::unix::fs::MetadataExt;
+    let mut ledger = restart::persist(store, tx).unwrap();
+    native::swap(tx, true).unwrap();
+    assert_eq!(fs::metadata(tx.staged()).unwrap().ino(), tx.original_inode);
+    ledger.finish(true).unwrap();
+    store.save(&ledger).unwrap();
+    protect_markers(store, tx);
+    protect_replacements(store, tx);
+    for path in [tx.helper(), archive::program(&tx.staged())] {
+        let open = fs::File::open(&path).unwrap();
+        assert_held(store, tx);
+        drop(open);
+    }
+    mac::validate(&tx.staged()).unwrap();
+    restart::cleanup(store, &tx.installed).unwrap();
+    assert!(!tx.work().exists());
+    assert!(store.ledger().unwrap().retire.is_empty());
+    mac::validate(&tx.installed).unwrap();
+    eprintln!(
+        "All retirement holds passed, retired prior transaction {}",
+        tx.id
     );
 }

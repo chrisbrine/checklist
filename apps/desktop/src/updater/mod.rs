@@ -55,15 +55,26 @@ impl Progress {
         self.available = None;
     }
 
+    fn can_refresh(&self) -> bool {
+        !self.restarting
+            && self.staged.is_none()
+            && matches!(
+                self.status.state,
+                UpdateState::Idle
+                    | UpdateState::UpToDate
+                    | UpdateState::Error
+                    | UpdateState::Available
+            )
+    }
+
     fn complete(&mut self, result: Result<Outcome>) {
         match result {
             Ok(Outcome::Current) => self.reset(UpdateState::UpToDate, None),
             Ok(Outcome::Available(release)) => {
                 self.status.available_version = Some(release.version.clone());
                 self.status.state = UpdateState::Available;
-                if self.failed.as_ref() == Some(&release.digest) {
-                    self.status.message = Some("The last launch failed. Retry manually.".into());
-                }
+                self.status.message = (self.failed.as_ref() == Some(&release.digest))
+                    .then(|| "The last launch failed. Retry manually.".into());
                 self.available = Some(release);
             }
             Ok(Outcome::Staged(tx)) => {
@@ -133,7 +144,10 @@ impl Updater {
             // The trial helper holds the ledger lock through the first healthy
             // workspace. Retry after slow launches and transient file locks.
             for _ in 0..15 {
-                if restart::cleanup(&store).is_ok() {
+                if native::installed()
+                    .and_then(|path| restart::cleanup(&store, &path))
+                    .is_ok()
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -189,10 +203,7 @@ impl Updater {
 
     fn background_check(&self) -> Result<()> {
         let mut p = self.lock()?;
-        if matches!(
-            p.status.state,
-            UpdateState::Idle | UpdateState::UpToDate | UpdateState::Error
-        ) {
+        if p.can_refresh() {
             self.fetch(&mut p, None)?;
         }
         Ok(())
@@ -206,7 +217,11 @@ impl Updater {
         } else {
             UpdateState::Checking
         };
-        p.status.message = None;
+        if wanted.is_none() {
+            p.status.message = None;
+            p.status.available_version = None;
+            p.available = None;
+        }
         let inner = self.inner.clone();
         tokio::spawn(async move {
             let result = install.fetch(stream, wanted.as_ref()).await;

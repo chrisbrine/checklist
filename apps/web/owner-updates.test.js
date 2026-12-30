@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {installDom} from "./testing/fake-dom.js";
+import {host, useHost} from "./host.js";
+import {Workspace} from "./live.js";
 import {Updates, preferences} from "./owner-updates.js";
 
 function setup() {
@@ -70,9 +72,11 @@ test("idle restart requires opt-in, inactivity, a healthy release and no unsent 
   update.message = "Retry manually.";
   await view.sync();
   assert.equal(update.state, "available");
+  update.available_version = "3";
   update.message = null;
   await view.sync();
   assert.equal(update.state, "downloading");
+  assert.match(view.indicator.textContent, /downloading · 1 · 3/);
   update.state = "ready_to_restart";
   view.lastActivity = performance.now();
   await view.sync();
@@ -88,4 +92,47 @@ test("browser release remains click-driven and independent of native updates", a
   view.release = {look: async () => { view.release.isShown = true; }};
   assert.equal(await view.check({action: "check"}), "Reload available");
   assert.equal(view.restarting, undefined);
+});
+
+test("only a successful first main render acknowledges the trial, including an empty list", async t => {
+  const previous = host();
+  t.after(() => useHost(previous));
+  useHost({kind: "desktop"});
+  for (const result of ["exception", "failure", "empty", "populated"]) {
+    const {view, calls} = setup();
+    window.addEventListener = () => {};
+    document.hidden = true;
+    const events = [];
+    let finish;
+    const rendered = new Promise(resolve => { finish = resolve; });
+    const app = {
+      core: {}, cache: {clear() {}, answers: 0}, abort() {}, status() {},
+      session: {active: true, bootstrap: async () => ({projects: []})},
+      detail: {clear() {}}, owner: {updates: view},
+      adopt() { events.push("rail"); },
+      main: {async load() {
+        events.push("loading");
+        await rendered;
+        if (result === "exception") throw new Error("first render failed");
+        if (result === "failure") return false;
+        document.body.textContent = result === "empty" ? "No tickets" : "One ticket";
+        return true;
+      }},
+    };
+    const workspace = new Workspace(app);
+    try {
+      const boot = workspace.bootstrap(false);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(events, ["rail", "loading"]);
+      assert.equal(calls.length, 0);
+      finish();
+      await boot;
+      const ready = calls.filter(call => call === "update:workspace");
+      assert.equal(ready.length, ["empty", "populated"].includes(result) ? 1 : 0);
+    } finally {
+      workspace.stop();
+      view.lifetime?.abort();
+      clearTimeout(view.timer);
+    }
+  }
 });

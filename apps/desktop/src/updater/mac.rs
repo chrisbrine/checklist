@@ -1,5 +1,6 @@
 use super::archive::program;
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -81,29 +82,142 @@ pub fn distribution(bundle: &Path) -> Result<()> {
     Ok(())
 }
 
-type Inventory = BTreeMap<PathBuf, (u64, u64, u64, i64, i64)>;
+// A basename can be reused before a deferred retirement runs. Bind both
+// directories to the volume, file number and creation instant at staging.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Identity {
+    device: u64,
+    inode: u64,
+    created: std::time::SystemTime,
+}
+
+fn identity(path: &Path) -> Result<Identity> {
+    let meta = path.symlink_metadata()?;
+    ensure!(meta.is_dir(), "expected a real directory");
+    Ok(Identity {
+        device: meta.dev(),
+        inode: meta.ino(),
+        created: meta.created()?,
+    })
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Targets {
+    work: Identity,
+    previous: Identity,
+    candidate: Identity,
+}
+
+impl Targets {
+    pub fn create(tx: &super::storage::Transaction) -> Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let previous = identity(&tx.installed)?;
+        fs::DirBuilder::new().mode(0o700).create(tx.work())?;
+        fs::create_dir(tx.staged())?;
+        Ok(Self {
+            work: identity(&tx.work())?,
+            previous,
+            candidate: identity(&tx.staged())?,
+        })
+    }
+
+    pub fn check_swap(&self, tx: &super::storage::Transaction, forward: bool) -> Result<()> {
+        self.retiring(!forward).verify(&tx.work())?;
+        let installed = if forward {
+            self.previous
+        } else {
+            self.candidate
+        };
+        ensure!(
+            identity(&tx.installed)? == installed,
+            "installation replaced"
+        );
+        Ok(())
+    }
+
+    pub fn retiring(&self, success: bool) -> Retired {
+        Retired {
+            work: self.work,
+            bundle: if success {
+                self.previous
+            } else {
+                self.candidate
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Retired {
+    work: Identity,
+    bundle: Identity,
+}
+
+impl Retired {
+    fn verify(&self, path: &Path) -> Result<()> {
+        ensure!(
+            identity(path)? == self.work,
+            "transaction directory replaced"
+        );
+        ensure!(
+            identity(&path.join("Checklist.app"))? == self.bundle,
+            "retired app replaced"
+        );
+        Ok(())
+    }
+}
+
+fn nonce(text: &str) -> bool {
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+// Match is_trash_stage and SCRATCH_STAGE_NAME in script/retire_old_bundles.py.
+// A staged Trash item may retain an extension, including additional dots.
+fn interrupted(name: &str) -> bool {
+    if name
+        .match_indices("-.checklist-trash-")
+        .any(|(at, marker)| {
+            let suffix = &name[at + marker.len()..];
+            nonce(suffix.split('.').next().unwrap_or_default())
+        })
+    {
+        return true;
+    }
+    name.starts_with('.')
+        && name
+            .rsplit_once(".checklist-retiring-")
+            .is_some_and(|(_, id)| nonce(id))
+}
+
+type Inventory = BTreeMap<PathBuf, (u64, u64, u32, u64, i64, i64, std::time::SystemTime)>;
 
 fn inventory(root: &Path, entries: &mut Inventory) -> Result<()> {
     let meta = root.symlink_metadata()?;
-    ensure!(meta.is_file() || meta.is_dir(), "unsafe bundle entry");
+    ensure!(meta.is_file() || meta.is_dir(), "unsafe transaction entry");
     let name = root
         .file_name()
-        .context("missing entry name")?
-        .to_string_lossy()
-        .to_ascii_lowercase();
+        .and_then(|v| v.to_str())
+        .context("invalid entry name")?;
     ensure!(
-        !matches!(name.as_str(), ".git" | ".checklist-workspace.json")
-            && !name.contains("trash-stage"),
-        "protected bundle entry"
+        !matches!(
+            name.to_ascii_lowercase().as_str(),
+            ".git" | ".checklist-workspace.json"
+        ) && !interrupted(name),
+        "protected transaction entry"
     );
     entries.insert(
         root.to_owned(),
         (
             meta.dev(),
             meta.ino(),
+            meta.mode(),
             meta.size(),
             meta.ctime(),
             meta.ctime_nsec(),
+            meta.created()?,
         ),
     );
     if meta.is_dir() {
@@ -114,31 +228,42 @@ fn inventory(root: &Path, entries: &mut Inventory) -> Result<()> {
     Ok(())
 }
 
-// Only the exact prior bundle exchanged into this transaction can be retired.
-// Never sweep sibling app bundles or concurrent incoming installations.
-pub fn guard_retirement(work: &Path) -> Result<()> {
-    let app = work.join("Checklist.app");
-    if !app.try_exists()? {
-        return Ok(());
+fn snapshot(work: &Path, expected: &Retired) -> Result<Inventory> {
+    expected.verify(work)?;
+    for parent in work.ancestors().skip(1) {
+        match parent.join(".checklist-workspace.json").symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => anyhow::bail!("protected workspace"),
+        }
     }
-    for parent in work.ancestors() {
-        ensure!(
-            !parent.join(".checklist-workspace.json").try_exists()?,
-            "protected workspace"
-        );
-    }
-    let mut before = Inventory::new();
-    inventory(&app, &mut before)?;
+    let mut entries = Inventory::new();
+    inventory(work, &mut entries)?;
+    expected.verify(work)?;
+    Ok(entries)
+}
+
+pub fn retire(item: &super::storage::Retirement) -> Result<()> {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let work = &item.work;
+    let expected = item
+        .targets
+        .as_ref()
+        .context("unverified retirement identities")?;
+    let before = snapshot(work, expected)?;
     let open = Command::new("/usr/sbin/lsof")
         .args(["-nP", "-F", "p", "+D"])
-        .arg(&app)
+        .arg(work)
         .output()?;
     ensure!(
         open.status.code() == Some(1) && open.stdout.is_empty() && open.stderr.is_empty(),
-        "bundle may be in use"
+        "transaction may be in use"
     );
-    let mut after = Inventory::new();
-    inventory(&app, &mut after)?;
-    ensure!(before == after, "bundle changed during retirement");
+    ensure!(
+        before == snapshot(work, expected)?,
+        "transaction changed during retirement"
+    );
+    let mut context = trash::TrashContext::default();
+    context.set_delete_method(DeleteMethod::NsFileManager);
+    context.delete(work)?;
     Ok(())
 }

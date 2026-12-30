@@ -214,10 +214,16 @@ export class Workspace {
       if (epoch !== this.#epoch || all.some(error => error instanceof AccessRequired)) return {away: null, isOver: true};
       const away = cache.answers === before && all.every(isUnanswered) ? all[0] ?? null : null;
       if (!isStart || !away || host().kind === "desktop") this.#keep(failures, Boolean(away));
+      this.#confirmStartup(isStart, failures);
       return {away};
     } finally {
       if (epoch === this.#epoch) { this.#running = false; this.#schedule(); }
     }
+  }
+
+  // Rail adoption and the early startup timeout can both precede the first render.
+  #confirmStartup(isStart, failures) {
+    if (isStart && failures.get("main") === null) this.app.owner?.updates?.workspaceReady();
   }
 
   /** What a round means for each part that it read. */

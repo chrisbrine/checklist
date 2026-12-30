@@ -107,6 +107,10 @@ pub fn exchanged(tx: &Transaction) -> Result<bool> {
 }
 
 pub fn swap(tx: &Transaction, forward: bool) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    tx.targets
+        .context("unverified transaction")?
+        .check_swap(tx, forward)?;
     let (before, after) = if forward {
         (&tx.original, &tx.candidate)
     } else {
@@ -140,22 +144,22 @@ fn sync(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+pub fn retire_work(item: &super::storage::Retirement) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return super::mac::retire(item);
+    #[cfg(not(target_os = "macos"))]
+    retire(&item.work)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn retire(path: &Path) -> Result<()> {
     if !path.try_exists()? {
         return Ok(());
     }
     ensure!(path.symlink_metadata()?.is_dir(), "unsafe work directory");
-    #[cfg(target_os = "macos")]
-    {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        super::mac::guard_retirement(path)?;
-        let mut context = trash::TrashContext::default();
-        context.set_delete_method(DeleteMethod::NsFileManager);
-        context.delete(path)?;
-    }
-    #[cfg(all(not(test), not(target_os = "macos")))]
+    #[cfg(not(test))]
     trash::delete(path)?;
-    #[cfg(all(test, not(target_os = "macos")))]
+    #[cfg(test)]
     {
         // Native test jobs own only the fixture under fleet-task scratch.
         let trash = path.parent().context("missing fixture root")?.join("Trash");

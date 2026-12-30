@@ -10,7 +10,7 @@ use crate::{
     state::{self, State},
 };
 use checklist_desktop_core::{
-    UpdateAction,
+    UpdateAction, UpdateState,
     UpdateStream::{Nightly, Testing},
 };
 use checklist_domain::identity::Digest;
@@ -33,6 +33,8 @@ fn transaction(root: &Path) -> Transaction {
         original: String::new(),
         #[cfg(target_os = "macos")]
         original_inode: 0,
+        #[cfg(target_os = "macos")]
+        targets: None,
         candidate: String::new(),
         release: release(Testing, 11),
         web: None,
@@ -205,4 +207,37 @@ async fn reject_wrong_digest_and_length_from_loopback() {
             assert_eq!(fs::read(file).unwrap(), b"abc");
         }
     }
+}
+
+#[test]
+fn scheduled_refresh_replaces_failed_offer_and_preserves_restart_guards() {
+    use super::stage::Outcome;
+    let dir = fixture();
+    let origin = "https://example.org";
+    let (_, key) = Keys::open(dir.clone(), origin, true).unwrap();
+    let config = state::configure(&dir, Some(origin), Some(Testing)).unwrap();
+    let state = State::new(dir.clone(), config, key, dir.lock().unwrap()).unwrap();
+    let updater = Updater::new(Arc::new(state));
+    let mut progress = updater.lock().unwrap();
+    let failed = release(Testing, 10);
+    progress.failed = Some(failed.digest.clone());
+    progress.auto = true;
+    for offer in [failed.clone(), failed, release(Testing, 11)] {
+        assert!(progress.can_refresh());
+        progress.complete(Ok(Outcome::Available(offer.clone())));
+        assert_eq!(progress.status.message.is_some(), offer.sequence == 10);
+    }
+    assert!(progress.auto);
+    assert_eq!(progress.available, Some(release(Testing, 11)));
+    for state in [
+        UpdateState::Checking,
+        UpdateState::Downloading,
+        UpdateState::ReadyToRestart,
+    ] {
+        progress.status.state = state;
+        assert!(!progress.can_refresh());
+    }
+    progress.status.state = UpdateState::Available;
+    progress.staged = Some(transaction(&dir.path));
+    assert!(!progress.can_refresh());
 }
