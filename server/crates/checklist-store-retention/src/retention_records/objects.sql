@@ -53,9 +53,9 @@
         ) exact
         WHERE r.object_id=o.id
       ) link
-     WHERE (NOT $3 OR link.original)
 )
-SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256,
+SELECT (NOT $3 OR o.original) AS included,
+       o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256,
        o.kind,o.attachment_id,o.attachment_revision,
        CASE
          WHEN o.hold OR o.protected_attachment THEN 'held'

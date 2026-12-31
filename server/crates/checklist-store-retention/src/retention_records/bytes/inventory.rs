@@ -6,14 +6,12 @@ use uuid::Uuid;
 
 pub(super) const OBJECT_PAGE: i64 = 512;
 
-// Archive eligibility filters out non-originals after the lateral join.
-// Only the ticket path can also push the page limit below that join.
 const OBJECTS_PAGE: &str = concat!(
     "WITH target_objects AS MATERIALIZED (
         SELECT * FROM checklist.objects
         WHERE project_id=$1 AND ticket_id=$2 AND bucket_role='managed' AND state='available'
           AND ($8::uuid IS NULL OR id>$8)
-        ORDER BY id LIMIT CASE WHEN $3 THEN NULL ELSE $5::bigint END
+        ORDER BY id LIMIT $5
     ) ",
     include_str!("../objects.sql")
 );
@@ -41,20 +39,30 @@ pub(in super::super) async fn inventory(
         ByteScope::Ticket(None) => (false, &[], &[]),
         ByteScope::Ticket(Some(own)) => (false, &own.ids, &own.sources),
     };
+    let sql = if object.is_some() {
+        OBJECTS_ONE
+    } else {
+        OBJECTS_PAGE
+    };
     let mut items = Vec::new();
     let mut after = None;
     loop {
-        let mut rows = fetch_inventory_rows(
-            db,
-            (project, task, archive),
-            (ids, sources),
-            (own_intent, object),
-            after,
-        )
-        .await?;
+        let mut rows = sqlx::query_as::<_, InventoryRow>(sql)
+            .bind(project)
+            .bind(task)
+            .bind(archive)
+            .bind(ids)
+            .bind(OBJECT_PAGE)
+            .bind(own_intent)
+            .bind(sources)
+            .bind(object.or(after))
+            .fetch_all(&mut *db)
+            .await?;
         let Some(last) = rows.last() else { break };
+        // Advance on the raw page even when no archive originals qualify.
         after = Some(last.target.object_id);
         let finished = object.is_some() || rows.len() < OBJECT_PAGE as usize;
+        rows.retain(|row| row.included);
         let holds = references::holds(db, project, &scope, &rows, sources, earlier).await?;
         apply_reference_holds(&mut rows, &holds, archive);
         items.extend(rows.into_iter().map(|row| row.target));
@@ -63,34 +71,6 @@ pub(in super::super) async fn inventory(
         }
     }
     Ok(items)
-}
-
-async fn fetch_inventory_rows(
-    db: &mut PgConnection,
-    scope: (&str, &str, bool),
-    owned: (&[String], &[String]),
-    filter: (Option<Uuid>, Option<Uuid>),
-    after: Option<Uuid>,
-) -> Result<Vec<InventoryRow>, sqlx::Error> {
-    let (project, task, archive) = scope;
-    let (ids, sources) = owned;
-    let (own_intent, object) = filter;
-    let sql = if object.is_some() {
-        OBJECTS_ONE
-    } else {
-        OBJECTS_PAGE
-    };
-    sqlx::query_as::<_, InventoryRow>(sql)
-        .bind(project)
-        .bind(task)
-        .bind(archive)
-        .bind(ids)
-        .bind(OBJECT_PAGE)
-        .bind(own_intent)
-        .bind(sources)
-        .bind(object.or(after))
-        .fetch_all(db)
-        .await
 }
 
 fn apply_reference_holds(

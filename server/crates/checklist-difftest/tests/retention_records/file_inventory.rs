@@ -3,20 +3,33 @@ use super::*;
 // More files than the old per-ticket limit, including a short last page.
 const FILES: i32 = 21_237;
 
-async fn seed_files(f: &Fixture) {
+#[checklist_test_pg::pg_test]
+async fn archive_advances_past_a_full_page_without_originals() {
+    let (_serial, f, service) = regression_fixture().await;
+    archive_original(&f, &service).await;
+    seed_files(&f, "archive-ticket", 512).await;
+    let preview = archive_preview(&f, &service).await;
+    assert_eq!(preview["attachment_ids"], json!(["live-managed-original"]));
+}
+
+async fn seed_files(f: &Fixture, task: &str, count: i32) {
     sqlx::query(
         "INSERT INTO checklist.objects(id,object_series_id,project_id,ticket_id,kind,revision,
              object_version,bucket,object_key,display_name,size,sha256,state,created_at,updated_at,hold)
-         SELECT id,id,$1,'folder','source_capture',1,1,'fixture',
+         SELECT id,id,$1,$3,'source_capture',1,1,'fixture',
              'folder/'||(n/200)||'/file-'||n,'file-'||n,1,sha256('x'::bytea),
              'available',now(),now(),n IN (512,513,$2)
          FROM (SELECT n,lpad(to_hex(n),32,'0')::uuid AS id FROM generate_series(1,$2::int) n) files",
     )
     .bind(PROJECT)
-    .bind(FILES)
+    .bind(count)
+    .bind(task)
     .execute(&f.pool)
     .await
     .unwrap();
+}
+
+async fn share_tail(f: &Fixture) {
     sqlx::query(
         "INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,
              project_id,ticket_id,active)
@@ -35,7 +48,8 @@ async fn overdue_folder_records_every_file_and_preserves_holds_past_the_old_limi
     let (_serial, f, _) = regression_fixture().await;
     ticket(&f, "folder", 1, "done", false, 45).await;
     ticket(&f, "other", 2, "open", false, 1).await;
-    seed_files(&f).await;
+    seed_files(&f, "folder", FILES).await;
+    share_tail(&f).await;
     f.store.retention_scan_turn().await.unwrap();
     assert!(scalar(&f, "SELECT purged FROM checklist.tickets WHERE id='folder'").await);
     let exact: bool = sqlx::query_scalar(

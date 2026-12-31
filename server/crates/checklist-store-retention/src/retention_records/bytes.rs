@@ -30,6 +30,7 @@ pub(super) enum ByteScope<'a> {
 
 #[derive(sqlx::FromRow)]
 struct InventoryRow {
+    included: bool,
     #[sqlx(flatten)]
     target: CleanupTarget,
     object_key: String,

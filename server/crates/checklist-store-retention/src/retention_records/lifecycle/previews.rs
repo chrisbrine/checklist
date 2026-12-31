@@ -65,7 +65,7 @@ pub async fn preview_retire_candidates(
         project,
         &candidates,
         None,
-        &HashSet::new(),
+        &Default::default(),
         Some(&previews),
     )
     .await
@@ -114,7 +114,7 @@ pub async fn retire_cleanup_previews(
         project,
         &candidates,
         None,
-        &HashSet::new(),
+        &Default::default(),
         Some(&page.previews),
     )
     .await

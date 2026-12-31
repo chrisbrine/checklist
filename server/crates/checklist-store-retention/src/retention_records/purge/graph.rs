@@ -3,9 +3,14 @@ use super::Owned;
 use super::job_edges;
 use checklist_domain::identity::Digest;
 use checklist_store_projects::Fault;
+use checklist_store_retention_effects::{EdgeBudget, TicketPointers};
+use futures_util::TryStreamExt;
 use serde::Serialize;
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashSet};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Serialize, sqlx::FromRow, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Edge {
@@ -38,7 +43,7 @@ pub(in super::super) async fn references(
     project: &str,
     owned: &[Owned],
     task: Option<&str>,
-    ignored: &HashSet<String>,
+    pointers: &TicketPointers,
     earlier: Option<&preview_refs::PreviewScan>,
 ) -> Result<References, Fault> {
     let unproved: bool = sqlx::query_scalar(
@@ -51,12 +56,13 @@ pub(in super::super) async fn references(
     }
     let by_token = tokens(owned);
     let targets = targets(&by_token, task);
-    let mut edges = stored_edges(db, &targets).await?;
+    let mut budget = pointers.budget(project, EDGE_LIMIT);
+    let mut edges = stored_edges(db, &targets, &mut budget).await?;
     let mut body_hashes = BTreeMap::new();
     let mut record_matches = |project: String, source: String, hash, matches: HashSet<&str>| {
-        if (edges.len() + matches.len()) as i64 > EDGE_LIMIT {
-            return Err(failure("PURGE_LIMIT"));
-        }
+        budget
+            .charge(Some(&project), &source, matches.len())
+            .ok_or_else(|| failure("PURGE_LIMIT"))?;
         edges.extend(matches.into_iter().map(|target| Edge {
             source_id: source.clone(),
             project: Some(project.clone()),
@@ -69,7 +75,7 @@ pub(in super::super) async fn references(
     preview_refs::matches(db, &targets, earlier, |_, _| false, record_matches).await?;
     edges.sort_unstable();
 
-    let shared = shared_sources(project, owned, ignored, &by_token, &edges);
+    let shared = shared_sources(project, owned, &pointers.ignored, &by_token, &edges);
     Ok(References {
         edges,
         body_hashes,
@@ -100,22 +106,42 @@ fn targets<'a>(
     targets
 }
 
-/// The indexed edges and the storage-job edges, as one set.
-async fn stored_edges(db: &mut PgConnection, targets: &HashSet<&str>) -> Result<Vec<Edge>, Fault> {
+async fn read_indexed(
+    budget: &mut EdgeBudget<'_>,
+    mut rows: impl futures_util::TryStream<Ok = Edge, Error = sqlx::Error> + Unpin,
+) -> Result<Vec<Edge>, Fault> {
+    let mut edges = Vec::new();
+    while let Some(edge) = rows.try_next().await? {
+        budget
+            .charge(edge.project.as_deref(), &edge.source_id, 1)
+            .ok_or_else(|| failure("PURGE_LIMIT"))?;
+        edges.push(edge);
+    }
+    Ok(edges)
+}
+
+/// Retain every indexed edge for the digest and transitive sharing. With a file
+/// inventory the work limit applies only after classifying each streamed row.
+async fn stored_edges(
+    db: &mut PgConnection,
+    targets: &HashSet<&str>,
+    budget: &mut EdgeBudget<'_>,
+) -> Result<Vec<Edge>, Fault> {
     let keys: Vec<_> = targets.iter().copied().collect();
-    let mut edges = sqlx::query_as::<_, Edge>(include_str!("../purge_edges.sql"))
+    let rows = sqlx::query_as::<_, Edge>(include_str!("../purge_edges.sql"))
         .bind(&keys)
-        .bind(EDGE_LIMIT + 1)
-        .fetch_all(&mut *db)
-        .await?;
-    let job_edges = job_edges::edges(db, targets, EDGE_LIMIT).await?;
+        .bind(budget.indexed_limit())
+        .fetch(&mut *db);
+    let mut edges = read_indexed(budget, rows).await?;
+    let jobs = job_edges::edges(db, targets, EDGE_LIMIT).await?;
     // An archive page edge can also appear in its job's own document.
-    edges.extend(job_edges);
+    let indexed = edges.len();
+    edges.extend(jobs);
     edges.sort_unstable();
     edges.dedup();
-    if edges.len() as i64 > EDGE_LIMIT {
-        return Err(failure("PURGE_LIMIT"));
-    }
+    budget
+        .charge_work(edges.len() - indexed)
+        .ok_or_else(|| failure("PURGE_LIMIT"))?;
     Ok(edges)
 }
 

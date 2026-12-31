@@ -1,4 +1,4 @@
-use super::ownership::{ignored_sources, owned_rows};
+use super::ownership::{owned_rows, ticket_pointers};
 use super::*;
 
 pub(super) struct Selection {
@@ -20,7 +20,7 @@ pub(super) async fn select(
     earlier: Option<&PurgePrescan>,
 ) -> Result<Selection, Fault> {
     let owned = owned_rows(db, project, &task.id).await?;
-    let ignored = ignored_sources(db, project, &task.id).await?;
+    let pointers = ticket_pointers(db, project, &task.id).await?;
     let earlier_previews = earlier.and_then(|scan| scan.previews.as_deref());
     let earlier_receipts = earlier.and_then(|scan| scan.receipts.as_ref());
     let graph = references(
@@ -28,7 +28,7 @@ pub(super) async fn select(
         project,
         &owned,
         Some(&task.id),
-        &ignored,
+        &pointers,
         earlier_previews,
     )
     .await?;

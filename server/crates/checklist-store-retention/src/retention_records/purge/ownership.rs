@@ -3,6 +3,7 @@
 use super::super::{LIMIT, bytes, failure, preview_refs, receipts};
 use super::{Owned, graph, references};
 use checklist_store_projects::Fault;
+use checklist_store_retention_effects::TicketPointers;
 use futures_util::TryStreamExt;
 use sqlx::PgConnection;
 use std::collections::HashSet;
@@ -54,8 +55,8 @@ pub(in super::super) async fn exclusive(
     earlier: Option<&preview_refs::PreviewScan>,
 ) -> Result<Exclusive, Fault> {
     let owned = owned_rows(db, project, task).await?;
-    let ignored = ignored_sources(db, project, task).await?;
-    let graph = references(db, project, &owned, Some(task), &ignored, earlier).await?;
+    let pointers = ticket_pointers(db, project, task).await?;
+    let graph = references(db, project, &owned, Some(task), &pointers, earlier).await?;
     Ok(Exclusive::from_rows(&owned, &graph.shared))
 }
 
@@ -138,8 +139,8 @@ pub(in super::super) async fn narrow_overflow(
             &loaded
         }
     };
-    let ignored = ignored_sources(db, project, task).await?;
-    let Ok(graph) = references(db, project, owned, Some(task), &ignored, Some(previews)).await
+    let pointers = ticket_pointers(db, project, task).await?;
+    let Ok(graph) = references(db, project, owned, Some(task), &pointers, Some(previews)).await
     else {
         return Ok(());
     };
@@ -192,32 +193,19 @@ pub(in super::super) async fn owned_rows(
     Ok(owned)
 }
 
-/// These normalized membership and object pointers either leave with the
-/// ticket or retain the exact indexed byte version separately. They are not
-/// shared content owners. Other references, including foreign ones, count.
-pub(super) async fn ignored_sources(
+pub(super) async fn ticket_pointers(
     db: &mut PgConnection,
     project: &str,
     task: &str,
-) -> Result<HashSet<String>, Fault> {
-    let mut sources = sqlx::query_scalar::<_, String>(
-        "SELECT checklist.epic_reference_source_id(family,'record',doc)::text
-         FROM (
-           SELECT 'tickets' AS family,to_jsonb(t) AS doc FROM checklist.tickets t WHERE project_id=$1 AND id=$2
-           UNION ALL SELECT 'ticket_tags',to_jsonb(t) FROM checklist.ticket_tags t WHERE project_id=$1 AND ticket_id=$2
-           UNION ALL SELECT 'triage_memberships',to_jsonb(t) FROM checklist.triage_memberships t WHERE project_id=$1 AND task_id=$2
-           UNION ALL SELECT 'batch_members',to_jsonb(t) FROM checklist.batch_members t WHERE project_id=$1 AND task_id=$2
-           UNION ALL SELECT 'objects',to_jsonb(o) FROM checklist.objects o WHERE project_id=$1 AND ticket_id=$2
-           UNION ALL SELECT 'object_references',to_jsonb(r) FROM checklist.object_references r
-               WHERE project_id=$1 AND ticket_id=$2 AND
-                   (NOT active OR (ref_kind='attachment' AND EXISTS (
-                       SELECT FROM checklist.objects own WHERE own.id=r.object_id
-                         AND own.project_id=$1 AND own.ticket_id=$2 AND own.bucket_role='managed')))
-         ) pointers",
-    ).bind(project).bind(task).fetch(db);
-    let mut ignored = HashSet::new();
-    while let Some(source) = sources.try_next().await? {
-        ignored.insert(source);
+) -> Result<TicketPointers, Fault> {
+    let mut rows =
+        sqlx::query_as::<_, (String, bool, bool)>(include_str!("../ticket_pointers.sql"))
+            .bind(project)
+            .bind(task)
+            .fetch(db);
+    let mut pointers = TicketPointers::default();
+    while let Some((source, file, ignored)) = rows.try_next().await? {
+        pointers.insert(source, file, ignored);
     }
-    Ok(ignored)
+    Ok(pointers)
 }

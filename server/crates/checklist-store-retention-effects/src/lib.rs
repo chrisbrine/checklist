@@ -22,3 +22,6 @@ pub use receipt_scan::ReceiptScan;
 mod target;
 
 pub use target::CleanupTarget;
+
+mod pointers;
+pub use pointers::{EdgeBudget, TicketPointers};
