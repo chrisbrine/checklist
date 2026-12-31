@@ -177,6 +177,10 @@ function noteOptions(form) {
   }
   describe();
   options.addEventListener("input", describe);
+  form.addEventListener("checklist:note-restored", () => {
+    options.open = Boolean(session.value || direction.checked);
+    describe();
+  });
   form.querySelector("fieldset").append(options);
 }
 
@@ -190,7 +194,9 @@ export function ticketComposer(project, task) {
       form.elements.audience.after(status);
       const projectId = project ?? work.app.detail.view?.project;
       destination = readDestination(work, projectId, task);
-      void destination.then(dest => showRecipients(form.elements.audience, status, dest));
+      const refreshRecipients = () => destination.then(dest => showRecipients(form.elements.audience, status, dest));
+      form.addEventListener("checklist:note-restored", refreshRecipients);
+      void refreshRecipients();
       noteOptions(form);
       const area = form.querySelector("fieldset");
       const attachments = el("details", {className: "note-options"}, el("summary", {text: "Attach files"}));

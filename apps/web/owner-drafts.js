@@ -110,15 +110,15 @@ function enqueue(key, update, failure) {
   return next;
 }
 
-export function draftEvents(key, read, write, alias) {
+export function draftEvents(key, read, write, alias, restore = write) {
   const store = drafts();
   // Passive redraws replace handlers on the same focused node. Preserve its
   // edit history, but invalidate reads started by an earlier binding.
   function bind(field) {
     const state = bindings.get(field) ?? {generation: 0, edits: 0};
     state.generation++;
-    state.apply = text => {
-      write(text, field);
+    state.apply = (text, version) => {
+      restore(text, field, version);
       settleField(field);
     };
     bindings.set(field, state);
@@ -136,7 +136,7 @@ export function draftEvents(key, read, write, alias) {
           currentTarget.dataset.draftKey !== JSON.stringify(key)) return superseded;
       const saved = typeof record === "string" ? record : record?.text;
       if (record?.draftVersion) history.base = record.draftVersion;
-      if (saved) state.apply(saved);
+      if (saved) state.apply(saved, record?.draftVersion);
       return record;
     }, "Could not restore this draft. Try focusing the field again.");
   }
@@ -148,7 +148,7 @@ export function draftEvents(key, read, write, alias) {
       state.edits++;
       const text = currentTarget.value;
       const saving = store && save(key, text, store);
-      write(text, currentTarget);
+      write(text, currentTarget, saving);
       return saving;
     },
   };
@@ -188,45 +188,72 @@ export function confirmDrafts(intent, key) {
   for (const [parts, text] of intent.snapshot ?? draftSnapshot(intent, key)) confirmed(parts, text);
 }
 
-// Keep browser text and its audience together. Never retain file grants or reuse an action key.
-function browserNote(form, project, scope, writes) {
-  const key = "dialog-note:" + JSON.stringify([project, ...scope]);
-  const state = writes.form(key);
-  state.noteProject = project;
-  const {body, audience, session, requires_action: direction} = form.elements;
-  if (state.draft.body) {
-    body.value = state.draft.body;
-    if (audience) {
-      const choice = state.draft.audience;
-      if (choice?.startsWith("session:")) audience.add(new Option("Checking recipient…", choice));
-      audience.value = choice;
+// Keep delivery choices in the current workspace. The native store owns text
+// across windows, so a matching body alone cannot identify its audience.
+function restoreNote(form, draft) {
+  const {audience, session, requires_action: direction} = form.elements;
+  if (audience) {
+    const value = draft?.audience ?? "choose";
+    if (![...audience.options].some(option => option.value === value)) {
+      const choice = new Option(value === "choose" ? "Choose a recipient…" : "Checking recipient…", value);
+      choice.disabled = value === "choose";
+      audience.add(choice);
     }
-    if (session) session.value = state.draft.session;
-    if (direction) direction.checked = state.draft.direction;
+    audience.value = value;
   }
-  function remember() {
-    state.draft = body.value ? {body: body.value, audience: audience?.value, session: session?.value, direction: direction?.checked} : {};
-  }
-  form.addEventListener("input", remember);
-  form.addEventListener("change", remember);
-  return () => {
-    remember();
-    const submitted = state.draft;
-    return () => { if (state.draft === submitted) state.draft = {}; };
-  };
+  if (session) session.value = draft?.session ?? "";
+  if (direction) direction.checked = Boolean(draft?.direction);
+  form.dispatchEvent(new Event("checklist:note-restored"));
 }
 
 export function bindNoteDraft(form, project, scope, writes) {
   if (!scope) return null;
-  if (!drafts()) return browserNote(form, project, scope, writes);
-  const key = composerKey("note:" + JSON.stringify([project, ...scope]));
-  const field = form.elements.namedItem("body");
-  field.dataset.draftKey = JSON.stringify(key);
-  field.after(draftWarning(key));
-  const events = draftEvents(key, () => field.value, text => { field.value = text; }, () => noteAlias(scope));
-  attachListeners(field, events);
+  const destination = JSON.stringify([project, ...scope]);
+  const state = writes.form("dialog-note:" + destination);
+  state.noteProject = project;
+  const {body, audience, session, requires_action: direction} = form.elements;
+  const key = composerKey("note:" + destination);
+  const native = drafts();
+  let stamp, verifySession = false;
+
+  function remember() {
+    state.draft = body.value ? {body: body.value, stamp, audience: audience?.value,
+      session: session?.value, direction: direction?.checked, verifySession} : {};
+  }
+  if (native) {
+    body.dataset.draftKey = JSON.stringify(key);
+    body.after(draftWarning(key));
+    const events = draftEvents(key, () => body.value, (text, field, saving) => {
+      const edit = stamp = {};
+      void saving.then(reply => { edit.version = reply?.draftVersion; });
+    }, () => noteAlias(scope), (text, field, version) => {
+      const known = version && state.draft.stamp?.version === version && state.draft.body === text;
+      stamp = {version};
+      field.value = text;
+      verifySession = known ? state.draft.verifySession : Boolean(session && !audience);
+      restoreNote(form, known ? state.draft : null);
+      remember();
+    });
+    attachListeners(body, events);
+  } else if (state.draft.body) {
+    body.value = state.draft.body;
+    restoreNote(form, state.draft);
+  }
+  form.addEventListener("input", remember);
+  form.addEventListener("change", remember);
   return () => {
-    const raw = field.value;
-    return () => confirmed(key, raw);
+    if (audience && (audience.value === "choose" || audience.selectedIndex < 0)) {
+      audience.focus();
+      throw new Error("Choose a recipient for this restored note.");
+    }
+    if (verifySession && !session.value.trim() && !window.confirm("The saved recipient is unknown. Send to all participants?")) {
+      throw new Error("Check the recipient before sending.");
+    }
+    remember();
+    const submitted = state.draft;
+    return () => {
+      if (state.draft === submitted) state.draft = {};
+      if (native) confirmed(key, submitted.body);
+    };
   };
 }

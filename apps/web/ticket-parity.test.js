@@ -1,36 +1,8 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {test} from "node:test";
-import {fill, openPage, press, project, skip, submit} from "./testing/owner-browser.js";
-
-async function click(tab, selector) {
-  await tab.until(selector, key => {
-    const node = document.querySelector(key);
-    node?.click();
-    return Boolean(node);
-  }, selector);
-}
-
-async function ticket(t, criteria) {
-  const session = await openPage(t, "tickets");
-  session.media.values.task_context = {project_id: project, task: {project_id: project, id: "ticket-one", revision: 1, acceptance: criteria ?? []}};
-  if (criteria) {
-    await session.tab.run(rows => {
-      const original = window.fetch;
-      window.fetch = async (path, init) => {
-        const response = await original(path, init);
-        if (!new URL(path, location.href).pathname.endsWith("/tickets/ticket-one")) return response;
-        const page = await response.json();
-        page.data.item.acceptance = rows;
-        return Response.json(page);
-      };
-    }, criteria.map(({id, text}) => ({id, text})));
-  }
-  await click(session.tab, 'button[data-key^="triage:"]');
-  await click(session.tab, 'button.ticket[data-key*="ticket-one"]');
-  await session.tab.until("detail", () => !!document.querySelector('[data-key="detail:more"]'));
-  return session;
-}
+import {installDrafts, installSessionDrafts} from "./testing/native-drafts.js";
+import {clickWhenReady as click, fill, openTicket as ticket, press, project, skip, submit} from "./testing/owner-browser.js";
 
 const keep = {id: "a", text: "Keep", required_proof: ["native"], required_council: "mini"};
 const duplicate = {id: "b", text: "Keep", required_proof: ["installed"]};
@@ -215,31 +187,58 @@ const task = "ticket-one";
 const direct = {project_id: project, task_id: task, writable: true, token: "verified",
   recipients: [{session_id: "agent", display: "Builder", role: "holder", authorization_generation: "3"}]};
 
-test("Use a named participant from the ticket, retain the destination and verify it before sending", {skip}, async t => {
-  const {tab, sent, media} = await ticket(t);
-  media.values.task_context = {owner_note_destination: structuredClone(direct)};
-  media.command = noteReply;
-  await click(tab, '[data-key="detail:note"]');
-  await tab.until("Builder listed", () => document.querySelector('dialog[open] option[value="session:agent"]'));
-  await tab.send("Input.insertText", {text: "Quick update?"});
-  assert.ok(await tab.run(() => {
-    const form = document.querySelector("dialog[open] form");
-    form.elements.audience.value = "session:agent";
-    form.elements.audience.dispatchEvent(new Event("change", {bubbles: true}));
-    return !form.elements.session.closest("details").open && !form.querySelector("input[type=file]").closest("details").open;
-  }));
-  await press(tab, "Close");
-  await click(tab, '[data-key="detail:note"]');
-  await tab.until("Scoped draft restored", () => {
-    const form = document.querySelector("dialog[open] form");
-    return form?.elements.body.value === "Quick update?" && form.elements.audience.selectedOptions[0].textContent.includes("Builder");
+for (const mode of ["web", "Close", "Escape", "other window", "departed agent"]) {
+  test("Keep a private ticket draft addressed to its verified agent · " + mode, {skip}, async t => {
+    const {tab, sent, media} = await ticket(t);
+    const dest = structuredClone(direct);
+    dest.recipients.push({session_id: "other", display: "Coordinator", role: "orchestrator", authorization_generation: "9"});
+    media.values.task_context = {owner_note_destination: dest};
+    if (mode !== "web") await installDrafts(tab, {text: null, draftVersion: "0", alternatives: {}, generation: "0"});
+    media.command = noteReply;
+    await click(tab, '[data-key="detail:note"]');
+    await tab.until("Builder listed", () => document.querySelector('dialog[open] option[value="session:agent"]'));
+    await tab.send("Input.insertText", {text: "Quick update?"});
+    assert.ok(await tab.run(() => {
+      const form = document.querySelector("dialog[open] form");
+      form.elements.audience.value = "session:agent";
+      form.elements.audience.dispatchEvent(new Event("change", {bubbles: true}));
+      return !form.elements.session.closest("details").open && !form.querySelector("input[type=file]").closest("details").open;
+    }));
+    if (mode === "Escape") {
+      await tab.send("Input.dispatchKeyEvent", {type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27});
+      await tab.until("dismissed", () => !document.querySelector("dialog[open]"));
+    } else await press(tab, "Close");
+    if (mode === "departed agent") dest.recipients.shift();
+    if (mode === "other window") await tab.run(() => { saved.draftVersion = "27"; });
+    await click(tab, '[data-key="detail:note"]');
+    if (mode === "departed agent") {
+      await tab.until("departed recipient", () => document.querySelector("dialog[open] [name=audience]").selectedOptions[0].textContent.includes("unavailable"));
+      await fill(tab, {});
+      await tab.until("blocked", () => document.querySelector("dialog[open]").innerText.includes("Reopen this note"));
+      assert.deepEqual(sent, []);
+      return;
+    }
+    if (mode === "other window") {
+      await tab.until("same text from a new version", () => document.querySelector("dialog[open] textarea").value === "Quick update?");
+      await fill(tab, {});
+      await tab.until("recipient required", () => document.querySelector("dialog[open] form > [role=alert]").textContent.includes("Choose a recipient"));
+      assert.deepEqual(sent, []);
+      await change(tab, {audience: "session:agent"});
+    }
+    await tab.until("Scoped draft restored", () => {
+      const form = document.querySelector("dialog[open] form");
+      return form?.elements.body.value === "Quick update?" && form.elements.audience.selectedOptions[0].textContent.includes("Builder");
+    });
+    assert.deepEqual(sent, []);
+    await submit(tab, {});
+    assert.deepEqual(sent[0].args.recipient, {kind: "session", session_id: "agent"});
+    assert.equal(sent[0].args.expected_recipient_generation, "3");
+    assert.equal(sent[0].args.audience, undefined);
+    assert.equal(sent[0].args.expected_destination, undefined);
+    if (mode !== "web") await tab.until("confirmed draft cleared", () => saved.text === null);
+    assert.deepEqual(tab.problems, []);
   });
-  assert.deepEqual(sent, []);
-  await submit(tab, {});
-  assert.deepEqual(sent[0].args.recipient, {kind: "session", session_id: "agent"});
-  assert.equal(sent[0].args.expected_recipient_generation, "3");
-  assert.equal(sent[0].args.audience, undefined);
-});
+}
 
 for (const reason of ["rejected lookup", "different project", "changed generation", "missing generation", "missing participant"]) {
   test("Chromium refuses a direct ticket note on " + reason, {skip}, async t => {
@@ -386,7 +385,7 @@ test("Chromium uses an existing managed original without uploading it again", {s
 
 test("Chromium keeps the complete desktop draft through reload and a stale ticket revision", {skip}, async t => {
   const {tab, sent} = await ticket(t);
-  await tab.run(installDrafts);
+  await tab.run(installSessionDrafts);
   await edit(tab, "title");
   await change(tab, {title: "From journal", outcome: "Runs", acceptance: "Works", tag_ids: "one", priority: "high"});
   await tab.run(() => {
@@ -394,7 +393,7 @@ test("Chromium keeps the complete desktop draft through reload and a stale ticke
     const record = JSON.parse(sessionStorage.getItem(key));
     sessionStorage.setItem(key, JSON.stringify({...record, revision: "0"}));
   });
-  await tab.send("Page.addScriptToEvaluateOnNewDocument", {source: "(" + installDrafts.toString() + ")()"});
+  await tab.send("Page.addScriptToEvaluateOnNewDocument", {source: "(" + installSessionDrafts.toString() + ")()"});
   await tab.send("Page.reload");
   await tab.until("new page", () => !!document.querySelector("button.ticket") && !document.querySelector("dialog[open]"));
   await click(tab, 'button[data-key^="triage:"]');
@@ -410,13 +409,3 @@ test("Chromium keeps the complete desktop draft through reload and a stale ticke
   assert.equal(patch.priority, "high");
   assert.match(patch.brief, /Runs/);
 });
-
-function installDrafts() {
-  window.checklistDrafts = {
-    get: async key => sessionStorage.getItem(JSON.stringify(key)),
-    set: async (key, text) => sessionStorage.setItem(JSON.stringify(key), text),
-    clear: async (key, text) => {
-      if (sessionStorage.getItem(JSON.stringify(key)) === text) sessionStorage.removeItem(JSON.stringify(key));
-    },
-  };
-}

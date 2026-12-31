@@ -205,6 +205,12 @@ export function workspaceOverview(root, options) {
     }
   }
 
+  function drawGroups() {
+    // A live refresh can beat the queued details toggle event.
+    ctx.showProjects = content.querySelector(".ov-projects")?.open ?? ctx.showProjects;
+    redraw(content, overviewView(ctx, result), {isPassive: Boolean(content.childNodes.length && document.scrollingElement), announce});
+  }
+
   function render() {
     if (!result) return;
     const overview = result.overview, focused = result.group;
@@ -214,7 +220,7 @@ export function workspaceOverview(root, options) {
     const readyToClear = complete ? overview.completed.length > 0 : end;
     Object.assign(ctx, {projects: allowed, visit, selected: selected?.key, text, group,
       canClear: visible && readyToClear});
-    redraw(content, overviewView(ctx, result), {isPassive: Boolean(content.childNodes.length && document.scrollingElement), announce});
+    drawGroups();
     if (visible && complete) advance();
   }
 

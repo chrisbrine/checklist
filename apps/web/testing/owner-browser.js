@@ -127,3 +127,32 @@ export async function submit(tab, fields) {
   await fill(tab, fields);
   await tab.until("confirmed receipt", () => !document.querySelector("dialog[open]"));
 }
+
+export async function clickWhenReady(tab, selector) {
+  await tab.until(selector, key => {
+    const node = document.querySelector(key);
+    node?.click();
+    return Boolean(node);
+  }, selector);
+}
+
+export async function openTicket(t, criteria) {
+  const session = await openPage(t, "tickets");
+  session.media.values.task_context = {project_id: project, task: {project_id: project, id: "ticket-one", revision: 1, acceptance: criteria ?? []}};
+  if (criteria) {
+    await session.tab.run(rows => {
+      const original = window.fetch;
+      window.fetch = async (path, init) => {
+        const response = await original(path, init);
+        if (!new URL(path, location.href).pathname.endsWith("/tickets/ticket-one")) return response;
+        const page = await response.json();
+        page.data.item.acceptance = rows;
+        return Response.json(page);
+      };
+    }, criteria.map(({id, text}) => ({id, text})));
+  }
+  await clickWhenReady(session.tab, 'button[data-key^="triage:"]');
+  await clickWhenReady(session.tab, 'button.ticket[data-key*="ticket-one"]');
+  await session.tab.until("detail", () => !!document.querySelector('[data-key="detail:more"]'));
+  return session;
+}

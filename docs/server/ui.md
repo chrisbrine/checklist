@@ -72,8 +72,12 @@ role or a named recipient. Direct sessions are checked again before sending.
 Delivery options and attachments expand on demand. Closing a note with
 attachments asks before dropping the file selection. A browser keeps unsent
 text and routing choices in page memory for that project and destination.
-A confirmed send clears the matching draft. Desktop keeps its own scoped
-text store.
+A confirmed send clears the matching draft. Desktop keeps text in its
+scoped draft store. This window restores the delivery choices only for
+the exact saved version and text. When the recipient is unknown, such as
+after a restart or an edit in another window, choose a recipient again
+before sending a restored ticket note. A missing agent never silently
+changes to all ticket participants.
 
 **Settings** holds project and ticket creation, Epics and Triages. The
 compact sidebar's **Workspace actions** includes search, archived projects

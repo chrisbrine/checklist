@@ -117,9 +117,8 @@ async function keyboard(tab) {
   assert.deepEqual(await tab.run(() => opened.pop()), ["alpine", "request", "1"]);
   await key("Escape");
   assert.ok(await tab.run(() => document.activeElement === one(".ov-request")));
-  await tab.run(() => one(".ov-projects summary").click());
-  await tab.until("project list", () => one(".ov-projects").open);
   assert.ok(await tab.run(async () => {
+    one(".ov-projects summary").click();
     const first = one('[data-group="working"] .ov-ticket');
     await surface.refresh();
     return one(".ov-projects").open && first === one('[data-group="working"] .ov-ticket');
