@@ -167,6 +167,15 @@ pub struct WindowVisibility {
 }
 
 impl WindowVisibility {
+    pub fn from_flags(visible: bool, focused: bool, minimized: bool, zero_size: bool) -> Self {
+        Self {
+            visible,
+            focused,
+            occluded: false,
+            minimized: minimized || zero_size,
+        }
+    }
+
     pub fn inspectable(self, session_locked: bool, app_occluded: bool) -> bool {
         !session_locked
             && !app_occluded
@@ -208,8 +217,18 @@ impl MotionKind {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum ProposalOutcome {
-    Away { credited: bool },
-    NeedsVerification(CreditKey),
-    DwellActive { deadline: Duration, credited: bool },
-    WaitingForVisibility { credited: bool },
+    Away {
+        credited: bool,
+    },
+    NeedsVerification {
+        key: CreditKey,
+        cached_motion: Option<MotionKind>,
+    },
+    DwellActive {
+        deadline: Duration,
+        credited: bool,
+    },
+    WaitingForVisibility {
+        credited: bool,
+    },
 }

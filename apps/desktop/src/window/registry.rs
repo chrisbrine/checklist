@@ -98,8 +98,9 @@ impl Manager {
             assets: self.assets.clone(),
             probe,
         };
-        self.media
-            .set_window_visibility(view, mount::window_visibility(&win, false));
+        let _ = self
+            .media
+            .set_window_visibility(view, mount::window_visibility(&win, None));
         self.windows.insert(
             win.id(),
             Mounted {
@@ -144,12 +145,14 @@ impl Manager {
                 }
             }
             Input::Native(Action::Lifecycle(locked)) => {
-                self.media.set_host_state(Some(locked), None);
+                let resumed = self.media.set_host_state(Some(locked), None);
+                self.schedule_dwell_timers(resumed);
                 self.shared.wake(locked);
             }
             #[cfg(checklist_mac_bundle)]
             Input::Native(Action::Occlusion(occluded)) => {
-                self.media.set_host_state(None, Some(occluded));
+                let resumed = self.media.set_host_state(None, Some(occluded));
+                self.schedule_dwell_timers(resumed);
             }
             Input::Native(Action::Connection(issue)) => self.connection(issue)?,
             Input::Native(Action::Quit) => return self.quit(),

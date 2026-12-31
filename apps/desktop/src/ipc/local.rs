@@ -25,6 +25,13 @@ impl Page {
             return (direct || place.starts_with("capture_"))
                 .then(|| Err(anyhow::anyhow!("page is not ready")));
         }
+        if let Some(rest) = place.strip_prefix("native:")
+            && let Some((op, _)) = rest.split_once(':')
+            && crate::media::is_native_operation(op)
+            && !crate::media::allows_request(&self.capabilities, op)
+        {
+            return Some(Err(anyhow::anyhow!("capability unavailable")));
+        }
         if let Some(raw) = place.strip_prefix("native:media_still:") {
             return Some(self.media_still(raw, direct, reply));
         }
@@ -50,7 +57,10 @@ impl Page {
     }
 
     fn media_still(&mut self, raw: &str, direct: bool, reply: &mut BridgeReply) -> Result<bool> {
-        anyhow::ensure!(direct, "invalid capability");
+        anyhow::ensure!(
+            direct && crate::media::allows_request(&self.capabilities, "media_still"),
+            "capability unavailable"
+        );
         let proposal = crate::media::dwell::StillProposal::parse(raw, self.bridge.scope())?;
         let view = self.bridge.view();
         match self.media.propose_still(view, proposal) {
@@ -77,10 +87,11 @@ impl Page {
                 );
                 Ok(false)
             }
-            crate::media::dwell::ProposalOutcome::NeedsVerification(key) => {
+            crate::media::dwell::ProposalOutcome::NeedsVerification { key, cached_motion } => {
                 let job = crate::media::verify::VerifyStillJob {
                     view,
                     key,
+                    cached_motion,
                     media: self.media.clone(),
                     proxy: self.proxy.clone(),
                 };

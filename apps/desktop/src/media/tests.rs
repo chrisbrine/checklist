@@ -1,11 +1,12 @@
 use super::{
-    advertise,
+    advertise, allows_request,
     dwell::{
         CreditKey, DwellTracker, MIN_DWELL, MotionKind, ProposalOutcome, StillProposal,
         VisibilityState, WindowVisibility,
     },
 };
-use crate::capabilities;
+use crate::{capabilities, events};
+use checklist_client_transport::sse::Frame;
 use checklist_desktop_core as core;
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -20,12 +21,7 @@ fn media_scope() -> core::DesktopScope {
 }
 
 fn visible() -> WindowVisibility {
-    WindowVisibility {
-        visible: true,
-        focused: true,
-        occluded: false,
-        minimized: false,
-    }
+    WindowVisibility::from_flags(true, true, false, false)
 }
 
 fn credit_key(revision: i64, target: &str, version: i64, sha: char) -> CreditKey {
@@ -57,8 +53,11 @@ fn proposal_json(key: &CreditKey, state: &str) -> String {
 }
 
 #[test]
-fn media_capabilities_advertise_only_when_supported_and_writable() {
+fn media_capabilities_advertise_and_gate_requests_by_write_scope() {
     let mut caps = crate::ipc::capabilities();
+    assert!(!allows_request(&caps, "media_intake_files"));
+    assert!(!allows_request(&caps, "media_still"));
+
     caps.capabilities.clear();
     caps.requests.clear();
     advertise(&mut caps, false, false);
@@ -67,13 +66,15 @@ fn media_capabilities_advertise_only_when_supported_and_writable() {
     advertise(&mut caps, true, true);
     assert_eq!(caps.capabilities, ["media_intake_files", "media_still"]);
     assert_eq!(caps.requests, ["media_intake_files", "media_still"]);
+    assert!(allows_request(&caps, "media_intake_files"));
+    assert!(allows_request(&caps, "media_still"));
 
-    caps.capabilities.clear();
-    caps.requests.clear();
+    // Read-only or missing-request windows fail closed even if manually populated.
     caps.actions.clear();
-    advertise(&mut caps, true, true);
-    assert_eq!(caps.capabilities, ["media_still"]);
-    assert_eq!(caps.requests, ["media_still"]);
+    assert!(!allows_request(&caps, "media_intake_files"));
+    assert!(allows_request(&caps, "media_still"));
+    caps.requests.clear();
+    assert!(!allows_request(&caps, "media_still"));
 }
 
 #[test]
@@ -114,40 +115,57 @@ fn direct_envelopes_translate_media_ops_and_reject_spoofing() {
 }
 
 #[test]
-fn still_dwell_requires_verified_bytes_visible_window_and_uninterrupted_second() {
+fn img_download_bytes_never_bypass_item_revision_verification() {
     let mut tracker = DwellTracker::default();
     let view = Uuid::new_v4();
-    let key = credit_key(1, "t-1", 1, 'a');
+    let forged = credit_key(999, "t-1", 1, 'a');
+    let real = credit_key(2, "t-1", 1, 'a');
     let t0 = Instant::now();
     tracker.set_window_visibility(view, visible(), t0);
 
-    // Unverified bytes never start a dwell or grant credit.
-    let prop = StillProposal::parse(&proposal_json(&key, "shown"), &media_scope()).unwrap();
+    // Normal <img> load populates verified_bytes without verifying item.revision.
+    tracker.record_verified_original(forged.original(), MotionKind::Still);
+    let prop = StillProposal::parse(&proposal_json(&forged, "shown"), &media_scope()).unwrap();
     assert_eq!(
-        tracker.propose_still(view, prop.clone(), t0),
-        ProposalOutcome::NeedsVerification(key.clone())
+        tracker.propose_still(view, prop, t0),
+        ProposalOutcome::NeedsVerification {
+            key: forged.clone(),
+            cached_motion: Some(MotionKind::Still),
+        }
     );
-    assert!(tracker.tick(t0 + Duration::from_secs(2)).is_empty());
-    assert!(!tracker.is_credited(&key));
-
-    // Host verification completes; dwell starts fresh at verification time.
-    let t1 = t0 + Duration::from_secs(2);
+    assert!(tracker.tick(t0 + Duration::from_secs(5)).is_empty());
+    assert!(!tracker.is_credited(&forged));
     assert_eq!(
-        tracker.complete_verification(view, key.clone(), Some(MotionKind::Still), t1),
+        tracker.complete_verification(view, forged.clone(), None, t0 + Duration::from_secs(1)),
+        None
+    );
+    assert!(!tracker.is_credited(&forged));
+
+    // Confirming the true revision activates dwell without re-downloading bytes.
+    let t1 = t0 + Duration::from_secs(2);
+    let real_prop = StillProposal::parse(&proposal_json(&real, "shown"), &media_scope()).unwrap();
+    assert_eq!(
+        tracker.propose_still(view, real_prop, t1),
+        ProposalOutcome::NeedsVerification {
+            key: real.clone(),
+            cached_motion: Some(MotionKind::Still),
+        }
+    );
+    assert_eq!(
+        tracker.complete_verification(view, real.clone(), Some(MotionKind::Still), t1),
         Some(MIN_DWELL)
     );
     assert!(tracker.tick(t1 + Duration::from_millis(999)).is_empty());
-    assert!(!tracker.is_credited(&key));
-    assert_eq!(tracker.tick(t1 + MIN_DWELL), vec![key.clone()]);
-    assert!(tracker.is_credited(&key));
+    assert_eq!(tracker.tick(t1 + MIN_DWELL), vec![real.clone()]);
+    assert!(tracker.is_credited(&real));
 
     // Opening a decision dialog sends "away" after >= 1.0s; earned credit stands.
-    let away = StillProposal::parse(&proposal_json(&key, "away"), &media_scope()).unwrap();
+    let away = StillProposal::parse(&proposal_json(&real, "away"), &media_scope()).unwrap();
     assert_eq!(
         tracker.propose_still(view, away, t1 + Duration::from_millis(1200)),
         ProposalOutcome::Away { credited: true }
     );
-    assert!(tracker.is_credited(&key));
+    assert!(tracker.is_credited(&real));
 }
 
 #[test]
@@ -158,9 +176,9 @@ fn reduce_motion_never_blocks_still_dwell_but_gates_moving_loop() {
     let t0 = Instant::now();
     tracker.set_window_visibility(view, visible(), t0);
 
-    // Still image still earns credit after 1.0s with Reduce Motion enabled.
     let still = credit_key(1, "t-still", 1, 'b');
     tracker.record_verified_original(still.original(), MotionKind::Still);
+    tracker.record_verified_target(still.clone());
     let prop = StillProposal::parse(&proposal_json(&still, "shown"), &media_scope()).unwrap();
     assert_eq!(
         tracker.propose_still(view, prop, t0),
@@ -172,7 +190,6 @@ fn reduce_motion_never_blocks_still_dwell_but_gates_moving_loop() {
     assert_eq!(tracker.tick(t0 + MIN_DWELL), vec![still.clone()]);
     assert!(tracker.is_credited(&still));
 
-    // Moving loop under Reduce Motion earns no credit unless explicitly played.
     let clip = credit_key(1, "t-clip", 1, 'c');
     let paused = MotionKind::MovingLoop {
         loop_duration: Duration::from_secs(2),
@@ -180,6 +197,7 @@ fn reduce_motion_never_blocks_still_dwell_but_gates_moving_loop() {
         explicit_play: false,
     };
     tracker.record_verified_original(clip.original(), paused);
+    tracker.record_verified_target(clip.clone());
     assert_eq!(
         tracker.propose(view, clip.clone(), VisibilityState::Shown, paused, t0),
         ProposalOutcome::WaitingForVisibility { credited: false }
@@ -187,7 +205,6 @@ fn reduce_motion_never_blocks_still_dwell_but_gates_moving_loop() {
     assert!(tracker.tick(t0 + Duration::from_secs(5)).is_empty());
     assert!(!tracker.is_credited(&clip));
 
-    // Explicit Play grants credit after one full uninterrupted visible loop (2.0s).
     let explicit = MotionKind::MovingLoop {
         loop_duration: Duration::from_secs(2),
         playing: true,
@@ -209,43 +226,107 @@ fn reduce_motion_never_blocks_still_dwell_but_gates_moving_loop() {
 }
 
 #[test]
-fn interruptions_lock_and_replacements_reset_dwell_and_invalidate_credit() {
+fn visibility_zero_size_occlusion_and_lock_resume_schedule_dwell_timers() {
     let mut tracker = DwellTracker::default();
     let view = Uuid::new_v4();
     let key = credit_key(1, "t-1", 1, 'd');
     let t0 = Instant::now();
+    // Zero-size window refuses dwell even when visible/focused; restoring size schedules timer.
+    tracker.set_window_visibility(
+        view,
+        WindowVisibility::from_flags(true, true, false, true),
+        t0,
+    );
+    tracker.record_verified_original(key.original(), MotionKind::Still);
+    tracker.record_verified_target(key.clone());
+    let shown = StillProposal::parse(&proposal_json(&key, "shown"), &media_scope()).unwrap();
+    assert_eq!(
+        tracker.propose_still(view, shown, t0),
+        ProposalOutcome::WaitingForVisibility { credited: false }
+    );
+    assert_eq!(
+        tracker.set_window_visibility(view, visible(), t0 + Duration::from_millis(100)),
+        vec![MIN_DWELL]
+    );
+
+    // 600ms + blur + regain focus + 600ms must NOT accumulate to 1.0s credit, and resume schedules.
+    let blurred = WindowVisibility::from_flags(true, false, false, false);
+    assert!(
+        tracker
+            .set_window_visibility(view, blurred, t0 + Duration::from_millis(700))
+            .is_empty()
+    );
+    assert_eq!(
+        tracker.set_window_visibility(view, visible(), t0 + Duration::from_millis(800)),
+        vec![MIN_DWELL]
+    );
+    assert!(tracker.tick(t0 + Duration::from_millis(1400)).is_empty());
+
+    // Occluded resume stays blocked while locked; unlocking while occluded stays blocked.
+    assert!(
+        tracker
+            .set_host_state(Some(true), Some(true), t0 + Duration::from_secs(5))
+            .is_empty()
+    );
+    assert!(!tracker.is_credited(&key));
+    assert!(
+        tracker
+            .set_host_state(None, Some(false), t0 + Duration::from_secs(6))
+            .is_empty()
+    );
+    assert!(
+        tracker
+            .set_host_state(None, Some(true), t0 + Duration::from_secs(6))
+            .is_empty()
+    );
+    assert!(
+        tracker
+            .set_host_state(Some(false), None, t0 + Duration::from_secs(7))
+            .is_empty()
+    );
+    assert_eq!(
+        tracker.set_host_state(None, Some(false), t0 + Duration::from_secs(8)),
+        vec![(view, MIN_DWELL)]
+    );
+    assert_eq!(tracker.tick(t0 + Duration::from_secs(9)), vec![key.clone()]);
+    assert!(tracker.is_credited(&key));
+}
+
+#[test]
+fn sse_media_change_and_reset_invalidate_dwell_and_verified_targets() {
+    let mut tracker = DwellTracker::default();
+    let view = Uuid::new_v4();
+    let key = credit_key(1, "t-1", 1, 'e');
+    let t0 = Instant::now();
     tracker.set_window_visibility(view, visible(), t0);
     tracker.record_verified_original(key.original(), MotionKind::Still);
+    tracker.record_verified_target(key.clone());
     let shown = StillProposal::parse(&proposal_json(&key, "shown"), &media_scope()).unwrap();
-
-    // 600ms + blur + regain focus + 600ms must NOT accumulate to 1.0s credit.
-    tracker.propose_still(view, shown, t0);
-    let blurred = WindowVisibility {
-        focused: false,
-        ..visible()
-    };
-    tracker.set_window_visibility(view, blurred, t0 + Duration::from_millis(600));
-    tracker.set_window_visibility(view, visible(), t0 + Duration::from_millis(700));
-    assert!(tracker.tick(t0 + Duration::from_millis(1300)).is_empty());
-    assert!(!tracker.is_credited(&key));
-
-    // App occlusion interrupts before 1.0s; session lock never promotes even past 1.0s.
-    tracker.set_host_state(None, Some(true), t0 + Duration::from_millis(1400));
-    tracker.set_host_state(None, Some(false), t0 + Duration::from_millis(1500));
-    tracker.set_host_state(Some(true), None, t0 + Duration::from_secs(5));
-    assert!(!tracker.is_credited(&key));
-    tracker.set_host_state(Some(false), None, t0 + Duration::from_secs(6));
-    assert_eq!(tracker.tick(t0 + Duration::from_secs(7)), vec![key.clone()]);
+    tracker.propose_still(view, shown.clone(), t0);
+    assert_eq!(tracker.tick(t0 + MIN_DWELL), vec![key.clone()]);
     assert!(tracker.is_credited(&key));
 
-    // Target/revision replacement immediately invalidates old credit.
-    let next = credit_key(2, "t-2", 2, 'e');
-    let next_prop = StillProposal::parse(&proposal_json(&next, "shown"), &media_scope()).unwrap();
-    tracker.propose_still(view, next_prop, t0 + Duration::from_secs(8));
+    // Live SSE media_decision event invalidates credit AND verified_targets (requiring re-verify).
+    let mut sse = Frame::default();
+    sse.event = "change".into();
+    sse.data =
+        json!({"project_id": "media-p", "entity_kind": "media_decision", "entity_id": "d-1"})
+            .to_string();
+    let (project, round_scope) = events::media_change_project(&sse).unwrap();
+    assert_eq!((project.as_str(), round_scope.as_str()), ("media-p", "*"));
+    tracker.invalidate_scope(&project, &round_scope, None);
     assert!(!tracker.is_credited(&key));
+    assert_eq!(
+        tracker.propose_still(view, shown, t0 + Duration::from_secs(2)),
+        ProposalOutcome::NeedsVerification {
+            key: key.clone(),
+            cached_motion: Some(MotionKind::Still),
+        }
+    );
 
-    // Closing last window purges verified copies and credits.
-    tracker.record_verified_original(next.original(), MotionKind::Still);
+    // SSE reset clears all verified targets and credits; closing last window purges bytes too.
+    tracker.record_verified_target(key.clone());
+    tracker.invalidate_all();
+    assert!(!tracker.is_credited(&key));
     tracker.close_window(view);
-    assert!(!tracker.is_credited(&next));
 }

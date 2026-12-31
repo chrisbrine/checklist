@@ -111,17 +111,23 @@ pub fn project(bridge: &mut DesktopBridge, frame: Frame) -> Option<BridgeEvent> 
     }
 }
 
-/// Extract `(project_id, entity_id)` when a live SSE change concerns media
-/// so sibling windows also recheck pending round receipts.
+/// Extract `(project_id, round_id_or_wildcard)` when a live SSE change concerns
+/// media so sibling windows recheck pending receipts and invalidate stale dwells.
 pub fn media_change_project(frame: &Frame) -> Option<(String, String)> {
     if frame.event != "change" {
         return None;
     }
     let (v, project, kind, id) = parse_change_fields(serde_json::from_str(&frame.data).ok()?)?;
-    classes(&v, &kind)
-        .iter()
-        .any(|c| c == "media")
-        .then_some((project, id))
+    if !classes(&v, &kind).iter().any(|c| c == "media") {
+        return None;
+    }
+    let round_id = v["round_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| (kind == "media_round").then_some(id))
+        .unwrap_or_else(|| "*".into());
+    Some((project, round_id))
 }
 
 fn change(bridge: &mut DesktopBridge, v: Value) -> Option<BridgeEvent> {

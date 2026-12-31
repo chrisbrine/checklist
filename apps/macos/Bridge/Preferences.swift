@@ -126,11 +126,31 @@ struct BuildIdentity: Codable {
         for name in [NSApplication.didResignActiveNotification, NSApplication.didHideNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(occluded), name: name, object: nil)
         }
-        NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged),
-            name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged),
+                name: name, object: nil)
+        }
         let center = DistributedNotificationCenter.default()
         center.addObserver(self, selector: #selector(pause), name: .init("com.apple.screenIsLocked"), object: nil)
         center.addObserver(self, selector: #selector(resume), name: .init("com.apple.screenIsUnlocked"), object: nil)
+    }
+
+    static func isAppVisible(locked: Bool, active: Bool, hidden: Bool, windowOccluded: Bool) -> Bool {
+        !locked && active && !hidden && !windowOccluded
+    }
+
+    static func verifyVisibilityRules() -> Bool {
+        isAppVisible(locked: false, active: true, hidden: false, windowOccluded: false)
+            && !isAppVisible(locked: true, active: true, hidden: false, windowOccluded: false)
+            && !isAppVisible(locked: false, active: false, hidden: false, windowOccluded: false)
+            && !isAppVisible(locked: false, active: true, hidden: true, windowOccluded: false)
+            && !isAppVisible(locked: false, active: true, hidden: false, windowOccluded: true)
+    }
+
+    private func currentWindowVisible(locked: Bool) -> Bool {
+        guard let window = MacWindow.shared.web?.window else { return false }
+        let shown = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        return Self.isAppVisible(locked: locked, active: NSApp.isActive, hidden: NSApp.isHidden, windowOccluded: !shown)
     }
 
     @objc private func pause(_ notification: Notification) {
@@ -141,7 +161,8 @@ struct BuildIdentity: Codable {
     @objc private func resume(_ notification: Notification) {
         let locked = checklistSessionLocked() == 1
         MacWindow.shared.send?(locked ? 20 : 21, nil, 0)
-        if !locked { MacWindow.shared.send?(23, nil, 0) }
+        let visible = currentWindowVisible(locked: locked)
+        MacWindow.shared.send?(visible ? 23 : 22, nil, 0)
     }
 
     @objc private func occluded(_ notification: Notification) {
@@ -150,8 +171,9 @@ struct BuildIdentity: Codable {
 
     @objc private func occlusionChanged(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
-              window === MacWindow.shared.web?.window else { return }
-        let visible = window.occlusionState.contains(.visible) && NSApp.isActive && !NSApp.isHidden
+              window === MacWindow.shared.web?.window,
+              window.isKeyWindow || NSApp.keyWindow == nil else { return }
+        let visible = currentWindowVisible(locked: checklistSessionLocked() == 1)
         MacWindow.shared.send?(visible ? 23 : 22, nil, 0)
     }
 }
@@ -187,6 +209,7 @@ public func checklistSessionLocked() -> Int32 {
         let stale = BuildIdentity(number: 2, source: previous.source)
         guard preview.releases == 2, current.number == 2,
               (0...1).contains(checklistReduceMotion()),
+              DesktopLifecycle.verifyVisibilityRules(),
               (try? BuildIdentity.check(info, icon: false, previous: previous)) == nil,
               (try? BuildIdentity.check(info, icon: true, previous: stale)) == nil,
               (try? BuildIdentity.check(info.filter { $0.key != "NSLocalNetworkUsageDescription" },

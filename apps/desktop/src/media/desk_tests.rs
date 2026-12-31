@@ -229,3 +229,67 @@ fn change_event_script_and_sse_filter_are_scoped_and_sanitized() {
         json!({"project_id": "media-p", "entity_kind": "policy", "entity_id": "pol-1"}).to_string();
     assert_eq!(events::media_change_project(&policy_frame), None);
 }
+
+#[test]
+fn non_definitive_and_unknown_4xx_replies_keep_round_desk_locked() {
+    let mut desk = RoundDesk::default();
+    let (win, cmd) = (Uuid::new_v4(), Uuid::new_v4());
+    let args = decision_args("i-1", 2);
+    desk.acquire_command(win, Some("media-p"), "media_decide", cmd, &args)
+        .unwrap();
+
+    for (status, body) in [
+        (
+            409,
+            json!({"command_outcome": "unknown", "error": {"code": "OPERATION_INTERRUPTED"}}),
+        ),
+        (
+            409,
+            json!({"command_outcome": "unknown", "error": {"code": "REVISION_CONFLICT"}}),
+        ),
+        (
+            401,
+            json!({"command_outcome": "rejected", "error": {"code": "UNAUTHORIZED"}}),
+        ),
+        (
+            403,
+            json!({"command_outcome": "rejected", "error": {"code": "FORBIDDEN"}}),
+        ),
+        (409, json!({"error": {"code": "UNRECOGNIZED_4XX"}})),
+    ] {
+        let reply = TransportReply {
+            status,
+            content_type: "application/json".into(),
+            etag: None,
+            body: Some(body.to_string()),
+        };
+        assert!(desk.finish_command(cmd, Some(&reply)).is_none());
+        assert_eq!(desk.pending_count(), 1);
+    }
+
+    // Explicit rejected outcome settles lock and broadcasts.
+    let rejected = TransportReply {
+        status: 409,
+        content_type: "application/json".into(),
+        etag: None,
+        body: Some(
+            json!({"command_outcome": "rejected", "error": {"code": "MEDIA_NOT_INSPECTED"}})
+                .to_string(),
+        ),
+    };
+    assert!(desk.finish_command(cmd, Some(&rejected)).is_some());
+    assert_eq!(desk.pending_count(), 0);
+
+    // 410 COMMAND_RESULT_EXPIRED also settles lock cleanly.
+    let cmd2 = Uuid::new_v4();
+    desk.acquire_command(win, Some("media-p"), "media_decide", cmd2, &args)
+        .unwrap();
+    let expired = TransportReply {
+        status: 410,
+        content_type: "application/json".into(),
+        etag: None,
+        body: Some(json!({"error": {"code": "COMMAND_RESULT_EXPIRED"}}).to_string()),
+    };
+    assert!(desk.finish_command(cmd2, Some(&expired)).is_some());
+    assert_eq!(desk.pending_count(), 0);
+}

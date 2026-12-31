@@ -132,6 +132,7 @@ impl Navigation {
 pub struct Page {
     pub clipboard: Option<capabilities::Clipboard>,
     pub updater: crate::updater::Updater,
+    pub capabilities: BridgeCapabilities,
     pub bridge: DesktopBridge,
     pub state: Arc<State>,
     pub worker: crate::runtime::Queue,

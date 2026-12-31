@@ -94,11 +94,37 @@ pub(super) struct TrackedCommand {
     pub observed_change: ObservedChange,
 }
 
+const MEDIA_REFUSAL_CODES: &[&str] = &[
+    "MEDIA_ROUND_CLOSED",
+    "MEDIA_MANIFEST_CHANGED",
+    "MEDIA_BASIS_CHANGED",
+    "MEDIA_CONTEXT_ATTENTION",
+    "MEDIA_CONTEXT_CHANGED",
+    "REVISION_CONFLICT",
+    "INVALID_INPUT",
+];
+
 pub(super) fn is_definitive_reply(status: u16, body: Option<&Value>) -> bool {
-    let ok_done = status < 300 && body.is_some_and(|v| v["status"] == "succeeded");
-    let client_refusal =
-        (400..500).contains(&status) && body.is_some_and(|v| v["error"]["code"].is_string());
-    ok_done || client_refusal
+    let Some(body) = body else {
+        return false;
+    };
+    if status < 300 {
+        return body["status"] == "succeeded";
+    }
+    if status == 410 {
+        return body["error"]["code"] == "COMMAND_RESULT_EXPIRED";
+    }
+    if !(400..500).contains(&status) || matches!(status, 401 | 403) {
+        return false;
+    }
+    let Some(code) = body["error"]["code"].as_str().filter(|c| !c.is_empty()) else {
+        return false;
+    };
+    let outcome = body["command_outcome"].as_str();
+    if outcome == Some("unknown") {
+        return false;
+    }
+    outcome == Some("rejected") || MEDIA_REFUSAL_CODES.contains(&code)
 }
 
 pub(super) fn extract_item_revs(args: &Value) -> HashMap<String, i64> {

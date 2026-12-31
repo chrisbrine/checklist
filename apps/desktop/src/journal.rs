@@ -49,6 +49,15 @@ impl Intent {
         ensure!(self.route != native::SAVE, "missing native admission");
         session.claims.check(&self)?;
         retention::check(&session.state, id)?;
+        if self.method()? == "media_bulk_apply" {
+            ensure!(id.get_version_num() == 4, "invalid reserved command ID");
+            return Ok(Pending {
+                intent: self,
+                command: id,
+                admission: String::new(),
+                receipt: None,
+            });
+        }
         let admission = admit(session.authorized(session.post("/v1/command-admissions"))).await?;
         Ok(Pending {
             intent: self,
@@ -130,54 +139,70 @@ impl Pending {
         session.challenge(&fields).await
     }
 
+    fn admission_proof(&self, method: &str) -> Result<Option<&str>> {
+        if method == "media_bulk_apply" {
+            return Ok(None);
+        }
+        ensure!(!self.admission.is_empty(), "missing command admission");
+        Ok(Some(self.admission.as_str()))
+    }
+
     async fn execute(&self, session: &Session, id: Uuid) -> Result<TransportReply> {
         if self.intent.route == native::SAVE {
             return self.save_reference(session, id).await;
         }
-        if grants::applies(self.intent.method()?) {
+        let method = self.intent.method()?;
+        if grants::applies(method) {
             return self.grant(session, id).await;
         }
         let fields = session.claims.authorize(&self.intent)?;
-        let args = &fields;
-        let e = self.challenge(session, args).await?;
-        let project_id = self.intent.project.as_deref();
-        let command_id = self.command;
-        let admission_proof = Some(self.admission.as_str());
-        let envelope = Some(&e);
-        let transport = &session.transport;
-        let reply = if self.intent.route.starts_with('/') {
-            transport
-                .execute_http_write(&OwnerHttpWriteInput {
-                    path: &crate::runtime::native_path(&self.intent.route)?,
-                    project_id,
-                    args,
-                    command_id,
-                    admission_proof,
-                    envelope,
-                })
-                .await?
-        } else {
-            transport
-                .execute_command(&OwnerCommandInput {
-                    method: &self.intent.route,
-                    project_id,
-                    args,
-                    command_id,
-                    admission_proof,
-                    envelope,
-                })
-                .await?
-        };
+        let e = self.challenge(session, &fields).await?;
+        let admission_proof = self.admission_proof(method)?;
+        let reply = self.dispatch(session, &fields, admission_proof, &e).await?;
         let mut reply = self.verify(reply, id)?;
         session.claims.receipt(&self.intent, &mut reply)?;
         Ok(reply)
     }
 
+    async fn dispatch(
+        &self,
+        session: &Session,
+        args: &Value,
+        admission_proof: Option<&str>,
+        envelope: &Envelope,
+    ) -> Result<TransportReply> {
+        let (project_id, command_id, envelope) =
+            (self.intent.project.as_deref(), self.command, Some(envelope));
+        if self.intent.route.starts_with('/') {
+            let path = crate::runtime::native_path(&self.intent.route)?;
+            let input = OwnerHttpWriteInput {
+                path: &path,
+                project_id,
+                args,
+                command_id,
+                admission_proof,
+                envelope,
+            };
+            return Ok(session.transport.execute_http_write(&input).await?);
+        }
+        let input = OwnerCommandInput {
+            method: &self.intent.route,
+            project_id,
+            args,
+            command_id,
+            admission_proof,
+            envelope,
+        };
+        Ok(session.transport.execute_command(&input).await?)
+    }
+
     fn verify(&self, mut reply: TransportReply, id: Uuid) -> Result<TransportReply> {
         let mut value: Value =
             serde_json::from_str(reply.body.as_deref().context("missing receipt")?)?;
-        let outcome = known_outcome(&value, self.command).context("unconfirmed receipt")?;
-        let status = match outcome {
+        let outcome = known_outcome(&value, self.command)
+            .context("unconfirmed receipt")?
+            .to_owned();
+        let status = match outcome.as_str() {
             "succeeded" | "committed" => "succeeded",
             "accepted" => "queued",
             _ => "failed",
@@ -188,7 +213,7 @@ impl Pending {
         );
         let result = self.result(value["data"].take(), status, id)?;
         let page = if status == "failed" {
-            json!({"error":{"code":value["error"]["code"]}})
+            json!({"command_id": id, "command_outcome": outcome, "error": {"code": value["error"]["code"]}})
         } else {
             json!({"command_id":id,"status":status,"proof_kind":"owner_device","result":result})
         };
@@ -245,4 +270,43 @@ pub async fn recover(
         }
     }
     Ok(())
+}
+
+pub(crate) struct CommandRecord {
+    pub server_id: Uuid,
+    pub project: Option<String>,
+    pub method: String,
+    pub settled: bool,
+}
+
+pub(crate) fn lookup(state: &crate::state::State, page_id: Uuid) -> Result<Option<CommandRecord>> {
+    let records: Records = state.load(JOURNAL)?.unwrap_or_default();
+    let Some(row) = records.get(&page_id) else {
+        return Ok(None);
+    };
+    Ok(Some(CommandRecord {
+        server_id: row.command,
+        project: row.intent.project.clone(),
+        method: row.intent.method()?.to_owned(),
+        settled: row.receipt.is_some(),
+    }))
+}
+
+pub(crate) fn sync_receipt(
+    session: &Session,
+    page_id: Uuid,
+    server_reply: TransportReply,
+) -> Result<()> {
+    let mut records: Records = session.state.load(JOURNAL)?.unwrap_or_default();
+    let Some(row) = records.get_mut(&page_id) else {
+        return Ok(());
+    };
+    if row.receipt.is_some() {
+        return Ok(());
+    }
+    let mut verified = row.verify(server_reply, page_id)?;
+    session.claims.receipt(&row.intent, &mut verified)?;
+    row.receipt = Some(verified);
+    row.admission.clear();
+    retention::save(&session.state, &mut records, page_id)
 }

@@ -91,7 +91,7 @@ impl Manager {
         let view = proxy.1;
         let bridge = DesktopBridge::new(
             view,
-            caps,
+            caps.clone(),
             self.scope.clone(),
             self.shared.current.borrow().clone(),
             Arc::new(hooks),
@@ -99,6 +99,7 @@ impl Manager {
         let (subscription, rx) = tokio::sync::watch::channel(false);
         Ok(Page {
             clipboard,
+            capabilities: caps,
             bridge,
             updater: self.updater.clone(),
             state: self.state.clone(),
@@ -147,7 +148,17 @@ impl Manager {
         signal: &Signal,
     ) -> Result<Option<(String, String)>> {
         match signal {
-            Signal::Frame(frame) => Ok(crate::events::media_change_project(frame)),
+            Signal::Frame(frame) => {
+                if frame.event == "reset" {
+                    self.media.invalidate_all_dwells();
+                    return Ok(None);
+                }
+                let live = crate::events::media_change_project(frame);
+                if let Some((project, round_id)) = &live {
+                    self.media.invalidate_round_item(project, round_id, None);
+                }
+                Ok(live)
+            }
             Signal::Scope(projects) => {
                 self.scope.replace_projects(projects.clone())?;
                 self.media.retain_projects(projects);
@@ -160,13 +171,13 @@ impl Manager {
     pub(super) fn handle_window_event(&mut self, window_id: WindowId, event: WindowEvent<'_>) {
         match event {
             WindowEvent::Focused(focused) => {
-                self.sync_visibility(window_id, Some(focused), false);
+                self.sync_visibility(window_id, Some(focused), None);
                 if focused && !self.smoke && !self.shared.link.borrow().online() {
                     self.shared.wake(crate::platform::lifecycle::locked());
                 }
             }
             WindowEvent::Resized(size) => {
-                self.sync_visibility(window_id, None, size.width == 0 || size.height == 0);
+                self.sync_visibility(window_id, None, Some(size));
             }
             WindowEvent::Destroyed => {
                 if let Some(w) = self.windows.get(&window_id) {
@@ -191,35 +202,67 @@ impl Manager {
         Ok(())
     }
 
-    pub(super) fn sync_visibility(&self, id: WindowId, focused: Option<bool>, zero_size: bool) {
+    pub(super) fn sync_visibility(
+        &self,
+        id: WindowId,
+        focused: Option<bool>,
+        resized: Option<tao::dpi::PhysicalSize<u32>>,
+    ) {
         let Some(w) = self.windows.get(&id) else {
             return;
         };
-        let mut vis = window_visibility(&w.win, zero_size);
+        let mut vis = window_visibility(&w.win, resized);
         if let Some(focused) = focused {
             vis.focused = focused;
         }
-        self.media
+        let resumed = self
+            .media
             .set_window_visibility(w.gui.page.bridge.view(), vis);
+        self.schedule_view_timers(&w.gui.page.proxy, resumed);
     }
 
     pub(super) fn tick_window_dwell(&self, id: WindowId, view: Uuid) {
         if let Some(w) = self.windows.get(&id) {
-            self.media
-                .set_window_visibility(view, window_visibility(&w.win, false));
+            let resumed = self
+                .media
+                .set_window_visibility(view, window_visibility(&w.win, None));
+            self.schedule_view_timers(&w.gui.page.proxy, resumed);
         }
         self.media.tick_dwells();
+    }
+
+    pub(super) fn schedule_dwell_timers(&self, deadlines: Vec<(Uuid, Duration)>) {
+        for (view, delay) in deadlines {
+            if let Some(w) = self
+                .windows
+                .values()
+                .find(|w| w.gui.page.bridge.view() == view)
+            {
+                self.schedule_view_timers(&w.gui.page.proxy, vec![delay]);
+            }
+        }
+    }
+
+    fn schedule_view_timers(&self, proxy: &Proxy, deadlines: Vec<Duration>) {
+        for delay in deadlines {
+            let target = proxy.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let _ = target.send_event(Signal::DwellTick);
+            });
+        }
     }
 }
 
 pub(super) fn window_visibility(
     win: &Window,
-    zero_size: bool,
+    resized: Option<tao::dpi::PhysicalSize<u32>>,
 ) -> crate::media::dwell::WindowVisibility {
-    crate::media::dwell::WindowVisibility {
-        visible: win.is_visible(),
-        focused: win.is_focused(),
-        occluded: false,
-        minimized: win.is_minimized() || zero_size,
-    }
+    let size = resized.unwrap_or_else(|| win.inner_size());
+    crate::media::dwell::WindowVisibility::from_flags(
+        win.is_visible(),
+        win.is_focused(),
+        win.is_minimized(),
+        size.width == 0 || size.height == 0,
+    )
 }

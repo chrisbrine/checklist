@@ -17,13 +17,20 @@ use uuid::Uuid;
 pub struct VerifyStillJob {
     pub view: Uuid,
     pub key: CreditKey,
+    pub cached_motion: Option<MotionKind>,
     pub media: MediaHub,
     pub proxy: Proxy,
 }
 
 impl VerifyStillJob {
     pub async fn run(self, session: &Session) -> Result<Value> {
-        let verified_motion = verify_target_and_bytes(session, &self.key).await.ok();
+        let verified_motion = match self.cached_motion {
+            Some(motion) => verify_item_record(session, &self.key)
+                .await
+                .ok()
+                .map(|()| motion),
+            None => verify_target_and_bytes(session, &self.key).await.ok(),
+        };
         let verified = verified_motion.is_some();
         let deadline = self
             .media
@@ -101,7 +108,7 @@ async fn release_media_lease(session: &Session, project_id: &str, lease_id: &str
     Ok(())
 }
 
-async fn verify_item_record(session: &Session, key: &CreditKey) -> Result<()> {
+pub(crate) async fn verify_item_record(session: &Session, key: &CreditKey) -> Result<()> {
     let mut url = reqwest::Url::parse("https://localhost/v1/queries/media_item_get")?;
     url.query_pairs_mut()
         .append_pair("project_id", &key.project_id)

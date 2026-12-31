@@ -4,7 +4,7 @@ use super::{
     intake_files::inspect_files,
     intake_fixture::PROJECT,
     intake_tls::spawn_fixture,
-    verify::verify_target_and_bytes,
+    verify::{verify_item_record, verify_target_and_bytes},
 };
 use crate::capabilities::{Request as CapRequest, Work};
 use checklist_desktop_core::{DesktopScope, PageProject, SurfaceKind};
@@ -168,4 +168,10 @@ async fn verify_still_checks_sha256_revision_and_releases_lease() {
     let mut wrong_rev = key.clone();
     wrong_rev.revision = 99;
     assert!(verify_target_and_bytes(&session, &wrong_rev).await.is_err());
+
+    // Cached-bytes path verifies authoritative item.revision without acquiring a media lease.
+    mock.lock().unwrap().lease_released = false;
+    verify_item_record(&session, &key).await.unwrap();
+    assert!(!mock.lock().unwrap().lease_released);
+    assert!(verify_item_record(&session, &wrong_rev).await.is_err());
 }
