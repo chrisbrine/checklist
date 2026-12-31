@@ -191,6 +191,10 @@ Media target selection comes from either a visible exact ticket attachment or a 
 
 ### Long lists
 
+Switching tabs, covering a window or returning to the app keeps the visible ticket grid, toolbar, selection, expanded Triages and scroll position mounted on web and desktop. A background check updates changed rows in place. A removal or a change in grouping still reconciles the list. A page that has closed, such as Agents, releases its controls once and cannot clear the next page.
+
+When moving between screens inside Checklist, each window remembers the last ticket list for All Tickets and each project in page memory, up to eight recent views and 8 MiB of serialized view data in total. Returning to the same query restores the loaded pages, filters, expanded groups and scroll position while checking for updates. An explicit query takes precedence. A relevant live invalidation, project access refresh, session reset or page teardown discards saved views. No ticket data or search text is saved to disk by this feature.
+
 A list loads 50 rows at a time while the owner scrolls (CL-881). A background read after a live change, a return to the page or a retry keeps all loaded pages and the owner's place:
 
 - Every cursor belongs to one state of the data. So the first page tells whether anything changed: when it leads to the known cursor, all loaded pages are current, and nothing more is read.

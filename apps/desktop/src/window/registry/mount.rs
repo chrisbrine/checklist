@@ -173,7 +173,7 @@ impl Manager {
             WindowEvent::Focused(focused) => {
                 self.sync_visibility(window_id, Some(focused), None);
                 if focused && !self.smoke && !self.shared.link.borrow().online() {
-                    self.shared.wake(crate::platform::lifecycle::locked());
+                    self.shared.activate(crate::platform::lifecycle::locked());
                 }
             }
             WindowEvent::Resized(size) => {

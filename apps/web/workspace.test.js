@@ -298,6 +298,26 @@ test("invalidates hidden cached views but keeps visible ones for covered 304s", 
   assert.ok(cache.get(unrelated));
 });
 
+test("recent ticket views are bounded, consumed once and discarded on changes or session loss", () => {
+  const cache = new ProjectionCache("v");
+  const save = id => cache.rememberTickets(id, {filters: {text: "private"}, page: {
+    loadedPaths: [id ? paths.tickets(id, {}, null) : paths.allTickets({}, null)],
+  }});
+  for (let i = 0; i < 9; i++) save("p" + i);
+  assert.equal(cache.ticketFilters("p0"), undefined);
+  assert.equal(cache.takeTickets("p8").filters.text, "private");
+  assert.equal(cache.takeTickets("p8"), undefined);
+  save(project);
+  save(null);
+  const batch = {all: false, changes: new Map([[selector, changeClasses({projection: "tickets"})]])};
+  cache.invalidate(info => affects(batch, info));
+  assert.equal(cache.takeTickets(project), undefined);
+  assert.equal(cache.takeTickets(null), undefined);
+  assert.ok(cache.ticketFilters("p7"));
+  cache.clear();
+  assert.equal(cache.takeTickets("p7"), undefined);
+});
+
 test("backs off between one and ten seconds", () => {
   const backoff = new Backoff();
   assert.deepEqual(Array.from({length: 6}, () => backoff.next()), [1000, 2000, 4000, 8000, 10000, 10000]);

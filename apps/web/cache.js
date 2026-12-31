@@ -6,6 +6,7 @@ export const maxEntries = 64;
 export const maxBytes = 24 * 1024 * 1024;
 export const maxFacetProjects = 16;
 const auxLimits = {maxEntries: 4, maxBytes: 4 * 1024 * 1024};
+const placeLimits = {maxEntries: 8, maxBytes: 8 * 1024 * 1024};
 const strongTag = /^"[\x21\x23-\x7e]*"$/;
 const deltaOnlyClasses = new Set(["tickets", "triages", "epics", "history"]);
 const facetKeys = ["statuses", "tags", "epics", "triages"];
@@ -16,6 +17,7 @@ const utf16Bytes = (text, wireBytes) => Math.max(wireBytes, typeof text === "str
 export class ProjectionCache {
   #primary = {map: new Map(), bytes: 0, heapBytes: 0, maxEntries, maxBytes};
   #aux = {map: new Map(), bytes: 0, heapBytes: 0, ...auxLimits};
+  #places = new Map();
   #stats = emptyStats();
   /** How often the server has answered a read. A page that fails without a further answer has lost the server and not one list. */
   answers = 0;
@@ -43,6 +45,30 @@ export class ProjectionCache {
 
   get(path) { return this.#touch(this.#primary, this.key(path)); }
   getAux(path) { return this.#touch(this.#aux, this.key(path)); }
+
+  /** Per-window view state, never a validator or a substitute for reading the current list. */
+  rememberTickets(project, view) {
+    this.#places.delete(project);
+    const path = view.page.loadedPaths[0];
+    const bytes = 2 * JSON.stringify(view).length;
+    if (!path || bytes > placeLimits.maxBytes) return;
+    this.#places.set(project, {view, bytes, path, info: describe(path)});
+    let total = 0;
+    for (const entry of this.#places.values()) total += entry.bytes;
+    for (const [key, entry] of this.#places) {
+      if (this.#places.size <= placeLimits.maxEntries && total <= placeLimits.maxBytes) break;
+      this.#places.delete(key);
+      total -= entry.bytes;
+    }
+  }
+
+  ticketFilters(project) { return this.#places.get(project)?.view.filters; }
+  takeTickets(project) {
+    const view = this.#places.get(project)?.view;
+    this.#places.delete(project);
+    return view;
+  }
+  forgetTickets() { this.#places.clear(); }
 
   /** Remember one permitted representation for the current session generation. */
   put(path, etag, text, bytes, generation = this.sessionGeneration) {
@@ -91,6 +117,9 @@ export class ProjectionCache {
 
   /** Forget entries whose route matches `predicate(info, path)`, except the kept normalized paths. */
   invalidate(predicate, keep = new Set()) {
+    for (const [project, {info, path}] of this.#places) {
+      if (predicate(info, path)) this.#places.delete(project);
+    }
     for (const bucket of [this.#primary, this.#aux]) {
       for (const [key, entry] of [...bucket.map]) {
         if (!keep.has(normalize(entry.path)) && predicate(entry.info, entry.path)) this.#remove(bucket, key);
@@ -100,6 +129,7 @@ export class ProjectionCache {
 
   /** Drop everything and start a new session generation. */
   clear() {
+    this.forgetTickets();
     this.#primary.map.clear(); this.#primary.bytes = this.#primary.heapBytes = 0;
     this.#aux.map.clear(); this.#aux.bytes = this.#aux.heapBytes = 0;
     this.#stats = emptyStats();

@@ -23,6 +23,7 @@ extern "C" fn action(code: i32, data: *const u8, len: usize) {
         8 => Action::Clipboard,
         20 | 21 => Action::Lifecycle(code == 20),
         22 | 23 => Action::Occlusion(code == 22),
+        24 => Action::Activated,
         6 | 7 => return alert_action(code, data, len),
         10..=15 => return PERMISSION.store(code - 10, Ordering::Release),
         _ => return,

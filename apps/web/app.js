@@ -135,6 +135,7 @@ export class App {
   /** Adopt the bootstrap project list; restores last UI location on initial boot when still granted. */
   adopt(projects, preserve, hasIntegrations = null) {
     const {state} = this;
+    this.cache.forgetTickets();
     const nextHas = typeof hasIntegrations === "boolean" ? hasIntegrations : Boolean(state.hasIntegrations), before = state.projects;
     state.projects = projects;
     syncAllowedProjects(this.core, projects.map(p => p.id));
@@ -161,6 +162,7 @@ export class App {
   /** Replace the project list after a live change; leave a project that is no longer granted. */
   applyProjects(projects) {
     const {state} = this;
+    this.cache.forgetTickets();
     const missing = state.surface === "project" && !projects.some(project => project.id === state.project);
     const before = state.projects, previous = new Map(before.map(p => [p.id, p.name]));
     state.projects = projects;
@@ -299,18 +301,24 @@ export class App {
     if (open) this.#maybeLoadTriage(triage);
   }
 
-  /** Explicit navigation: reset paging and selection, persist nav, then move focus to the new heading. */
-  go(nav) {
+  #move(nav, moved) {
     const {state} = this;
-    const moved = nav.surface !== state.surface || (nav.project ?? null) !== state.project;
-    state.surface = nav.surface;
-    state.project = nav.project ?? null;
-    Object.assign(state, {tab: nav.tab ?? "tickets", ...mediaPlace(nav)});
-    if (moved || nav.filters) state.filters = {...defaultFilters(), ...nav.filters};
+    Object.assign(state, {surface: nav.surface, project: nav.project ?? null, tab: nav.tab ?? "tickets", ...mediaPlace(nav)});
+    const tickets = state.surface === "all" || (state.surface === "project" && state.tab === "tickets");
+    const saved = tickets && moved ? this.cache.ticketFilters(state.project) : null;
+    if (moved || nav.filters) state.filters = {...defaultFilters(), ...(nav.filters ?? saved)};
     if (moved) {
       state.expanded.clear();
       state.sessions.clear();
     }
+  }
+
+  /** Save the departing ticket list before switching the shared pane to a new destination. */
+  go(nav) {
+    const {state} = this;
+    const moved = nav.surface !== state.surface || (nav.project ?? null) !== state.project;
+    if (moved || state.tab !== (nav.tab ?? "tickets")) this.main.rememberList();
+    this.#move(nav, moved);
     state.selected = null;
     this.detail.clear();
     this.persistNav();

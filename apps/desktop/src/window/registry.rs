@@ -139,27 +139,40 @@ impl Manager {
             Input::Page(_, _, Signal::Timeout) => {
                 anyhow::bail!("smoke timeout at window {}", self.checks.phase())
             }
-            Input::Native(Action::Notify(notice, request)) => {
+            Input::Native(action) => return self.native_action(target, action),
+            Input::Page(id, view, signal) => {
+                return self.page_signal(target, id, view, signal);
+            }
+        }
+        Ok(false)
+    }
+
+    fn native_action(&mut self, target: &Target, action: Action) -> Result<bool> {
+        match action {
+            Action::Notify(notice, request) => {
                 if self.scope.allows_project(notice.project_id.as_deref()) {
                     let _ = crate::settings::post(&self.state, &notice, request);
                 }
             }
-            Input::Native(Action::Lifecycle(locked)) => {
+            Action::Lifecycle(locked) => {
                 let resumed = self.media.set_host_state(Some(locked), None);
                 self.schedule_dwell_timers(resumed);
                 self.shared.wake(locked);
             }
             #[cfg(checklist_mac_bundle)]
-            Input::Native(Action::Occlusion(occluded)) => {
+            Action::Activated => {
+                let resumed = self.media.set_host_state(Some(false), None);
+                self.schedule_dwell_timers(resumed);
+                self.shared.activate(false);
+            }
+            #[cfg(checklist_mac_bundle)]
+            Action::Occlusion(occluded) => {
                 let resumed = self.media.set_host_state(None, Some(occluded));
                 self.schedule_dwell_timers(resumed);
             }
-            Input::Native(Action::Connection(issue)) => self.connection(issue)?,
-            Input::Native(Action::Quit) => return self.quit(),
-            Input::Native(action) => self.create(target, action, None)?,
-            Input::Page(id, view, signal) => {
-                return self.page_signal(target, id, view, signal);
-            }
+            Action::Connection(issue) => self.connection(issue)?,
+            Action::Quit => return self.quit(),
+            action => self.create(target, action, None)?,
         }
         Ok(false)
     }

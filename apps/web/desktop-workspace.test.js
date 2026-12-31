@@ -1,7 +1,27 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {captureFields, restoreFields} from "./desktop-capture.js";
-import {floating, rememberRoute, shortcutValue, supported, verifyWorkspace} from "./desktop-workspace.js";
+import {floating, installWindows, rememberRoute, shortcutValue, supported, verifyWorkspace} from "./desktop-workspace.js";
+
+test("refocusing a desktop window only resizes the list when zoom changed", async t => {
+  let zoom = 100, resizes = 0;
+  const style = new Map();
+  globalThis.document = {documentElement: {style: {getPropertyValue: key => style.get(key), setProperty: (k, v) => style.set(k, v)}}, addEventListener() {}};
+  globalThis.window = new EventTarget();
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  window.checklistDesktop = {capabilities: {capabilities: ["workspaces"]}, request: async () => ({settings: {zoom}})};
+  window.addEventListener("resize", () => { resizes++; });
+  installWindows({notify: assert.fail});
+  await Promise.resolve();
+  window.dispatchEvent(new Event("focus"));
+  await Promise.resolve();
+  assert.equal(resizes, 1);
+  zoom = 125;
+  window.dispatchEvent(new Event("focus"));
+  await Promise.resolve();
+  assert.equal(resizes, 2);
+  assert.equal(style.get("--text-scale"), "1.25");
+});
 
 test("desktop-only controls stay hidden on the Web and capture never replaces the workspace route", async () => {
   const places = [];

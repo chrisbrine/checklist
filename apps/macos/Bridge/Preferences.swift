@@ -139,12 +139,21 @@ struct BuildIdentity: Codable {
         !locked && active && !hidden && !windowOccluded
     }
 
+    private static func resumeCode(_ name: Notification.Name, locked: Bool) -> Int32 {
+        if locked { return 20 }
+        return name == NSApplication.didBecomeActiveNotification ? 24 : 21
+    }
+
     static func verifyVisibilityRules() -> Bool {
         isAppVisible(locked: false, active: true, hidden: false, windowOccluded: false)
             && !isAppVisible(locked: true, active: true, hidden: false, windowOccluded: false)
             && !isAppVisible(locked: false, active: false, hidden: false, windowOccluded: false)
             && !isAppVisible(locked: false, active: true, hidden: true, windowOccluded: false)
             && !isAppVisible(locked: false, active: true, hidden: false, windowOccluded: true)
+            && resumeCode(NSApplication.didBecomeActiveNotification, locked: false) == 24
+            && resumeCode(NSApplication.didBecomeActiveNotification, locked: true) == 20
+            && resumeCode(NSWorkspace.didWakeNotification, locked: false) == 21
+            && resumeCode(.init("com.apple.screenIsUnlocked"), locked: false) == 21
     }
 
     private func currentWindowVisible(locked: Bool) -> Bool {
@@ -160,7 +169,7 @@ struct BuildIdentity: Codable {
 
     @objc private func resume(_ notification: Notification) {
         let locked = checklistSessionLocked() == 1
-        MacWindow.shared.send?(locked ? 20 : 21, nil, 0)
+        MacWindow.shared.send?(Self.resumeCode(notification.name, locked: locked), nil, 0)
         let visible = currentWindowVisible(locked: locked)
         MacWindow.shared.send?(visible ? 23 : 22, nil, 0)
     }

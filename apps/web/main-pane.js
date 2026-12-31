@@ -14,13 +14,14 @@ import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
 import {activeScrollBox} from "./row-heights.js";
 import {paneApplyFilter, paneCloseDetail, paneFlushHeld, panePreviewTicket, paneSelectById, paneStepTicket, wireTicketPane} from "./ticket-select.js";
-import {rememberVisibleAnchor} from "./ticket-stability.js";
+import {rememberVisibleAnchor, scrollBoxTo} from "./ticket-stability.js";
 import {adoptTicketWindow, readTicketWindow} from "./ticket-window.js";
 import {reportDesktopView, saveTicketsPlace, defaultRowFields, restoreTicketsPlace, schedulePlaceSave} from "./ticket-views.js";
 import {commitTicketUpdate, defaultRowHeight, virtualThreshold} from "./tickets-view.js";
 import {rootFontPx} from "./web-helpers.js";
 
 const maxAutoFills = 12, preloadMarginPx = 450, anchorIdleMs = 140;
+const checkingList = "Checking for updates…";
 
 /** The middle list pane: one surface at a time with accumulated live infinite-scroll pagination and shared T2 controls. */
 export class MainPane {
@@ -149,6 +150,29 @@ export class MainPane {
     saveTicketsPlace(this);
   }
 
+  rememberList() {
+    const {state, cache} = this.app;
+    if (this.page?.kind !== "tickets" || this.#listed !== placeOf(state) || !canReadList(state, "tickets")) return;
+    cache.rememberTickets(state.project, {
+      place: this.#listed, page: this.held.pending ?? this.page, filters: state.filters,
+      expanded: [...state.expanded], top: activeScrollBox(ui.main)?.scrollTop ?? 0, activeRow: this.activeRowKey,
+    });
+  }
+
+  #restoreList() {
+    const {state, cache} = this.app, saved = cache.takeTickets(state.project);
+    if (!saved || saved.place !== placeOf(state) || this.windowTurn) return false;
+    this.#listed = saved.place;
+    this.page = saved.page;
+    this.activeRowKey = saved.activeRow;
+    state.expanded = new Set(saved.expanded);
+    this.render("enter");
+    scrollBoxTo(activeScrollBox(ui.main), saved.top);
+    if (saved.top && this.orderedTickets.length > virtualThreshold) this.render("scroll");
+    setStatus(checkingList, true);
+    return true;
+  }
+
   async #restoreWindow() {
     const snapshot = await this.app.run(this.lane, signal => readTicketWindow(this.app, signal));
     adoptTicketWindow(this.app, snapshot);
@@ -165,10 +189,25 @@ export class MainPane {
     this.#name(current);
     if (mode !== "passive") this.#resetBeforeLoad();
     else if (document.hidden && this.page?.pagesLoaded > 1) return true;
+    return this.#loadList(current, mode);
+  }
+
+  async #loadList(current, mode) {
     if (!canReadList(this.app.state, current.kind)) { this.lane.abort(); return this.#failed(new Unavailable("tickets_read", false), mode); }
-    if (this.app.pages?.handles(current.kind)) return this.app.pages.load(this, current, mode);
+    if (this.app.pages?.handles(current.kind)) {
+      this.lane.abort();
+      return this.app.pages.load(this, current, mode);
+    }
     this.app.pages?.clear();
     if (current.kind === "rounds") return this.#rounds(mode);
+    if (current.kind === "tickets" && mode === "enter" && this.#restoreList()) {
+      try {
+        return await this.app.run(this.lane, s => this.#page(current, s, "passive"));
+      } catch (error) {
+        if (interrupted(error)) throw error;
+        return error;
+      }
+    }
     return this.app.run(this.lane, s => current.kind === "integrations" ? loadIntegrations(this, s, mode) : this.#page(current, s, mode));
   }
 
@@ -251,7 +290,7 @@ export class MainPane {
       this.readError = null;
       if (mode === "passive" && current.kind === "tickets" && this.page?.kind === "tickets"
           && commitTicketUpdate(this, hydrated, "passive", ui.list, announce, false)) {
-        this.#listed = placeOf(this.app.state); this.#planMore(); return true;
+        this.#listed = placeOf(this.app.state); this.#planMore(); this.app.unsay(checkingList); return true;
       }
       this.page = hydrated;
       if (this.#adoptSourceFilter(current)) return this.#page(this.#currentSpec(), signal, mode);
@@ -322,6 +361,7 @@ export class MainPane {
 
   #failed(error, mode) {
     if (interrupted(error)) throw error;
+    if (settledFailure(error)) this.app.cache.forgetTickets();
     const isPassive = mode === "passive" && !settledFailure(error), place = placeOf(this.app.state);
     if (isPassive && this.#listed === place) { this.readError = error; setStatus(failureText(error, true, "shown"), true); throw error; }
     this.clear(place);

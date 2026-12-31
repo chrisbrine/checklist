@@ -82,7 +82,19 @@ impl Shared {
     }
 
     pub fn wake(&self, locked: bool) {
+        self.update_link(locked, true);
+    }
+
+    // App activation retries an outage, but a healthy transport must keep its event stream.
+    pub fn activate(&self, locked: bool) {
+        self.update_link(locked, false);
+    }
+
+    fn update_link(&self, locked: bool, force_recheck: bool) {
         self.link.send_if_modified(|state| {
+            if !locked && !force_recheck && state.online() {
+                return false;
+            }
             let next = if locked {
                 Link::Paused(Issue::Locked)
             } else {
@@ -138,6 +150,25 @@ mod tests {
     use super::*;
     use crate::tests::storage;
     use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn activation_keeps_a_healthy_link_and_retries_a_paused_link() {
+        let shared = Shared::new(storage::connected(storage::profile()).await);
+        let link = shared.link.subscribe();
+        shared.activate(false);
+        assert!(!link.has_changed().unwrap());
+        shared.interrupt(Issue::Offline);
+        shared.activate(false);
+        assert_eq!(*link.borrow(), Link::Checking);
+        shared.activate(true);
+        assert_eq!(*link.borrow(), Link::Paused(Issue::Locked));
+        shared.activate(false);
+        assert_eq!(*link.borrow(), Link::Checking);
+        shared.reconnect().await;
+        assert!(link.borrow().online());
+        shared.wake(false);
+        assert_eq!(*link.borrow(), Link::Checking);
+    }
 
     #[tokio::test]
     async fn lock_interrupts_retry_and_wake_rechecks_bound_installation() {

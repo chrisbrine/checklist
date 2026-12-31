@@ -157,6 +157,7 @@ export class WorkspacePages {
       const hasWork = Boolean(this.#app.core?.decodeWorkspaceActivity), ports = this.#ports(), host = this.#host;
       if (host.can("received_shown")) ports.receivedShown = shown => host.ask("received_shown", shown).catch(() => {});
       this.#agents = new AgentsPage(this.#app, ports, {hasWork});
+      return this.#agents.enter(null);
     }
     return mode === "passive" ? this.#agents.load(mode) : this.#agents.enter(null);
   }
@@ -271,6 +272,7 @@ export class WorkspacePages {
 
   #teardownActive() {
     this.#agents?.clear();
+    this.#agents = null;
     this.#activity?.clear();
     this.#activity = null;
     this.#overview?.dispose();

@@ -22,7 +22,9 @@ export function shortcutValue(event) {
 }
 
 function scale(value) {
-  document.documentElement.style.setProperty("--text-scale", String(value / 100));
+  const {style} = document.documentElement, next = String(value / 100);
+  if (style.getPropertyValue("--text-scale") === next) return;
+  style.setProperty("--text-scale", next);
   invalidateLayoutCache();
   window.dispatchEvent(new Event("resize"));
 }

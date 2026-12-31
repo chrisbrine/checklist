@@ -916,8 +916,11 @@ commands. [Native handoff contract](api.md#codex-ticket-handoff)
   installation, revoked access or required pairing. It tries again after every
   other failure. A cut TLS handshake is an outage, not an untrusted certificate.
 - While the Mac is locked the app shows "Waiting for this Mac to unlock to
-  reconnect." Unlock, wake, app activation and Reconnect start the next attempt
-  at once. They also check an untrusted certificate again.
+  reconnect." Unlock, wake and Reconnect start the next attempt at once.
+  App activation also retries a paused connection, including a certificate
+  failure. Returning to a healthy window keeps its connection and ticket
+  list in place. The [shared list](web-client.md#long-lists) rechecks
+  visible data when the window comes back into view.
 - When the first connection fails because the server cannot be reached, the app
   tries again every 10 s until the owner edits the server address.
 - Use an ephemeral `URLSession` with shared HTTP caching disabled. Retain at

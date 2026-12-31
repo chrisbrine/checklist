@@ -25,10 +25,14 @@ function list(state) {
     revision: "1", archived: false, status_state: "mixed", status_name: null, member_count: "1",
     orchestrator: {label: "Reader", provider: "codex", current: true}};
   const member = {...ticket("Member"), id: "t-2", key: "AA-2", triage_id: triage.id, order: "2"};
+  const extra = Array.from({length: state.extra ?? 0}, (_, i) => ({kind: "ticket", ticket: {
+    ...ticket("Unchanged"), id: `t-${i + 3}`, key: `AA-${i + 3}`, order: String(i + 3),
+  }}));
+  const count = String(2 + extra.length);
   return {schema_version: 1, tickets_page: {project_id: project, has_more: false, next_cursor: null,
     facets: {statuses: [], tags: [], epics: [], triages: []},
-    counts: {scoped: "2", matched: "2", categories: [{category: "queued", count: "2"}]},
-    units: [{kind: "triage", triage}, {kind: "ticket", ticket: member}, {kind: "ticket", ticket: ticket(state.title)}]}};
+    counts: {scoped: count, matched: count, categories: [{category: "queued", count}]},
+    units: [{kind: "triage", triage}, {kind: "ticket", ticket: member}, {kind: "ticket", ticket: ticket(state.title)}, ...extra]}};
 }
 
 function reply(state, path) {
@@ -36,6 +40,8 @@ function reply(state, path) {
   switch (path) {
     case "/v1/workspace/bootstrap": return {data: {projects}, has_integrations: true, events_covered: true, event_cursor: "seed"};
     case "/v1/projects": return {data: {projects, has_more: false}};
+    case "/v1/agents/roster": return {data: {schema_version: 1, project_id: null, parent_id: null,
+      has_more: false, next_cursor: null, rows: [{project_id: project, id: "machine", label: "Test Mac", session_count: "1"}]}};
     case base + "/tickets": return {data: list(state)};
     case base + "/tickets/t-1": return {data: {schema_version: 1, item: {
       summary: ticket(state.title), brief: state.brief, acceptance: [], evidence: null,
@@ -69,7 +75,9 @@ function fixture() {
     const text = JSON.stringify(payload), etag = `"${createHash("sha256").update(text).digest("hex")}"`;
     const tag = request.headers["if-none-match"], status = tag === etag ? 304 : 200;
     state.requests.push({pathname, tag, status});
-    response.writeHead(status, {"Content-Type": "application/json", "Cache-Control": "no-store", ETag: etag}).end(status === 304 ? null : text);
+    const send = () => response.writeHead(status, {"Content-Type": "application/json", "Cache-Control": "no-store", ETag: etag}).end(status === 304 ? null : text);
+    if (state.delay && pathname === base + "/tickets") state.release = send;
+    else send();
     return true;
   };
   state.send = (projection, id = project, count = 1) => {
@@ -208,5 +216,71 @@ test("hidden tabs release the socket, recheck on return and reconnect from appli
   await until(() => live.cursors.length === 3);
   assert.equal(live.peak, 1);
   assert.equal(live.requests.filter(r => r.pathname.endsWith("/bootstrap")).length, 1);
+  assert.deepEqual(tab.problems, []);
+});
+
+test("after leaving Agents, returning to a visible tab keeps tickets mounted through revalidation", {skip}, async t => {
+  const {tab, live} = await open(t);
+  await tap(tab, "nav:agents");
+  await shown(tab, "#list", "Test Mac");
+  live.extra = 30;
+  await tap(tab, "project:" + project);
+  await shown(tab, "#list", "Unchanged");
+  await tab.run(() => document.querySelector('#list [data-key^="ticket:"]').click());
+  await shown(tab, "#detail-body", live.brief);
+  const snapshot = () => {
+    const grid = document.querySelector("#list [role=grid]");
+    const selected = grid?.querySelector('[aria-current="true"]');
+    const other = grid?.querySelectorAll('[data-key^="ticket:"]')[1];
+    const tools = document.querySelector("#toolbar").firstElementChild;
+    const main = document.querySelector("#main");
+    if (!window.before) { window.before = {grid, selected, other, tools}; main.scrollTop = 180; }
+    return [grid === before.grid, selected === before.selected, other === before.other, tools === before.tools,
+      selected?.innerText.includes("AA-1"), main.scrollTop];
+  };
+  const retained = [true, true, true, true, true, 180];
+  assert.deepEqual(await tab.run(snapshot), retained);
+  const {targetId} = await tab.send("Target.createTarget", {url: "about:blank", background: false});
+  await tab.until("tab hidden", () => document.hidden);
+  await until(() => live.open === 0);
+  live.delay = true;
+  live.title = "After";
+  await tab.send("Target.closeTarget", {targetId});
+  await tab.send("Page.bringToFront");
+  await until(() => live.release);
+  const pending = await tab.run(snapshot);
+  live.delay = false;
+  live.release();
+  assert.deepEqual(pending, retained);
+  await shown(tab, "#list", live.title);
+  assert.deepEqual(await tab.run(snapshot), retained);
+  await shown(tab, "#detail-body", live.brief);
+  live.extra = 0;
+  live.send("tickets");
+  await tab.until("removed rows leave", () => document.querySelectorAll('#list [data-key^="ticket:"]').length === 1);
+  assert.deepEqual(tab.problems, []);
+});
+
+test("returning from another screen restores the list immediately and refreshes it in place", {skip}, async t => {
+  const {tab, live} = await open(t);
+  live.extra = 30;
+  live.send("tickets");
+  await shown(tab, "#list", "Unchanged");
+  await tab.run(() => { document.querySelector("#main").scrollTop = 220; });
+  await tap(tab, "nav:agents");
+  await shown(tab, "#list", "Test Mac");
+  live.delay = true;
+  live.title = "Updated during navigation";
+  await tap(tab, "project:" + project);
+  await until(() => live.release);
+  const pending = await tab.run(() => {
+    window.returnedGrid = document.querySelector("#list [role=grid]");
+    return [returnedGrid?.innerText.includes("Before"), document.querySelector("#main").scrollTop];
+  });
+  live.delay = false;
+  live.release();
+  assert.deepEqual(pending, [true, 220]);
+  await shown(tab, "#list", live.title);
+  assert.equal(await tab.run(() => returnedGrid.isConnected && document.querySelector("#main").scrollTop === 220), true);
   assert.deepEqual(tab.problems, []);
 });

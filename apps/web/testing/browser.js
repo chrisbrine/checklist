@@ -16,6 +16,16 @@ export function findBrowser() {
 
 export const wait = milliseconds => new Promise(done => setTimeout(done, milliseconds));
 
+async function sendCommand(socket, replies, id, method, params) {
+  const reply = new Promise(done => { replies.set(id, done); });
+  try {
+    socket.send(JSON.stringify({id, method, params}));
+    const {result, error} = await reply;
+    if (error) throw new Error(`${method}: ${error.message}`);
+    return result;
+  } finally { replies.delete(id); }
+}
+
 class BrowserControl {
   #replies = new Map();
   #next = 0;
@@ -35,13 +45,7 @@ class BrowserControl {
   }
 
   async send(method, params = {}) {
-    const id = this.#next += 1;
-    const reply = new Promise(done => { this.#replies.set(id, done); });
-    this.socket.send(JSON.stringify({id, method, params}));
-    const {result, error} = await reply;
-    this.#replies.delete(id);
-    if (error) throw new Error(`${method}: ${error.message}`);
-    return result;
+    return sendCommand(this.socket, this.#replies, ++this.#next, method, params);
   }
 
   async close() {
@@ -135,16 +139,10 @@ export class Tab {
   }
 
   async send(method, params = {}) {
-    let payload = params;
-    if (method === "Target.createTarget" && this.#browserContextId && payload.browserContextId === undefined) {
-      payload = {...payload, browserContextId: this.#browserContextId};
+    if (method === "Target.createTarget" && this.#browserContextId) {
+      return this.#control.send(method, {...params, browserContextId: this.#browserContextId});
     }
-    const id = this.#next += 1, reply = new Promise(done => { this.#replies.set(id, done); });
-    this.socket.send(JSON.stringify({id, method, params: payload}));
-    const {result, error} = await reply;
-    this.#replies.delete(id);
-    if (error) throw new Error(`${method}: ${error.message}`);
-    return result;
+    return sendCommand(this.socket, this.#replies, ++this.#next, method, params);
   }
 
   async run(work, ...args) {
