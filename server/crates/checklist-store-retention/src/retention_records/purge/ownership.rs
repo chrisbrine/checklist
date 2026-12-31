@@ -82,10 +82,11 @@ pub(in super::super) async fn precheck_settled(
     db: &mut PgConnection,
     project: &str,
     task: &str,
+    automatic: bool,
 ) -> Result<(String, Vec<Owned>), Fault> {
     let row = super::ticket(db, project, task).await?;
     super::safe_ticket(db, project, &row, true).await?;
-    super::require_settled_work(db, project, &row.id).await?;
+    super::require_settled_work(db, project, &row, automatic).await?;
     Ok((row.id.clone(), owned_rows(db, project, &row.id).await?))
 }
 
@@ -107,7 +108,7 @@ pub(in super::super) async fn precheck(
     project: &str,
     task: &str,
 ) -> Result<PurgePrecheck, Fault> {
-    let (task_id, owned) = match precheck_settled(db, project, task).await {
+    let (task_id, owned) = match precheck_settled(db, project, task, true).await {
         Ok(found) => found,
         Err(Fault::Rule(..)) => return Ok(PurgePrecheck::Blocked),
         Err(error) => return Err(error),
@@ -156,8 +157,9 @@ pub(in super::super) async fn prescan(
     db: &mut PgConnection,
     project: &str,
     task: &str,
+    automatic: bool,
 ) -> Result<PurgePrescan, Fault> {
-    let (task_id, owned) = precheck_settled(db, project, task).await?;
+    let (task_id, owned) = precheck_settled(db, project, task, automatic).await?;
     let (keys, preview_targets) = ticket_targets(db, project, &task_id, &owned).await?;
     let previews = Arc::new(preview_refs::prescan(db, preview_targets).await?);
     let receipts = receipts::prescan(db, project, &keys).await?;

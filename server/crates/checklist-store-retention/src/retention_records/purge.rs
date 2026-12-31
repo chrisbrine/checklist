@@ -76,7 +76,7 @@ pub(super) async fn plan(
         }
         Caller::Command(principal, command, earlier) => (Some((principal, command)), earlier),
     };
-    require_settled_work(db, project, &task.id).await?;
+    require_settled_work(db, project, &task, current_command.is_none()).await?;
     let selection = planning::select(db, project, &task, current_command, earlier).await?;
     let shared = &selection.graph.shared;
     let counts = selection.counts()?;
@@ -117,25 +117,21 @@ pub(super) async fn plan(
 pub(super) async fn require_settled_work(
     db: &mut PgConnection,
     project: &str,
-    task: &str,
+    task: &Ticket,
+    automatic: bool,
 ) -> Result<(), Fault> {
-    let outstanding: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.storage_jobs
-            WHERE project_id=$1 AND task_id=$2 AND state IN ('queued','pending','running','leased','suspended')
-            AND kind<>'ticket_object_delete')
-         OR EXISTS (SELECT FROM checklist.storage_jobs j
-            JOIN checklist.storage_job_items i ON i.job_id=j.id
-            JOIN checklist.object_removal_intents r ON r.object_id=i.object_id AND r.state='admitted'
-            WHERE j.project_id=$1 AND j.task_id=$2 AND i.state NOT IN ('removed','already_missing','retained','canceled'))
-         OR EXISTS (SELECT FROM checklist.deliveries d
-            JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id)
-            WHERE m.project_id=$1 AND m.task_id=$2
-              AND (d.external_outcome='unknown' OR EXISTS (
-                SELECT FROM checklist.delivery_effect_attempts effect
-                WHERE (effect.project_id,effect.delivery_id)=(d.project_id,d.id) AND effect.outcome='unknown')))
-         OR EXISTS (SELECT FROM checklist.integration_actions
-            WHERE project_id=$1 AND task_id=$2 AND state IN ('pending','leased'))",
-    ).bind(project).bind(task).fetch_one(db).await?;
+    // The automatic path revalidates completion and inactivity under the
+    // corpus fence in closed_turn. Never relax an owner purge command.
+    let legacy = automatic
+        && task.data["closed_at"].is_null()
+        && task.data["close_activity_at"].is_null()
+        && matches!(task.data["category"].as_str(), Some("done" | "completed"));
+    let outstanding: bool = sqlx::query_scalar(include_str!("purge/unsettled.sql"))
+        .bind(project)
+        .bind(&task.id)
+        .bind(legacy)
+        .fetch_one(db)
+        .await?;
     if outstanding {
         return Err(failure("CLAIM_CONFLICT"));
     }

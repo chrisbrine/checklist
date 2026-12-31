@@ -105,7 +105,7 @@ pub async fn closed_due(
             ignore_rule(prescan_done_evidence(db, project, task).await)?.flatten(),
         )
     } else {
-        match ignore_rule(purge::prescan(db, project, task).await)? {
+        match ignore_rule(purge::prescan(db, project, task, true).await)? {
             Some(scan) => ScanKind::Purge(scan),
             None => ScanKind::PurgeBlocked,
         }
@@ -192,7 +192,7 @@ async fn purge_closed_ticket(
     scan: &ScanKind,
 ) -> Result<ClosedTurn, Error> {
     if matches!(scan, ScanKind::PurgeBlocked) {
-        return match purge::precheck_settled(db, project, task).await {
+        return match purge::precheck_settled(db, project, task, true).await {
             Ok(_) => Ok(ClosedTurn::NeedsPrescan),
             Err(Fault::Rule(code, _)) => record_refusal(db, project, task, code).await,
             Err(Fault::Store(error)) => Err(error),

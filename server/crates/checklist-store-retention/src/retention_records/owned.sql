@@ -23,7 +23,9 @@ linked(family, tbl, doc) AS (
      JOIN checklist.human_requests h ON (h.project_id,h.id)=(r.project_id,r.request_id)
      WHERE h.project_id=$1 AND h.task_id=$2
     UNION ALL
-    SELECT 'deliveries','deliveries',to_jsonb(d) FROM checklist.deliveries d
+    SELECT CASE WHEN d.state='quarantined' AND d.external_outcome='unknown'
+                THEN 'quarantined_delivery' ELSE 'deliveries' END,
+           'deliveries',to_jsonb(d) FROM checklist.deliveries d
      JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id)
      WHERE m.project_id=$1 AND m.task_id=$2
     UNION ALL

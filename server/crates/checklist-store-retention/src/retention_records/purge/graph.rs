@@ -153,7 +153,13 @@ fn shared_sources(
     edges: &[Edge],
 ) -> HashSet<String> {
     let owned_sources: HashSet<_> = owned.iter().map(|item| item.source_id.as_str()).collect();
-    let mut shared = HashSet::new();
+    // Quarantine is durable evidence for rollback. Protect the receipt and
+    // everything it references through the ordinary sharing traversal.
+    let mut shared: HashSet<_> = owned
+        .iter()
+        .filter(|row| row.family == "quarantined_delivery")
+        .map(|row| row.source_id.as_str())
+        .collect();
     let mut outgoing = BTreeMap::<&str, Vec<&str>>::new();
     for edge in edges {
         let local = edge.project.as_deref() == Some(project);

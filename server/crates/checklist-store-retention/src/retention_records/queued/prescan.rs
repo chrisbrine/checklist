@@ -51,7 +51,7 @@ impl Work<'_> {
         };
         let result = match self.ingress.method {
             Method::PurgePreview | Method::Purge => {
-                purge::prescan(db, self.ingress.project, &task.id)
+                purge::prescan(db, self.ingress.project, &task.id, false)
                     .await
                     .map(QueuedScan::Purge)
             }

@@ -11884,6 +11884,18 @@
       ]
     },
     {
+      "id": "70c0505c707e",
+      "sql": "SELECT EXISTS(SELECT FROM checklist.storage_jobs WHERE project_id=$1 AND task_id=$2 AND state IN ('queued','pending','running','leased','suspended') AND kind<>'ticket_object_delete') OR EXISTS (SELECT FROM checklist.storage_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id JOIN checklist.object_removal_intents r ON r.object_id=i.object_id AND r.state='admitted' WHERE j.project_id=$1 AND j.task_id=$2 AND i.state NOT IN ('removed','already_missing','retained','canceled')) OR EXISTS ( SELECT FROM checklist.deliveries d JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id) JOIN checklist.projects p ON p.id=m.project_id WHERE m.project_id=$1 AND m.task_id=$2 AND (   EXISTS (SELECT FROM checklist.delivery_effect_attempts effect WHERE (effect.project_id,effect.delivery_id)=(d.project_id,d.id) AND (effect.outcome='unknown' OR d.external_outcome='unknown')) OR (d.external_outcome='unknown' AND (    $3::boolean AND d.state='quarantined' AND d.acknowledged_at IS NULL AND d.provider_effect_id IS NULL AND d.deduplication_ref IS NULL AND d.details->>'id'=d.id AND d.details->>'project_id'=d.project_id AND d.details->>'message_id'=d.message_id AND d.details->>'recipient_session_id'=d.recipient_session_id AND d.details->>'recipient_authorization_generation' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' AND d.details->>'push_state'=d.push_state AND d.details->>'state' IN ('queued','provider_accepted','unavailable') AND isfinite(d.created_at) AND (d.updated_at IS NULL OR isfinite(d.updated_at)) AND GREATEST(d.created_at,d.updated_at) <= statement_timestamp() - p.closed_days * interval '24 hours' AND NOT EXISTS (SELECT FROM checklist.worker_jobs j WHERE j.kind IN ('delivery','desktop_delivery') AND j.dedupe_key=d.id) AND NOT EXISTS (SELECT FROM checklist.worker_jobs j WHERE j.kind IN ('delivery','desktop_delivery') AND j.target_id=d.id AND j.state<>'complete') ) IS NOT TRUE) )) OR EXISTS (SELECT FROM checklist.integration_actions WHERE project_id=$1 AND task_id=$2 AND state IN ('pending','leased'))",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/purge.rs",
+          "function": "require_settled_work",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "70cbe6b4b117",
       "sql": "SELECT EXISTS(SELECT 1 FROM checklist.tickets WHERE project_id=$1 AND epic_id=$2)",
       "sites": [
@@ -15432,6 +15444,18 @@
       ]
     },
     {
+      "id": "907d136b0372",
+      "sql": "WITH RECURSIVE direct(family, tbl, doc) AS ( SELECT 'attachments','attachments',to_jsonb(t) FROM checklist.attachments t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'attempts','attempts',to_jsonb(t) FROM checklist.attempts t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'archive_jobs','storage_jobs',to_jsonb(j) FROM checklist.storage_jobs j WHERE project_id=$1 AND task_id=$2 AND kind='archive_cleanup' AND state IN ('completed','canceled') UNION ALL SELECT 'cleanup_preview','cleanup_previews', to_jsonb(p)||jsonb_build_object('payload_sha256',encode(body.sha256,'hex')) FROM checklist.cleanup_previews p LEFT JOIN checklist.payloads body ON body.id=p.payload_id WHERE p.project_id=$1 AND p.task_id=$2 UNION ALL SELECT 'directions','direction_dispositions',to_jsonb(t) FROM checklist.direction_dispositions t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'findings','findings',to_jsonb(t) FROM checklist.findings t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'handoffs','handoffs',to_jsonb(t) FROM checklist.handoffs t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'manifests','manifests',to_jsonb(t) FROM checklist.manifests t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'messages','messages',to_jsonb(t) FROM checklist.messages t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'relations','relations',to_jsonb(t) FROM checklist.relations t WHERE project_id=$1 AND source_task_id=$2 UNION ALL SELECT 'requests','human_requests',to_jsonb(t) FROM checklist.human_requests t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'reviews','reviews',to_jsonb(t) FROM checklist.reviews t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'review_requests','review_requests',to_jsonb(t) FROM checklist.review_requests t WHERE project_id=$1 AND task_id=$2 ), linked(family, tbl, doc) AS ( SELECT 'responses','request_responses',to_jsonb(r) FROM checklist.request_responses r JOIN checklist.human_requests h ON (h.project_id,h.id)=(r.project_id,r.request_id) WHERE h.project_id=$1 AND h.task_id=$2 UNION ALL SELECT CASE WHEN d.state='quarantined' AND d.external_outcome='unknown' THEN 'quarantined_delivery' ELSE 'deliveries' END, 'deliveries',to_jsonb(d) FROM checklist.deliveries d JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id) WHERE m.project_id=$1 AND m.task_id=$2 UNION ALL SELECT 'archive_job_pages','storage_job_descriptor_pages',to_jsonb(p)||jsonb_build_object('id',p.page_id) FROM direct j CROSS JOIN LATERAL ( SELECT p.* FROM checklist.storage_job_descriptor_pages p WHERE p.project_id=$1 AND p.job_id=(j.doc->>'id') COLLATE \"C\" OFFSET 0 ) p WHERE j.family='archive_jobs' ), owners(id) AS ( SELECT ($2::text COLLATE \"C\") UNION SELECT (doc->>'id') COLLATE \"C\" FROM direct UNION SELECT (doc->>'id') COLLATE \"C\" FROM linked ), workflow_seed(id) AS ( SELECT w.id::text COLLATE \"C\" FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.task_id=$2 UNION SELECT w.id::text COLLATE \"C\" FROM owners o CROSS JOIN LATERAL ( SELECT w.id FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.parent_id=o.id AND w.task_id IS NULL OFFSET 0 ) w ), workflow(id) AS ( SELECT id FROM workflow_seed UNION SELECT w.id::text COLLATE \"C\" FROM workflow p CROSS JOIN LATERAL ( SELECT w.id FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.parent_id=p.id AND (w.task_id IS NULL OR w.task_id=$2) OFFSET 0 ) w ), selected AS ( SELECT * FROM direct UNION ALL SELECT * FROM linked UNION ALL SELECT 'workflow','workflow_records',to_jsonb(w) FROM workflow c CROSS JOIN LATERAL ( SELECT * FROM checklist.workflow_records w WHERE w.id=c.id OFFSET 0 ) w UNION ALL SELECT 'import','import_records',to_jsonb(r) FROM workflow p CROSS JOIN LATERAL ( SELECT * FROM checklist.import_records r WHERE r.project_id=$1 AND r.import_receipt_id=p.id OFFSET 0 ) r ) SELECT family, doc->>'id' AS id, CASE WHEN tbl='cleanup_previews' THEN doc->>'preview_id' END AS alias, checklist.epic_reference_source_id(tbl,'record',doc)::text AS source_id, encode(sha256(convert_to(doc::text,'UTF8')),'hex') AS hash FROM selected ORDER BY family,id LIMIT $3::bigint + (SELECT count(*) FROM checklist.attachments WHERE project_id=$1 AND task_id=$2)",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/purge/ownership.rs",
+          "function": "owned_rows",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "90bb8ead995e",
       "sql": "UPDATE checklist.attachments SET name = $4, revision = revision + 1, sha256 = $5, size = $6, details = $7, availability = 'available', unlinked = false WHERE project_id = $1 AND id = $2 AND task_id = $3 RETURNING id::text",
       "sites": [
@@ -15560,18 +15584,6 @@
           "file": "server/crates/checklist-store-identity-access/src/assembly/attachment_sources.rs",
           "function": "upload_commit_capability",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "91aa413916c1",
-      "sql": "WITH RECURSIVE direct(family, tbl, doc) AS ( SELECT 'attachments','attachments',to_jsonb(t) FROM checklist.attachments t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'attempts','attempts',to_jsonb(t) FROM checklist.attempts t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'archive_jobs','storage_jobs',to_jsonb(j) FROM checklist.storage_jobs j WHERE project_id=$1 AND task_id=$2 AND kind='archive_cleanup' AND state IN ('completed','canceled') UNION ALL SELECT 'cleanup_preview','cleanup_previews', to_jsonb(p)||jsonb_build_object('payload_sha256',encode(body.sha256,'hex')) FROM checklist.cleanup_previews p LEFT JOIN checklist.payloads body ON body.id=p.payload_id WHERE p.project_id=$1 AND p.task_id=$2 UNION ALL SELECT 'directions','direction_dispositions',to_jsonb(t) FROM checklist.direction_dispositions t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'findings','findings',to_jsonb(t) FROM checklist.findings t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'handoffs','handoffs',to_jsonb(t) FROM checklist.handoffs t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'manifests','manifests',to_jsonb(t) FROM checklist.manifests t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'messages','messages',to_jsonb(t) FROM checklist.messages t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'relations','relations',to_jsonb(t) FROM checklist.relations t WHERE project_id=$1 AND source_task_id=$2 UNION ALL SELECT 'requests','human_requests',to_jsonb(t) FROM checklist.human_requests t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'reviews','reviews',to_jsonb(t) FROM checklist.reviews t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'review_requests','review_requests',to_jsonb(t) FROM checklist.review_requests t WHERE project_id=$1 AND task_id=$2 ), linked(family, tbl, doc) AS ( SELECT 'responses','request_responses',to_jsonb(r) FROM checklist.request_responses r JOIN checklist.human_requests h ON (h.project_id,h.id)=(r.project_id,r.request_id) WHERE h.project_id=$1 AND h.task_id=$2 UNION ALL SELECT 'deliveries','deliveries',to_jsonb(d) FROM checklist.deliveries d JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id) WHERE m.project_id=$1 AND m.task_id=$2 UNION ALL SELECT 'archive_job_pages','storage_job_descriptor_pages',to_jsonb(p)||jsonb_build_object('id',p.page_id) FROM direct j CROSS JOIN LATERAL ( SELECT p.* FROM checklist.storage_job_descriptor_pages p WHERE p.project_id=$1 AND p.job_id=(j.doc->>'id') COLLATE \"C\" OFFSET 0 ) p WHERE j.family='archive_jobs' ), owners(id) AS ( SELECT ($2::text COLLATE \"C\") UNION SELECT (doc->>'id') COLLATE \"C\" FROM direct UNION SELECT (doc->>'id') COLLATE \"C\" FROM linked ), workflow_seed(id) AS ( SELECT w.id::text COLLATE \"C\" FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.task_id=$2 UNION SELECT w.id::text COLLATE \"C\" FROM owners o CROSS JOIN LATERAL ( SELECT w.id FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.parent_id=o.id AND w.task_id IS NULL OFFSET 0 ) w ), workflow(id) AS ( SELECT id FROM workflow_seed UNION SELECT w.id::text COLLATE \"C\" FROM workflow p CROSS JOIN LATERAL ( SELECT w.id FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.parent_id=p.id AND (w.task_id IS NULL OR w.task_id=$2) OFFSET 0 ) w ), selected AS ( SELECT * FROM direct UNION ALL SELECT * FROM linked UNION ALL SELECT 'workflow','workflow_records',to_jsonb(w) FROM workflow c CROSS JOIN LATERAL ( SELECT * FROM checklist.workflow_records w WHERE w.id=c.id OFFSET 0 ) w UNION ALL SELECT 'import','import_records',to_jsonb(r) FROM workflow p CROSS JOIN LATERAL ( SELECT * FROM checklist.import_records r WHERE r.project_id=$1 AND r.import_receipt_id=p.id OFFSET 0 ) r ) SELECT family, doc->>'id' AS id, CASE WHEN tbl='cleanup_previews' THEN doc->>'preview_id' END AS alias, checklist.epic_reference_source_id(tbl,'record',doc)::text AS source_id, encode(sha256(convert_to(doc::text,'UTF8')),'hex') AS hash FROM selected ORDER BY family,id LIMIT $3::bigint + (SELECT count(*) FROM checklist.attachments WHERE project_id=$1 AND task_id=$2)",
-      "sites": [
-        {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/purge/ownership.rs",
-          "function": "owned_rows",
-          "kind": "query_as"
         }
       ]
     },
@@ -18772,18 +18784,6 @@
           "crate": "checklist-store-communication-service",
           "file": "server/crates/checklist-store-communication-service/src/communication/designation/phases.rs",
           "function": "already_applied",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "aed7e3e74afb",
-      "sql": "SELECT EXISTS(SELECT FROM checklist.storage_jobs WHERE project_id=$1 AND task_id=$2 AND state IN ('queued','pending','running','leased','suspended') AND kind<>'ticket_object_delete') OR EXISTS (SELECT FROM checklist.storage_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id JOIN checklist.object_removal_intents r ON r.object_id=i.object_id AND r.state='admitted' WHERE j.project_id=$1 AND j.task_id=$2 AND i.state NOT IN ('removed','already_missing','retained','canceled')) OR EXISTS (SELECT FROM checklist.deliveries d JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id) WHERE m.project_id=$1 AND m.task_id=$2 AND (d.external_outcome='unknown' OR EXISTS ( SELECT FROM checklist.delivery_effect_attempts effect WHERE (effect.project_id,effect.delivery_id)=(d.project_id,d.id) AND effect.outcome='unknown'))) OR EXISTS (SELECT FROM checklist.integration_actions WHERE project_id=$1 AND task_id=$2 AND state IN ('pending','leased'))",
-      "sites": [
-        {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/purge.rs",
-          "function": "require_settled_work",
           "kind": "query_scalar"
         }
       ]
