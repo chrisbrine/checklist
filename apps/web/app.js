@@ -145,7 +145,7 @@ export class App {
     if (!preserve || !known) {
       Object.assign(state, initialState(), {projects, hasIntegrations: nextHas});
       setHeadingIcon(null);
-      if (!preserve) applySavedNav(state, readStoredNav(), projects);
+      if (!preserve) applySavedNav(state, readStoredNav(this.owner), projects);
       if (hasIntegrations === false && state.surface === "integrations") state.surface = "all";
       this.persistNav();
     } else {
@@ -304,6 +304,7 @@ export class App {
   #move(nav, moved) {
     const {state} = this;
     Object.assign(state, {surface: nav.surface, project: nav.project ?? null, tab: nav.tab ?? "tickets", ...mediaPlace(nav)});
+    state.agentProject = nav.agentProject ?? null;
     const tickets = state.surface === "all" || (state.surface === "project" && state.tab === "tickets");
     const saved = tickets && moved ? this.cache.ticketFilters(state.project) : null;
     if (moved || nav.filters) state.filters = {...defaultFilters(), ...(nav.filters ?? saved)};

@@ -80,6 +80,7 @@ test("Chromium loads defaults, pages Epics, creates one inline and sends only ac
       return original(path, init);
     };
   }, project);
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await tab.until("Bug hints", () => document.querySelector("dialog [name=brief]").placeholder === "What happened?");
   await press(tab, "Load more Epics");
@@ -101,6 +102,7 @@ test("Chromium restores Playtest and chains two local references by receipt revi
   const {tab, sent, media} = await openPage(t, "tickets");
   media.command = () => ({id: "ticket-one", key: "EX-1", project_id: project, revision: 4});
   await desktop(tab, ["capture_clipboard", "capture_reference"], {capture_clipboard: "clipboard-1"});
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await tab.until("clipboard", () => document.querySelector('input[name="title"]')?.value === "Clipboard title");
   await choose(tab, "kind", "playtest");
@@ -118,6 +120,7 @@ test("Chromium restores Playtest and chains two local references by receipt revi
     await window.checklistCloseCapture();
   });
   await tab.until("close", () => requests.includes("window:close"));
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await tab.until("restored draft", () => document.querySelector("dialog [name=build]")?.value === "build-1" &&
     document.querySelectorAll("dialog ul li").length === 2);
@@ -178,10 +181,12 @@ test("Chromium pages the authorized project snapshot and never offers a read-onl
 
 test("Chromium inline capture restores starters and removes a dropped file before sending", {skip}, async t => {
   const {tab, sent} = await openPage(t, "tickets");
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await choose(tab, "kind", "bug");
   await choose(tab, "reproduction", "Open project");
   await press(tab, "Close");
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await tab.until("Bug draft", () => document.querySelector("dialog[open] [name=reproduction]")?.value === "Open project");
   await tab.run(() => {
@@ -198,6 +203,7 @@ test("Chromium inline capture restores starters and removes a dropped file befor
 
 test("Quick capture focuses the title, reveals validation and restores optional fields in context", {skip}, async t => {
   const {tab, sent} = await openPage(t, "tickets");
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await tab.until("Epic picker loaded", () => document.querySelector('dialog [aria-label="Choose an Epic"]')?.options.length > 1);
   assert.deepEqual(await tab.run(() => {
@@ -217,6 +223,7 @@ test("Quick capture focuses the title, reveals validation and restores optional 
   });
   await choose(tab, "priority", "high");
   await press(tab, "Close");
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await tab.until("Epic restored", () => document.querySelector('dialog[open] [aria-label="Choose an Epic"]')?.value === "epic");
   assert.deepEqual(await tab.run(() => {
@@ -239,6 +246,7 @@ test("A failed Epic picker keeps manual entry and retry available", {skip}, asyn
       return Promise.resolve(new Response(null, {status: 503}));
     };
   });
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await tab.until("recoverable picker", () => document.querySelector("dialog .capture-epic")?.open &&
     [...document.querySelectorAll(".capture-choices button")].some(node => node.textContent === "Retry loading Epics" && node.checkVisibility()));

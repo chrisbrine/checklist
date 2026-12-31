@@ -215,6 +215,32 @@ const task = "ticket-one";
 const direct = {project_id: project, task_id: task, writable: true, token: "verified",
   recipients: [{session_id: "agent", display: "Builder", role: "holder", authorization_generation: "3"}]};
 
+test("Use a named participant from the ticket, retain the destination and verify it before sending", {skip}, async t => {
+  const {tab, sent, media} = await ticket(t);
+  media.values.task_context = {owner_note_destination: structuredClone(direct)};
+  media.command = noteReply;
+  await click(tab, '[data-key="detail:note"]');
+  await tab.until("Builder listed", () => document.querySelector('dialog[open] option[value="session:agent"]'));
+  await tab.send("Input.insertText", {text: "Quick update?"});
+  assert.ok(await tab.run(() => {
+    const form = document.querySelector("dialog[open] form");
+    form.elements.audience.value = "session:agent";
+    form.elements.audience.dispatchEvent(new Event("change", {bubbles: true}));
+    return !form.elements.session.closest("details").open && !form.querySelector("input[type=file]").closest("details").open;
+  }));
+  await press(tab, "Close");
+  await click(tab, '[data-key="detail:note"]');
+  await tab.until("Scoped draft restored", () => {
+    const form = document.querySelector("dialog[open] form");
+    return form?.elements.body.value === "Quick update?" && form.elements.audience.selectedOptions[0].textContent.includes("Builder");
+  });
+  assert.deepEqual(sent, []);
+  await submit(tab, {});
+  assert.deepEqual(sent[0].args.recipient, {kind: "session", session_id: "agent"});
+  assert.equal(sent[0].args.expected_recipient_generation, "3");
+  assert.equal(sent[0].args.audience, undefined);
+});
+
 for (const reason of ["rejected lookup", "different project", "changed generation", "missing generation", "missing participant"]) {
   test("Chromium refuses a direct ticket note on " + reason, {skip}, async t => {
     const {tab, sent, media} = await ticket(t);
@@ -265,6 +291,9 @@ async function ambiguousNote(t) {
     clipboardData.items.add(new File(["photo"], "photo@2.png", {type: "image/png"}));
     document.querySelector("dialog form").dispatchEvent(new ClipboardEvent("paste", {clipboardData}));
   });
+  await tab.run(() => { window.confirm = () => false; });
+  await press(tab, "Close");
+  assert.ok(await tab.run(() => document.querySelector("dialog[open] input[type=file]").closest("details").open));
   await fill(tab, {body: "Hi @Painter", audience: "holder"});
   await tab.until("ambiguous tag", () => !!document.querySelector('dialog option[value="0"]'));
   assert.equal(sent.filter(item => /message_send|attachment_add/.test(item.url)).length, 0);

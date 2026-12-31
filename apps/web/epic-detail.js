@@ -90,7 +90,7 @@ function buildActionMenu(epic, ctx, items) {
     label: `Actions for ${cleanText(epic.key || epic.title)}`,
     menuLabel: "Epic actions",
     keyPrefix: "epic",
-    items: items.filter(item => item.id !== "new_ticket"),
+    items: ctx.host?.owner ? items : items.filter(item => item.id !== "new_ticket"),
     announce: ctx.announce,
     onPick: id => runAction(ctx, epic, id),
   });
@@ -107,7 +107,7 @@ function renderHead(epic, ctx) {
     : el("span", {className: "key", text: keyText});
   const items = epicMenuItems(epic, ctx.host);
   const nav = el("div", {className: "group-head-tools"},
-    items.some(item => item.id === "new_ticket") ? button("New ticket", () => runAction(ctx, epic, "new_ticket"),
+    !ctx.host?.owner && items.some(item => item.id === "new_ticket") ? button("New ticket", () => runAction(ctx, epic, "new_ticket"),
       {className: "link", data: {key: "epic:action:new_ticket"}}) : null,
     ctx.onPrev ? button("‹", () => ctx.onPrev(), {className: "icon", attrs: {"aria-label": "Previous"}, data: {key: "epic:prev"}}) : null,
     ctx.onNext ? button("›", () => ctx.onNext(), {className: "icon", attrs: {"aria-label": "Next"}, data: {key: "epic:next"}}) : null,

@@ -5,8 +5,8 @@ import {field} from "./owner-dialog.js";
 import {upload} from "./owner-uploads.js";
 import {hexDigest, textEncoder} from "./web-helpers.js";
 
-export const audienceField = field("audience", "Audience", [
-  ["", "Ticket participants"], ["holder", "Holder only"], ["orchestrator", "Triage orchestrator"],
+export const audienceField = field("audience", "To", [
+  ["", "Ticket participants"], ["holder", "Current handler"], ["orchestrator", "Triage orchestrator"],
 ]);
 
 function mediaKind(type) {
@@ -137,23 +137,69 @@ async function routing(work, project, destination, args) {
   return {expected_destination: dest.token};
 }
 
+function showRecipients(audience, status, dest) {
+  const rows = dest?.recipients ?? [];
+  for (const row of rows) {
+    if (!row.session_id || !row.display) continue;
+    const value = "session:" + row.session_id;
+    const existing = [...audience.options].find(option => option.value === value);
+    const duplicate = rows.some(other => other !== row && other.display === row.display && other.role === row.role);
+    const label = [row.display, row.role, duplicate && row.session_id].filter(Boolean).join(" · ");
+    if (existing) existing.textContent = label;
+    else audience.add(new Option(label, value));
+  }
+  if (audience.value.startsWith("session:") && !rows.some(row => "session:" + row.session_id === audience.value)) {
+    audience.selectedOptions[0].textContent = "Previous recipient unavailable";
+  }
+  status.textContent = dest ? (rows.length ? "" : "No current handlers.") : "Could not verify the current handlers.";
+}
+
+function protectFiles(dialog, hasFiles) {
+  const close = dialog.querySelector("header button");
+  const confirm = event => {
+    if (close.disabled || !hasFiles()) return;
+    if (!window.confirm("Closing removes the selected attachments. Close anyway?")) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  close.addEventListener("click", confirm, true);
+  dialog.addEventListener("cancel", confirm);
+}
+
+function noteOptions(form) {
+  const {session, requires_action: direction} = form.elements;
+  const summary = el("summary");
+  const options = el("details", {className: "note-options", attrs: {open: Boolean(session.value || direction.checked)}},
+    summary, direction.closest("label"), session.closest("label"));
+  function describe() {
+    summary.textContent = session.value ? "Direct session · " + session.value : direction.checked ? "Action required" : "Delivery options";
+  }
+  describe();
+  options.addEventListener("input", describe);
+  form.querySelector("fieldset").append(options);
+}
+
 export function ticketComposer(project, task) {
   const files = [], parts = new WeakMap();
   let destination, resolve, existing, posted;
   return {
-    prepare(form, _dialog, work) {
+    prepare(form, dialog, work) {
       const panel = el("div");
       const status = note("", "hint");
       form.elements.audience.after(status);
       const projectId = project ?? work.app.detail.view?.project;
       destination = readDestination(work, projectId, task);
-      void destination.then(dest => {
-        status.textContent = dest ? dest.recipients.map(row => row.display + " · " + row.role).join(", ") || "No current handlers."
-          : "Could not verify the current handlers.";
-      });
+      void destination.then(dest => showRecipients(form.elements.audience, status, dest));
+      noteOptions(form);
+      const area = form.querySelector("fieldset");
+      const attachments = el("details", {className: "note-options"}, el("summary", {text: "Attach files"}));
+      area.append(attachments);
       captureFiles(form, files, false);
       existing = managedPicker(form, work, projectId, task);
-      form.querySelector("fieldset").append(panel);
+      while (attachments.nextSibling) attachments.append(attachments.nextSibling);
+      protectFiles(dialog, () => files.length || existing.size);
+      area.append(panel);
       resolve = mentionResolver(panel);
     },
     async run(work, args, projectId) {

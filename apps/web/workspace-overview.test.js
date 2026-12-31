@@ -31,7 +31,8 @@ test("two visible projects with 7 and 0, four requests and one search hit are in
   const result = summaryPage(summary, projects);
   assert.equal(requestCount(result.requests), "4 total · 1 snoozed");
   assert.equal(result.tickets.total, "1");
-  const [requests] = overviewView(view, {overview, summary: result});
+  const [working, requests] = overviewView(view, {overview, summary: result});
+  assert.equal(working.dataset.group, "working");
   assert.equal(requests.querySelectorAll("li").length, 3);
   assert.match(requests.textContent, /Open Needs You/);
   assert.doesNotMatch(requests.textContent, /Show all 4/);
@@ -63,9 +64,9 @@ test("17-row cap with active work, priority for completions, repeated verdicts a
   groups.recent_reviews.total = "6";
   const model = overviewRows(data(groups), all);
   const nodes = overviewView({...view, projects: all}, {overview: model, summary: summaryPage(summary, all)});
-  assert.deepEqual(nodes.map(section => section.querySelectorAll("li").length), [3, 3, 5, 3, 3]);
-  assert.match(nodes[1].textContent, /Recovery4Show all/);
-  assert.match(nodes[3].textContent, /Show all 6/);
+  assert.deepEqual(nodes.map(section => section.querySelectorAll("li").length), [3, 3, 3, 3, 5]);
+  assert.match(nodes[0].textContent, /Recovery4Show all/);
+  assert.match(nodes[2].textContent, /Show all 6/);
   const keys = [...model.working, ...model.results, ...model.completed].map(ticketKey);
   assert.equal(keys.length, new Set(keys).size);
   assert.equal(groups.recent_reviews.rows.length, 6);
@@ -163,10 +164,9 @@ test("a request preview projects only title, state and instructions for its exac
 test("empty workspace has real zeros and no placeholders or request cards", () => {
   const overview = overviewRows(data(empty()), new Map());
   const nodes = overviewView(view, {overview, summary: {requests: page()}});
-  assert.equal(nodes[0].textContent, "Owner requests0Open Needs You");
+  assert.equal(nodes[0].textContent, "Working nowNo work in progress.");
   assert.ok(nodes.every(node => !node.querySelector("li")));
-  assert.equal(nodes.length, 2);
-  assert.equal(nodes[1].textContent, "Projects0");
+  assert.equal(nodes.length, 1);
 });
 
 test("focused verdicts keep every review, including different outcomes on the same ticket", () => {

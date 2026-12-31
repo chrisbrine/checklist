@@ -172,6 +172,11 @@ export function messageForm({project_id, task_id, triage_id, message_id, session
   return action(label, "message_send", [required("body", "Message", "area"), field("requires_action", "Owner direction · requires action", "checkbox"),
     ...(ticket ? [audienceField] : []), field("session", "Send directly to session", "text", session_id)], ({session, ...args}) => {
     if (session && args.audience) throw new Error("Choose one audience or a direct session.");
+    if (ticket && args.audience?.startsWith("session:")) {
+      session = args.audience.slice("session:".length);
+      if (!session) throw new Error("Choose a recipient.");
+      delete args.audience;
+    }
     const result = {...args, task_id, triage_id, correction_of: message_id};
     if (session) result.recipient = {kind: "session", session_id: session};
     return result;

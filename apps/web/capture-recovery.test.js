@@ -20,6 +20,7 @@ async function failedUpload(t) {
       ? new Promise(resolve => { window.rejectUpload = () => resolve(new Response("offline", {status: 503})); })
       : fetch(input, init);
   });
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await tab.run(() => {
     const form = document.querySelector("dialog form");
@@ -55,6 +56,7 @@ for (const path of ["button", "Escape", "native close", "Quit"]) {
     assert.equal(receipt.files[0].name, "one.txt");
     assert.ok(receipt.files[0].upload);
     assert.doesNotMatch(JSON.stringify(receipt), /upload_token|single-use/);
+    await press(tab, "Settings");
     await press(tab, "New ticket");
     await tab.until("receipt shown", () => document.querySelector("dialog")?.innerText.includes("Start a different ticket"));
     assert.equal(await tab.run(() => {

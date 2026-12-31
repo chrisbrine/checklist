@@ -11,7 +11,7 @@ import {ownerAllowed} from "./owner-actions.js";
 import {adminMenu, openAdmin, syncAdmission} from "./owner-admin.js";
 import {modal, openActions} from "./owner-dialog.js";
 import {bindIntents} from "./owner-intents.js";
-import {createProject, projectForms} from "./owner-project-forms.js";
+import {projectForms} from "./owner-project-forms.js";
 import {capture} from "./owner-ticket-forms.js";
 import {Updates} from "./owner-updates.js";
 
@@ -71,16 +71,12 @@ class OwnerShell {
     installWindows(app);
     this.search = search(app);
     this.connection = note("Connecting…", "small quiet");
-    this.create = button("New ticket", () => this.capture(true), {className: "primary", attrs: {title: "Quick capture (⌘/Ctrl+N)"}});
-    this.newProject = button("New project", () => openActions(app, null, "New project", [createProject()]));
     this.settings = button("Settings", () => adminMenu(app, this.updates));
     this.switch = button("Switch project", () => switcher(app), {className: "owner-switch", attrs: {title: "Switch project (⌘/Ctrl+K)"}});
-    this.create.prepend(glyph("add"));
     this.settings.prepend(glyph("settings"));
-    this.newProject.prepend(glyph("add"));
     this.switch.replaceChildren(el("span", {text: "Switch project"}), glyph("switch"));
-    this.controls = el("div", {className: "owner-controls"}, this.search.form, this.create);
-    this.tools = el("div", {className: "owner-tools"}, this.newProject, this.settings,
+    this.controls = el("div", {className: "owner-controls"}, this.search.form);
+    this.tools = el("div", {className: "owner-tools"}, this.settings,
       el("div", {className: "owner-status"}, this.connection, this.updates.indicator));
     this.compact = button("⋯", () => this.menu(), {className: "owner-compact", attrs: {"aria-label": "Workspace actions"}});
     document.querySelector(".brand").after(this.controls, this.compact);
@@ -128,7 +124,7 @@ class OwnerShell {
   key(event) {
     const name = shortcut(event);
     if (!name || this.controls.hidden || document.querySelector("dialog[open]")) return;
-    if (name === "capture" && this.create.hidden) return;
+    if (name === "capture" && !this.canCapture) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (name === "capture") return this.capture();
@@ -163,18 +159,17 @@ class OwnerShell {
   sync() {
     const {projects} = this.app.state;
     this.tools.hidden = this.controls.hidden = this.switch.hidden = this.compact.hidden = false;
-    this.newProject.hidden = !ownerAllowed(this.app);
     if (this.start?.surface === "administration" && this.canWrite) {
       this.admin(this.start.area, this.start.project_id);
       this.start = null;
     }
-    this.create.hidden = !projects.some(row => !row.archived && ownerAllowed(this.app, row.id));
+    this.canCapture = projects.some(row => !row.archived && ownerAllowed(this.app, row.id));
     if (this.start?.ticket && projects.some(p => p.id === this.start.project)) {
       const {project, ticket} = this.start;
       this.start = null;
       void openNeedsYouTicket(this.app, project, ticket);
     }
-    if (floating() && !this.captureOpened && !this.create.hidden) {
+    if (floating() && !this.captureOpened && this.canCapture) {
       this.captureOpened = true;
       this.capture();
     }

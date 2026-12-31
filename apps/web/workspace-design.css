@@ -8,7 +8,7 @@ input:not([type=checkbox], [type=radio], [type=file]):focus, textarea:focus, sel
 .tab[aria-current]::after { background: var(--accent); border-radius: var(--r-pill); }
 .tab[data-count]::before, .owner-count { background: var(--accent); color: var(--sheet); border: 0; }
 .owner-count::before { display: none; }
-.owner-switch, .owner-tools > button, .owner-controls .primary, .ticket-bar-actions button {
+.owner-switch, .owner-tools > button, .ticket-bar-actions button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--s3);
 }
 .owner-switch, .owner-tools > button, .owner-status button {
@@ -37,10 +37,8 @@ input:not([type=checkbox], [type=radio], [type=file]):focus, textarea:focus, sel
 :is(.ticket-search, .owner-controls form) > .glyph {
   position: absolute; inset-inline-start: .68rem; color: var(--ink-3); width: 1rem; height: 1rem; pointer-events: none;
 }
-.owner-controls .primary { min-height: max(2.3rem, var(--hit)); font-size: .9rem; gap: var(--s2); }
 .owner-tools { display: grid; gap: var(--s2); margin: var(--s3) var(--s2); }
 .owner-tools > button { justify-content: flex-start; padding: var(--s2) var(--s3); }
-.owner-tools > button + button { margin-top: var(--s3); border-top: 1px solid var(--line); border-radius: 0; padding-top: var(--s4); }
 
 .owner-status p { display: flex; align-items: center; gap: var(--s2); margin: 0; }
 .owner-status p::before { content: ""; width: .45rem; height: .45rem; background: var(--stale); border-radius: 50%; }
@@ -80,7 +78,6 @@ h1, .detail-pane #detail-heading { letter-spacing: -.028em; }
 }
 @container page (min-width: 73.3rem) {
   .shell .rail { padding: var(--s4) var(--s3); }
-  .shell:is([data-surface=project], [data-surface=all]):not([data-rail-hidden=true]):has(.rail .owner-controls:not([hidden]) .primary:not([hidden])) [data-key="toolbar:new-ticket"] { display: none; }
   .shell[data-surface=integrations][data-view=list] { grid-template: "rail bar" auto "rail main" minmax(0, 1fr) / var(--rail-width) minmax(0, 1fr); }
   .shell[data-surface=integrations][data-view=list] .detail-pane { display: none; }
   .shell[data-surface=integrations][data-rail-hidden=true][data-view=list] { grid-template-columns: 0 minmax(0, 1fr); }
@@ -111,7 +108,51 @@ h1, .detail-pane #detail-heading { letter-spacing: -.028em; }
 .ov-row:hover .ov-title { color: var(--accent); }
 .ov-counts button { background: var(--bench); border-color: transparent; }
 .ov-counts button:hover { background: var(--accent-soft); }
-.ov-groups:has(> section:only-child) > section { grid-column: 1 / -1; }
+.ov-groups > :is([data-group=working], [data-group=projects], section:only-child) { grid-column: 1 / -1; }
+.ov-groups .ov-head { gap: var(--s3); }
+.ov-groups > [data-group=working] { padding-block: var(--s4); }
+.ov-groups > [data-group=working] .ov-head h2 { font-size: 1.18rem; letter-spacing: -.02em; }
+.ov-groups > [data-group=working] .ov-counts { gap: var(--s2); }
+.ov-groups .ov-rows li { border-color: var(--soft-line); }
+.ov-groups .ov-row { padding-block: var(--s4); }
+.ov-groups .ov-row:hover { background: var(--bench); }
+.ov-groups .ov-detail { font-size: .84rem; }
+.ov-groups :is([data-group=results], [data-group=digest], [data-group=projects]) {
+  border-color: transparent; background: transparent; padding-block: var(--s2);
+}
+.ov-groups :is([data-group=results], [data-group=digest]) .ov-head h2 { font-size: .94rem; color: var(--ink-2); }
+.ov-groups :is([data-group=results], [data-group=digest]) .ov-title { font-size: .92rem; font-weight: 500; }
+.ov-groups :is([data-group=results], [data-group=digest]) .ov-row { background: transparent; padding-block: var(--s3); }
+.ov-groups :is([data-group=results], [data-group=digest]) .ov-row:hover { background: var(--sheet); }
+.ov-groups :is([data-group=results], [data-group=digest]) .ov-detail { flex-basis: auto; margin-inline-start: auto; }
+.ov-groups [data-group=digest] .ov-detail { order: 0; }
+.ov-groups [data-group=digest] .ov-ticket .ov-title { order: 1; flex-basis: 100%; }
+.owner-body .note-options[open] { display: grid; gap: var(--s3); }
+.note-options summary { cursor: pointer; color: var(--ink-2); font-size: .92rem; padding-block: var(--s2); }
+.note-options summary:hover { color: var(--accent); }
+.owner-dialog:has([data-owner=message_send]) .hint { margin: 0; overflow-wrap: anywhere; }
+.owner-dialog:has([data-owner=message_send]) textarea { min-height: 7rem; }
+[data-owner=message_send] > button[type=submit] { min-height: max(var(--hit), 2.5rem); }
+.ov-projects summary { color: var(--ink-2); font-size: .94rem; font-weight: 550; cursor: pointer; padding-block: var(--s3); }
+.ov-projects summary:hover { color: var(--accent); }
+@container page (min-width: 73.3rem) {
+  .ov-groups > [data-group=working]:has(+ [data-group=requests]), .ov-groups > [data-group=working] + [data-group=requests] { grid-column: auto; }
+  .ov-groups .ov-request .ov-meta { flex-basis: 100%; }
+}
+@container page (width < 26rem) {
+  .ov-request-actions { flex-direction: column; align-items: stretch; gap: 0; }
+  .ov-request-actions .ov-request { flex: auto; padding-block-end: 0; }
+  .ov-request-actions > .link { align-self: start; padding-inline: var(--s3); min-height: 44px; }
+}
+.agent-entry { display: flex; align-items: center; border-top: 1px solid var(--soft-line); }
+.agent-entry .agent-row { min-width: 0; flex: 1; border-top: 0; }
+.agent-entry .agent-message { flex: none; padding: var(--s3) var(--s4); font-size: .9rem; font-weight: 550; }
+@container roster (width < 34rem) {
+  .agent-entry { flex-direction: column; align-items: stretch; }
+  .agent-entry .agent-row { flex: auto; padding-inline: var(--s4); }
+  .agent-entry .agent-message { align-self: flex-start; min-height: 44px; }
+  .agent-entry .when { white-space: normal; }
+}
 .event .event-ticket { font-size: 1rem; font-weight: 580; text-align: start; padding: 0; min-height: var(--hit); }
 .event-reason { color: var(--ink-2); }
 .session-shortcuts { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); padding-inline: var(--s4); }
@@ -247,6 +288,6 @@ h1, .detail-pane #detail-heading { letter-spacing: -.028em; }
 }
 .integration-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s2); }
 @media (pointer: coarse), (max-width: 28.7rem) {
-  .ticket-search .ticket-search-input, .owner-controls input, .owner-controls .primary, .owner-tools > button { min-height: 44px; }
+  .ticket-search .ticket-search-input, .owner-controls input, .owner-tools > button { min-height: 44px; }
   .ticket-search .ticket-search-input, .owner-controls input { font-size: max(16px, .9rem); }
 }

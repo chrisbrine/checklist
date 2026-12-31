@@ -22,7 +22,7 @@ async function clickKey(tab, selector) {
   }, selector);
 }
 
-async function select(tab, id = agent) {
+async function stubReceipts(tab) {
   await tab.run(() => {
     if (window.stubReceipts) return;
     window.stubReceipts = true;
@@ -31,6 +31,10 @@ async function select(tab, id = agent) {
       ? Promise.resolve(Response.json({data: {schema_version: 1, project_id: null, parent_id: null,
         rows: [], has_more: false, next_cursor: null}})) : real(url, init);
   });
+}
+
+async function select(tab, id = agent) {
+  await stubReceipts(tab);
   await clickKey(tab, '.agent-row[data-key*="' + id + '"]');
   await tab.until("current conversation", () => document.querySelector('#detail [data-key="session:send"]'));
 }
@@ -39,6 +43,31 @@ function message() {
   return {project_id: project, message_id: "20000000-0000-4000-8000-000000000002", delivery_status: "queued",
     deliveries: [{id: "30000000-0000-4000-8000-000000000003", recipient_session_id: agent, state: "queued"}]};
 }
+
+for (const chrome of [undefined, "app"]) {
+  test(`${chrome ?? "web"} opens a verified agent message directly from the roster`, {skip}, async t => {
+    const {tab, media, sent} = await openPage(t, "agents", chrome);
+    media.command = message;
+    await stubReceipts(tab);
+    await tab.send("Emulation.setDeviceMetricsOverride", {width: 320, height: 660, mobile: false, deviceScaleFactor: 1});
+    const shortcut = '.agent-message[data-key*="sess-unlinked"]';
+    await tab.until("Message", selector => document.querySelector(selector)?.offsetHeight >= 44, shortcut);
+    await clickKey(tab, shortcut);
+    assert.ok(await tab.run(() => document.activeElement.name === "body" && document.querySelector("dialog").innerText.includes("Unlinked Worker")));
+    assert.deepEqual(sent, []);
+    await submit(tab, {body: "How is it going?"});
+    assert.deepEqual(sent[0].args.recipient, {kind: "session", session_id: agent});
+    assert.equal(sent[0].args.task_id, undefined);
+    assert.deepEqual(tab.problems, []);
+  });
+}
+
+test("Read-only desktop lists work without offering to send", {skip}, async t => {
+  const {tab, sent} = await openPage(t, "agents", "app", {actions: []});
+  await tab.until("agents", () => document.querySelector(".agent-row"));
+  assert.equal(await tab.run(() => !!document.querySelector(".agent-message")), false);
+  assert.deepEqual(sent, []);
+});
 
 test("Chromium sends to a selected Gemini conversation without an open ticket and refuses a switched recipient", {skip}, async t => {
   const {tab, media, sent} = await openPage(t, "agents");

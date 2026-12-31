@@ -6,7 +6,7 @@ import {clipped, names, requestCount, work} from "./workspace-overview-model.js"
 
 const label = (text, className = "ov-meta") => el("span", {className, text});
 const action = (text, key, fn, name) => button(text, fn, {className: "link", data: {key}, attrs: {"aria-label": name}});
-const list = rows => el("ul", {className: "ov-rows"}, ...rows.map(row => el("li", {}, row)));
+const list = rows => el("ul", {className: "ov-rows"}, ...rows.map(row => el("li", {data: {item: row.dataset.key}}, row)));
 const keyed = (surface, row) => surface + scopedKey(row.project_id, row.id);
 const readable = word => word?.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
 const status = (text, tone) => label(text, "ov-state " + tone);
@@ -15,7 +15,7 @@ const projectName = (ctx, id) => ctx.projects?.get(id)?.name ?? "";
 function section(key, title, count, tools, ...content) {
   const h = heading(2, title, "heading:" + key);
   h.id = "ov-" + key;
-  return el("section", {data: {group: key}, attrs: {"aria-labelledby": h.id}},
+  return el("section", {data: {group: key, item: "group:" + key}, attrs: {"aria-labelledby": h.id}},
     el("div", {className: "ov-head"}, h, count != null && label(count), ...tools), ...content);
 }
 
@@ -32,14 +32,14 @@ function requestRow(ctx, row) {
     on: {click: () => ctx.preview(row, key)}},
   label([project, row.task_key].filter(Boolean).join(" · ")), label(row.title, "ov-title"),
   row.state === "snoozed" && status("Snoozed", "stale"));
-  return el("div", {className: "ov-request-actions"}, preview,
-    action("Open", "open:" + key, () => ctx.inbox(row), "Open in Needs You · " + row.title));
+  return el("div", {className: "ov-request-actions", data: {key: "row:" + key}}, preview,
+    action("Respond", "open:" + key, () => ctx.inbox(row), "Respond in Needs You · " + row.title));
 }
 
 function requests(ctx, page) {
   if (!page) return section("requests", "Owner requests", null, [], note("Requests are unavailable."));
   const rows = page.rows.slice(0, 3);
-  const open = action("Open Needs You", "inbox", () => ctx.inbox(null, ctx.text));
+  const open = (ctx.text || clipped(page, rows) || !rows.length) && action("Open Needs You", "inbox", () => ctx.inbox(null, ctx.text));
   const more = clipped(page, rows) && label(`Showing first ${rows.length}`);
   return section("requests", "Owner requests", requestCount(page), [more, open],
     rows.length > 0 && list(rows.map(row => requestRow(ctx, row))));
@@ -53,7 +53,7 @@ function projectRow(ctx, row) {
 
 const stateByGroup = {
   needs_recovery: ["Needs recovery", "change"], needs_quiet: ["Quiet", "stale"], needs_active: ["Active", "accept"],
-  needs_pickup: ["Ready", "accept"], needs_review: ["Review", "look"], completed_since: ["Completed", "accept"],
+  needs_pickup: ["Ready", "accept"], needs_review: ["Review", "look"],
 };
 
 function ticketState(row, group) {
@@ -77,7 +77,7 @@ function ticketDetail(row) {
   const detail = [attempt?.handler, attempt?.waiting_for_resource, when(row.created_at ?? row.completed_at)].filter(Boolean);
   if (!elapsed && !detail.length) return null;
   const text = detail.join(" · ");
-  const time = elapsed && el("time", {attrs: {datetime: instant, title: exactTime(instant)}, text: "Last update " + elapsed});
+  const time = elapsed && el("time", {data: {relativeTime: "1"}, attrs: {datetime: instant, title: exactTime(instant)}, text: "Last update " + elapsed});
   return el("span", {className: "ov-meta ov-detail", text: elapsed && text ? text + " · " : text}, time);
 }
 
@@ -85,7 +85,7 @@ function ticketRow(ctx, row, group) {
   const project = projectName(ctx, row.project_id);
   return el("button", {className: "ov-row ov-ticket", data: {key: keyed(group, row)}, attrs: {type: "button"},
     on: {click: () => ctx.openTicket(row.project_id, row.task_id ?? row.id)}},
-  label([project, row.key].filter(Boolean).join(" · ")), ticketState(row, group),
+  label([project, row.key].filter(Boolean).join(" · ")), group !== "completed_since" && ticketState(row, group),
   label(row.title, "ov-title"), ticketDetail(row));
 }
 
@@ -102,24 +102,35 @@ function counts(ctx, groups, keys, preview = []) {
 const clear = ctx => ctx.canClear && action("Clear", "clear", ctx.clear, "Clear completed tickets from this digest");
 
 function projectsSection(ctx, groups, projects) {
-  const page = groups.project_counts, ready = counts(ctx, groups, ["needs_review", "needs_pickup"]);
-  if (!page && !ready) return null;
-  return section("projects", page ? "Projects" : "Ready", page?.total,
-    [page && showAll(ctx, "project_counts", page, projects)], list(projects.map(row => projectRow(ctx, row))), ready);
+  const page = groups.project_counts;
+  if (!page || page.total === "0") return null;
+  const preview = el("details", {className: "ov-projects", attrs: {open: ctx.showProjects},
+    on: {toggle: event => { if (event.currentTarget.isConnected) ctx.showProjects = event.currentTarget.open; }}},
+  el("summary", {data: {key: "project-preview"}, text: "Projects · " + page.total}),
+  list(projects.map(row => projectRow(ctx, row))), showAll(ctx, "project_counts", page, projects));
+  return el("section", {data: {group: "projects", item: "group:projects"}, attrs: {"aria-label": "Projects"}}, preview);
 }
 
-function summary(ctx, model) {
-  const {groups, projects, working, results, completed} = model;
+function workingSection(ctx, {groups, working}) {
   const health = counts(ctx, groups, work, working);
+  const ready = counts(ctx, groups, ["needs_review", "needs_pickup"]);
+  const agents = ctx.openAgents && action("Agents", "agents", ctx.openAgents);
+  const idle = work.every(key => groups[key]?.total === "0");
+  if (!health && !idle && !ready) return null;
+  return section("working", "Working now", null, [agents], health,
+    working.length ? list(working.map(row => ticketRow(ctx, row, row.group))) : idle && note("No work in progress."), ready);
+}
+
+function summary(ctx, model, requests) {
+  const {groups, projects, results, completed} = model;
   return [
-    health && section("working", "Working now", null, [], health,
-      working.length ? list(working.map(row => ticketRow(ctx, row, row.group))) : note("No work in progress.")),
-    projectsSection(ctx, groups, projects),
+    workingSection(ctx, model), requests,
     groups.recent_reviews && groups.recent_reviews.total !== "0" && section("results", names.recent_reviews, null, [showAll(ctx, "recent_reviews", groups.recent_reviews, results)],
       results.length ? list(results.map(row => ticketRow(ctx, row, "recent_reviews"))) :
         note("These tickets are shown elsewhere on this page.")),
     groups.completed_since && groups.completed_since.total !== "0" && section("digest", digestTitle(ctx.visit), null, [showAll(ctx, "completed_since", groups.completed_since, completed), clear(ctx)],
       completed.length ? list(completed.map(row => ticketRow(ctx, row, "completed_since"))) : note("No new completions.")),
+    projectsSection(ctx, groups, projects),
   ].filter(Boolean);
 }
 
@@ -167,7 +178,8 @@ function overviewSections(ctx, {overview, summary: result, group}) {
   if (!result && !overview) return [overviewFailure(ctx.retry, "summary", ctx.text ? "Search couldn’t load." : "Overview couldn’t load.")];
   const first = result ? requests(ctx, result.requests) : failure("summary");
   if (ctx.text) return result ? [first, search(ctx, result.tickets)] : [first];
-  return [first, ...(overview ? summary(ctx, overview) : [failure("overview")])];
+  if (!overview) return [first, failure("overview")];
+  return summary(ctx, overview, result?.requests?.total === "0" ? null : first);
 }
 
 export function requestPreview(ctx, row, {item, failed, loading}) {

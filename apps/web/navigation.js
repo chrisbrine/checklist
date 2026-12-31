@@ -72,7 +72,7 @@ export function navToHash(nav) {
   const params = new URLSearchParams();
   const pairs = nav.surface === "project" && nav.project
     ? [["project", nav.project], ["tab", nav.tab], ["round", nav.round], ["item", nav.item], ["view", nav.view]]
-    : [["surface", nav.surface !== "all" ? nav.surface : null]];
+    : [["surface", nav.surface]];
   pairs.push(["group", nav.group], ["order", nav.order], ["status", nav.status],
     ["source_provider", nav.source_provider], ["external_state", nav.external_state],
     ["archived", nav.archived ? "1" : null], ["inbox_status", nav.inbox_status], ["inbox_project", nav.inbox_project]);
@@ -161,6 +161,8 @@ export function initialState() {
     projects: [],
     surface: "all",
     project: null,
+    overviewProject: null,
+    agentProject: null,
     tab: "tickets",
     ...mediaPlace({}),
     filters: defaultFilters(),

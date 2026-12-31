@@ -157,9 +157,9 @@ export class WorkspacePages {
       const hasWork = Boolean(this.#app.core?.decodeWorkspaceActivity), ports = this.#ports(), host = this.#host;
       if (host.can("received_shown")) ports.receivedShown = shown => host.ask("received_shown", shown).catch(() => {});
       this.#agents = new AgentsPage(this.#app, ports, {hasWork});
-      return this.#agents.enter(null);
+      return this.#agents.enter(this.#app.state.agentProject ?? null);
     }
-    return mode === "passive" ? this.#agents.load(mode) : this.#agents.enter(null);
+    return mode === "passive" ? this.#agents.load(mode) : this.#agents.enter(this.#app.state.agentProject ?? null);
   }
 
   #accessLost() {
@@ -182,6 +182,9 @@ export class WorkspacePages {
     };
     this.#overview = workspaceOverview(ui.list, {
       read, openTicket: ports.openTicket, openProject: ports.openProject, openInbox: ports.openInbox,
+      project: app.state.overviewProject,
+      onProject: project => { app.state.overviewProject = project; },
+      openAgents: app.owner ? agentProject => app.go({surface: "agents", agentProject}) : null,
       onAccessLost: () => this.#accessLost(), onFailed: error => app.onFailed?.(error),
       // The window supplies the allowed list. Overview has its own All projects / project selection.
       digest, session: app.session, projects: app.state.projects,
@@ -248,7 +251,7 @@ export class WorkspacePages {
     const allowed = new Set(projects.map(project => project.id));
     if (this.#active === "agents" && this.#agents) return this.#agents.applyGrants();
     if (this.#active === "activity" && this.#activity) return this.#activity.applyGrants();
-    if (this.#active === "overview" && this.#overview) return this.#overview.scope(null, projects);
+    if (this.#active === "overview" && this.#overview) return this.#overview.scope(this.#app.state.overviewProject ?? null, projects);
     if (this.#active === "info" && this.#info && this.#infoProject && !allowed.has(this.#infoProject)) {
       this.#info.revoke(this.#infoProject);
     }

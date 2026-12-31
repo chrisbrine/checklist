@@ -32,6 +32,7 @@ test("Chromium exports current project JSON through the desktop adapter", {skip}
 test("Chromium creates tickets and groups, changes settings, syncs and backs up from the same shell", {skip}, async t => {
   const {tab, sent} = await openPage(t, "tickets");
   assert.ok(await tab.run(() => [".rail", ".topbar"].every(sel => document.querySelector(sel).checkVisibility())));
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await submit(tab, {title: "First ticket", epic_id: "epic", brief: "Acceptance"});
   await settings(tab, "Epics and Triages", "New Epic", {name: "Spring"});
@@ -109,7 +110,7 @@ async function desktopShell(tab) {
 test("Chromium app chrome keeps both panes and edits a displayed ticket inline and in a dialog", {skip}, async t => {
   const {tab, sent} = await openPage(t, "tickets", "app");
   assert.deepEqual(await desktopShell(tab), {chrome: "app", readOnly: false, actions: ["*"], workspace: "full",
-    rail: true, topbar: true, create: true});
+    rail: true, topbar: true, create: false});
   await tab.until("the ticket group", () => Boolean(document.querySelector('button[data-key^="triage:"]')));
   await tab.run(() => document.querySelector('button[data-key^="triage:"]').click());
   await tab.until("a displayed ticket", () => {
@@ -177,6 +178,7 @@ test("Chromium renames a computer and stages an icon through the owner HTTP rout
 
 test("Chromium quick capture accepts picker, pasted and dropped files and allows removal before creation", {skip}, async t => {
   const {tab, sent} = await openPage(t, "tickets");
+  await press(tab, "Settings");
   await press(tab, "New ticket");
   await tab.run(() => {
     const form = document.querySelector("form[data-owner=task_create]");

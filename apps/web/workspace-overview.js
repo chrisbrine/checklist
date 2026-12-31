@@ -3,6 +3,9 @@ import {Lane} from "./loader.js";
 import {AccessRequired, CursorReset} from "./read.js";
 import {clampText} from "./routes.js";
 import {canClear, sessionDigest, trackDigest} from "./workspace-overview-digest.js";
+import {ago, everyMinute} from "./workspace-agents-pieces.js";
+import {redraw} from "./workspace-agents-place.js";
+import {updateRelativeTimes} from "./web-helpers.js";
 import {clipped} from "./workspace-overview-model.js";
 import {cancelled, overviewRead, previewRead, resultMessage, retryOnce} from "./workspace-overview-reads.js";
 import {overviewView, projectSelect, requestPreview} from "./workspace-overview-view.js";
@@ -32,7 +35,9 @@ export function workspaceOverview(root, options) {
   const header = el("header", {}, title);
   const body = el("div", {className: "ov-body"}, summary, detail);
   const page = el("div", {className: "workspace-overview", on: {keydown}}, header, status, body);
+  const stopClock = everyMinute(() => updateRelativeTimes([content], value => "Last update " + ago(value)));
   const ctx = {openTicket, openProject, preview, back, clear, retry: () => load(), focus, page: go,
+    openAgents: options.openAgents && (() => options.openAgents(project)),
     inbox: (row, query) => row ? openInbox(row.project_id, row.kind, row.id) : openInbox(project, null, null, query)};
 
   function cancel() {
@@ -45,6 +50,7 @@ export function workspaceOverview(root, options) {
 
   function dispose() {
     disposed = true;
+    stopClock();
     cancel();
     result = selected = allowed = visit = trigger = project = cursor = group = null;
     forgetDisplay();
@@ -75,6 +81,7 @@ export function workspaceOverview(root, options) {
     if (available) projects = new Map(available.map(({id, name}) => [id, {name}]));
     if (id && !projects.has(id)) return dispose();
     project = id;
+    options.onProject?.(id);
     allowed = project ? new Map([[project, projects.get(project)]]) : projects;
     visit = digest.begin(project);
     advanced = false;
@@ -207,7 +214,7 @@ export function workspaceOverview(root, options) {
     const readyToClear = complete ? overview.completed.length > 0 : end;
     Object.assign(ctx, {projects: allowed, visit, selected: selected?.key, text, group,
       canClear: visible && readyToClear});
-    replace(content, overviewView(ctx, result), {passive: true, announce});
+    redraw(content, overviewView(ctx, result), {isPassive: Boolean(content.childNodes.length && document.scrollingElement), announce});
     if (visible && complete) advance();
   }
 

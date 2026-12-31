@@ -11,6 +11,8 @@ import {Evidence, projectOf} from "./workspace-agents-evidence.js";
 import {redraw, scrollerOf} from "./workspace-agents-place.js";
 import {PagedList, computerKey, isGone, pressed, sessionKey, sources} from "./workspace-agents-reads.js";
 import {rosterNodes} from "./workspace-agents-roster.js";
+import {sendToSession} from "./agents-session-actions.js";
+import {isCurrent} from "./workspace-agents-roster.js";
 import {SessionPanel} from "./workspace-agents-session.js";
 
 const typing = "input, textarea, select, [contenteditable]";
@@ -243,6 +245,19 @@ export class AgentsPage {
   computerOf(agent) { return this.list.rows.find(computer => computer.project_id === agent.project_id && computer.id === (agent.machine_id ?? "unknown")) ?? null; }
 
   isSelected(agent) { return this.panel.key === sessionKey(agent); }
+
+  messageAction(agent) {
+    const {project_id: project} = agent;
+    const allowed = () => this.app.owner?.writable(project) && isCurrent(agent) &&
+      this.app.state.projects.some(row => row.id === project && !row.archived);
+    if (!allowed()) return null;
+    return () => {
+      const key = sessionKey(agent), current = this.lookUp(key);
+      if (!allowed() || !current?.isListed || !isCurrent(current.agent) || current.agent.provider !== agent.provider) return;
+      if (!this.isSelected(agent)) this.open(key);
+      if (this.panel.key === key && this.panel.canChange(project)) sendToSession(this.panel, null);
+    };
+  }
 
   open(key) {
     const known = this.lookUp(key);

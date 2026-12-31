@@ -204,7 +204,7 @@ test("an older server that does not count reviews still gives the tab and its nu
 
 test("the tabs of a project are gone in the general places", {skip}, async () => {
   await page.open(cards(), phone);
-  assert.deepEqual(await page.texts("#workspace-nav button"), ["Overview", "All Tickets", "Needs You", "Agents", "Activity"]);
+  assert.deepEqual(await page.texts("#workspace-nav button"), ["Overview", "Agents", "Needs You", "Activity", "All Tickets"]);
   await page.press("#workspace-nav button", "Needs You");
   await tab.until("Needs You", () => /Nothing needs you/.test(document.querySelector("#list").textContent));
   assert.equal(await tab.run(() => document.querySelector("#tabs").offsetHeight), 0, "a tab here would ask for a project named null");

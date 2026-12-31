@@ -5,6 +5,7 @@ import {button, el} from "./dom.js";
 import {ownerAllowed, ownerQuery} from "./owner-actions.js";
 import {deviceForms} from "./owner-devices.js";
 import {modal, openActions} from "./owner-dialog.js";
+import {createProject} from "./owner-project-forms.js";
 import {newGroup} from "./owner-group-forms.js";
 import {integrationForms} from "./owner-integrations-forms.js";
 import {intakeForms, roundForms} from "./owner-media-actions.js";
@@ -72,6 +73,8 @@ export function adminMenu(app, updates) {
     const area = key => option(areas[key][0], () => openAdmin(app, key));
     group("Project");
     for (const key of ["settings", "groups", "rounds", "intake"]) area(key);
+    if (app.owner.canCapture) option("New ticket", () => app.owner.capture(true));
+    option("New project", () => openActions(app, null, "New project", [createProject()]));
     group("Connections");
     area("integrations");
     option("Integration status", () => void app.go({surface: "integrations"}));
@@ -85,7 +88,7 @@ export function adminMenu(app, updates) {
   if (supported("workspaces")) {
     option("New Window", () => windowAction("new"));
     option("Reopen Last Workspace", () => windowAction("reopen"));
-    option("Quick Capture", () => windowAction("capture"));
+    if (app.owner.canCapture) option("Quick Capture", () => windowAction("capture"));
     option("Quit Checklist", () => windowAction("quit"));
   }
   if (supported("desktop_settings")) option("Desktop settings", () => desktopSettings(app, modal(app, "Desktop settings").body));

@@ -37,14 +37,16 @@ function workLines(agent) {
     more > 0 ? el("span", {className: "micro quiet", text: `and ${more} more`}) : null);
 }
 
-/** One session. The whole row is one press. */
+/** Keep Message beside the session so the two actions have separate keyboard targets. */
 function sessionRow(agent, page) {
-  const key = sessionKey(agent);
-  return el("li", {data: {item: key}}, el("button", {
+  const key = sessionKey(agent), message = page.messageAction?.(agent);
+  return el("li", {className: "agent-entry", data: {item: key}}, el("button", {
     className: "agent-row", attrs: {type: "button", "aria-current": page.isSelected(agent) ? "true" : null}, data: {key}, on: {click: () => page.open(key)},
   },
   el("span", {className: "agent-name"}, el("span", {className: "title", text: agent.label}), el("span", {className: "small agent-facts", text: [words(agent.provider), roleText(agent)].filter(Boolean).join(" · ")})),
-  mark(stateOf(agent)), workLines(agent), contactMark(agent.last_contact)));
+  mark(stateOf(agent)), workLines(agent), contactMark(agent.last_contact)),
+  message && button("Message", message, {className: "link agent-message", data: {key: "message:" + key},
+    attrs: {"aria-label": "Message " + agent.label}}));
 }
 
 const sessionList = (agents, page) => el("ul", {className: "agent-rows"}, ...agents.map(agent => sessionRow(agent, page)));

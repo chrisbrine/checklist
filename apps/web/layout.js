@@ -173,8 +173,8 @@ export function renderRail(state, go, icon = () => null) {
   if (hostedInfo(state)) return;
   if (state.surface === "overview" && document.documentElement.dataset.chrome === "host" && desktopOverview(host())) return;
   const surfaces = [
-    ["overview", "Overview", "overview"], ["all", "All Tickets", "list"], ["inbox", "Needs You", "bell"],
-    ["agents", "Agents", "people"], ["activity", "Activity", "activity"],
+    ["overview", "Overview", "overview"], ["agents", "Agents", "people"], ["inbox", "Needs You", "bell"],
+    ["activity", "Activity", "activity"], ["all", "All Tickets", "list"],
     ...(state.hasIntegrations && state.integrationsSupported !== false ? [["integrations", "Integrations", "link"]] : []),
   ];
   patchNavList(ui.workspaceNav, surfaces.map(([surface, label, sign]) => ({
@@ -224,11 +224,12 @@ export function setPager(state = {}) {
   ui.loadMore.hidden = !showButton;
 }
 
-export function readStoredNav() {
+export function readStoredNav(owner) {
   const fromHash = parseNavHash(globalThis.window?.location?.hash ?? "");
-  if (fromHash || supported("workspaces")) return fromHash;
-  try { const raw = globalThis.window?.localStorage?.getItem(navStorageKey); return raw ? JSON.parse(raw) : null; }
-  catch { return null; }
+  const home = owner ? {surface: "overview"} : null;
+  if (fromHash || supported("workspaces")) return fromHash ?? home;
+  try { const raw = globalThis.window?.localStorage?.getItem(navStorageKey); return raw ? JSON.parse(raw) : home; }
+  catch { return home; }
 }
 
 export function writeStoredNav(nav) {

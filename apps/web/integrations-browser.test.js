@@ -69,7 +69,7 @@ test("long source badge keeps baseline row height and zero sideways overflow at 
 
   const tab = await Tab.open(browser, {width: 320, height: 700});
   t.after(() => tab.close());
-  await tab.send("Page.navigate", {url: server.origin});
+  await tab.send("Page.navigate", {url: server.origin + "/#surface=all"});
   await tab.until("long source badge row", () => document.querySelectorAll(".row.ticket").length === 3);
 
   for (const [w, h, scale] of [[320, 700, 1], [720, 700, 1], [1100, 740, 1], [320, 700, 2], [720, 700, 2], [1100, 740, 2]]) {

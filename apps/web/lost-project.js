@@ -42,6 +42,8 @@ function forgetDetail({detail, state}, isKept) {
 export function forgetLost(app, before) {
   const {main, state} = app, kept = new Set(state.projects.map(({id}) => id)), isKept = id => kept.has(id), lost = before.filter(({id}) => !isKept(id));
   if (!lost.length) return false;
+  if (!isKept(state.overviewProject)) state.overviewProject = null;
+  if (!isKept(state.agentProject)) state.agentProject = null;
   const hasList = !main.tells && (state.surface !== "project" || !isKept(state.project));
   if (hasList) forgetList(app);
   if (main.needsYou) main.needsYou.forgetLost();

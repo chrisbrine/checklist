@@ -117,6 +117,13 @@ async function keyboard(tab) {
   assert.deepEqual(await tab.run(() => opened.pop()), ["alpine", "request", "1"]);
   await key("Escape");
   assert.ok(await tab.run(() => document.activeElement === one(".ov-request")));
+  await tab.run(() => one(".ov-projects summary").click());
+  await tab.until("project list", () => one(".ov-projects").open);
+  assert.ok(await tab.run(async () => {
+    const first = one('[data-group="working"] .ov-ticket');
+    await surface.refresh();
+    return one(".ov-projects").open && first === one('[data-group="working"] .ov-ticket');
+  }));
   await tab.run(() => one('[data-group="projects"] .ov-row').click());
   assert.deepEqual(await tab.run(() => opened.pop()), ["alpine"]);
   await tab.run(() => hit("needs_review"));
@@ -187,7 +194,7 @@ async function revocation(tab) {
     await loading;
     return clean && !one("main").textContent.includes("Alpine") && !one(".ov-request") && !one("input").value;
   }));
-  assert.equal(await tab.run(() => one('[data-group="requests"]').querySelectorAll("li").length), 0);
+  assert.equal(await tab.run(() => Boolean(one('[data-group="requests"]'))), false);
   assert.ok(await tab.run(() => { surface.revoke("bay"); return !one("main").textContent; }));
 }
 
@@ -219,7 +226,7 @@ async function recoveryTests(t, tab) {
   });
   await t.test("a passive refresh takes new snoozes and stays silent", async () => {
     await tab.run(async () => { window.offline = false; await visit(); window.snoozed = "2"; one('[role="status"]').textContent = ""; await surface.refresh(); });
-    assert.match(await tab.run(() => one(".ov-head").innerText), /4 total · 2 snoozed/);
+    assert.match(await tab.run(() => one('[data-group="requests"] .ov-head').innerText), /4 total · 2 snoozed/);
     assert.equal(await tab.run(() => one('[role="status"]').textContent), "");
     await tab.run(() => { window.snoozed = undefined; });
   });
@@ -246,7 +253,7 @@ test("Chromium Overview parity, keyboard, search, clear, responsive sizes and sc
   await tab.run(mount, fixture());
   await recoveryTests(t, tab);
   assert.deepEqual(await tab.run(() => [document.querySelectorAll("h1").length, one('[data-group="requests"]').innerText.includes("4 total · 1 snoozed"),
-    Array.from(document.querySelectorAll('[data-group="projects"] .ov-number'), node => node.textContent)]), [1, true, ["7", "0", "1"]]);
+    Array.from(document.querySelectorAll('[data-group="projects"] .ov-number'), node => node.textContent)]), [1, true, ["7", "0"]]);
   for (const dark of [false, true]) for (const width of [1280, 900, 320]) await layout(tab, width, dark);
   await layout(tab, 1280, false, 1, 2);
   await layout(tab, 1280, false, 1.8);

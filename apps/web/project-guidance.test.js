@@ -22,6 +22,7 @@ test("setup instructions preserve fresh and uncertain MCP command rules and exac
 
 test("Chromium presents copyable project guidance without submitting a command", {skip}, async t => {
   const {tab, sent} = await openPage(t, "tickets");
+  await press(tab, "Settings");
   await press(tab, "New project");
   await tab.run(() => { document.querySelector('dialog input[name="name"]').value = "Studio"; });
   await press(tab, "Copy project creation instructions");

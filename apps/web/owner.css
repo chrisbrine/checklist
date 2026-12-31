@@ -6,8 +6,6 @@
   background: var(--sheet); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-control);
   min-width: 0; width: 100%; min-height: var(--hit); padding: var(--s3);
 }
-.owner-controls button { text-align: left; }
-.owner-controls .primary { text-align: center; }
 .owner-status, .owner-strip, .owner-dialog header, .owner-check {
   display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap;
 }

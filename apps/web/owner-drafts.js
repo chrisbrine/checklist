@@ -196,7 +196,11 @@ function browserNote(form, project, scope, writes) {
   const {body, audience, session, requires_action: direction} = form.elements;
   if (state.draft.body) {
     body.value = state.draft.body;
-    if (audience) audience.value = state.draft.audience;
+    if (audience) {
+      const choice = state.draft.audience;
+      if (choice?.startsWith("session:")) audience.add(new Option("Checking recipient…", choice));
+      audience.value = choice;
+    }
     if (session) session.value = state.draft.session;
     if (direction) direction.checked = state.draft.direction;
   }

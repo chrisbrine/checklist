@@ -97,11 +97,12 @@ export function renderStatePills(counts, filters, onFilter) {
 }
 
 function createTicketButtons(options, filters) {
+  if (options.host?.owner) return [];
   const canCreate = options.projectId && !options.project?.archived && filters.surface !== "trash";
   const triageBtn = canCreate && options.host?.can("group_form") ? button("New Triage…", () => {
     void openNewTriage(options.host, options.projectId).catch(() => options.announce?.("Could not open New Triage."));
   }, {className: "quiet-button", data: {key: "toolbar:new-triage"}}) : null;
-  const newBtn = (canCreate || options.globalCapture) && options.host?.can("new_ticket") ? button("New ticket…", () => options.onNewTicket?.(), {
+  const newBtn = canCreate && options.host?.can("new_ticket") ? button("New ticket…", () => options.onNewTicket?.(), {
     className: "primary", data: {key: "toolbar:new-ticket"},
   }) : null;
   return [projectInfoButton(options.host, options.projectId), triageBtn, newBtn];
@@ -173,7 +174,6 @@ export function buildSharedToolbar(pane, data, ordered, announce) {
   return ticketToolbar(state.filters, data.tickets_page.facets, f => paneApplyFilter(pane, f),
     state.surface === "all" ? id => pane.app.projectName(id) : null, {
       shared: true, projectId, project, host: pane.host, announce, counts: data.tickets_page.counts,
-      globalCapture: !projectId && pane.app.owner?.create?.hidden === false && state.filters.surface !== "trash",
       filterPop: pane.filterPop, viewPop: pane.viewPop, viewArgs: buildViewPopoverArgs(pane, projectId, announce),
       selection: pane.selection, canSelect: pane.host.can("bulk_form") && !project?.archived && state.filters.surface !== "trash", ordered, workers,
       onInput: text => reportDesktopView(pane, {...state.filters, text}),

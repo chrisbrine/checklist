@@ -234,7 +234,7 @@ function renderToolbar(state, ctx) {
     attrs: {"aria-pressed": state.archived ? "true" : "false"},
     data: {key: "epics:archived"},
   });
-  const canCreate = Boolean(ctx.host?.can?.("group_form") && state.project && !ctx.projectArchived);
+  const canCreate = Boolean(!ctx.host?.owner && ctx.host?.can?.("group_form") && state.project && !ctx.projectArchived);
   const newBtn = canCreate
     ? button("New Epic…", () => void Promise.resolve(ctx.onNewEpic ? ctx.onNewEpic() : openNewEpic(ctx.host, state.project)).catch(() => {}), {
       className: "group-primary", data: {key: "epics:new"},

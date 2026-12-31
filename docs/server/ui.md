@@ -48,7 +48,7 @@ note and the URL.
 
 Open a Triage beside its list to see Tickets, Notes, Batches or History.
 The ticket pane offers Ticket, Notes, Files and Work. Trash is read-only.
-On a project, **New Triage** opens the native form. **Select** offers bulk
+Use **Settings → Epics and Triages** to create a Triage. **Select** offers bulk
 changes, Undo and Recover. The app checks the displayed IDs and revisions
 and opens the form. Preview and Apply each require a deliberate press on
 a native control. The journal and unsent notes stay with the app.
@@ -56,29 +56,43 @@ a native control. The journal and unsent notes stay with the app.
 ### Everyday actions in the shared workspace
 
 The web and desktop workspace use the same controls and project permissions.
-On a wide screen, **New ticket** sits in the sidebar. When the sidebar is
-collapsed, use the ticket toolbar. The compact sidebar's **Workspace actions**
-also includes search, archived projects and settings. Read-only access stays
-visible. Reconnecting and failed reads still report their state.
+New workspaces open **Overview**. Direct links and saved routes take priority,
+including an explicit All Tickets route. **Working now** shows recovery,
+quiet and active tickets with the handler, resource waits and latest update
+when available. Times change in place. **Agents** opens the roster in the
+selected scope. The Overview project selection stays in window memory
+while access lasts. Project totals expand on demand. Empty request and
+history sections stay hidden. A request title previews it and **Respond**
+opens the exact request in Needs You. An answer or approval takes a separate press.
 
-**New ticket** focuses the title. It starts in the selected writable project
-and carries over the Epic selected in Tickets. The action on an Epic opens
+In **Agents**, **Message** beside a current agent opens the conversation
+composer. **Send note** beside a ticket addresses that session with the
+ticket attached. On a ticket, **Write note** offers the participants, a
+role or a named recipient. Direct sessions are checked again before sending.
+Delivery options and attachments expand on demand. Closing a note with
+attachments asks before dropping the file selection. A browser keeps unsent
+text and routing choices in page memory for that project and destination.
+A confirmed send clears the matching draft. Desktop keeps its own scoped
+text store.
+
+**Settings** holds project and ticket creation, Epics and Triages. The
+compact sidebar's **Workspace actions** includes search, archived projects
+and Settings. Read-only access stays visible. Reconnecting and failed reads
+still report their state.
+
+**Settings → New ticket** or Command/Ctrl+N focuses the title. It starts in the selected writable project
+and carries over the Epic selected in Tickets. The action in an Epic's menu opens
 the same form with that Epic selected. Choose a different Epic by name or
 expand the key and creation controls. Changing the kind shows the appropriate
 starter fields. Ticket options summarize changes when closed. Restored
 options, pasted files and dropped files reveal their controls. Submission
 remains explicit.
 
-On a ticket, **Write note** opens the composer and **Answer in Needs You**
-opens the specific pending request. **Mark Ready** opens the readiness form.
+**Answer in Needs You** on a ticket opens its specific pending request.
+**Mark Ready** opens the readiness form.
 Empty brief and acceptance sections stay out of the reading view. Editing
 remains available from the ticket menu. In Activity, choose an event title
-to open its ticket. In Agents, **Send note** beside a ticket starts a note to
-the selected session with that ticket attached.
-
-Overview keeps project totals and owner requests visible. Empty work,
-results and completion sections disappear until they have entries. A request
-title previews it and **Open** goes directly to the request in Needs You.
+to open its ticket.
 Devices and access are in Settings under Connections. Desktop signing, local
 references and window management still require the desktop host.
 
