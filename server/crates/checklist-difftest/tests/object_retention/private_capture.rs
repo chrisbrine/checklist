@@ -1,3 +1,6 @@
+#[path = "abandoned_capture.rs"]
+mod abandoned_capture;
+pub(crate) use abandoned_capture::*;
 #[path = "exhausted_capture.rs"]
 mod exhausted_capture;
 pub(crate) use exhausted_capture::*;

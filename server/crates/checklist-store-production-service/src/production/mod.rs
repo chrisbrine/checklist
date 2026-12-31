@@ -21,8 +21,8 @@ pub use operations::{
 };
 pub use private_operations::{
     PrivateOperation, PrivatePolicy, backup_retention_step, claim_private_operation,
-    finish_backup_retention, finish_exhausted_backup_create, next_exhausted_backup_create,
-    reconcile_private_restore_holds, terminal_backup_create_ids,
+    finish_backup_retention, finish_exhausted_backup_create, next_abandoned_backup_capture,
+    next_exhausted_backup_create, reconcile_private_restore_holds, terminal_backup_create_ids,
 };
 pub use retention::{
     CLOSED_EVIDENCE, automatic_clear_turn, closed_evidence_turn, rearm_backup_waiters,

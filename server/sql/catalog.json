@@ -5641,6 +5641,18 @@
       ]
     },
     {
+      "id": "3205f76da8ae",
+      "sql": "SELECT o.id FROM checklist.backup_capture_barriers b JOIN checklist.operations o ON o.id = CASE WHEN pg_input_is_valid(b.backup_id, 'uuid') AND b.backup_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN b.backup_id::uuid END WHERE b.state IN ('draining', 'capturing') AND o.incarnation = $1 AND o.method = 'backup_create' AND o.state = 'failed' AND NOT EXISTS ( SELECT 1 FROM checklist.worker_jobs j WHERE j.kind = 'operation' AND j.target_id = b.backup_id AND j.dedupe_key = b.backup_id AND j.state IN ('ready', 'leased') ) ORDER BY b.backup_id LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-production-service",
+          "file": "server/crates/checklist-store-production-service/src/production/private_operations.rs",
+          "function": "next_abandoned_backup_capture",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "320d676f46cf",
       "sql": "SELECT EXISTS(SELECT 1 FROM checklist.sessions s JOIN checklist.identity_broker_sessions b ON b.session_id=s.id JOIN checklist.workspace_grants w ON w.id=b.workspace_id AND w.machine_id=s.machine_id WHERE s.id=$1 AND s.authorization_generation=$2 AND w.project_id<>$3 AND w.revoked_at IS NULL AND w.revision=b.workspace_revision)",
       "sites": [

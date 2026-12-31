@@ -251,3 +251,59 @@ async fn startup_reconciliation_completes_suspended_semantically_committed_backu
         None
     );
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 19"]
+async fn abandoned_failed_backup_capture_selection_respects_state_and_live_jobs() {
+    let fixture = Fixture::ordinary().await;
+    let store = &fixture.store;
+    store.prepare_event_window().await.unwrap();
+    let daily = BackupSchedule::every_hours(24).unwrap();
+    let first = store
+        .service_backup(daily)
+        .await
+        .unwrap()
+        .unwrap()
+        .operation;
+    let claimed = store
+        .claim_private_operation(Uuid::new_v4())
+        .await
+        .unwrap()
+        .expect("claim scheduled backup");
+    assert_eq!(claimed.id(), first);
+    let _ = stage_capture(&fixture.pool, first).await;
+    assert_eq!(store.next_abandoned_backup_capture().await.unwrap(), None);
+    let id = first.to_string();
+    sqlx::query(
+        "UPDATE checklist.operations
+         SET state = 'failed', revision = revision + 1, outcome_unknown = true,
+             interruption_code = 'OPERATION_INTERRUPTED', terminal_at = clock_timestamp(),
+             interruption_replay_until = clock_timestamp() + interval '30 days'
+         WHERE id = $1",
+    )
+    .bind(first)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    // Still leased by the worker: never abort while a job is ready or leased.
+    assert_eq!(store.next_abandoned_backup_capture().await.unwrap(), None);
+    sqlx::query(
+        "UPDATE checklist.worker_jobs
+         SET state = 'complete', lease_owner = NULL, lease_until = NULL
+         WHERE kind = 'operation' AND target_id = $1",
+    )
+    .bind(&id)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        store.next_abandoned_backup_capture().await.unwrap(),
+        Some(first)
+    );
+    sqlx::query("UPDATE checklist.backup_capture_barriers SET state='aborted' WHERE backup_id=$1")
+        .bind(&id)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    assert_eq!(store.next_abandoned_backup_capture().await.unwrap(), None);
+}

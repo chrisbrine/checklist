@@ -99,6 +99,22 @@ async fn exhausted_capture_transient_unlink_retries_after_terminalization() {
 }
 
 #[checklist_test_pg::pg_test]
+async fn abandoned_failed_capture_worker_aborts_barrier_and_unblocks_next_backup() {
+    let _serial = serial().await;
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::abandoned_failed_capture_recovers_and_unblocks_next_backup().await;
+    }
+}
+
+#[checklist_test_pg::pg_test]
+async fn complete_capture_aborts_barrier_when_store_removal_interrupts_finish() {
+    let _serial = serial().await;
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::complete_capture_aborts_barrier_when_store_removal_interrupts_finish().await;
+    }
+}
+
+#[checklist_test_pg::pg_test]
 async fn seal_object_delta_covers_only_what_the_base_and_earlier_deltas_miss() {
     let _serial = serial().await;
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {

@@ -30,6 +30,9 @@ impl Store {
     pub async fn next_exhausted_backup_create(&self) -> Result<Option<Uuid>, Error> {
         service::next_exhausted_backup_create(&self.admission).await
     }
+    pub async fn next_abandoned_backup_capture(&self) -> Result<Option<Uuid>, Error> {
+        service::next_abandoned_backup_capture(&self.primary).await
+    }
     pub async fn finish_exhausted_backup_create(&self, operation: Uuid) -> Result<bool, Error> {
         service::finish_exhausted_backup_create(&self.admission, operation).await
     }

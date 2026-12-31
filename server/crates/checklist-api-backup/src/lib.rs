@@ -4,6 +4,7 @@ mod export;
 mod idle;
 mod lanes;
 pub mod object_retention;
+mod reconcile;
 mod restore;
 mod retention;
 mod terminal;
@@ -134,24 +135,6 @@ impl BackupWorker {
         }
     }
 
-    async fn reconcile_exhausted_capture(&self, store: &Store) -> Result<bool, Error> {
-        let Some(id) = store.next_exhausted_backup_create().await? else {
-            return Ok(false);
-        };
-        match self.captures.abort(id).await {
-            Ok(()) | Err(StorageError::Changed) => (),
-            Err(_) => return Err(Error::EffectRequiresReconciliation),
-        }
-        if let Err(error) = retire_generation_scratch(&self.scratch, id).await {
-            eprintln!("private exhausted capture scratch deferred [{error:?}]");
-        }
-        let finished = store.finish_exhausted_backup_create(id).await?;
-        if finished {
-            store.rearm_backup_waiters().await?;
-        }
-        Ok(finished)
-    }
-
     async fn capture(
         &self,
         store: &Store,
@@ -198,9 +181,14 @@ impl BackupWorker {
         mut verified: checklist_object_recovery::backups::VerifiedCapture,
     ) -> Result<(), Error> {
         verified.telemetry.phase_ms.begin_ms = begin_ms;
-        operation
+        let outcome = operation
             .finish(async move |db| finish_capture(db, id, verified).await)
-            .await?;
+            .await;
+        if matches!(outcome, Err(Error::Interrupted | Error::ResultExpired)) {
+            self.abort_capture_barrier(id).await?;
+            store.rearm_backup_waiters().await?;
+        }
+        outcome?;
         store.rearm_backup_waiters().await
     }
 

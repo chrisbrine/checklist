@@ -62,7 +62,7 @@ impl BackupWorker {
 
     async fn run_turn_lanes(&mut self, store: &Store, due: BackupLanes) -> Result<bool, Error> {
         self.periodic_cleanup(store).await?;
-        if self.reconcile_exhausted_capture(store).await?
+        if self.reconcile_captures(store).await?
             || (due.retention && self.drain_retiring(store).await?)
         {
             return Ok(true);

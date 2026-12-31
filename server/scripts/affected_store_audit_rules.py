@@ -84,8 +84,8 @@ RUNTIME_DELEGATIONS = tuple(
          r'"(?:task_purge|task_purge_preview|ticket_cleanup_receipts|backup_create)"', True),
         ("checklist-store-production-service",
          r"\b(?:observe_due_health|production_operation_turn|retention_scan_turn|terminal_media_turn|"
-         r"park_media_import|rearm_backup_waiters|service_backup|next_exhausted_backup_create|"
-         r"finish_exhausted_backup_create)\b", True),
+         r"park_media_import|rearm_backup_waiters|service_backup|next_abandoned_backup_capture|"
+         r"next_exhausted_backup_create|finish_exhausted_backup_create)\b", True),
         ("checklist-store-operations",
          r"\b(?:observe_due_health|production_operation_turn|run_project_operation|run_bound_operation|"
          r"OperationServices|PrivateBinding|PRIVATE_METHODS)\b", True),

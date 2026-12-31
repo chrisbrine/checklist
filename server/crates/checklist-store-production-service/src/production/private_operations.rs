@@ -155,6 +155,39 @@ pub async fn next_exhausted_backup_create(
     admission.next_exhausted_operation("backup_create").await
 }
 
+/// Return one `backup_create` operation in this incarnation whose operation row
+/// is already terminally `failed` with no ready or leased worker job, yet whose
+/// capture barrier is still open in `draining` or `capturing`.
+pub async fn next_abandoned_backup_capture(primary: &Primary) -> Result<Option<Uuid>, Error> {
+    let (mut tx, _) = primary.begin(Lane::Read).await?;
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT o.id
+         FROM checklist.backup_capture_barriers b
+         JOIN checklist.operations o
+           ON o.id = CASE
+               WHEN pg_input_is_valid(b.backup_id, 'uuid')
+                AND b.backup_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+               THEN b.backup_id::uuid
+           END
+         WHERE b.state IN ('draining', 'capturing')
+           AND o.incarnation = $1
+           AND o.method = 'backup_create'
+           AND o.state = 'failed'
+           AND NOT EXISTS (
+               SELECT 1 FROM checklist.worker_jobs j
+               WHERE j.kind = 'operation' AND j.target_id = b.backup_id
+                 AND j.dedupe_key = b.backup_id AND j.state IN ('ready', 'leased')
+           )
+         ORDER BY b.backup_id
+         LIMIT 1",
+    )
+    .bind(primary.identity().incarnation)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
 pub async fn finish_exhausted_backup_create(
     admission: &AdmissionStore,
     operation: Uuid,

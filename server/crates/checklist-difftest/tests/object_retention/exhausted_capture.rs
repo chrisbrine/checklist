@@ -3,7 +3,7 @@ use super::backup_worker;
 use checklist_api_backup::BackupWorker;
 use checklist_store_admission::OperationState;
 
-fn idle_backup_worker(g: &Gear, work: &std::path::Path) -> BackupWorker {
+pub(super) fn idle_backup_worker(g: &Gear, work: &std::path::Path) -> BackupWorker {
     backup_worker(
         g,
         PathBuf::from("/bin/false"),
@@ -35,7 +35,7 @@ async fn submit_owner_backup_op(
     operation.id
 }
 
-async fn expire_job_lease(pool: &PgPool, operation: Uuid) {
+pub(super) async fn expire_job_lease(pool: &PgPool, operation: Uuid) {
     sqlx::query(
         "UPDATE checklist.worker_jobs
          SET lease_until = clock_timestamp() - interval '1 second'
@@ -99,7 +99,11 @@ async fn write_partial_spools(
     vec![db, real_manifest_partial, partial_db, partial_manifest]
 }
 
-async fn create_worker_gen_dir(g: &Gear, prefix: &str, wedged: Uuid) -> (PathBuf, PathBuf) {
+pub(super) async fn create_worker_gen_dir(
+    g: &Gear,
+    prefix: &str,
+    wedged: Uuid,
+) -> (PathBuf, PathBuf) {
     let work = g.scratch.join(format!("{prefix}-{wedged}"));
     let gen_dir = work.join(wedged.to_string());
     tokio::fs::DirBuilder::new()
@@ -115,7 +119,7 @@ async fn create_worker_gen_dir(g: &Gear, prefix: &str, wedged: Uuid) -> (PathBuf
     (work, gen_dir)
 }
 
-async fn stage_capturing_barrier_and_spools(
+pub(super) async fn stage_capturing_barrier_and_spools(
     g: &Gear,
     wedged: Uuid,
     locator: &checklist_object_operations::backend::Locator,
@@ -171,7 +175,7 @@ async fn assert_capturing_precondition(pool: &PgPool, wedged: Uuid) {
     assert_eq!(pinned, 1);
 }
 
-async fn assert_spools_retired(spools: &[PathBuf]) {
+pub(super) async fn assert_spools_retired(spools: &[PathBuf]) {
     for path in spools {
         assert!(!path.exists(), "spool file must retire: {}", path.display());
     }
@@ -187,18 +191,7 @@ async fn assert_spools_retired(spools: &[PathBuf]) {
 async fn assert_exhausted_reconciled(g: &Gear, wedged: Uuid, spools: &[PathBuf]) {
     assert_spools_retired(spools).await;
     let id = wedged.to_string();
-    let row: (String, String, String, String, Option<String>) = sqlx::query_as(
-        "SELECT o.state, j.state, b.state, g.state, g.details->>'failure_code'
-         FROM checklist.operations o
-         JOIN checklist.worker_jobs j ON j.kind='operation' AND j.target_id=o.id::text
-         JOIN checklist.backup_capture_barriers b ON b.backup_id=o.id::text
-         JOIN checklist.backup_generations g ON g.id=o.id::text
-         WHERE o.id=$1",
-    )
-    .bind(wedged)
-    .fetch_one(&g.f.pool)
-    .await
-    .unwrap();
+    let row = super::abandoned_capture::capture_states(&g.f.pool, wedged).await;
     assert_eq!(
         (
             row.0.as_str(),
@@ -252,13 +245,13 @@ async fn assert_exhausted_receipt_and_event(g: &Gear, wedged: Uuid) {
     );
 }
 
-async fn submit_owner_backup_create(g: &Gear, reason: &str) -> (BackupRecords, Uuid) {
+pub(super) async fn submit_owner_backup_create(g: &Gear, reason: &str) -> (BackupRecords, Uuid) {
     let service = BackupRecords::new(g.f.store.clone(), g.f.service.clone());
     let id = submit_owner_backup_op(g, &service, Method::Create, json!({"reason": reason})).await;
     (service, id)
 }
 
-async fn verify_subsequent_backup(g: &Gear, service: &BackupRecords) {
+pub(super) async fn verify_subsequent_backup(g: &Gear, service: &BackupRecords) {
     let (next, lease, run) = backup_start(g, service).await;
     g.capture.begin(next).await.unwrap();
     assert_eq!(backup_finish(g, next, &lease, &run, 1).await.len(), 64);
