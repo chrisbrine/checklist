@@ -198,14 +198,57 @@ pub(super) async fn ticket_pointers(
     project: &str,
     task: &str,
 ) -> Result<TicketPointers, Fault> {
-    let mut rows =
-        sqlx::query_as::<_, (String, bool, bool)>(include_str!("../ticket_pointers.sql"))
-            .bind(project)
-            .bind(task)
-            .fetch(db);
+    let rows = sqlx::query_as::<_, (String, bool, bool)>(include_str!("../ticket_pointers.sql"))
+        .bind(project)
+        .bind(task)
+        .fetch(db);
+    read_pointers(rows).await
+}
+
+async fn read_pointers(
+    mut rows: impl futures_util::TryStream<Ok = (String, bool, bool), Error = sqlx::Error> + Unpin,
+) -> Result<TicketPointers, Fault> {
     let mut pointers = TicketPointers::default();
+    let mut remaining = LIMIT;
     while let Some((source, file, ignored)) = rows.try_next().await? {
+        remaining -= i64::from(!file);
+        if remaining < 0 {
+            return Err(failure("PURGE_LIMIT"));
+        }
         pointers.insert(source, file, ignored);
     }
     Ok(pointers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::stream;
+
+    fn pair(n: i64) -> [(String, bool, bool); 2] {
+        [
+            (format!("member-{n}"), false, true),
+            (format!("file-{n}"), true, true),
+        ]
+    }
+
+    #[tokio::test]
+    async fn only_non_file_pointers_use_the_membership_budget() {
+        let mixed = (0..LIMIT).flat_map(pair);
+        let tail = ("last-file".to_owned(), true, false);
+        let rows = mixed.chain([tail]).map(Ok);
+        let pointers = read_pointers(stream::iter(rows.clone())).await.unwrap();
+        assert_eq!(pointers.ignored.len() as i64, LIMIT * 2);
+        assert!(
+            pointers
+                .budget("p", 0)
+                .charge(Some("p"), "last-file", 1)
+                .is_some()
+        );
+        let extra = Ok(("extra-member".to_owned(), false, true));
+        assert!(matches!(
+            read_pointers(stream::iter(rows.chain([extra]))).await,
+            Err(Fault::Rule("PURGE_LIMIT", _))
+        ));
+    }
 }
