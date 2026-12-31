@@ -176,6 +176,82 @@ async fn expiry_preserves_imported_quarantine_and_references_without_confirming_
 }
 
 #[checklist_test_pg::pg_test]
+async fn a_second_delivery_leased_after_prescan_protects_the_entire_ticket() {
+    let (_serial, f, _) = regression_fixture().await;
+    quarantined(&f, "mixed", 1).await;
+    note(&f, "pending-note", "mixed").await;
+    sqlx::raw_sql(
+        "UPDATE checklist.messages SET created_at=now()-interval '40 days' WHERE id='pending-note';
+         INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,
+             recipient_generation,state,created_at,external_outcome)
+         SELECT project_id,'pending-send',1,id,'new-session',1,'queued',created_at,'never_dispatched'
+         FROM checklist.messages WHERE id='pending-note'",
+    ).execute(&f.pool).await.unwrap();
+
+    // The desktop lease commits under the project work lock before admission
+    // writes any effect. Wait until the sweep has already read its snapshot.
+    let lease = async {
+        let mut tx = f.pool.begin().await.unwrap();
+        checklist_store_core::lock_project_work(&mut tx, PROJECT)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO checklist.worker_jobs(id,kind,dedupe_key,project_id,target_id,state,
+                 available_at,lease_until,lease_epoch,lease_owner)
+             VALUES(gen_random_uuid(),'desktop_delivery','pending-send',$1,'pending-send','leased',
+                 now(),now()+interval '30 seconds',1,gen_random_uuid())",
+        )
+        .bind(PROJECT)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let (result, ()) = writer_order::closed_turn_after_writer(&f, "mixed", lease).await;
+    assert_eq!(result["reason"], "CLAIM_CONFLICT", "{result}");
+    assert!(
+        scalar(
+            &f,
+            "SELECT NOT purged AND (SELECT count(*) FROM checklist.deliveries
+        WHERE id IN ('delivery-mixed','pending-send'))=2 FROM checklist.tickets WHERE id='mixed'"
+        )
+        .await
+    );
+
+    assert_ready_worker_blocks(&f).await;
+    sqlx::query("UPDATE checklist.worker_jobs SET state='complete' WHERE kind='delivery' AND dedupe_key='other-key'")
+        .execute(&f.pool).await.unwrap();
+    let result = store::closed_turn(&f.store, PROJECT, "mixed")
+        .await
+        .unwrap();
+    assert_eq!(result["task"]["purged"], true, "{result}");
+}
+
+async fn assert_ready_worker_blocks(f: &Fixture) {
+    for (kind, key, target) in [
+        ("desktop_delivery", "pending-send", "new-session"),
+        ("delivery", "other-key", "pending-send"),
+    ] {
+        let result = sqlx::query(
+            "UPDATE checklist.worker_jobs SET kind=$1,dedupe_key=$2,target_id=$3,state='ready',
+                lease_until=NULL,lease_owner=NULL
+            WHERE kind='desktop_delivery' AND dedupe_key='pending-send'",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(target)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(result.rows_affected(), 1);
+        let result = store::closed_turn(&f.store, PROJECT, "mixed")
+            .await
+            .unwrap();
+        assert_eq!(result["reason"], "CLAIM_CONFLICT", "{kind}: {result}");
+    }
+}
+
+#[checklist_test_pg::pg_test]
 async fn uncertain_deliveries_still_block_commands_and_unproved_auto_expiry() {
     let (_serial, f, service) = regression_fixture().await;
     quarantined(&f, "regression-purge", 1).await;

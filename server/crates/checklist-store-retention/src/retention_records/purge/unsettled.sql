@@ -10,9 +10,18 @@ SELECT EXISTS(SELECT FROM checklist.storage_jobs
     JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id)
     JOIN checklist.projects p ON p.id=m.project_id
     WHERE m.project_id=$1 AND m.task_id=$2 AND (
+        -- A lease can exist before admission changes never_dispatched.
+        -- Check every delivery while holding the same project work lock
+        -- as the desktop lease writer, including a separate pending note.
+        EXISTS (SELECT FROM checklist.worker_jobs j
+            WHERE j.kind IN ('delivery','desktop_delivery') AND j.target_id=d.id
+              AND j.state<>'complete')
+        OR EXISTS (SELECT FROM checklist.worker_jobs j
+            WHERE j.kind IN ('delivery','desktop_delivery') AND j.dedupe_key=d.id
+              AND (j.state<>'complete' OR d.external_outcome='unknown'))
         -- A live effect with an uncertain outcome always blocks. An imported
         -- receipt cannot have even one locally admitted attempt.
-        EXISTS (SELECT FROM checklist.delivery_effect_attempts effect
+        OR EXISTS (SELECT FROM checklist.delivery_effect_attempts effect
             WHERE (effect.project_id,effect.delivery_id)=(d.project_id,d.id)
               AND (effect.outcome='unknown' OR d.external_outcome='unknown'))
         OR (d.external_outcome='unknown' AND (
@@ -31,11 +40,6 @@ SELECT EXISTS(SELECT FROM checklist.storage_jobs
             AND isfinite(d.created_at) AND (d.updated_at IS NULL OR isfinite(d.updated_at))
             AND GREATEST(d.created_at,d.updated_at) <=
                 statement_timestamp() - p.closed_days * interval '24 hours'
-            AND NOT EXISTS (SELECT FROM checklist.worker_jobs j
-                WHERE j.kind IN ('delivery','desktop_delivery') AND j.dedupe_key=d.id)
-            AND NOT EXISTS (SELECT FROM checklist.worker_jobs j
-                WHERE j.kind IN ('delivery','desktop_delivery') AND j.target_id=d.id
-                  AND j.state<>'complete')
         ) IS NOT TRUE)
     ))
  OR EXISTS (SELECT FROM checklist.integration_actions

@@ -170,7 +170,7 @@ async fn owner_note(f: &Fixture, task: &str) -> ReceiptOutcome {
     .outcome
 }
 
-async fn closed_turn_after_writer<T>(
+pub(super) async fn closed_turn_after_writer<T>(
     f: &Fixture,
     task: &str,
     writer: impl std::future::Future<Output = T>,
