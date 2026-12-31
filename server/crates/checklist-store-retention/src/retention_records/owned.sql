@@ -80,4 +80,5 @@ selected AS (
 SELECT family, doc->>'id' AS id, CASE WHEN tbl='cleanup_previews' THEN doc->>'preview_id' END AS alias,
     checklist.epic_reference_source_id(tbl,'record',doc)::text AS source_id,
     encode(sha256(convert_to(doc::text,'UTF8')),'hex') AS hash
-FROM selected ORDER BY family,id LIMIT $3
+FROM selected ORDER BY family,id
+LIMIT $3::bigint + (SELECT count(*) FROM checklist.attachments WHERE project_id=$1 AND task_id=$2)

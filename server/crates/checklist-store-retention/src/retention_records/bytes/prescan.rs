@@ -1,6 +1,7 @@
-use super::super::{LIMIT, preview_refs, purge};
+use super::super::{preview_refs, purge};
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
+use futures_util::TryStreamExt;
 use sqlx::PgConnection;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -66,32 +67,31 @@ pub(in super::super) async fn extend_ticket_object_targets(
     archive: bool,
     targets: &mut HashSet<String>,
 ) -> Result<(), Fault> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
+    let mut rows = sqlx::query_as::<_, (String, String)>(
         "SELECT id::text,object_key FROM checklist.objects
          WHERE project_id=$1 AND ticket_id=$2 AND bucket_role='managed' AND state='available'
-         ORDER BY id LIMIT $3",
+         ORDER BY id",
     )
     .bind(project)
     .bind(task)
-    .bind(LIMIT + 1)
-    .fetch_all(&mut *db)
-    .await?;
-    for (id, key) in rows {
+    .fetch(&mut *db);
+    while let Some((id, key)) = rows.try_next().await? {
         targets.insert(id);
         targets.insert(key);
     }
+    drop(rows);
     if archive {
-        let attachments: Vec<String> = sqlx::query_scalar(
+        let mut attachments = sqlx::query_scalar::<_, String>(
             "SELECT id::text FROM checklist.attachments
              WHERE project_id=$1 AND task_id=$2 AND mode='managed' AND NOT unlinked
-             ORDER BY id LIMIT $3",
+             ORDER BY id",
         )
         .bind(project)
         .bind(task)
-        .bind(LIMIT + 1)
-        .fetch_all(&mut *db)
-        .await?;
-        targets.extend(attachments);
+        .fetch(&mut *db);
+        while let Some(id) = attachments.try_next().await? {
+            targets.insert(id);
+        }
     }
     Ok(())
 }

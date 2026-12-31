@@ -48,13 +48,17 @@ pub(super) async fn enqueue_items(
     id: &str,
     items: &[CleanupTarget],
 ) -> Result<(), Fault> {
-    let descriptors = serde_json::to_value(items).map_err(|_| Error::Conflict)?;
-    sqlx::query(
-        "INSERT INTO checklist.storage_job_items(job_id,section,ordinal,object_id,state,reason,size,sha256,descriptor)
-         SELECT $1,'originals',item.ordinal-1,(item.doc->>'object_id')::uuid,
-                CASE WHEN item.doc->>'reason' IS NULL THEN 'pending' ELSE 'retained' END,
-                item.doc->>'reason',(item.doc->>'size')::bigint,decode(item.doc->>'sha256','hex'),item.doc
-         FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS item(doc,ordinal)",
-    ).bind(id).bind(descriptors).execute(&mut *db).await?;
+    let mut offset = 0_i64;
+    for page in items.chunks(super::inventory::OBJECT_PAGE as usize) {
+        let descriptors = serde_json::to_value(page).map_err(|_| Error::Conflict)?;
+        sqlx::query(
+            "INSERT INTO checklist.storage_job_items(job_id,section,ordinal,object_id,state,reason,size,sha256,descriptor)
+             SELECT $1,'originals',$3::bigint+item.ordinal-1,(item.doc->>'object_id')::uuid,
+                    CASE WHEN item.doc->>'reason' IS NULL THEN 'pending' ELSE 'retained' END,
+                    item.doc->>'reason',(item.doc->>'size')::bigint,decode(item.doc->>'sha256','hex'),item.doc
+             FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS item(doc,ordinal)",
+        ).bind(id).bind(descriptors).bind(offset).execute(&mut *db).await?;
+        offset += page.len() as i64;
+    }
     Ok(())
 }
