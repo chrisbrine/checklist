@@ -240,7 +240,14 @@ export class MainPane {
     commitTicketUpdate(this, nextPage, "passive", ui.list, announce); this.#planMore(); return true;
   }
 
-  async applyDeltas(deltas) { const u = resolveDeltaUpdates(deltas, this.page, this.app.state, this); return !u ? false : u.length ? this.app.run(this.lane, s => this.#applyDeltaBatch(u, s)) : true; }
+  async applyDeltas(deltas) {
+    // Starting a row read cancels the lane's current read. Only a newer full read
+    // can replace it and still account for missing rows in the restored list.
+    if (this.lane.busy) return false;
+    const updates = resolveDeltaUpdates(deltas, this.page, this.app.state, this);
+    if (!updates) return false;
+    return !updates.length || this.app.run(this.lane, s => this.#applyDeltaBatch(updates, s));
+  }
 
   async applyTicketDelta(projectId, ticketChanges) {
     const ids = new Map((ticketChanges ?? []).map(i => [typeof i === "string" ? i : i?.id, null]).filter(([id]) => Boolean(id)));

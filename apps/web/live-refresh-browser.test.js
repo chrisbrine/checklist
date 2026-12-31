@@ -61,7 +61,7 @@ function reply(state, path) {
 function fixture() {
   const state = {name: "Alpha", title: "Before", triage: "First group", epic: "First epic", scope: "First link",
     brief: "First brief", requests: [], cursors: [], stream: null, open: 0, peak: 0, cursor: "seed"};
-  state.read = (request, response, {pathname}) => {
+  state.read = (request, response, {pathname, searchParams}) => {
     if (pathname === "/v1/events") {
       state.cursors.push(request.headers["last-event-id"]);
       state.stream = response;
@@ -72,9 +72,14 @@ function fixture() {
     }
     const payload = reply(state, pathname);
     if (!payload) return false;
+    const ids = searchParams.get("ids");
+    if (ids && pathname === base + "/tickets") {
+      const page = payload.data.tickets_page;
+      page.units = page.units.filter(unit => ids.split(",").includes(unit.ticket?.id));
+    }
     const text = JSON.stringify(payload), etag = `"${createHash("sha256").update(text).digest("hex")}"`;
     const tag = request.headers["if-none-match"], status = tag === etag ? 304 : 200;
-    state.requests.push({pathname, tag, status});
+    state.requests.push({pathname, tag, status, ids});
     const send = () => response.writeHead(status, {"Content-Type": "application/json", "Cache-Control": "no-store", ETag: etag}).end(status === 304 ? null : text);
     if (state.delay && pathname === base + "/tickets") state.release = send;
     else send();
@@ -282,5 +287,42 @@ test("returning from another screen restores the list immediately and refreshes 
   assert.deepEqual(pending, [true, 220]);
   await shown(tab, "#list", live.title);
   assert.equal(await tab.run(() => returnedGrid.isConnected && document.querySelector("#main").scrollTop === 220), true);
+  assert.deepEqual(tab.problems, []);
+});
+
+test("an overtaking single-ticket change still verifies removals on a restored list", {skip}, async t => {
+  const {tab, live} = await open(t);
+  live.extra = 3;
+  live.send("tickets");
+  await shown(tab, "#list", "Unchanged");
+  live.extra = 0;
+  live.delay = true;
+  live.send("tickets");
+  await until(() => live.release);
+  await tap(tab, "nav:agents");
+  await shown(tab, "#list", "Test Mac");
+  live.release();
+  live.release = null;
+  await tap(tab, "project:" + project);
+  await until(() => live.release);
+  await shown(tab, "#list", "Unchanged");
+  live.delay = false;
+  live.requests.length = 0;
+  const change = JSON.stringify({project_id: project, projection: "tickets", tickets: [{id: "t-1", revision: "2"}]});
+  live.title = "Changed during return";
+  live.stream.write(`event: change\nid: overtake\ndata: ${change}\n\n`);
+  await until(() => live.requests.some(r => r.pathname === base + "/tickets"));
+  live.release();
+  await shown(tab, "#list", live.title);
+  assert.deepEqual(await tab.run(() => [
+    document.querySelectorAll('#list [data-key^="ticket:"]').length,
+    document.querySelector("#status").innerText.includes("Checking for updates"),
+  ]), [1, false]);
+  assert.equal(live.requests.find(r => r.pathname === base + "/tickets").ids, null);
+  live.requests.length = 0;
+  live.title = "Later change";
+  live.stream.write(`event: change\nid: later\ndata: ${change}\n\n`);
+  await shown(tab, "#list", live.title);
+  assert.equal(live.requests.find(r => r.pathname === base + "/tickets").ids, "t-1");
   assert.deepEqual(tab.problems, []);
 });
