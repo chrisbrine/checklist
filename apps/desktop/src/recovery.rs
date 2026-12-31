@@ -121,8 +121,10 @@ pub async fn service<T: serde::de::DeserializeOwned>(session: &crate::auth::Sess
     let status = response.status();
     ensure!(!status.is_redirection(), Issue::Identity);
     ensure!(status == StatusCode::OK, Error::Http(status));
-    let data = checklist_client_transport::http::read_json(response).await?;
-    serde_json::from_value(data).map_err(|_| Issue::InvalidReply.into())
+    let reply = checklist_client_transport::http::read_json(response).await?;
+    // Match read_success while keeping the TLS error classification above.
+    // A present but malformed data field must never fall back to outer fields.
+    T::deserialize(reply.get("data").unwrap_or(&reply)).map_err(|_| Issue::InvalidReply.into())
 }
 
 #[cfg(test)]

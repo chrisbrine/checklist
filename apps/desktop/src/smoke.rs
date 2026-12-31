@@ -126,19 +126,20 @@ impl Mock {
     fn route(&mut self, req: hyper::http::request::Parts, v: Value) -> Result<Option<Value>> {
         let path = req.uri.path();
         if path == "/v1/service" {
+            let identity = json!({
+                "server_id": self.server, "incarnation": self.server, "authority_epoch": "1"
+            });
             #[cfg(test)]
-            match self.service_fault.load(Ordering::Acquire) {
-                1 => return Ok(Some(json!({"incomplete":true}))),
+            let identity = match self.service_fault.load(Ordering::Acquire) {
+                1 => json!({"incomplete": true}),
                 2 => {
-                    return Ok(Some(
-                        json!({"server_id":self.server,"incarnation":Uuid::new_v4(),"authority_epoch":"1"}),
-                    ));
+                    let mut changed = identity;
+                    changed["incarnation"] = json!(Uuid::new_v4());
+                    changed
                 }
-                _ => {}
-            }
-            return Ok(Some(
-                json!({"server_id":self.server,"incarnation":self.server,"authority_epoch":"1"}),
-            ));
+                _ => identity,
+            };
+            return Ok(Some(json!({"data": identity})));
         }
         if path.starts_with("/v1/auth/owner/pair/") {
             return self.pair(path, &v).map(Some);
