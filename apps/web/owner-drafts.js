@@ -188,10 +188,33 @@ export function confirmDrafts(intent, key) {
   for (const [parts, text] of intent.snapshot ?? draftSnapshot(intent, key)) confirmed(parts, text);
 }
 
-// The full owner dialog has a random action key. Persist only its note body,
-// scoped to the selected project and destination, never other dialog fields.
-export function bindNoteDraft(form, project, scope) {
-  if (!drafts() || !scope) return null;
+// Keep browser text and its audience together. Never retain file grants or reuse an action key.
+function browserNote(form, project, scope, writes) {
+  const key = "dialog-note:" + JSON.stringify([project, ...scope]);
+  const state = writes.form(key);
+  state.noteProject = project;
+  const {body, audience, session, requires_action: direction} = form.elements;
+  if (state.draft.body) {
+    body.value = state.draft.body;
+    if (audience) audience.value = state.draft.audience;
+    if (session) session.value = state.draft.session;
+    if (direction) direction.checked = state.draft.direction;
+  }
+  function remember() {
+    state.draft = body.value ? {body: body.value, audience: audience?.value, session: session?.value, direction: direction?.checked} : {};
+  }
+  form.addEventListener("input", remember);
+  form.addEventListener("change", remember);
+  return () => {
+    remember();
+    const submitted = state.draft;
+    return () => { if (state.draft === submitted) state.draft = {}; };
+  };
+}
+
+export function bindNoteDraft(form, project, scope, writes) {
+  if (!scope) return null;
+  if (!drafts()) return browserNote(form, project, scope, writes);
   const key = composerKey("note:" + JSON.stringify([project, ...scope]));
   const field = form.elements.namedItem("body");
   field.dataset.draftKey = JSON.stringify(key);

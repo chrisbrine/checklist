@@ -56,6 +56,27 @@ test("Chromium sends to a selected Gemini conversation without an open ticket an
   assert.equal(sent.length, 1);
 });
 
+test("Unsent ticket messages stay with the specific agent and ticket until confirmed", {skip}, async t => {
+  const {tab, sent, media} = await openPage(t, "agents");
+  media.readOwner = () => status;
+  media.command = message;
+  await select(tab);
+  const scoped = '[data-key="agent-note:ticket-one"]';
+  await clickKey(tab, scoped);
+  await tab.send("Input.insertText", {text: "Ticket only"});
+  await press(tab, "Close");
+  await clickKey(tab, '[data-key="session:send"]');
+  assert.equal(await tab.run(() => document.querySelector("dialog[open] textarea").value), "");
+  await press(tab, "Close");
+  await clickKey(tab, scoped);
+  assert.equal(await tab.run(() => document.querySelector("dialog[open] textarea").value), "Ticket only");
+  assert.deepEqual(sent, []);
+  await submit(tab, {});
+  await clickKey(tab, scoped);
+  assert.equal(await tab.run(() => document.querySelector("dialog[open] textarea").value), "");
+  assert.equal(sent.length, 1);
+});
+
 test("Chromium refuses a closed ticket before admission and replays only the original lost receipt after closure", {skip}, async t => {
   const {tab, sent, media} = await openPage(t, "agents");
   const context = structuredClone(status);

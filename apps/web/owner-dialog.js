@@ -131,7 +131,7 @@ function showForm(view, spec) {
     spec.hint ? note(spec.hint, "hint") : null, fieldset, status, submit);
   const work = new OwnerActions(view.app, "owner:" + crypto.randomUUID());
   view.dialog.addEventListener("close", () => work.close(), {once: true});
-  const snapshot = spec.editRow ? bindEditDraft(form, spec.editRow) : bindNoteDraft(form, view.project, spec.draftScope);
+  const snapshot = spec.editRow ? bindEditDraft(form, spec.editRow) : bindNoteDraft(form, view.project, spec.draftScope, view.app.writes);
   let input, confirmDraft;
   form.addEventListener("submit", event => {
     event.preventDefault();

@@ -37,11 +37,29 @@ for (const chrome of [undefined, "app"]) {
       const dialog = document.querySelector("dialog[open]");
       return dialog.scrollWidth <= dialog.clientWidth && dialog.querySelector('[type="submit"]').getBoundingClientRect().bottom <= innerHeight;
     }));
+    await tab.until("Epic available", () => document.querySelector('.capture-choices select option[value=epic]'));
+    for (const scale of [1.5, 1.8]) {
+      assert.ok(await tab.run(value => {
+        document.documentElement.style.setProperty("--text-scale", value);
+        const epic = document.querySelector("dialog .capture-choices select");
+        epic.value = "epic";
+        epic.dispatchEvent(new Event("change"));
+        const kind = document.querySelector("dialog [name=kind]");
+        return epic.selectedOptions[0].textContent.includes("Spring") && epic.clientWidth > 160 &&
+          epic.getBoundingClientRect().bottom < kind.getBoundingClientRect().top;
+      }, scale));
+    }
+    await tab.run(() => document.documentElement.style.setProperty("--text-scale", 1));
     await press(tab, "Close");
     await click(tab, 'button[data-key^="triage:"]');
     await click(tab, 'button.ticket[data-key*="ticket-one"]');
     await click(tab, '[data-key="detail:note"]');
     await tab.until("direct note", () => document.querySelector('dialog[open] form[data-owner="message_send"] textarea'));
+    await tab.send("Input.insertText", {text: "Check this first"});
+    await tab.send("Input.dispatchKeyEvent", {type: "keyDown", key: "Escape", windowsVirtualKeyCode: 27});
+    await tab.until("closed", () => !document.querySelector("dialog[open]"));
+    await click(tab, '[data-key="detail:note"]');
+    await tab.until("ticket draft", () => document.querySelector("dialog[open] textarea")?.value === "Check this first");
     await press(tab, "Close");
     await click(tab, '[data-key="next-step:open_request"]');
     await tab.until("inbox", () => document.querySelector('#shell[data-surface="inbox"][data-view="detail"]'));

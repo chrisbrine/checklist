@@ -151,6 +151,9 @@ class OwnerShell {
   }
 
   dismiss() {
+    for (const [key, state] of this.app.writes.forms) {
+      if (state.noteProject && !this.writable(state.noteProject)) this.app.writes.forms.delete(key);
+    }
     for (const dialog of document.querySelectorAll(".owner-dialog")) {
       dialog.close();
       dialog.remove();

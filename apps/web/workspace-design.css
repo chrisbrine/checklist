@@ -227,6 +227,10 @@ h1, .detail-pane #detail-heading { letter-spacing: -.028em; }
 .capture-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .capture-options .owner-field:has([name=acceptance], [name=tag_ids]) { grid-column: 1 / -1; }
 .capture-pair:has(details[open]) { grid-template-columns: minmax(0, 1fr); }
+[data-owner=task_create] { container: capture / inline-size; }
+@container capture (width < 24rem) {
+  .capture-pair, .capture-options { grid-template-columns: minmax(0, 1fr); }
+}
 .capture-choices > button { margin-top: var(--s2); }
 .capture-section { border-top: 1px solid var(--soft-line); min-width: 0; }
 .capture-section summary, .capture-epic summary { color: var(--ink-2); cursor: pointer; padding-block: var(--s3); font-size: .92rem; }
