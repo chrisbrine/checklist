@@ -32,6 +32,8 @@ use archive::{archive, archive_admission_ready, archive_original};
 #[path = "closed_policy.rs"]
 mod closed_policy;
 use closed_policy::{closed, done_and_routine_retention};
+#[path = "legacy_closure.rs"]
+mod legacy_closure;
 #[path = "archive_regression.rs"]
 mod archive_regression;
 use archive_regression::{archive_preview, confirm_archive};

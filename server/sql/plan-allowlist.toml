@@ -283,13 +283,6 @@ ticket = "CL-691"
 max_worst_cost = 22.0
 
 [[allow]]
-id = "c424ddd44ff0"
-rule = "unpruned_partitions"
-reason = "Pre-B7/B8 ticket lifecycle events scan without occurred_at bound (unpruned_partitions) at lifecycle.rs"
-ticket = "CL-691"
-max_worst_cost = 142.0
-
-[[allow]]
 id = "cc25337cfb48"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 project transfer events scan without occurred_at bound (unpruned_partitions) at export.rs"

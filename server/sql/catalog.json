@@ -8205,18 +8205,6 @@
       ]
     },
     {
-      "id": "4d5f433b1fe4",
-      "sql": "SELECT t.id::text FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id, s.id) = (t.project_id, t.status_id) JOIN checklist.projects p ON p.id = t.project_id WHERE t.project_id = $1 AND p.closed_purge_enabled AND NOT t.purged AND t.closed_at IS NOT NULL AND t.updated_at IS NOT NULL AND s.category IN ('done', 'completed', 'canceled', 'cancelled') AND GREATEST(t.updated_at, COALESCE(t.close_activity_at, t.updated_at)) + (p.closed_days * interval '24 hours') <= statement_timestamp() + ($2::bigint * interval '1 second') ORDER BY t.id LIMIT $3",
-      "sites": [
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/lifecycle.rs",
-          "function": "purge_lookahead_ids",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "4d89f8ce1101",
       "sql": "INSERT INTO checklist.identity_browser_readers (issuer_id,login,web_origin,approval_id) VALUES ($1,$2,$3,$4)",
       "sites": [
@@ -15300,6 +15288,18 @@
       ]
     },
     {
+      "id": "8e094b167ba4",
+      "sql": "WITH closed_tickets AS NOT MATERIALIZED ( SELECT t.project_id,t.id,t.revision,t.updated_at,t.close_activity_at, p.closed_days,p.closed_purge_enabled,p.settings_revision, t.closed_at IS NOT NULL AND p.done_evidence_enabled AND s.category IN ('done','completed') AS evidence_enabled FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) JOIN checklist.projects p ON p.id=t.project_id WHERE t.project_id=$1 AND NOT t.purged AND s.category IN ('done','completed','canceled','cancelled') AND CASE WHEN t.closed_at IS NOT NULL THEN true WHEN p.closed_purge_enabled AND s.category IN ('done','completed') AND t.close_activity_at IS NULL AND isfinite(t.created_at) AND isfinite(t.updated_at) AND t.details->>'completed_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$' AND pg_input_is_valid(t.details->>'completed_at','timestamptz') THEN (t.details->>'completed_at')::timestamptz BETWEEN t.created_at AND t.updated_at ELSE false END )     SELECT t.id::text FROM closed_tickets t WHERE t.closed_purge_enabled AND t.updated_at IS NOT NULL AND GREATEST(t.updated_at, COALESCE(t.close_activity_at, t.updated_at)) + (t.closed_days * interval '24 hours') <= statement_timestamp() + ($2::bigint * interval '1 second') ORDER BY t.id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/lifecycle.rs",
+          "function": "purge_lookahead_ids",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "8e3735dce8ec",
       "sql": "UPDATE checklist.attachments SET revision=revision+1,details=details || $4::jsonb WHERE project_id=$1 AND task_id=$2 AND id=$3",
       "sites": [
@@ -21184,24 +21184,6 @@
       ]
     },
     {
-      "id": "c424ddd44ff0",
-      "sql": "WITH candidates AS ( SELECT t.id,t.updated_at,t.closed_at,t.close_activity_at,p.closed_days,p.closed_purge_enabled, p.done_evidence_enabled AND s.category IN ('done','completed') AND NOT EXISTS (SELECT FROM checklist.storage_jobs j WHERE (j.project_id,j.task_id)=(t.project_id,t.id) AND j.kind='ticket_object_delete' AND j.cause='done_evidence' AND (j.details->>'task_revision')::bigint=t.revision AND (j.details->>'settings_revision')::bigint=p.settings_revision) AS done_evidence, t.project_id FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) JOIN checklist.projects p ON p.id=t.project_id WHERE t.project_id=$1 AND ($2::text IS NULL OR t.id>$2) AND ($3::text IS NULL OR t.id=$3) AND NOT t.purged AND t.closed_at IS NOT NULL AND s.category IN ('done','completed','canceled','cancelled') ) SELECT t.id::text,t.done_evidence AND NOT due.purge AS done_evidence FROM candidates t CROSS JOIN LATERAL ( SELECT t.closed_purge_enabled AND t.updated_at IS NOT NULL AND COALESCE( GREATEST(t.updated_at,t.close_activity_at,( SELECT max(e.occurred_at) FROM checklist.events e WHERE e.project_id=t.project_id AND e.entity_id=t.id AND e.kind NOT IN ('ticket_evidence_cleanup_outcome','task_purged', 'attachment_original_cleaned','attachment_original_missing') AND e.kind NOT LIKE 'archive_cleanup_%' ), ( SELECT max(m.created_at) FROM checklist.messages m WHERE m.project_id=t.project_id AND m.task_id=t.id ), ( SELECT max(a.created_at) FROM checklist.attachments a WHERE a.project_id=t.project_id AND a.task_id=t.id ), ( SELECT max(r.linked_at) FROM checklist.object_references r WHERE r.project_id=t.project_id AND r.ticket_id=t.id AND r.active AND r.linked_at IS NOT NULL ))+(t.closed_days*interval '24 hours')<=statement_timestamp(),false) AS purge ) due WHERE t.done_evidence OR due.purge ORDER BY t.id LIMIT $4",
-      "sites": [
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/lifecycle.rs",
-          "function": "due_ticket",
-          "kind": "query_as"
-        },
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/lifecycle.rs",
-          "function": "due_ticket_page",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "c437404b54d6",
       "sql": "SELECT to_jsonb(r) FROM checklist.tags r WHERE project_id=$1 ORDER BY id LIMIT 30001",
       "sites": [
@@ -26444,6 +26426,24 @@
           "file": "server/crates/checklist-store-tickets/src/mutations.rs",
           "function": "cleaned_originals",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "f720f95c2210",
+      "sql": "WITH closed_tickets AS NOT MATERIALIZED ( SELECT t.project_id,t.id,t.revision,t.updated_at,t.close_activity_at, p.closed_days,p.closed_purge_enabled,p.settings_revision, t.closed_at IS NOT NULL AND p.done_evidence_enabled AND s.category IN ('done','completed') AS evidence_enabled FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) JOIN checklist.projects p ON p.id=t.project_id WHERE t.project_id=$1 AND NOT t.purged AND s.category IN ('done','completed','canceled','cancelled') AND CASE WHEN t.closed_at IS NOT NULL THEN true WHEN p.closed_purge_enabled AND s.category IN ('done','completed') AND t.close_activity_at IS NULL AND isfinite(t.created_at) AND isfinite(t.updated_at) AND t.details->>'completed_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$' AND pg_input_is_valid(t.details->>'completed_at','timestamptz') THEN (t.details->>'completed_at')::timestamptz BETWEEN t.created_at AND t.updated_at ELSE false END ) , candidates AS ( SELECT t.id,t.updated_at,t.close_activity_at,t.closed_days,t.closed_purge_enabled, t.evidence_enabled AND NOT EXISTS (SELECT FROM checklist.storage_jobs j WHERE (j.project_id,j.task_id)=(t.project_id,t.id) AND j.kind='ticket_object_delete' AND j.cause='done_evidence' AND (j.details->>'task_revision')::bigint=t.revision AND (j.details->>'settings_revision')::bigint=t.settings_revision) AS done_evidence, t.project_id FROM closed_tickets t WHERE ($2::text IS NULL OR t.id>$2) AND ($3::text IS NULL OR t.id=$3) ) SELECT t.id::text,t.done_evidence AND NOT due.purge AS done_evidence FROM candidates t CROSS JOIN LATERAL ( SELECT t.closed_purge_enabled AND t.updated_at IS NOT NULL AND COALESCE( GREATEST(t.updated_at,t.close_activity_at,( SELECT max(e.occurred_at) FROM checklist.events e WHERE e.project_id=t.project_id AND e.entity_id=t.id  AND e.occurred_at > statement_timestamp() - t.closed_days * interval '24 hours' AND e.kind NOT IN ('ticket_evidence_cleanup_outcome','task_purged', 'attachment_original_cleaned','attachment_original_missing') AND e.kind NOT LIKE 'archive_cleanup_%' ), ( SELECT max(m.created_at) FROM checklist.messages m WHERE m.project_id=t.project_id AND m.task_id=t.id ), ( SELECT max(a.created_at) FROM checklist.attachments a WHERE a.project_id=t.project_id AND a.task_id=t.id ), ( SELECT max(r.linked_at) FROM checklist.object_references r WHERE r.project_id=t.project_id AND r.ticket_id=t.id AND r.active AND r.linked_at IS NOT NULL ))+(t.closed_days*interval '24 hours')<=statement_timestamp(),false) AS purge ) due WHERE t.done_evidence OR due.purge ORDER BY t.id LIMIT $4",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/lifecycle.rs",
+          "function": "due_ticket",
+          "kind": "query_as"
+        },
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/lifecycle.rs",
+          "function": "due_ticket_page",
+          "kind": "query_as"
         }
       ]
     },

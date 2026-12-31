@@ -78,12 +78,18 @@ pub struct DueTicket {
     pub done_evidence: bool,
 }
 
+const DUE: &str = concat!(include_str!("closed_tickets.sql"), include_str!("due.sql"));
+const LOOKAHEAD: &str = concat!(
+    include_str!("closed_tickets.sql"),
+    include_str!("purge_scan/lookahead.sql"),
+);
+
 pub async fn due_ticket_page(
     db: &mut PgConnection,
     project: &str,
     after: Option<&str>,
 ) -> Result<Vec<DueTicket>, sqlx::Error> {
-    sqlx::query_as::<_, DueTicket>(include_str!("due.sql"))
+    sqlx::query_as::<_, DueTicket>(DUE)
         .bind(project)
         .bind(after)
         .bind(Option::<&str>::None)
@@ -98,7 +104,7 @@ pub async fn purge_lookahead_ids(
     lookahead_secs: i64,
     limit: i64,
 ) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(include_str!("purge_scan/lookahead.sql"))
+    sqlx::query_scalar(LOOKAHEAD)
         .bind(project)
         .bind(lookahead_secs)
         .bind(limit)
@@ -111,7 +117,7 @@ pub async fn due_ticket(
     project: &str,
     task: &str,
 ) -> Result<Option<DueTicket>, sqlx::Error> {
-    sqlx::query_as::<_, DueTicket>(include_str!("due.sql"))
+    sqlx::query_as::<_, DueTicket>(DUE)
         .bind(project)
         .bind(Option::<&str>::None)
         .bind(Some(task))
