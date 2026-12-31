@@ -29,12 +29,13 @@ test("each event says what happened in plain words, where and why", () => {
 });
 
 test("only what the server names as a destination is a link", () => {
-  const opened = [], ports = {openTicket: (...ids) => opened.push(ids)}, buttons = more => drawn({ports, data: data([row("a", more)])}).filter(Boolean).flatMap(node => node.querySelectorAll("button")).filter(node => node.textContent === "Open ticket");
+  const opened = [], ports = {openTicket: (...ids) => opened.push(ids)}, buttons = more => drawn({ports, data: data([row("a", more)])}).filter(Boolean).flatMap(node => node.querySelectorAll("button")).filter(node => node.classes.has("event-ticket"));
   assert.equal(buttons({}).length, 0);
   const [link] = buttons({task_id: "t1"});
   link.listeners.get("click")[0]();
   assert.deepEqual(opened, [["p1", "t1"]]);
-  assert.equal(textOf(drawn({data: data([row("a", {task_id: "t1"})])})).includes("Open ticket"), false, "a place that cannot open tickets shows no dead link");
+  const readOnly = drawn({data: data([row("a", {task_id: "t1"})])}).filter(Boolean);
+  assert.ok(readOnly.every(node => !node.querySelectorAll("button").some(btn => btn.classes.has("event-ticket"))), "a place that cannot open tickets shows no dead link");
 });
 
 test("the order of the server stays, and a day has one heading", () => {

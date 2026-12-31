@@ -120,6 +120,15 @@ A committed revocation can race with the wake and the proxy write. Caddy, TLS, k
 
 ## Milestone 2 — Scoped read projections and web workspace
 
+The browser follows the [shared workspace interaction design](ui.md#everyday-actions-in-the-shared-workspace).
+Visible actions adapt to the available width, selection and current grants.
+The ticket list keeps its place when switching screens and refreshes in
+place on return. The first group heading shares the reserved live-update
+space when the scope count is already shown. Filtered and partial lists
+keep their match and load counts. Direct links to a ticket, conversation
+or request use the existing project-scoped reads and owner forms. A
+shortcut never adds authority or submits a decision.
+
 The table adds exact browser GET pairs to M1. Reuse the existing route or projection where listed. A browser-specific variant uses the same path with browser authority on verified private ingress. It never selects the native owner variant. Query keys are closed per row. `p`, `t`, `r`, and `s` stand for one project, ticket, request or session selector. Canonical browser links use the returned IDs. Request-path ticket keys resolve only within `p`. Historical opaque IDs retain native validation.
 
 | Browser path and allowed query | Capability | Browser response |

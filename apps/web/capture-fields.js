@@ -81,15 +81,23 @@ function starterControls(form) {
 
 function epicPages(form, work) {
   const {project, epic_id: input} = form.elements;
+  const manual = el("details", {className: "capture-epic"}, el("summary", {text: "Enter a key or create an Epic"}));
   const choices = el("select", {attrs: {"aria-label": "Choose an Epic"}});
+  const picker = el("label", {className: "owner-field"}, el("span", {text: "Epic *"}), choices);
   const more = button("Load more Epics", () => void load());
   const status = note("", "hint");
-  input.closest("label").after(choices, more, status);
+  const keyField = input.closest("label");
+  keyField.before(el("div", {className: "capture-choices"}, picker, more, status, manual));
+  manual.append(keyField);
+  input.addEventListener("invalid", () => {
+    manual.open = true;
+    status.textContent = "Choose an Epic or enter its key.";
+  });
   function select(id) {
     input.value = id;
     input.dispatchEvent(new Event("input", {bubbles: true}));
   }
-  choices.onchange = () => select(choices.value);
+  choices.onchange = () => { select(choices.value); status.textContent = ""; };
   input.oninput = () => { choices.value = input.value; };
   let cursor, turn = 0;
   async function load() {
@@ -104,22 +112,30 @@ function epicPages(form, work) {
       }
       cursor = data.next_cursor;
       more.hidden = !cursor;
+      more.textContent = "Load more Epics";
       choices.value = input.value;
+      if (input.value && !choices.value) manual.open = true;
       status.textContent = "";
     } catch {
-      if (turn === generation) status.textContent = "Could not load Epics. Retry or enter an Epic key.";
+      if (turn !== generation) return;
+      manual.open = true;
+      more.hidden = false;
+      more.textContent = "Retry loading Epics";
+      status.textContent = "Could not load Epics. Retry or enter an Epic key.";
     } finally { if (turn === generation) more.disabled = false; }
   }
   return {
     reset() {
       cursor = null;
-      more.hidden = false;
+      manual.open = Boolean(form.elements.new_epic_name?.value);
+      more.hidden = true;
       choices.replaceChildren(new Option("Choose an Epic", ""));
       void load();
     },
     created(row, name) {
       choices.add(new Option(row.name ?? name, row.id));
       select(row.id);
+      status.textContent = "";
     },
   };
 }

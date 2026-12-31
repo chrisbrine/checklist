@@ -1,7 +1,7 @@
 import {orchestrator, sessionHelp} from "./owner-admin-orchestrator.js";
 import {recentChanges, syncAdmission} from "./owner-admin-admission.js";
 import {desktopSettings, supported, windowAction} from "./desktop-workspace.js";
-import {button} from "./dom.js";
+import {button, el} from "./dom.js";
 import {ownerAllowed, ownerQuery} from "./owner-actions.js";
 import {deviceForms} from "./owner-devices.js";
 import {modal, openActions} from "./owner-dialog.js";
@@ -63,15 +63,25 @@ export function openAdmin(app, area, projectId = app.state.project) {
 
 export function adminMenu(app, updates) {
   const {body, dialog} = modal(app, "Settings");
+  body.classList.add("settings-index");
+  const group = text => body.append(el("h3", {text}));
   function option(label, open) {
     body.append(button(label, () => { dialog.close(); open(); }, {className: "owner-option"}));
   }
   if (ownerAllowed(app)) {
+    const area = key => option(areas[key][0], () => openAdmin(app, key));
+    group("Project");
+    for (const key of ["settings", "groups", "rounds", "intake"]) area(key);
+    group("Connections");
+    area("integrations");
+    option("Integration status", () => void app.go({surface: "integrations"}));
+    area("devices");
+    group("Maintenance");
+    area("storage");
     option("Recent changes", () => recentChanges(app));
     option("Installation orchestrator", () => orchestrator(app));
-    for (const [key, [label]] of Object.entries(areas)) option(label, () => openAdmin(app, key));
-    option("Integration status", () => void app.go({surface: "integrations"}));
   }
+  group("Workspace");
   if (supported("workspaces")) {
     option("New Window", () => windowAction("new"));
     option("Reopen Last Workspace", () => windowAction("reopen"));

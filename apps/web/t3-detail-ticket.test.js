@@ -106,6 +106,18 @@ test("T0 669f7911c bridge alignment: handles JSON string, anchor {x,y,width,heig
   assert.equal(opened.length, 1);
 });
 
+test("Mark Ready opens readiness for owners and the existing status panel for embedded hosts", () => {
+  const calls = [];
+  const host = {can: () => true, ask: async (kind, args) => calls.push([kind, args.what])};
+  const pane = {host, data: {summary: {project_id: "demo", id: "task-1", revision: "5"}}};
+  const step = {action: "ticket_change:status", kind: "draft_with_brief"};
+  dispatchNextStep(pane, step);
+  host.owner = {active: true};
+  dispatchNextStep(pane, step);
+  dispatchNextStep(pane, {...step, kind: "blocked"});
+  assert.deepEqual(calls, [["ticket_change", "status"], ["ticket_change", "readiness"], ["ticket_change", "status"]]);
+});
+
 test("no SHA-256 digest, manifest ID or raw ID leaks outside folded Details across all T0 example replies; CL-757 card sits below Links", () => {
   const detailItem = readReply("ticket-detail.json").item;
   const withExt = {

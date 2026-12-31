@@ -71,12 +71,13 @@ export function decisionStrip(app, rounds) {
     const forms = decisionForms(rounds.header.summary, row);
     openActions(app, rounds.project, row.title, forms);
   }
+  const selected = rounds.current && rounds.header?.summary.state;
   return el("div", {className: "owner-strip"},
-    rounds.header?.summary.state === "open" ? button("Decide selected item", decide, {className: "primary"}) : null,
-    rounds.header?.summary.state === "draft" ? button("Edit selected item", () => {
+    selected === "open" ? button("Decide selected item", decide, {className: "primary"}) : null,
+    selected === "draft" ? button("Edit selected item", () => {
       if (rounds.current) openActions(app, rounds.project, rounds.current.title, [editItem(rounds.header.summary, rounds.current)]);
     }) : null,
-    rounds.header?.summary.state === "draft" ? button("Link or unlink item", () => {
+    selected === "draft" ? button("Link or unlink item", () => {
       if (rounds.current) openActions(app, rounds.project, "Ticket link", [linkAction(rounds.header.summary, rounds.current)]);
     }) : null,
     button("Manage rounds", () => app.owner.admin("rounds")),

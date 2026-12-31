@@ -68,11 +68,16 @@ export function askNewTicket(host, {projectId, epicId = null} = {}) {
   return askValidated(host, "new_ticket", payload);
 }
 
+// The owner form edits readiness separately. Embedded hosts use their existing Status panel.
+export function stepField(host, step, field) {
+  return host?.owner?.active && step.kind === "draft_with_brief" ? "readiness" : field;
+}
+
 /** Route next-step bar actions owned by T5 (`ticket_change:status`, `ticket_form:brief`, `ticket_form:archive`) to desktop intents. */
 export function dispatchEditNextStep(host, summary, step, triggerEl = null) {
   const action = step?.action;
   if (action === "ticket_change:status") {
-    return {handled: true, promise: askFactChange(host, summary, "status", triggerEl)};
+    return {handled: true, promise: askFactChange(host, summary, stepField(host, step, "status"), triggerEl)};
   }
   if (action === "ticket_form:brief") return {handled: true, promise: askTicketForm(host, summary, "brief")};
   if (action === "ticket_form:archive") return {handled: true, promise: askTicketForm(host, summary, "archive")};
@@ -157,11 +162,11 @@ function epicFact(summary, epicName, opts) {
 }
 
 /** Render the detail fact line: two-press native triggers on desktop, plain facts in browsers, read-only for Trash (Row 88). */
-export function renderFactEditBar(summary, {host = null, epicName = "", onIntent = null, onError = null} = {}) {
+export function renderFactEditBar(summary, {host = null, epicName = "", onIntent = null, onError = null, readyInStep = false} = {}) {
   const opts = {host, onIntent, onError};
   const nodes = [
     statusFactControl(summary, opts),
-    readyQuickButton(summary, opts),
+    readyInStep ? null : readyQuickButton(summary, opts),
     priorityFact(summary, opts),
     assigneeFact(summary, opts),
     epicFact(summary, epicName, opts),

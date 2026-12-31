@@ -26,6 +26,9 @@ function detailHeadBar(summary, ctx) {
     ctx.canBack ? button("‹ Back", () => ctx.onBack?.(), {className: "detail-nav-btn", data: {key: "detail:back"}, attrs: {"aria-label": "Back to previous record"}}) : null,
     ctx.onMove ? button("‹", () => ctx.onMove(-1), {className: "detail-nav-btn", data: {key: "detail:prev"}, attrs: {"aria-label": "Previous ticket"}}) : null,
     ctx.onMove ? button("›", () => ctx.onMove(1), {className: "detail-nav-btn", data: {key: "detail:next"}, attrs: {"aria-label": "Next ticket"}}) : null,
+    ctx.host?.owner?.active && ctx.host.can("note") && ctx.segment !== "notes"
+      ? button("Write note", () => void ctx.host.ask("note", {project_id: summary.project_id, task_id: summary.id}).catch(() => ctx.onError?.("Could not open notes.")),
+        {className: "link detail-note", data: {key: "detail:note"}, attrs: {"aria-haspopup": "dialog"}}) : null,
     ctx.onMenu ? button("⋯", event => ctx.onMenu(event.currentTarget), {className: "detail-nav-btn", data: {key: "detail:more"}, attrs: {"aria-label": "More ticket actions", "aria-haspopup": "menu"}}) : null,
     ctx.onClose ? button("✕", () => ctx.onClose(), {className: "detail-nav-btn", data: {key: "detail:close"}, attrs: {"aria-label": "Close details"}}) : null,
   ].filter(Boolean);
@@ -39,6 +42,7 @@ function epicName(summary, ctx) {
 
 function canRunStepAction(step, ctx) {
   if (ctx.readOnly || !step.button || !ctx.host?.available || !ctx.onNextStepAction) return false;
+  if (step.action === "open_request") return Boolean(step.target_id && (ctx.host.owner?.active || ctx.host.can?.("open_request")));
   if (!step.action || step.action === "open_ticket") return true;
   return Boolean(ctx.host.can?.(step.action.split(":")[0]));
 }
@@ -122,18 +126,18 @@ const richOpts = (sourceKey, ctx, isBrief = false) => ({
 });
 
 function renderTicketSegment(detail, externalCard, ctx) {
-  const briefNode = detail.brief ? renderRichText(detail.brief, richOpts(`source:brief:${detail.summary.id}`, ctx, true)) : note("No brief.", "hint");
+  const briefNode = detail.brief ? renderRichText(detail.brief, richOpts(`source:brief:${detail.summary.id}`, ctx, true)) : null;
   const acceptanceNode = detail.acceptance?.length
     ? el("ol", {className: "acceptance"}, ...detail.acceptance.map((item, idx) =>
       el("li", {}, renderRichText(item.text, richOpts(`source:acceptance:${item.id ?? idx}`, ctx, false)))))
-    : note("No acceptance criteria.", "hint");
+    : null;
   const linksNode = renderDetailLinks({
     detail, relations: ctx.state?.get?.("relations") ?? null,
     facetName: ctx.facetName, onOpenTicket: ctx.onOpenTicket, onMoreRelations: ctx.onMore ? () => ctx.onMore("relations") : null,
   });
   return [
-    el("section", {className: "detail-section", attrs: {"aria-label": "Brief"}}, el("h3", {text: "Brief"}), briefNode),
-    el("section", {className: "detail-section", attrs: {"aria-label": "Acceptance"}}, el("h3", {text: "Acceptance"}), acceptanceNode),
+    briefNode && el("section", {className: "detail-section", attrs: {"aria-label": "Brief"}}, el("h3", {text: "Brief"}), briefNode),
+    acceptanceNode && el("section", {className: "detail-section", attrs: {"aria-label": "Acceptance"}}, el("h3", {text: "Acceptance"}), acceptanceNode),
     requestsSection(ctx.requests, ctx),
     linksNode,
     externalCard,
@@ -177,9 +181,11 @@ export function renderTicketDetail(detail, ctx = {}) {
   const externalCard = externalItemsCard(refs, {providers: detail.providers ?? ctx.providers, isOpen, cardKey: scopedKey(summary.project_id, summary.id)});
   const readOnly = Boolean(summary.trashed || ctx.archived);
   if (readOnly) ctx = {...ctx, readOnly, host: null, composer: null};
+  const next = nextStepBar(detail, ctx);
+  const readyInStep = next?.dataset.kind === "draft_with_brief" && Boolean(next.querySelector("button"));
   const facts = renderFactEditBar({...summary, tags: hideSourceTags(summary.tags ?? [], Boolean(externalCard))},
-    {host: ctx.host, epicName: epicName(summary, ctx), onError: ctx.onError});
-  return [detailHeadBar(summary, ctx), overflowMenu(summary, ctx), facts, nextStepBar(detail, ctx),
+    {host: ctx.host, epicName: epicName(summary, ctx), onError: ctx.onError, readyInStep});
+  return [detailHeadBar(summary, ctx), overflowMenu(summary, ctx), facts, next,
     ...ticketPanels(detail, ctx, externalCard)].filter(Boolean);
 }
 

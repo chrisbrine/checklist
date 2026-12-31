@@ -53,9 +53,34 @@ changes, Undo and Recover. The app checks the displayed IDs and revisions
 and opens the form. Preview and Apply each require a deliberate press on
 a native control. The journal and unsent notes stay with the app.
 
-A browser has the same reading surfaces and retains its existing four
-owner actions. It cannot open native forms, sign desktop changes or select
-local files through the ticket bridge.
+### Everyday actions in the shared workspace
+
+The web and desktop workspace use the same controls and project permissions.
+On a wide screen, **New ticket** sits in the sidebar. When the sidebar is
+collapsed, use the ticket toolbar. The compact sidebar's **Workspace actions**
+also includes search, archived projects and settings. Read-only access stays
+visible. Reconnecting and failed reads still report their state.
+
+**New ticket** focuses the title. It starts in the selected writable project
+and carries over the Epic selected in Tickets. The action on an Epic opens
+the same form with that Epic selected. Choose a different Epic by name or
+expand the key and creation controls. Changing the kind shows the appropriate
+starter fields. Ticket options summarize changes when closed. Restored
+options, pasted files and dropped files reveal their controls. Submission
+remains explicit.
+
+On a ticket, **Write note** opens the composer and **Answer in Needs You**
+opens the specific pending request. **Mark Ready** opens the readiness form.
+Empty brief and acceptance sections stay out of the reading view. Editing
+remains available from the ticket menu. In Activity, choose an event title
+to open its ticket. In Agents, **Send note** beside a ticket starts a note to
+the selected session with that ticket attached.
+
+Overview keeps project totals and owner requests visible. Empty work,
+results and completion sections disappear until they have entries. A request
+title previews it and **Open** goes directly to the request in Needs You.
+Devices and access are in Settings under Connections. Desktop signing, local
+references and window management still require the desktop host.
 
 ## Shared Media review
 

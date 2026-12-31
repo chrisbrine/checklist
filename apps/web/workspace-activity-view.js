@@ -8,10 +8,10 @@ import {dayName, failed, projectPick, timeMark, toggle, words} from "./workspace
 function eventRow(row, page) {
   const {app, ports, scope, isExact} = page, key = `event:${scopedKey(row.project_id, row.id)}`, kind = words(row.kind), name = app.projectName(row.project_id), reason = row.data?.reason?.trim();
   const project = ports.openProject ? button(name, () => ports.openProject(row.project_id), {className: "link", data: {key: `${key}:project`}}) : el("span", {text: name});
-  const ticket = row.task_id && ports.openTicket ? button("Open ticket", () => ports.openTicket(row.project_id, row.task_id), {className: "link", attrs: {"aria-label": `Open ticket: ${kind}, ${name}`}, data: {key: `${key}:ticket:${row.task_id}`}}) : null;
-  const links = [scope.project ? null : project, ticket].filter(Boolean);
+  const ticket = row.task_id && ports.openTicket ? button(kind, () => ports.openTicket(row.project_id, row.task_id), {className: "link title event-ticket", attrs: {"aria-label": `Open ticket: ${kind}, ${name}`}, data: {key: `${key}:ticket:${row.task_id}`}}) : null;
+  const title = ticket ?? el("span", {className: "title", text: kind});
   return el("li", {className: "event", data: {item: key}},
-    el("span", {className: "title", text: kind}), links.length ? el("span", {className: "event-links"}, ...links) : null, timeMark(row.created_at, isExact),
+    title, !scope.project && el("span", {className: "event-links"}, project), timeMark(row.created_at, isExact),
     reason ? el("p", {className: "event-reason", text: reason}) : null);
 }
 

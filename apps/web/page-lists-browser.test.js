@@ -19,7 +19,7 @@ const pages = {
   tickets: {[`${project}/tickets?filter&limit`]: {shows: /Second/, change: ["tickets", me]}},
   overview: {
     "/v1/workspace/overview/summary?limit": {shows: /Owner requests\s+1 total/, change: ["needs_you", me]},
-    "/v1/workspace/overview?since&surface overview": {shows: /Recovery/, change: ["tickets", me]},
+    "/v1/workspace/overview?since&surface overview": {shows: /Ready for pickup/, change: ["tickets", me]},
   },
   agents: {"/v1/agents/roster?limit&view": {shows: /Other Project Worker/, change: ["agents", me]}},
   activity: {"/v1/workspace/activity?limit": {shows: /7 matching/, change: ["tickets", me]}},
@@ -38,7 +38,7 @@ const opened = {
   "tickets, a ticket": {page: "tickets", open: `async () => {
     if (!document.querySelector("#list [data-key*='ticket-one']")) { for (const node of document.querySelectorAll("#list [aria-expanded=false]")) node.click(); await ${pause}; }
     document.querySelector("#list [data-key*='ticket-one']").click(); }`, lists: {
-    [detail]: {shows: /No acceptance criteria/, change: ["tickets", me], isAll: true},
+    [detail]: {shows: /Approve evidence/, change: ["tickets", me], isAll: true},
     [`${detail}/relations?limit`]: {shows: /ID-2 · Second/, change: ["tickets", me]},
   }},
   "agents, a session": {page: "agents", open: `() => document.querySelector("#list [data-key*='sess-working']").click()`, lists: {

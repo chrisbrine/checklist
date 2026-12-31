@@ -246,7 +246,7 @@ test("Chromium Overview parity, keyboard, search, clear, responsive sizes and sc
   await tab.run(mount, fixture());
   await recoveryTests(t, tab);
   assert.deepEqual(await tab.run(() => [document.querySelectorAll("h1").length, one('[data-group="requests"]').innerText.includes("4 total · 1 snoozed"),
-    Array.from(document.querySelectorAll('[data-group="projects"] .ov-number'), node => node.textContent)]), [1, true, ["7", "0", "1", "0"]]);
+    Array.from(document.querySelectorAll('[data-group="projects"] .ov-number'), node => node.textContent)]), [1, true, ["7", "0", "1"]]);
   for (const dark of [false, true]) for (const width of [1280, 900, 320]) await layout(tab, width, dark);
   await layout(tab, 1280, false, 1, 2);
   await layout(tab, 1280, false, 1.8);

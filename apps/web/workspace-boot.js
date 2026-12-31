@@ -25,7 +25,7 @@ function clearAccess() {
 function wire(current) {
   ui.refresh.disabled = false;
   ui.refresh.addEventListener("click", () => void workspace.bootstrap(true));
-  ui.back.addEventListener("click", () => { if (current.main.needsYou) current.main.needsYou.close(); else if (!current.pages.closeDetail()) current.detail.close(); });
+  ui.back.addEventListener("click", () => { if (current.main.needsYou) current.main.needsYou.close(); else if (!current.pages.closeDetail()) void current.detail.back(); });
   ui.navToggle.addEventListener("click", () => setNav(ui.shell.dataset.nav !== "open"));
   ui.loadMore.addEventListener("click", () => current.loadMore(true));
   current.main.observeScroll();

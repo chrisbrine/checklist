@@ -130,7 +130,12 @@ export class MediaPage {
     this.place.look();
     ui.shell.dataset.backdrop = rounds.settings.backdrop;
     replace(ui.mainHeading, [title], {passive: true, announce, scroll: true});
-    if (!rounds.header) return {toolbar: decisionStrip(this.app, rounds), nodes: this.#empty(), next: null, status: ""};
+    if (!rounds.header) {
+      // A deleted round has no tools to keep, even if a control on it still had focus.
+      if (ui.toolbar.contains(document.activeElement)) title.focus();
+      ui.toolbar.replaceChildren();
+      return {toolbar: decisionStrip(this.app, rounds), nodes: this.#empty(), next: null, status: ""};
+    }
     if (rounds.isSearching) return {toolbar: this.#head(this.context()), nodes: [note(searchWords, "quiet"), this.#foot()], next: null, status: searchWords};
     const ctx = this.context();
     return {toolbar: this.#head(ctx),
@@ -143,8 +148,8 @@ export class MediaPage {
   }
 
   #empty() {
-    const {isGone} = this.rounds, choose = button("Choose a round", () => this.menus.rounds.open(), {data: {key: "round:other"}});
-    return [...notices(this.rounds), el("div", {className: "empty"}, note(isGone ? "This round is no longer available." : "No review waits for your decision."), choose), this.#foot()];
+    const {isGone} = this.rounds;
+    return [...notices(this.rounds), el("div", {className: "empty"}, note(isGone ? "This round is no longer available." : "No review waits for your decision.")), this.#foot()];
   }
 
   #items(ctx) {

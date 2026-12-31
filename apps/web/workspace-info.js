@@ -113,7 +113,10 @@ function formatPart(section, name, value, retry) {
   section.querySelector("h3")?.replaceWith(heading(2, titles[name], name));
   for (const sub of section.querySelectorAll("h4")) sub.replaceWith(heading(3, sub.textContent));
   if (value.data && name === "taxonomy") {
-    for (const badge of section.querySelectorAll(".taxon .badge")) badge.textContent = badge.textContent.replace(/^Category: /, "");
+    for (const badge of section.querySelectorAll(".taxon .badge")) {
+      badge.textContent = badge.textContent.replace(/^Category: /, "");
+      if (badge.textContent === badge.closest(".taxon").querySelector(".title").textContent) badge.remove();
+    }
     const {statuses, tags} = value.data.item;
     const records = [...statuses, ...tags];
     section.querySelectorAll(".taxon .meta").forEach((node, index) => {
@@ -146,7 +149,10 @@ function workspaceInfoView(values, shelf, options) {
   if (desktop?.openSettings) header.append(button("Project settings", () => desktop.openSettings(options.project),
     {data: {key: "settings"}}));
   if (options.refresh) header.append(button("Refresh", options.refresh, {className: "link", data: {key: "refresh"}}));
-  const additions = [extraList("Required gates", project?.required_gates), extraList("Overrides", project?.overrides)].filter(Boolean);
+  const gates = project?.required_gates;
+  const rules = values.policy?.data?.item.rules;
+  if (gates?.length && rules?.length && rules.every(rule => gates.includes(rule))) sections[1].querySelector(".decisions")?.remove();
+  const additions = [extraList("Required gates", gates), extraList("Overrides", project?.overrides)].filter(Boolean);
   sections[1].append(...additions);
   return el("div", {className: "workspace-info"}, header, el("div", {className: "wi-sections"}, ...sections),
     desktop && details(values, expanded));

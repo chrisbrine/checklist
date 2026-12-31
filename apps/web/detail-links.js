@@ -1,5 +1,6 @@
 /* Ticket relations, prerequisites, canonical duplicate links and live dependency tracking (CL-864 T3).
  * Owns `TicketDependencyTracker` backing `detail.touches(batch)` (docs/server/shared-tickets-design.md, "What makes an answer old"). */
+import {stepField} from "./detail-edit.js";
 import {button, el, note} from "./dom.js";
 import {ticketStateMark} from "./glyphs.js";
 import {stripBidi} from "./rich-text.js";
@@ -145,7 +146,7 @@ export function dispatchNextStep(pane, step, trigger = null) {
     return void (step.target_id && openRequestInInbox(pane, {project_id: summary.project_id, id: step.target_id, status: "open", title: step.button || "Request"}));
   }
   const [kind, detail] = step.action.split(":");
-  if (kind === "ticket_change" && detail) return dispatchFactChange(pane, detail, trigger);
+  if (kind === "ticket_change" && detail) return dispatchFactChange(pane, stepField(pane.host, step, detail), trigger);
   askFormIntent(pane.host, summary, kind, detail);
 }
 

@@ -1,4 +1,4 @@
-import {button} from "./dom.js";
+import {button, el} from "./dom.js";
 import {ownerAllowed} from "./owner-actions.js";
 import {action, field, openActions, required} from "./owner-dialog.js";
 import {connectionStep} from "./agents-connections.js";
@@ -97,9 +97,14 @@ export function sessionActions(panel, item) {
   const forms = item.kind === "triage" ? [triagePrompt(panel, agent, item)] :
     [sessionNote(panel, agent, item.id), workPrompt(panel, agent, item, false), workPrompt(panel, agent, item, true),
       connectionStep(item.id, false, agent.id), connectionStep(item.id, true, agent.id)];
-  return button("Conversation actions…", () => {
-    if (sameSession(panel, agent)) openActions(page.app, agent.project_id, item.key, forms);
-  }, {className: "link", data: {key: "agent-actions:" + item.id}});
+  function show(actions) {
+    if (sameSession(panel, agent)) openActions(page.app, agent.project_id, item.key, actions);
+  }
+  const menu = button("Conversation actions…", () => show(forms),
+    {className: "link", data: {key: "agent-actions:" + item.id}});
+  if (item.kind === "triage") return menu;
+  return el("span", {className: "session-shortcuts"},
+    button("Send note", () => show([forms[0]]), {className: "link", data: {key: "agent-note:" + item.id}}), menu);
 }
 
 async function findRow(work, source, match) {

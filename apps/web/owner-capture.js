@@ -7,6 +7,8 @@ export function captureFiles(form, files, handoff = true) {
   const input = el("input", {attrs: {type: "file", multiple: true, "aria-label": "Attach files"}});
   const list = el("ul", {attrs: {"aria-live": "polite"}});
   function draw() {
+    const summary = input.closest("details")?.querySelector("summary");
+    if (summary) summary.textContent = files.length ? "Attach files · " + files.length : "Attach files";
     list.replaceChildren(...files.map((file, index) => el("li", {}, file.name + (file.reference ? " · Local reference " : " · Managed copy "),
       button("Remove", () => { files.splice(index, 1); draw(); changed(); input.focus(); },
         {className: "link", attrs: {"aria-label": "Remove " + file.name}}))));
@@ -19,6 +21,8 @@ export function captureFiles(form, files, handoff = true) {
       return;
     }
     files.push(...items);
+    const group = input.closest("details");
+    if (group && files.length) group.open = true;
     draw();
     changed();
   }

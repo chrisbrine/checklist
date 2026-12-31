@@ -1,4 +1,4 @@
-import {integrationsView} from "./integrations-view.js";
+import {integrationsView, integrationOptions} from "./integrations-view.js";
 import {setPager, setStatus, ui} from "./layout.js";
 import {epicCatalog, epicSpec} from "./group-catalog.js";
 import {mediaPage} from "./project-view.js";
@@ -21,18 +21,18 @@ export function spec(app, ticketOptions = null) {
   if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all, refreshFacets};
   if (state.surface === "inbox") return {kind: "inbox", title: "Needs You"};
   if (state.surface === "agents") return {kind: "agents", title: "Agents"};
-  if (state.tab === "epics") return epicSpec(app, `${name} · Epics`);
+  if (state.tab === "epics") return epicSpec(app, name);
   if (state.tab === "media" && !app.rounds.isOld) return {kind: "rounds", title: `${name} · Media review`};
   if (state.tab === "media") return {kind: "media", title: `${name} · Media review`, build: c => paths.mediaReviews(state.project, c), decoder: "decodeNeedsYou", scope: local};
   if (state.tab === "info") return {kind: "info", title: `${name} · Info`};
-  return {kind: "tickets", title: `${name} · Tickets`, build: c => paths.tickets(state.project, state.filters, c, ticketOptions), decoder: "decodeRichTickets", scope: local, refreshFacets};
+  return {kind: "tickets", title: name, build: c => paths.tickets(state.project, state.filters, c, ticketOptions), decoder: "decodeRichTickets", scope: local, refreshFacets};
 }
 
 export const views = {
   epics: epicCatalog,
   media: mediaPage,
   rounds: (_data, app) => app.reviewPage.view(),
-  integrations: (data, app) => ({nodes: integrationsView(data, {projectName: id => app.projectName(id)}), next: null}),
+  integrations: (data, app) => ({nodes: integrationsView(data, integrationOptions(app)), next: null}),
 };
 
 /** Callbacks and display state for list renderers. */

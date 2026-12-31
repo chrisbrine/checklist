@@ -6,6 +6,7 @@ import {linkPicker, workerPicker} from "./ticket-pickers.js";
 import {captureChoices, captureInput, projectField, starterFields} from "./capture-fields.js";
 export {projectField};
 import {captureDraft, showCreated} from "./desktop-capture.js";
+import {arrangeCapture} from "./capture-layout.js";
 import {captureFiles, createWithFiles} from "./owner-capture.js";
 import {button, el} from "./dom.js";
 import {ownerAllowed} from "./owner-actions.js";
@@ -86,6 +87,7 @@ export function capture(app, project, epic) {
       projectChoices(app, form);
       choices = captureChoices(app, form, work);
       const clipboard = captureFiles(form, files);
+      arrangeCapture(form);
       work.capture = captureDraft(form, dialog, files, work, choices, clipboard);
     },
     async run(work, args, project) {

@@ -18,7 +18,7 @@ function swatch(color) {
 function taxonItem(item) {
   const category = item.category ? categoryLabels[item.category] ?? item.category : null;
   return el("li", {className: "taxon"},
-    swatch(item.color),
+    item.color ? swatch(item.color) : null,
     el("span", {className: "title", text: item.name}),
     category ? badge(`Category: ${category}`, item.category) : null,
     el("span", {className: "meta", text: [item.color ? `Color ${item.color}` : "No color", item.retired ? "Retired" : null]

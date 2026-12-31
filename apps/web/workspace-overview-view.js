@@ -27,11 +27,13 @@ function showAll(ctx, key, page, rows) {
 function requestRow(ctx, row) {
   const key = keyed("requests", row), current = key === ctx.selected;
   const project = projectName(ctx, row.project_id);
-  return el("button", {className: "ov-row ov-request", data: {key},
+  const preview = el("button", {className: "ov-row ov-request", data: {key},
     attrs: {type: "button", "aria-expanded": String(current), "aria-current": current ? "true" : null},
     on: {click: () => ctx.preview(row, key)}},
   label([project, row.task_key].filter(Boolean).join(" · ")), label(row.title, "ov-title"),
-  row.state === "snoozed" && status("Snoozed", "stale"), el("span", {className: "chevron", attrs: {"aria-hidden": true}}));
+  row.state === "snoozed" && status("Snoozed", "stale"));
+  return el("div", {className: "ov-request-actions"}, preview,
+    action("Open", "open:" + key, () => ctx.inbox(row), "Open in Needs You · " + row.title));
 }
 
 function requests(ctx, page) {
@@ -88,7 +90,7 @@ function ticketRow(ctx, row, group) {
 }
 
 function counts(ctx, groups, keys, preview = []) {
-  const allowed = keys.filter(key => groups[key]);
+  const allowed = keys.filter(key => groups[key] && groups[key].total !== "0");
   if (!allowed.length) return null;
   return el("div", {className: "ov-counts"}, ...allowed.map(key => {
     const page = groups[key], hidden = work.includes(key) && clipped(page, preview.filter(row => row.group === key));
@@ -113,10 +115,10 @@ function summary(ctx, model) {
     health && section("working", "Working now", null, [], health,
       working.length ? list(working.map(row => ticketRow(ctx, row, row.group))) : note("No work in progress.")),
     projectsSection(ctx, groups, projects),
-    groups.recent_reviews && section("results", names.recent_reviews, null, [showAll(ctx, "recent_reviews", groups.recent_reviews, results)],
+    groups.recent_reviews && groups.recent_reviews.total !== "0" && section("results", names.recent_reviews, null, [showAll(ctx, "recent_reviews", groups.recent_reviews, results)],
       results.length ? list(results.map(row => ticketRow(ctx, row, "recent_reviews"))) :
-        note(groups.recent_reviews.total === "0" ? "No results yet." : "These tickets are shown elsewhere on this page.")),
-    groups.completed_since && section("digest", digestTitle(ctx.visit), null, [showAll(ctx, "completed_since", groups.completed_since, completed), clear(ctx)],
+        note("These tickets are shown elsewhere on this page.")),
+    groups.completed_since && groups.completed_since.total !== "0" && section("digest", digestTitle(ctx.visit), null, [showAll(ctx, "completed_since", groups.completed_since, completed), clear(ctx)],
       completed.length ? list(completed.map(row => ticketRow(ctx, row, "completed_since"))) : note("No new completions.")),
   ].filter(Boolean);
 }

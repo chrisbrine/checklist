@@ -154,7 +154,8 @@ export class RailController {
       this.#projectsObserver.observe(projectsList, {childList: true});
     }
     this.#archivedHost = el("div", {className: "rail-archived-host"});
-    rail.append(this.#archivedHost);
+    if (projectsList?.after) projectsList.after(this.#archivedHost);
+    else rail.append(this.#archivedHost);
     this.#railSep = createSeparator({
       label: "Resize project sidebar", min: minRailPx, max: maxRailPx, value: this.#railWidth,
       onChange: px => {
@@ -282,7 +283,7 @@ export class RailController {
           className: "nav-item",
           attrs: {type: "button", "aria-current": app.state.surface === "project" && app.state.project === p.id ? "page" : null},
           data: {key: `archived-project:${p.id}`, initial: [...p.name.trim()][0]?.toUpperCase() ?? "?"},
-          on: {click: () => this.#openArchived(app, p)},
+          on: {click: () => { this.#archivedHost.closest("dialog")?.close(); this.#openArchived(app, p); }},
         }, el("span", {className: "nav-name", text: stripBidi(p.name)}))))));
         if (this.#archivedNext) body.push(button("Load more", () => { void this.loadArchived(app, this.#archivedNext); }, {className: "link"}));
       }

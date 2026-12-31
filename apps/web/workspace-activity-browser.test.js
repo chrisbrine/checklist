@@ -20,7 +20,7 @@ test("the number of matches, the newest first, and each reason in its place", {s
   assert.deepEqual(await bench.text(".event-reason"), ["It was too warm."]);
   await tab.run(() => getSelection().selectAllChildren(document.querySelector(".event-reason")));
   assert.equal(await tab.run(() => getSelection().toString()), "It was too warm.", "a reason can be marked and copied");
-  assert.deepEqual((await bench.text(".event-links button")).filter(text => text === "Open ticket").length, 1);
+  assert.deepEqual(await bench.text(".event button.event-ticket"), ["Step 1"]);
   await bench.press('event:["alpha","e1"]:ticket:t1');
   await bench.press('event:["alpha","e1"]:project');
   assert.deepEqual(await bench.asked(), [["ticket", "alpha", "t1"], ["project", "alpha"]]);

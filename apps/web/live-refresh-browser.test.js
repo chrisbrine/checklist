@@ -173,7 +173,8 @@ test("a rename repaints selected project and integration headings, and a resume 
   live.name = "Renamed project";
   live.send("projects");
   await shown(tab, "#projects", live.name);
-  await shown(tab, "#main-heading", `${live.name} · Tickets`);
+  await shown(tab, "#main-heading", live.name);
+  await shown(tab, "#tabs [aria-current]", "Tickets");
   await shown(tab, "#detail-body", live.brief);
   // The open detail tracks project-wide rules, so it revalidates without reloading the ticket list.
   await until(() => live.requests.some(r => r.pathname.endsWith("/relations")));

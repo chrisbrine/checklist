@@ -162,7 +162,7 @@ function emptyState(window, ctx) {
   if (ctx.filters?.surface === "trash") return el("div", {className: "ticket-empty"}, note("Trash is empty."));
   if (Number(window.counts?.scoped ?? 0) === 0 && !ctx.filtered) {
     return el("div", {className: "ticket-empty"}, note("No tickets yet."),
-      ctx.host?.can("new_ticket") ? button("New ticket…", () => ctx.onNewTicket?.(), {className: "primary"}) : null);
+      !ctx.shared && ctx.host?.can("new_ticket") ? button("New ticket…", () => ctx.onNewTicket?.(), {className: "primary"}) : null);
   }
   return el("div", {className: "ticket-empty"}, note("No ticket matches."), el("div", {className: "ticket-empty-actions"},
     ctx.onClearFilters ? button("Clear all", () => ctx.onClearFilters(), {className: "quiet-button", data: {key: "empty:clear"}}) : null,
@@ -276,6 +276,16 @@ function buildSectionBlocks(triages, sections, window, scoped, vp, virtualize) {
   return blocks;
 }
 
+// Keep the live update slot beside the first group title when All already shows the total.
+function placeSummary(summary, first, window, ctx) {
+  if (window.has_more || ctx.filtered || ctx.filters?.surface === "trash" ||
+      window.counts.scoped !== window.counts.matched || !first?.matches("h2, h3")) return summary;
+  first.replaceWith(summary);
+  summary.querySelector(".summary").classList.add("visually-hidden");
+  summary.prepend(first);
+  return null;
+}
+
 /** Render accumulated ticket units as top-level Triages plus ungrouped status/Epic sections inside a `role="grid"`. */
 export function ticketSections(page, ctx, scrollList = null) {
   const window = page.tickets_page, scoped = {...ctx, facets: window.facets};
@@ -293,7 +303,7 @@ export function ticketSections(page, ctx, scrollList = null) {
     app: scoped.app, onRender: scoped.onPastRender, onOpenTriage: scoped.onOpenTriage, onFilterTriage: scoped.onTriage,
   }) : null;
   const root = el("div", {className: "ticket-list-root", attrs: {role: "grid", "aria-label": "Tickets", "aria-rowcount": String(totalVisible)}},
-    summary, ...blocks, past);
+    placeSummary(summary, blocks[0].firstElementChild, window, scoped), ...blocks, past);
   rememberGrid(root, scoped);
   return [root];
 }

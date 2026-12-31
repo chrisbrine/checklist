@@ -97,6 +97,7 @@ export function captureDraft(form, dialog, files, work, choices, clipboard) {
       warning.textContent = "The saved project is unavailable. Select an accessible project before creating a ticket.";
     }
     submit.disabled = fieldset.disabled = false;
+    if (dialog.open && document.activeElement === dialog.querySelector("header button")) form.elements.title.focus();
     if (panel) await clipboard().catch(() => { warning.textContent = "Could not import the clipboard. Paste it here."; });
   }
   let pending = restore().catch(problem);

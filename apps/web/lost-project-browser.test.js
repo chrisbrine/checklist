@@ -39,8 +39,8 @@ const ticket = `async () => {
 /** Every shared page that can show more than one project, or can lose the one that it shows. `steps` open something of the project that leaves. */
 const cases = {
   "All Tickets": {answers: "tickets", place: "surface=all", shows: /Second/},
-  "All Tickets with an open ticket": {answers: "tickets", place: "surface=all", shows: /Second/, returns: /Private/, steps: [[ticket, /No acceptance criteria/]]},
-  "the tickets of the project itself, with an open ticket": {answers: "tickets", shows: /Second/, returns: /Private/, steps: [[ticket, /No acceptance criteria/]]},
+  "All Tickets with an open ticket": {answers: "tickets", place: "surface=all", shows: /Second/, returns: /Private/, steps: [[ticket, /Approve evidence/]]},
+  "the tickets of the project itself, with an open ticket": {answers: "tickets", shows: /Second/, returns: /Private/, steps: [[ticket, /Approve evidence/]]},
   "Needs You with an open request": {answers: "needs_you", shows: /Which colour/, returns: /Choose paint/},
   "Overview with a request": {answers: "overview", shows: /Owner requests\s+1 total/},
   "Overview with an open group": {answers: "overview", shows: /Owner requests\s+1 total/, steps: [[press("#list [data-key='needs_pickup']"), /pickup-new/]]},

@@ -59,7 +59,7 @@ function buildTriageMenu(triage, ctx) {
     label: `Actions for ${cleanText(triage.key || triage.name)}`,
     menuLabel: "Triage actions",
     keyPrefix: "triage",
-    items: triageMenuItems(triage, ctx.host),
+    items: triageMenuItems(triage, ctx.host).filter(item => item.id !== "orchestrate"),
     announce: ctx.announce,
     onPick: id => void Promise.resolve(ctx.onAction ? ctx.onAction(id, triage) : requestTriageAction(ctx.host, triage, id)).catch(() => {}),
   });

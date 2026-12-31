@@ -146,7 +146,7 @@ function showForm(view, spec) {
   });
   view.body.replaceChildren(form);
   spec.prepare?.(form, view.dialog, work);
-  form.querySelector("input,select,textarea,button")?.focus();
+  (form.querySelector("[data-initial-focus]") ?? form.querySelector("input,select,textarea,button"))?.focus();
   if (spec.inspect) form.requestSubmit();
 }
 

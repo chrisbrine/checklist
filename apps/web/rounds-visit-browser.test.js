@@ -204,7 +204,9 @@ test("a round that is deleted while it is open says so and offers the others", {
   state.rounds = [other];
   page.change();
   await tab.until("the words", () => document.querySelector(".empty")?.textContent.startsWith("This round is no longer available."));
-  await page.press(".empty button", "Choose a round");
+  assert.equal(await tab.run(() => document.querySelectorAll(".round-head").length), 0);
+  assert.equal(await tab.run(() => [...document.querySelectorAll("button")].filter(node => node.textContent === "Choose a round").length), 1);
+  await page.press("#main-heading button", "Choose a round");
   await tab.until("the rounds", () => document.querySelector(".pop.rounds:popover-open"));
   await tab.run(() => { document.querySelector(".pop.rounds [data-key='round:other']").click(); });
   await tab.until("the other round", () => document.querySelector("#main-heading").textContent === "Other");

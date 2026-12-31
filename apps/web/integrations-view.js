@@ -137,7 +137,7 @@ function linkRow(link, connMap, providers) {
     linkResultNode(link, conn, info));
 }
 
-function projectSections(model, projectName) {
+function projectSections(model, projectName, manageProject) {
   const grouped = new Map();
   for (const link of model.links) {
     const list = grouped.get(link.project_id) ?? [];
@@ -153,11 +153,20 @@ function projectSections(model, projectName) {
     attrs: {"aria-label": name},
     data: {project: id},
   },
-  el("h2", {text: name}),
+  el("div", {className: "integration-heading"}, el("h2", {text: name}), manageProject?.(id, name)),
   el("ul", {className: "integrations-list"}, ...links.map(link => linkRow(link, connMap, model.providers)))));
 }
 
-const manageAction = app => app.owner?.canWrite ? () => app.owner.admin("integrations") : null;
+export function integrationOptions(app) {
+  return {
+    projectName: id => app.projectName(id),
+    manage: app.owner?.canWrite ? () => app.owner.admin("integrations") : null,
+    manageProject: (id, name) => app.owner?.writable(id)
+      ? button("Manage", () => app.owner.admin("integrations", id),
+        {className: "link", attrs: {"aria-label": "Manage integrations for " + name}, data: {key: "manage:" + id}})
+      : null,
+  };
+}
 export function integrationsView(model, options = {}) {
   const projectName = options.projectName ?? (id => id);
   const nodes = [
@@ -174,7 +183,7 @@ export function integrationsView(model, options = {}) {
   nodes.push(checksSection(model));
   const accounts = accountsSection(model);
   if (accounts) nodes.push(accounts);
-  nodes.push(...projectSections(model, projectName));
+  nodes.push(...projectSections(model, projectName, options.manageProject));
   if (model.truncated) nodes.push(note("More linked projects exist than can be shown here.", "hint integrations-truncated"));
   return [el("div", {className: "integrations-page"}, ...nodes)];
 }
@@ -220,8 +229,7 @@ export async function loadIntegrations(pane, signal, mode) {
     pane.page = {kind: "integrations", data: model, pagesLoaded: 1, loadedPaths: [integrationsPath(null, pageSize)], olderFrom: null};
     ui.toolbar.replaceChildren();
     setPager({hasMore: false});
-    replace(ui.list, integrationsView(model, {projectName: id => app.projectName(id),
-      manage: manageAction(app)}), {passive: mode === "passive", announce});
+    replace(ui.list, integrationsView(model, integrationOptions(app)), {passive: mode === "passive", announce});
     setStatus("", false);
     if (mode === "enter") ui.mainHeading.focus();
     return true;

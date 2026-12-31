@@ -2,6 +2,8 @@ import {openNeedsYouTicket} from "./list-page.js";
 import {floating, installWindows, supported, windowAction} from "./desktop-workspace.js";
 import {button, el, note} from "./dom.js";
 import {host} from "./host.js";
+import {glyph} from "./glyphs.js";
+import {selectedEpic} from "./ticket-select.js";
 import {setNav} from "./layout.js";
 import {Lane, Reader} from "./loader.js";
 import {totalsPath} from "./needs-you-reads.js";
@@ -52,7 +54,7 @@ function search(app) {
     form.closest("dialog")?.close();
     setNav(false);
     void app.go({surface: "all", filters: {text: input.value.trim()}});
-  }}}, input);
+  }}}, glyph("search"), input);
   return {input, form};
 }
 
@@ -73,10 +75,16 @@ class OwnerShell {
     this.newProject = button("New project", () => openActions(app, null, "New project", [createProject()]));
     this.settings = button("Settings", () => adminMenu(app, this.updates));
     this.switch = button("Switch project", () => switcher(app), {className: "owner-switch", attrs: {title: "Switch project (⌘/Ctrl+K)"}});
-    this.controls = el("div", {className: "owner-controls"}, this.search.form, this.create, this.newProject, this.settings,
+    this.create.prepend(glyph("add"));
+    this.settings.prepend(glyph("settings"));
+    this.newProject.prepend(glyph("add"));
+    this.switch.replaceChildren(el("span", {text: "Switch project"}), glyph("switch"));
+    this.controls = el("div", {className: "owner-controls"}, this.search.form, this.create);
+    this.tools = el("div", {className: "owner-tools"}, this.newProject, this.settings,
       el("div", {className: "owner-status"}, this.connection, this.updates.indicator));
     this.compact = button("⋯", () => this.menu(), {className: "owner-compact", attrs: {"aria-label": "Workspace actions"}});
     document.querySelector(".brand").after(this.controls, this.compact);
+    (document.querySelector(".rail-archived-host") ?? document.getElementById("projects")).after(this.tools);
     document.getElementById("tabs").after(this.switch);
     document.addEventListener("keydown", event => this.key(event), true);
     bindIntents(app, app.main.host, () => app.state.project);
@@ -86,18 +94,29 @@ class OwnerShell {
 
   menu() {
     const {dialog, body} = modal(this.app, "Workspace actions");
+    const archived = document.querySelector(".rail-archived-host");
     body.append(this.controls);
+    if (archived) body.append(archived);
+    body.append(this.tools);
     this.search.input.focus();
-    dialog.addEventListener("close", () => this.compact.before(this.controls), {once: true});
+    dialog.addEventListener("close", () => {
+      this.compact.before(this.controls);
+      document.getElementById("projects").after(...(archived ? [archived] : []), this.tools);
+    }, {once: true});
   }
 
   writable(project) { return ownerAllowed(this.app, project); }
   get canWrite() { return this.writable(); }
-  connected(value) { this.connection.textContent = value ? "Connected" : "Reconnecting…"; }
+  connected(value) {
+    this.connection.textContent = value ? "Connected" : "Reconnecting…";
+    this.connection.dataset.connected = String(value);
+  }
 
   capture(inline = false) {
     if (supported("workspaces") && !floating() && !inline) return windowAction("capture");
-    openActions(this.app, null, "Quick capture", [capture(this.app, this.app.state.project)]);
+    const {project, tab, filters} = this.app.state;
+    const epic = project && tab === "tickets" && this.writable(project) ? selectedEpic(filters) : undefined;
+    openActions(this.app, null, "Quick capture", [capture(this.app, project, epic)]);
   }
   admin(area, project) { openAdmin(this.app, area, project); }
 
@@ -121,7 +140,7 @@ class OwnerShell {
   }
 
   clear() {
-    this.controls.hidden = this.switch.hidden = this.compact.hidden = true;
+    this.tools.hidden = this.controls.hidden = this.switch.hidden = this.compact.hidden = true;
     this.search.input.value = "";
     this.projects = null;
     this.latestBackup = null;
@@ -140,7 +159,7 @@ class OwnerShell {
 
   sync() {
     const {projects} = this.app.state;
-    this.controls.hidden = this.switch.hidden = this.compact.hidden = false;
+    this.tools.hidden = this.controls.hidden = this.switch.hidden = this.compact.hidden = false;
     this.newProject.hidden = !ownerAllowed(this.app);
     if (this.start?.surface === "administration" && this.canWrite) {
       this.admin(this.start.area, this.start.project_id);

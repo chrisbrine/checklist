@@ -165,7 +165,8 @@ test("empty workspace has real zeros and no placeholders or request cards", () =
   const nodes = overviewView(view, {overview, summary: {requests: page()}});
   assert.equal(nodes[0].textContent, "Owner requests0Open Needs You");
   assert.ok(nodes.every(node => !node.querySelector("li")));
-  assert.match(nodes[2].textContent, /Projects0Ready for review0Ready for pickup0/);
+  assert.equal(nodes.length, 2);
+  assert.equal(nodes[1].textContent, "Projects0");
 });
 
 test("focused verdicts keep every review, including different outcomes on the same ticket", () => {

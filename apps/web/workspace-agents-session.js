@@ -212,9 +212,9 @@ export class SessionPanel {
       el("div", {className: "session-head", data: {item: "part:head"}}, el("span", {className: "session-state"}, mark(stateOf(agent)), el("span", {className: "small", text: providerLabel(agent.provider)}), contactMark(agent.last_contact)), this.#sendButton(composer)),
       this.isListed ? null : note("This session is not in the list any more. What you see here is the last known state.", "part-note"),
       composer && this.isOpen("compose") ? el("div", {data: {item: "part:composer"}}, composer) : null,
-      el("section", {className: "panel-part", data: {item: "part:work"}}, el("div", {className: "group-head"}, el("h3", {text: "Current work", attrs: {tabindex: -1}}),
-        work.length && ports.openWork ? button("Show in Tickets", () => ports.openWork(agent.project_id, agent.id), {className: "link", data: {key: "work:list"}}) : null),
-      work.length ? el("ul", {className: "sheet"}, ...work.map(item => workRow(item, this))) : note("No current work.", "part-note")),
+      work.length > 0 && el("section", {className: "panel-part", data: {item: "part:work"}}, el("div", {className: "group-head"}, el("h3", {text: "Current work", attrs: {tabindex: -1}}),
+        ports.openWork ? button("Show in Tickets", () => ports.openWork(agent.project_id, agent.id), {className: "link", data: {key: "work:list"}}) : null),
+      el("ul", {className: "sheet"}, ...work.map(item => workRow(item, this)))),
       receivedNodes(this),
       fold({key: "session:details", level: 3, className: "panel-part", name: el("span", {text: "Details"}), isOpen: this.isOpen("session:details"), onToggle: () => this.toggle("session:details"), content: () => this.#details()}),
     ];

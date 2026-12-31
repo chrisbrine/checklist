@@ -80,14 +80,19 @@ export function renderGroupMenu({label, menuLabel, keyPrefix, items, onPick, ann
     })));
 }
 
-function buildActionMenu(epic, ctx) {
+function runAction(ctx, epic, id) {
+  const requested = ctx.onAction ? ctx.onAction(id, epic) : requestEpicAction(ctx.host, epic, id);
+  void Promise.resolve(requested).catch(() => ctx.announce?.("Could not open this action."));
+}
+
+function buildActionMenu(epic, ctx, items) {
   return renderGroupMenu({
     label: `Actions for ${cleanText(epic.key || epic.title)}`,
     menuLabel: "Epic actions",
     keyPrefix: "epic",
-    items: epicMenuItems(epic, ctx.host),
+    items: items.filter(item => item.id !== "new_ticket"),
     announce: ctx.announce,
-    onPick: id => void Promise.resolve(ctx.onAction ? ctx.onAction(id, epic) : requestEpicAction(ctx.host, epic, id)).catch(() => {}),
+    onPick: id => runAction(ctx, epic, id),
   });
 }
 
@@ -100,10 +105,13 @@ function renderHead(epic, ctx) {
       className: "key-copy key", attrs: {"aria-label": `Copy key ${keyText}`}, data: {key: "epic:copy-key"},
     })
     : el("span", {className: "key", text: keyText});
+  const items = epicMenuItems(epic, ctx.host);
   const nav = el("div", {className: "group-head-tools"},
+    items.some(item => item.id === "new_ticket") ? button("New ticket", () => runAction(ctx, epic, "new_ticket"),
+      {className: "link", data: {key: "epic:action:new_ticket"}}) : null,
     ctx.onPrev ? button("‹", () => ctx.onPrev(), {className: "icon", attrs: {"aria-label": "Previous"}, data: {key: "epic:prev"}}) : null,
     ctx.onNext ? button("›", () => ctx.onNext(), {className: "icon", attrs: {"aria-label": "Next"}, data: {key: "epic:next"}}) : null,
-    buildActionMenu(epic, ctx),
+    buildActionMenu(epic, ctx, items),
     ctx.onClose ? button("✕", () => ctx.onClose(), {className: "icon", attrs: {"aria-label": "Close details"}, data: {key: "epic:close"}}) : null);
   return el("header", {className: "group-detail-head"},
     el("div", {className: "group-head-top"}, keyNode, epic.archived ? badge("Archived", "neutral") : null, nav),

@@ -32,7 +32,10 @@ export function announce(text) {
 }
 
 /** The header badge: owner writes are available only where a project grants them. */
-export function setMode(writable) { ui.mode.textContent = writable ? "Owner actions" : "Read-only"; }
+export function setMode(writable) {
+  ui.mode.textContent = writable ? "Owner actions" : "Read-only";
+  ui.mode.classList.toggle("visually-hidden", Boolean(writable));
+}
 
 export function setStatus(text, stale = false) {
   ui.status.textContent = text;

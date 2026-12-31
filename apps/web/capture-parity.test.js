@@ -189,8 +189,60 @@ test("Chromium inline capture restores starters and removes a dropped file befor
     dataTransfer.items.add(new File(["remove"], "remove.txt"));
     document.querySelector("dialog[open] form").dispatchEvent(new DragEvent("drop", {dataTransfer}));
   });
+  assert.ok(await tab.run(() => document.querySelector('dialog[open] [type=file]').closest("details").open));
   await press(tab, "Remove");
   await submit(tab, {title: "Broken", epic_id: "epic"});
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].args.starter_fields, {reproduction: "Open project"});
+});
+
+test("Quick capture focuses the title, reveals validation and restores optional fields in context", {skip}, async t => {
+  const {tab, sent} = await openPage(t, "tickets");
+  await press(tab, "New ticket");
+  await tab.until("Epic picker loaded", () => document.querySelector('dialog [aria-label="Choose an Epic"]')?.options.length > 1);
+  assert.deepEqual(await tab.run(() => {
+    const form = document.querySelector("dialog form");
+    const title = document.activeElement;
+    const closed = [...form.querySelectorAll("details")].every(item => !item.open);
+    form.elements.title.value = "Preserve context";
+    form.requestSubmit();
+    return [title.name, closed, form.querySelector(".capture-epic").open, document.activeElement.name];
+  }), ["title", true, true, "epic_id"]);
+  assert.equal(sent.length, 0);
+  await tab.run(() => {
+    const picker = document.querySelector('dialog [aria-label="Choose an Epic"]');
+    picker.value = "epic";
+    picker.dispatchEvent(new Event("change", {bubbles: true}));
+    document.querySelector("dialog .capture-section summary").click();
+  });
+  await choose(tab, "priority", "high");
+  await press(tab, "Close");
+  await press(tab, "New ticket");
+  await tab.until("Epic restored", () => document.querySelector('dialog[open] [aria-label="Choose an Epic"]')?.value === "epic");
+  assert.deepEqual(await tab.run(() => {
+    const form = document.querySelector("dialog[open] form");
+    const options = form.elements.priority.closest("details");
+    return [form.elements.title.value, options.open, options.querySelector("summary").textContent];
+  }), ["Preserve context", true, "Ticket options · high"]);
+  await submit(tab, {});
+  assert.deepEqual([sent.length, sent[0].args.priority, sent[0].args.epic_id], [1, "high", "epic"]);
+  assert.deepEqual(tab.problems, []);
+});
+
+test("A failed Epic picker keeps manual entry and retry available", {skip}, async t => {
+  const {tab} = await openPage(t, "tickets");
+  await tab.run(() => {
+    const original = window.fetch;
+    window.fetch = (url, init) => {
+      if (!String(url).includes("/epics")) return original(url, init);
+      window.fetch = original;
+      return Promise.resolve(new Response(null, {status: 503}));
+    };
+  });
+  await press(tab, "New ticket");
+  await tab.until("recoverable picker", () => document.querySelector("dialog .capture-epic")?.open &&
+    [...document.querySelectorAll(".capture-choices button")].some(node => node.textContent === "Retry loading Epics" && node.checkVisibility()));
+  await press(tab, "Retry loading Epics");
+  await tab.until("picker restored", () => document.querySelector('dialog [aria-label="Choose an Epic"]').options.length === 2);
+  assert.doesNotMatch(await tab.run(() => document.querySelector(".capture-choices").innerText), /Could not load/);
 });

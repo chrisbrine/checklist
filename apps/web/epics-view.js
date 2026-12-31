@@ -277,12 +277,7 @@ function renderEmpty(state, ctx) {
       note("No Epic matches."),
       button("Clear search", () => ctx.onSearch?.("", {immediate: true}), {data: {key: "epics:clear-empty"}}));
   }
-  const canCreate = Boolean(ctx.host?.can?.("group_form") && state.project && !ctx.projectArchived);
-  return el("div", {className: "group-empty"},
-    note(state.archived ? "No archived Epics." : "No Epics yet."),
-    !state.archived && canCreate
-      ? button("New Epic…", () => void Promise.resolve(ctx.onNewEpic ? ctx.onNewEpic() : openNewEpic(ctx.host, state.project)).catch(() => {}), {data: {key: "epics:new-empty"}})
-      : null);
+  return el("div", {className: "group-empty"}, note(state.archived ? "No archived Epics." : "No Epics yet."));
 }
 
 /** Render the shared Epics tab toolbar, progress rows and Load more footer (rows 111-113). */

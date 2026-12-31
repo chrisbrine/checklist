@@ -36,16 +36,15 @@ function filterPill(page, [status, label]) {
 export function toolbarNodes(page) {
   const projects = page.app.state.projects.map(project => ({...project, name: plain(project.name)}));
   if (page.segment === "tickets") return [segments(page)];
-  const access = page.app.owner?.canWrite ? button("Devices and access", () => page.app.owner.admin("devices", page.filter.project),
-    {className: "quiet-button", data: {item: "devices"}}) : null;
-  return [segments(page), ...(access ? [access] : []), el("div", {className: "ask-filters", attrs: {role: "search"}, data: {item: "filters"}}, searchField(page),
+  return [segments(page), el("div", {className: "ask-filters", attrs: {role: "search"}, data: {item: "filters"}}, searchField(page),
     el("div", {className: "ask-pills", attrs: {role: "group", "aria-label": "State"}}, ...filters.map(filter => filterPill(page, filter))),
     projects.length > 1 ? projectPick(projects, page.filter.project, project => page.setFilter({project: project ?? ""})) : null)];
 }
 
 /** One request. Its name is heard in this order too: the title, then that it blocks work, then where it is. `kind` says that it is no question. */
 function requestRow(row, page, kind) {
-  const key = requestKey(row), isDraft = page.drafted.has(key), place = [kind, page.filter.project ? null : plain(page.app.projectName(row.project_id)), row.task_key].filter(Boolean).join(" · ");
+  const status = page.filter.status === "all" ? words(row.status) : null;
+  const key = requestKey(row), isDraft = page.drafted.has(key), place = [status, kind, page.filter.project ? null : plain(page.app.projectName(row.project_id)), row.task_key].filter(Boolean).join(" · ");
   return el("li", {data: {item: key}}, el("button", {className: "ask-row", attrs: {type: "button", "aria-current": page.pane.key === key ? "true" : null}, data: {key}, on: {click: () => page.open(key)}},
     el("span", {className: "ask-title", text: row.title}), row.blocking && row.status === "open" ? blocks() : null,
     el("span", {className: "ask-meta"}, place ? el("span", {text: place}) : null, timeMark(row.created_at), isDraft ? el("span", {className: "ask-draft", text: "Draft"}) : null)));

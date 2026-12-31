@@ -63,8 +63,8 @@ test("Chromium refuses a closed ticket before admission and replays only the ori
   media.readOwner = () => context;
   media.command = () => sent.length === 1 ? {} : message();
   await select(tab);
-  await press(tab, "Conversation actions…");
-  await press(tab, "Send message");
+  await clickKey(tab, '[data-key="agent-note:ticket-one"]');
+  await tab.until("direct note", () => Boolean(document.querySelector("dialog[open] [name=body]")));
   await fill(tab, {body: "Ready?"});
   await tab.until("closed", () => document.querySelector("dialog[open] [role=alert]")?.innerText.includes("closed"));
   assert.equal(sent.length, 0);

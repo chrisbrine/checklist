@@ -43,7 +43,7 @@ export function renderSearchBox(filters, {onSearch, onClear, onInput, debounceSt
     onClear();
     input.focus();
   }, {className: "icon search-clear", attrs: {"aria-label": "Clear search"}, data: {key: "filter:clear-search"}}) : null;
-  const form = el("form", {className: "ticket-search", attrs: {role: "search", "aria-label": "Search tickets"}}, input, clearBtn);
+  const form = el("form", {className: "ticket-search", attrs: {role: "search", "aria-label": "Search tickets"}}, glyph("search"), input, clearBtn);
   form.addEventListener("submit", event => { event.preventDefault(); clearTimeout(debounceState.timer); onSearch(clampText(input.value)); });
   return form;
 }
@@ -101,10 +101,19 @@ function createTicketButtons(options, filters) {
   const triageBtn = canCreate && options.host?.can("group_form") ? button("New Triage…", () => {
     void openNewTriage(options.host, options.projectId).catch(() => options.announce?.("Could not open New Triage."));
   }, {className: "quiet-button", data: {key: "toolbar:new-triage"}}) : null;
-  const newBtn = canCreate && options.host?.can("new_ticket") ? button("New ticket…", () => options.onNewTicket?.(), {
+  const newBtn = (canCreate || options.globalCapture) && options.host?.can("new_ticket") ? button("New ticket…", () => options.onNewTicket?.(), {
     className: "primary", data: {key: "toolbar:new-ticket"},
   }) : null;
   return [projectInfoButton(options.host, options.projectId), triageBtn, newBtn];
+}
+
+function decorateActions(items) {
+  for (const [control, icon] of items) {
+    if (!control) continue;
+    const label = control.textContent;
+    control.setAttribute("title", label);
+    control.replaceChildren(glyph(icon), el("span", {text: label}));
+  }
 }
 
 function sharedTicketToolbar(filters, facets, onFilter, projectName, options) {
@@ -122,6 +131,7 @@ function sharedTicketToolbar(filters, facets, onFilter, projectName, options) {
     className: "quiet-button", attrs: {"aria-pressed": options.selection?.active ? "true" : "false"}, data: {key: "toolbar:select"},
   }) : null;
   const create = createTicketButtons(options, filters);
+  decorateActions([[filterBtn, "filter"], [viewBtn, "view"], [selectBtn, "select"], [create[1], "triage"], [create[2], "add"]]);
   const debounceState = options.debounceState ?? {timer: null};
   const liveFilters = () => options.getFilters?.() ?? filters;
   const topRow = el("div", {className: "ticket-bar-top"},
@@ -132,6 +142,7 @@ function sharedTicketToolbar(filters, facets, onFilter, projectName, options) {
     : el("div", {className: "ticket-bar-second"}, renderStatePills(options.counts, filters, onFilter), renderSurfaceSegments(filters, onFilter, debounceState));
   const clearAll = options.onClearAll ?? (() => onFilter({...defaultFilters(), epic_id: "", triage_id: "", group: filters.group, order: filters.order}));
   const chips = renderActiveChips(filters, facets, {workers: options.workers, onFilter, onClearAll: clearAll});
+  if (chips) chips.dataset.search = String(Boolean(filters.text));
   return el("div", {className: "ticket-toolbar"},
     renderArchivedBanner(options.project, options.host),
     topRow, secondRow, chips,
@@ -162,6 +173,7 @@ export function buildSharedToolbar(pane, data, ordered, announce) {
   return ticketToolbar(state.filters, data.tickets_page.facets, f => paneApplyFilter(pane, f),
     state.surface === "all" ? id => pane.app.projectName(id) : null, {
       shared: true, projectId, project, host: pane.host, announce, counts: data.tickets_page.counts,
+      globalCapture: !projectId && pane.app.owner?.create?.hidden === false && state.filters.surface !== "trash",
       filterPop: pane.filterPop, viewPop: pane.viewPop, viewArgs: buildViewPopoverArgs(pane, projectId, announce),
       selection: pane.selection, canSelect: pane.host.can("bulk_form") && !project?.archived && state.filters.surface !== "trash", ordered, workers,
       onInput: text => reportDesktopView(pane, {...state.filters, text}),

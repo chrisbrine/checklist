@@ -209,10 +209,15 @@ export function paneCloseDetail(pane) {
   const want = pane.lastFocusedTicketKey ?? pane.activeRowKey;
   if (want) byId("list")?.querySelector(`[data-key="${CSS.escape(want)}"]`)?.focus?.({preventScroll: true});
 }
+export function selectedEpic(filters) {
+  const value = scopedParts(filters.epic)?.[1] || filters.epic_id || filters.epic;
+  return value && value !== "none" ? value : "";
+}
+
 export function paneOpenNewTicket(pane) {
   const {project, filters} = pane.app.state;
-  if (!project) return;
-  const epicId = scopedParts(filters.epic)?.[1] || (filters.epic && filters.epic !== "none" ? filters.epic : "");
+  if (!project) return pane.app.owner?.capture(true);
+  const epicId = selectedEpic(filters);
   void pane.host.ask("new_ticket", {project_id: project, ...(epicId ? {epic_id: epicId} : {})}).catch(() => {});
 }
 

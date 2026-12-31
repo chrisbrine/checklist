@@ -13,7 +13,7 @@ const decidedCount = counts => Number(counts.total) - Number(counts.pending) - N
 
 /** The name of the round opens the list of rounds. */
 export function roundTitle({header}, menus) {
-  const name = el("button", {className: "round-name", attrs: {type: "button", title: "Choose a round (R)"}, data: {key: "round:choose"}},
+  const name = el("button", {className: "round-name", attrs: {type: "button", title: header ? `${header.summary.title} · Choose a round (R)` : "Choose a round (R)"}, data: {key: "round:choose"}},
     el("span", {text: header ? header.summary.title : "Choose a round"}), glyph("down"));
   return menus.rounds.bind(name);
 }
