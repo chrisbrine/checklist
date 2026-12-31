@@ -119,7 +119,7 @@ h1, .detail-pane #detail-heading { letter-spacing: -.028em; }
 .ask-row { border-radius: var(--r-control); }
 .ask-row[aria-current] { box-shadow: inset 3px 0 var(--accent); }
 .round-name > span { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.round-filters .pill.unused { display: none; }
+.round-filters .pill.unused :is(b, .glyph) { display: none; }
 .round-head .owner-strip { grid-column: 1 / -1; }
 .round-head .owner-strip button:not(.primary) { font-size: .8667rem; background: transparent; border-color: transparent; }
 .round-head .owner-strip button:not(.primary):hover { background: var(--well); }
