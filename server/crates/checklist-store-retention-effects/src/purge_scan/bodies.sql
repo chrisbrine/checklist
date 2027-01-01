@@ -15,7 +15,7 @@ WITH decoded AS MATERIALIZED (
                    UNION ALL
                    SELECT token #>> '{}' WHERE jsonb_typeof(token) = 'string'
                ) tok
-               WHERE tok.val COLLATE "C" = ANY($4::text[])
+               WHERE tok.val COLLATE "C" IN (SELECT unnest($4::text[]))
            ) ELSE ARRAY[]::text[] END AS matched_keys
     FROM decoded d
 )

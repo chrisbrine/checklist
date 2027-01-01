@@ -47,7 +47,9 @@
                UNION ALL
                SELECT token #>> '{}' WHERE jsonb_typeof(token) = 'string'
              ) tok
-             WHERE tok.val COLLATE "C" = ANY($2::text[])
+             -- Let a generic prepared plan hash the key set once instead
+             -- of linearly searching the array for every JSON token.
+             WHERE tok.val COLLATE "C" IN (SELECT unnest($2::text[]))
            ) ELSE ARRAY[]::text[] END AS matched_keys
     FROM terminal t
 )

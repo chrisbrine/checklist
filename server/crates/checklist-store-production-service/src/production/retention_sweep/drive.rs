@@ -20,8 +20,15 @@ pub(super) async fn build_scan(
     turn_ready: &[ReadyPurgeTicket],
     max_keys: usize,
 ) -> Result<ActiveProjectScan, Error> {
-    let lookahead =
-        purge_lookahead_tickets(ctx.primary, ctx.project, LOOKAHEAD_SECS, LOOKAHEAD_FETCH).await?;
+    let after = &turn_ready.last().ok_or(Error::Conflict)?.task_id;
+    let lookahead = purge_lookahead_tickets(
+        ctx.primary,
+        ctx.project,
+        LOOKAHEAD_SECS,
+        LOOKAHEAD_FETCH,
+        after,
+    )
+    .await?;
     let existing: HashSet<&str> = turn_ready.iter().map(|t| t.task_id.as_str()).collect();
     let extra_ids: Vec<String> = lookahead
         .into_iter()

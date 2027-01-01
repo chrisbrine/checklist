@@ -9,5 +9,7 @@ WHERE t.closed_purge_enabled
   AND GREATEST(t.updated_at, COALESCE(t.close_activity_at, t.updated_at))
       + (t.closed_days * interval '24 hours')
       <= statement_timestamp() + ($2::bigint * interval '1 second')
-ORDER BY t.id
+-- First prepare the next tickets in sweep order. Fill any remaining
+-- capacity with earlier tickets that may be due after wraparound.
+ORDER BY (t.id <= $4::text COLLATE "C"), t.id
 LIMIT $3

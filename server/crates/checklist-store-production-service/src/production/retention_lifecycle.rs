@@ -45,9 +45,10 @@ pub async fn purge_lookahead_tickets(
     project: &str,
     lookahead_secs: i64,
     limit: i64,
+    after: &str,
 ) -> Result<Vec<String>, Error> {
     let (mut tx, _) = store.begin(Lane::Snapshot).await?;
-    let found = purge_lookahead_ids(&mut tx, project, lookahead_secs, limit).await?;
+    let found = purge_lookahead_ids(&mut tx, project, lookahead_secs, limit, after).await?;
     tx.commit().await?;
     Ok(found)
 }

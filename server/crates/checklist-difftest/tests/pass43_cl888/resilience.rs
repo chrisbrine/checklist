@@ -35,6 +35,9 @@ async fn ticket_purged(pool: &PgPool, id: &str) -> bool {
         .unwrap()
 }
 
+#[path = "lookahead.rs"]
+mod lookahead;
+
 /// Trickle-purge 24 h lookahead: ticket 1 due now, ticket 2 due in 2 hours.
 /// Turn 1 scans once (covering both); once ticket 2 becomes due, Turn 2 reuses
 /// the cached scan via `catch_up` with ZERO full `page_head` scans!

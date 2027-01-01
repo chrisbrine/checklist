@@ -103,11 +103,13 @@ pub async fn purge_lookahead_ids(
     project: &str,
     lookahead_secs: i64,
     limit: i64,
+    after: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(LOOKAHEAD)
         .bind(project)
         .bind(lookahead_secs)
         .bind(limit)
+        .bind(after)
         .fetch_all(db)
         .await
 }
