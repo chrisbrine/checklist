@@ -190,6 +190,13 @@ impl Mock {
                 json!({"data":{"projects":[{"id":PROJECT,"name":"Native smoke","archived":false}]},
                 "event_cursor":"smoke"})
             }
+            // The first visible list must pass the packaged All Tickets decoder
+            // before the quiet-stream probe can observe Connected.
+            "/v1/owner/web/v1/tickets" => json!({"data":{"schema_version":1,"tickets_page":{
+                "project_id":null,"has_more":false,"next_cursor":null,"units":[],
+                "facets":{"statuses":[],"tags":[],"epics":[],"triages":[]},
+                "counts":{"scoped":"0","matched":"0","categories":[]}
+            }}}),
             "/v1/command-admissions" => {
                 #[cfg(test)]
                 self.admissions.fetch_add(1, Ordering::Release);

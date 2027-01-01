@@ -91,7 +91,7 @@ export class LiveConnection {
     const connected = this.isOpen && !this.workspace.readsPending;
     if (this.#reported === connected) return;
     this.#reported = connected;
-    this.workspace.app.owner?.connected(connected);
+    this.workspace.app.owner?.connected?.(connected);
   }
 
   #disconnect() {
