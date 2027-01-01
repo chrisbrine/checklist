@@ -190,13 +190,20 @@ impl Mock {
                 json!({"data":{"projects":[{"id":PROJECT,"name":"Native smoke","archived":false}]},
                 "event_cursor":"smoke"})
             }
-            // The first visible list must pass the packaged All Tickets decoder
-            // before the quiet-stream probe can observe Connected.
-            "/v1/owner/web/v1/tickets" => json!({"data":{"schema_version":1,"tickets_page":{
-                "project_id":null,"has_more":false,"next_cursor":null,"units":[],
-                "facets":{"statuses":[],"tags":[],"epics":[],"triages":[]},
-                "counts":{"scoped":"0","matched":"0","categories":[]}
-            }}}),
+            // A fresh owner window opens Overview. Both visible reads must
+            // decode successfully before quiet startup can report Connected.
+            "/v1/owner/web/v1/workspace/overview" => json!({"data":{
+                "schema_version":1,"workspace_version":1,"surface":"overview",
+                "groups":{"recent_reviews":{"rows":[],"total":"0","has_more":false,
+                    "previous_cursor":null,"next_cursor":null}}
+            }}),
+            "/v1/owner/web/v1/workspace/overview/summary" => {
+                json!({"data":{"schema_version":1,"tickets_page":{
+                    "tickets_available":true,"requests_available":true,"matched_count":"0","tasks":[],
+                    "overview_request_count":"0","overview_requests":[],
+                    "has_more":false,"previous_cursor":null,"next_cursor":null
+                }}})
+            }
             "/v1/command-admissions" => {
                 #[cfg(test)]
                 self.admissions.fetch_add(1, Ordering::Release);
