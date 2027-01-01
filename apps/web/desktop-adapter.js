@@ -5,7 +5,7 @@ import {isOwnerHttpPath, isOwnerCommandMethod, useHost as defaultUseHost} from "
 
 export const PROTOCOL_VERSION = "1";
 const queryNameFormat = /^[a-z][a-z0-9_]{0,127}$/;
-const validEventTypes = new Set(["change", "heartbeat", "reset"]);
+const validEventTypes = new Set(["ready", "change", "heartbeat", "reset"]);
 const validModifiers = new Set(["⌘", "Ctrl"]);
 const encoder = new TextEncoder();
 const uploadPutFormat = /^\/v1\/web\/projects\/p1_(?:[0-9a-f]{2})+\/uploads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

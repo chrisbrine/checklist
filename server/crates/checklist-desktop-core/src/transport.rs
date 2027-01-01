@@ -145,7 +145,9 @@ impl DesktopTransport {
     /// optional `checklist-command-admission`, and verified P-256 owner signature headers.
     pub fn build_command_request(&self, input: &OwnerCommandInput<'_>) -> DesktopResult<Request> {
         if !is_owner_command_method(input.method) {
-            return Err(DesktopError::ScopeDenied("unsupported owner command method"));
+            return Err(DesktopError::ScopeDenied(
+                "unsupported owner command method",
+            ));
         }
         if input.command_id.is_nil() {
             return Err(DesktopError::InvalidProtocol("command_id cannot be nil"));
@@ -172,7 +174,9 @@ impl DesktopTransport {
         input: &OwnerHttpWriteInput<'_>,
     ) -> DesktopResult<Request> {
         let Some((wire_method, _)) = owner_http_write_method(input.path) else {
-            return Err(DesktopError::ScopeDenied("unsupported owner HTTP write route"));
+            return Err(DesktopError::ScopeDenied(
+                "unsupported owner HTTP write route",
+            ));
         };
         if input.command_id.is_nil() {
             return Err(DesktopError::InvalidProtocol("command_id cannot be nil"));
@@ -191,7 +195,13 @@ impl DesktopTransport {
             project_id: input.project_id,
             args: input.args,
         };
-        self.build_signed_post(&refs, &body, &binding, input.admission_proof, input.envelope)
+        self.build_signed_post(
+            &refs,
+            &body,
+            &binding,
+            input.admission_proof,
+            input.envelope,
+        )
     }
 
     /// Build a pinned-origin `/v1/events` SSE request with optional `Last-Event-ID`.
@@ -252,7 +262,7 @@ impl DesktopTransport {
                 checklist_client_transport::Error::Http(response.status()),
             ));
         }
-        Ok(Sse::new(response, DESKTOP_SSE_FRAME_LIMIT)?)
+        Ok(Sse::new(response, DESKTOP_SSE_FRAME_LIMIT)?.with_heartbeats())
     }
 
     fn build_signed_post(

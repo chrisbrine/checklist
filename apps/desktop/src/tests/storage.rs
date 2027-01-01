@@ -211,6 +211,37 @@ async fn transient_staging_never_creates_a_pending_or_completed_record() {
 }
 
 #[tokio::test]
+async fn quiet_stream_reports_liveness_and_resumes_after_eof_without_a_change() {
+    use crate::events::{Outcome, follow};
+    let session = connected(profile()).await;
+    let (_, mut cursor) = crate::runtime::snapshot(&session).await.unwrap();
+    let mut frames = Vec::new();
+    let outcome = follow(session.transport.clone(), &mut cursor, |frame| {
+        frames.push((frame.event, frame.id));
+        true
+    })
+    .await;
+    assert_eq!(outcome, Outcome::Retry);
+    assert_eq!(cursor.as_deref(), Some("quiet"));
+    assert_eq!(
+        frames,
+        [
+            ("ready".into(), Some("quiet".into())),
+            ("heartbeat".into(), None),
+            ("heartbeat".into(), None),
+        ]
+    );
+    let mut seen = Vec::new();
+    follow(session.transport, &mut cursor, |frame| {
+        seen.push(frame.event);
+        true
+    })
+    .await;
+    assert_eq!(seen, ["change", "ready"]);
+    assert_eq!(cursor.as_deref(), Some("next"));
+}
+
+#[tokio::test]
 async fn expired_cursor_resets_then_receives_changes_and_revocation_stops() {
     use crate::events::{Outcome, follow};
     let session = connected(profile()).await;
@@ -230,7 +261,7 @@ async fn expired_cursor_resets_then_receives_changes_and_revocation_stops() {
         follow(t.clone(), &mut cursor, &mut send).await,
         Outcome::Retry
     );
-    assert_eq!(seen, ["reset", "ready", "change"]);
+    assert_eq!(seen, ["reset", "change", "ready"]);
     assert_eq!(cursor.as_deref(), Some("next"));
     assert_eq!(
         follow(t.clone(), &mut cursor, |_| false).await,

@@ -127,7 +127,11 @@ impl Mock {
         let path = req.uri.path();
         if path == "/v1/service" {
             let identity = json!({
-                "server_id": self.server, "incarnation": self.server, "authority_epoch": "1"
+                "server_id": self.server, "incarnation": self.server, "authority_epoch": 1,
+                "version": "0.1.0", "transfer_origin": self.origin,
+                "capabilities": ["command_admissions", "events", "mcp", "owner_reauth", "presigned_transfers"],
+                "busy_periods": {"active": [], "recent": []},
+                "native_reply_listener": {"state":"disabled","claude_relay":"stopped","codex_queue_relay":"off"}
             });
             #[cfg(test)]
             let identity = match self.service_fault.load(Ordering::Acquire) {

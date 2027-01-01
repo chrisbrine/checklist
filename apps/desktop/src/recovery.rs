@@ -45,6 +45,9 @@ impl Issue {
     fn transport(error: &Error) -> Self {
         match error {
             Error::Network | Error::Unknown(_) => Self::Offline,
+            Error::Http(StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS) => {
+                Self::Offline
+            }
             Error::Http(s) if s.is_server_error() => Self::Offline,
             Error::Http(StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) => Self::Access,
             Error::Protocol(_) => Self::InvalidReply,
@@ -164,6 +167,21 @@ mod tests {
         let error = session.connect(None).await.unwrap_err();
         disconnect.await.unwrap();
         assert_eq!(Issue::classify(&error), Issue::Offline);
+    }
+
+    #[test]
+    fn transient_http_rejections_retry_but_authorization_refusals_pause() {
+        for code in [408, 429, 503, 401, 403] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let issue = Issue::classify(&Error::Http(status).into());
+            if matches!(code, 401 | 403) {
+                assert_eq!(issue, Issue::Access);
+                assert!(!issue.automatic());
+            } else {
+                assert_eq!(issue, Issue::Offline);
+                assert!(issue.automatic());
+            }
+        }
     }
 
     #[test]

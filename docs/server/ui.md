@@ -952,12 +952,19 @@ commands. [Native handoff contract](api.md#codex-ticket-handoff)
   together. On a relevant change revalidate visible reads and mark hidden
   views dirty. Coalesce changes for up to 200 ms and advance the applied
   cursor only after reconciliation. Repeated invalidation is safe. Reconnect
-  using the last applied opaque `Last-Event-ID`. After 45 s without a frame,
-  reconnect with jittered backoff from 1 to 30 s while active.
+  using the last applied opaque `Last-Event-ID`.
+- On the shared desktop, `ready` shows Connected after initial sync or replay,
+  even when nothing has changed. Each complete `: heartbeat` comment from the
+  service keeps the native stream and the page alive. Neither signal creates a
+  local change or advances the view sequence. The host keeps service cursors
+  private. It allows 45 s to open or receive a frame and waits 2 s to reopen
+  an interrupted stream that had delivered frames. The page resubscribes
+  after 55 s of bridge silence. The browser keeps its 35 s idle limit.
 - The reconnect loop ends only when the owner must act: an untrusted
   certificate, a changed installation identity, a credential file of another
   installation, revoked access or required pairing. It tries again after every
-  other failure. A cut TLS handshake is an outage, not an untrusted certificate.
+  other failure, including HTTP 408, 429 and server errors. A cut TLS
+  handshake is an outage, not an untrusted certificate.
 - While the Mac is locked the app shows "Waiting for this Mac to unlock to
   reconnect." Unlock, wake and Reconnect start the next attempt at once.
   App activation also retries a paused connection, including a certificate

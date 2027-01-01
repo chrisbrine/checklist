@@ -1,26 +1,36 @@
-use crate::{
-    Error,
-    http::{check_encoding, media_type, send},
-};
+use crate::Error;
+use crate::http::{check_encoding, media_type, send};
 use checklist_domain::communication::container_relay::{
     CONTAINER_HINT_SSE_LIMIT, WAKE_CONTEXT_HEADER, WAKE_CONTEXT_VERSION,
 };
 use reqwest::{RequestBuilder, Response};
+use std::collections::VecDeque;
 
 #[derive(Default)]
 pub struct Frame {
     pub event: String,
     pub id: Option<String>,
     pub data: String,
-    has_data: bool,
+    dispatch: bool,
 }
 
 impl Frame {
+    fn field(&mut self, line: &str) {
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => self.event = value.to_owned(),
+            "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
+            "data" => self.add_data(value),
+            _ => {}
+        }
+    }
+
     fn add_data(&mut self, value: &str) {
-        if self.has_data {
+        if self.dispatch {
             self.data.push('\n');
         }
-        self.has_data = true;
+        self.dispatch = true;
         self.data.push_str(value);
     }
 }
@@ -30,13 +40,14 @@ pub struct Sse {
     buffer: Vec<u8>,
     consumed: usize,
     scanned: usize,
-    pending: Vec<u8>,
-    pending_offset: usize,
+    pending: VecDeque<u8>,
     frame: Frame,
     frame_bytes: usize,
     limit: usize,
     started: bool,
     skip_lf: bool,
+    report_heartbeats: bool,
+    heartbeat: bool,
 }
 
 impl Sse {
@@ -50,29 +61,35 @@ impl Sse {
             buffer: Vec::new(),
             consumed: 0,
             scanned: 0,
-            pending: Vec::new(),
-            pending_offset: 0,
+            pending: VecDeque::new(),
             frame: Frame::default(),
             frame_bytes: 0,
             limit,
             started: false,
             skip_lf: false,
+            report_heartbeats: false,
+            heartbeat: false,
         })
     }
 
+    /// Desktop activity streams use a standalone server comment as a liveness
+    /// signal. Other SSE consumers keep the standard data-only behavior.
+    pub fn with_heartbeats(mut self) -> Self {
+        self.report_heartbeats = true;
+        self
+    }
+
     pub async fn next(&mut self) -> Result<Option<Frame>, Error> {
-        loop {
+        let mut frame = None;
+        while frame.is_none() {
             self.skip_pending_lf();
-            let frame = match self.line_end() {
+            frame = match self.line_end() {
                 Some(end) => self.consume_line(end)?,
                 None if !self.read_chunk().await? => return Ok(None),
                 None => None,
             };
-            match frame {
-                Some(_) => return Ok(frame),
-                None => continue,
-            }
         }
+        Ok(frame)
     }
 
     fn line_end(&self) -> Option<usize> {
@@ -83,14 +100,13 @@ impl Sse {
     }
 
     fn skip_pending_lf(&mut self) {
-        if !self.skip_lf || self.consumed >= self.buffer.len() {
-            return;
-        }
-        if self.buffer[self.consumed] == b'\n' {
-            self.consumed += 1;
+        if self.skip_lf
+            && let Some(byte) = self.buffer.get(self.consumed)
+        {
+            self.consumed += usize::from(*byte == b'\n');
             self.scanned = self.consumed;
+            self.skip_lf = false;
         }
-        self.skip_lf = false;
     }
 
     async fn read_chunk(&mut self) -> Result<bool, Error> {
@@ -100,38 +116,20 @@ impl Sse {
         }
         self.buffer.drain(..self.consumed);
         self.consumed = 0;
-        while self.pending_offset >= self.pending.len() {
-            self.clear_pending();
+        while self.pending.is_empty() {
             match self.response.chunk().await.map_err(|_| Error::Network)? {
-                Some(chunk) => self.pending.extend_from_slice(&chunk),
+                Some(chunk) => self.pending.extend(chunk),
                 None => return Ok(false),
             }
         }
-        let step = self
-            .limit
-            .saturating_add(1)
-            .saturating_sub(self.buffer.len())
-            .max(1);
-        let end = self
-            .pending_offset
-            .saturating_add(step)
-            .min(self.pending.len());
-        self.buffer
-            .extend_from_slice(&self.pending[self.pending_offset..end]);
-        self.pending_offset = end;
-        if self.pending_offset >= self.pending.len() {
-            self.clear_pending();
+        let space = (self.limit - self.scanned).saturating_add(1);
+        let take = space.min(self.pending.len());
+        self.buffer.extend(self.pending.drain(..take));
+        let retain = self.limit.saturating_mul(8).max(16 * 1024);
+        if self.pending.is_empty() && self.pending.capacity() > retain {
+            self.pending = VecDeque::new();
         }
         Ok(true)
-    }
-
-    fn clear_pending(&mut self) {
-        self.pending_offset = 0;
-        if self.pending.capacity() > self.limit.saturating_mul(8).max(16 * 1024) {
-            self.pending = Vec::new();
-        } else {
-            self.pending.clear();
-        }
     }
 
     fn consume_line(&mut self, end: usize) -> Result<Option<Frame>, Error> {
@@ -148,23 +146,23 @@ impl Sse {
         self.skip_lf = self.buffer[end] == b'\r';
         self.consumed = end + 1;
         self.scanned = self.consumed;
+        if line.is_empty() && std::mem::take(&mut self.heartbeat) {
+            self.frame.event = "heartbeat".into();
+            self.frame.dispatch = true;
+        }
         if line.is_empty() {
             self.frame_bytes = 0;
             let frame = std::mem::take(&mut self.frame);
-            return Ok(frame.has_data.then_some(frame));
+            return Ok(frame.dispatch.then_some(frame));
         }
-        if line.starts_with(':') && self.frame_bytes == line.len() + 1 {
+        let first = self.frame_bytes == line.len() + 1;
+        if self.report_heartbeats {
+            self.heartbeat = first && line == ": heartbeat";
+        } else if first && line.starts_with(':') {
             self.frame_bytes = 0;
             return Ok(None);
         }
-        let (field, value) = line.split_once(':').unwrap_or((line, ""));
-        let value = value.strip_prefix(' ').unwrap_or(value);
-        match field {
-            "event" => self.frame.event = value.to_owned(),
-            "id" if !value.contains('\0') => self.frame.id = Some(value.to_owned()),
-            "data" => self.frame.add_data(value),
-            _ => {}
-        }
+        self.frame.field(line);
         Ok(None)
     }
 
@@ -246,6 +244,32 @@ mod tests {
             ids.push(frame.id.unwrap());
         }
         ids
+    }
+
+    #[tokio::test]
+    async fn only_a_complete_standalone_server_heartbeat_counts_as_liveness() {
+        let wire = concat!(
+            ": other\n\n: heartbeat\nevent: change\nid: second\ndata: {}\n\n",
+            "id: skip\n: heartbeat\n\n: heartbeat\n: other\n\n",
+            ": heartbeat\r\n\r\n: heartbeat\n\n: heartbeat\n",
+        );
+        let stream = || serve_sse(wire.as_bytes().to_vec(), 64);
+        let mut standard = stream().await;
+        assert_eq!(standard.next().await.unwrap().unwrap().event, "change");
+        assert!(standard.next().await.unwrap().is_none());
+        let mut sse = stream().await.with_heartbeats();
+        let change = sse.next().await.unwrap().unwrap();
+        assert_eq!(change.event, "change");
+        assert_eq!(change.id.as_deref(), Some("second"));
+        expect_heartbeat(&mut sse).await;
+        expect_heartbeat(&mut sse).await;
+        assert!(sse.next().await.unwrap().is_none());
+    }
+
+    async fn expect_heartbeat(sse: &mut Sse) {
+        let beat = sse.next().await.unwrap().expect("missing heartbeat");
+        assert_eq!(beat.event, "heartbeat");
+        assert!(beat.id.is_none() && beat.data.is_empty());
     }
 
     #[tokio::test]

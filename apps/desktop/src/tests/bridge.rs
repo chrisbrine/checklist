@@ -115,6 +115,13 @@ fn stream_excludes_unsubscribed_and_revoked_projects() {
     assert!(events::project(&mut b, frame()).is_none());
     let raw = json!({"operation":"subscribe","version":"1","view":b.view(),"number":"2","after":"view_0"});
     assert!(b.dispatch_sync(&raw.to_string()).ok);
+    let mut ready = Frame::default();
+    ready.event = "ready".into();
+    ready.id = Some("private-server-cursor".into());
+    let ready = events::project(&mut b, ready).unwrap();
+    assert_eq!(ready.event_type, "ready");
+    assert_eq!(ready.sequence, 0);
+    assert!(ready.id.is_none());
     let event = events::project(&mut b, frame()).unwrap();
     assert_eq!(event.sequence, 1);
     assert_eq!(event.view, b.view().to_string());

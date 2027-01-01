@@ -5,6 +5,8 @@ use checklist_desktop_core::{BridgeEvent, DesktopBridge, DesktopRuntime, Desktop
 use serde_json::Value;
 use std::time::Duration;
 
+const STREAM_TIMEOUT: Duration = Duration::from_secs(45);
+
 pub async fn listen(
     shared: crate::runtime::Shared,
     mut subscription: tokio::sync::watch::Receiver<bool>,
@@ -65,7 +67,11 @@ pub(crate) async fn follow(
     use checklist_client_transport::Error::Http;
     use checklist_desktop_core::DesktopError::Transport;
     use reqwest::StatusCode;
-    let mut sse = match transport.connect_events(cursor.as_deref()).await {
+    let connect = transport.connect_events(cursor.as_deref());
+    let Ok(result) = tokio::time::timeout(STREAM_TIMEOUT, connect).await else {
+        return Outcome::Retry;
+    };
+    let mut sse = match result {
         Ok(stream) => stream,
         Err(Transport(Http(StatusCode::CONFLICT))) if cursor.is_some() => {
             *cursor = None;
@@ -80,8 +86,7 @@ pub(crate) async fn follow(
         }
         Err(_) => return Outcome::Retry,
     };
-    while let Ok(Ok(Some(frame))) = tokio::time::timeout(Duration::from_secs(45), sse.next()).await
-    {
+    while let Ok(Ok(Some(frame))) = tokio::time::timeout(STREAM_TIMEOUT, sse.next()).await {
         if frame.event == "reset" {
             *cursor = None;
             send(frame);
@@ -100,10 +105,10 @@ pub(crate) async fn follow(
 
 pub fn project(bridge: &mut DesktopBridge, frame: Frame) -> Option<BridgeEvent> {
     match frame.event.as_str() {
-        "ready" | "heartbeat" | "checkpoint" => bridge.emit_heartbeat(),
-        "reset" => {
+        "heartbeat" | "checkpoint" => bridge.emit_heartbeat(),
+        "ready" | "reset" => {
             let mut event = bridge.emit_heartbeat()?;
-            event.event_type = "reset".into();
+            event.event_type = frame.event;
             Some(event)
         }
         "change" => change(bridge, serde_json::from_str(&frame.data).ok()?),

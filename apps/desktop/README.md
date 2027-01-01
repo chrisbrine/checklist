@@ -84,7 +84,7 @@ xvfb-run -a target/debug/checklist-desktop --smoke-test \
 
 `--headless-check` is an alias for `--smoke-test` and still requires a native WebView. The process starts a loopback HTTPS fixture on a free port. An optional `--server https://127.0.0.1:PORT` selects its bind port. The fixture trusts no installed owner credentials. Its generated certificate is scoped to this run. The test uses isolated storage on Windows and Linux and an in-memory Mac signing identity to avoid writing a test entry to the login Keychain.
 
-The report requires the real adapter handshake, a rendered mock project, an SSE change delivered into the page, a P-256 signature checked against the paired public key and request digest, and a matching owner receipt in page JavaScript. Choose a new output path for each run. The command prints JSON on standard output as well. Retire the disposable temporary directory after the process exits.
+The report requires the real adapter handshake, a rendered mock project, Connected on a quiet stream before the first change, an SSE change replayed after reconnect, a P-256 signature checked against the paired public key and request digest, and a matching owner receipt in page JavaScript. Choose a new output path for each run. The command prints JSON on standard output as well. Retire the disposable temporary directory after the process exits.
 
 This check covers the shell and shared startup path. It does not qualify production enrollment, persistent login Keychain or Secret Service access, every owner form, or the release updater.
 

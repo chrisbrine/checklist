@@ -106,8 +106,11 @@ export class LiveConnection {
     while (!signal.aborted) {
       const started = performance.now();
       try {
-        await app.session.protect(signal, () => readEvents(frontier.applied, signal,
-          (frame, data) => { this.isOpen = true; app.owner?.connected(true); return this.workspace.receive(frame, data); }));
+        await app.session.protect(signal, () => readEvents(frontier.applied, signal, (frame, data) => {
+          this.isOpen = frame.type !== "reset";
+          app.owner?.connected(this.isOpen);
+          return this.workspace.receive(frame, data);
+        }));
       } catch (error) {
         if (signal.aborted || error instanceof AccessRequired) return;
         this.isOpen = false;

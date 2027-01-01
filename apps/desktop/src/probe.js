@@ -1,6 +1,9 @@
 let changed = false;
+let connectedBeforeChange = false;
 addEventListener("checklistChange", event => {
-  if (event.detail.project === "desktop-smoke" && event.detail.classes.includes("needs_you")) changed = true;
+  if (changed || event.detail.project !== "desktop-smoke" || !event.detail.classes.includes("needs_you")) return;
+  connectedBeforeChange = document.querySelector('.owner-status [data-connected="true"]')?.textContent === "Connected";
+  changed = true;
 });
 const deadline = Date.now() + 20000;
 while (!document.getElementById("projects")?.textContent.includes("Native smoke")) {
@@ -21,4 +24,5 @@ while (!changed) {
   if (Date.now() >= deadline) throw new Error("No live changes");
   await new Promise(resolve => setTimeout(resolve, 50));
 }
+if (!connectedBeforeChange) throw new Error("Quiet stream was not connected before replay");
 await place("smoke-receipt");

@@ -2,10 +2,14 @@ import {host} from "./host.js";
 import {AccessRequired, TemporaryReadFailure, applicationFetch} from "./read.js";
 
 const frameBytes = 8 * 1024;
-const idleMilliseconds = 35000;
+// The native stream gets 45 s to detect silence and 2 s to reopen with its
+// private cursor. Keep a separate fallback for a stalled desktop bridge.
+const desktopIdleMilliseconds = 55000;
 const cursorFormat = /^[A-Za-z0-9_-]{1,4096}$/;
 
 export async function readEvents(cursor, signal, receive) {
+  const transport = host();
+  const idleMilliseconds = transport.kind === "desktop" ? desktopIdleMilliseconds : 35000;
   const idle = new AbortController();
   let timer;
   function heartbeat() {
@@ -17,7 +21,7 @@ export async function readEvents(cursor, signal, receive) {
   if (cursor !== null) headers["Last-Event-ID"] = cursor;
   heartbeat();
   try {
-    const response = await host().fetch("/v1/events", {
+    const response = await transport.fetch("/v1/events", {
       headers, signal: AbortSignal.any([signal, idle.signal]),
       ...applicationFetch,
     });
@@ -41,6 +45,8 @@ export async function readEvents(cursor, signal, receive) {
       heartbeat();
       return !frame || receive(frame, data);
     });
+    // Canceling a WebView subscription closes its reader like a clean EOF.
+    idle.signal.throwIfAborted();
   } finally {
     clearTimeout(timer);
   }
