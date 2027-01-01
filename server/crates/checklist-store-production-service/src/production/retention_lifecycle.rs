@@ -1,3 +1,6 @@
+mod budget;
+pub use budget::KeyBudget;
+
 use checklist_store_core::{Error, Lane, Primary, mark_semantic};
 use checklist_store_events::finish_transaction;
 pub use checklist_store_retention::retention_records::LIMIT as PURGE_LIMIT;
@@ -58,7 +61,7 @@ pub async fn precheck_purge_batch(
     project: &str,
     task_ids: &[String],
     max_ready: usize,
-    max_keys: usize,
+    budget: KeyBudget,
 ) -> Result<PrecheckedBatch, Error> {
     let (mut tx, _) = store.begin(Lane::Snapshot).await?;
     let mut blocked = HashSet::new();
@@ -84,11 +87,11 @@ pub async fn precheck_purge_batch(
             blocked.insert(task_id.clone());
             continue;
         };
-        let over_cap = ready.len() >= max_ready || total_keys.saturating_add(keys.len()) > max_keys;
-        if !ready.is_empty() && over_cap {
+        let next_total = total_keys.saturating_add(keys.len());
+        if ready.len() >= max_ready || !budget.fits(ready.is_empty(), next_total) {
             break;
         }
-        total_keys = total_keys.saturating_add(keys.len());
+        total_keys = next_total;
         ready.push(ReadyPurgeTicket {
             task_id: task_id.clone(),
             keys,

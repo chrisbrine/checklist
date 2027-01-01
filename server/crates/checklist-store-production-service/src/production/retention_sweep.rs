@@ -10,7 +10,7 @@ pub(super) use idle::retention_scan_turn_inner;
 pub(super) use state::IdleCursor;
 pub use state::RetentionSweep;
 
-use super::retention_lifecycle::{ReadyPurgeTicket, due_tickets, precheck_purge_batch};
+use super::retention_lifecycle::{KeyBudget, ReadyPurgeTicket, due_tickets, precheck_purge_batch};
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_operations::maintenance::Sweep;
 use checklist_store_retention::retention_records::DueTicket;
@@ -78,14 +78,14 @@ async fn scan_purge_tail(
         .filter(|t| !t.done_evidence)
         .map(|t| t.id.clone())
         .collect();
-    let batch =
-        match precheck_purge_batch(ctx.primary, ctx.project, &purge_ids, 4, BATCH_MAX_KEYS).await {
-            Ok(batch) => batch,
-            Err(error) => {
-                let err = settle_scan_error(ctx, next, &tail[0].id, None, error).await;
-                return Ok(Some(err));
-            }
-        };
+    let budget = KeyBudget::Required(BATCH_MAX_KEYS);
+    let batch = match precheck_purge_batch(ctx.primary, ctx.project, &purge_ids, 4, budget).await {
+        Ok(batch) => batch,
+        Err(error) => {
+            let err = settle_scan_error(ctx, next, &tail[0].id, None, error).await;
+            return Ok(Some(err));
+        }
+    };
     if batch.ready.is_empty() {
         let err = run_no_scan(ctx, next, tail, &batch.blocked).await?;
         return Ok(err.or(leading_err));

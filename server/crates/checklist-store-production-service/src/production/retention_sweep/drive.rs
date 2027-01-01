@@ -1,5 +1,5 @@
-use super::Turn;
 use super::state::{ActiveProjectScan, TicketChoice, classify_ticket, take_placeholder};
+use super::{KeyBudget, Turn};
 use crate::production::retention_lifecycle::{
     ClosedScan, PURGE_LIMIT, PrecheckedBatch, PurgeReceiptScan, ReadyPurgeTicket, TicketTarget,
     closed_turn, closed_turn_prepared, narrow_shared_overflow, precheck_purge_batch,
@@ -69,8 +69,9 @@ async fn append_lookahead_targets(
     if extra_ids.is_empty() || room_tickets == 0 || room_keys == 0 {
         return Ok(());
     }
+    let budget = KeyBudget::Lookahead(room_keys);
     let Ok(extra) =
-        precheck_purge_batch(ctx.primary, ctx.project, extra_ids, room_tickets, room_keys).await
+        precheck_purge_batch(ctx.primary, ctx.project, extra_ids, room_tickets, budget).await
     else {
         return Ok(());
     };
