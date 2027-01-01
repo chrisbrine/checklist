@@ -953,13 +953,18 @@ commands. [Native handoff contract](api.md#codex-ticket-handoff)
   views dirty. Coalesce changes for up to 200 ms and advance the applied
   cursor only after reconciliation. Repeated invalidation is safe. Reconnect
   using the last applied opaque `Last-Event-ID`.
-- On the shared desktop, `ready` shows Connected after initial sync or replay,
-  even when nothing has changed. Each complete `: heartbeat` comment from the
+- On the shared desktop, `ready` can show Connected after initial sync or replay
+  once the visible reads are current, even when nothing has changed. Going
+  offline or suspending the stream clears Connected immediately. On return,
+  a delayed or failed read keeps it clear until reconciliation succeeds.
+  A successful retry restores Connected on a live stream without another event.
+  Each complete `: heartbeat` comment from the
   service keeps the native stream and the page alive. Neither signal creates a
   local change or advances the view sequence. The host keeps service cursors
   private. It allows 45 s to open or receive a frame and waits 2 s to reopen
   an interrupted stream that had delivered frames. The page resubscribes
-  after 55 s of bridge silence. The browser keeps its 35 s idle limit.
+  after 55 s of bridge silence, including a lost subscription reply. The
+  browser keeps its 35 s idle limit.
 - The reconnect loop ends only when the owner must act: an untrusted
   certificate, a changed installation identity, a credential file of another
   installation, revoked access or required pairing. It tries again after every

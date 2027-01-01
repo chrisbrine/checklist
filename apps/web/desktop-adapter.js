@@ -74,7 +74,23 @@ function createCorrelatedChannel(view, post, subscribe) {
     for (const {reject} of pending.values()) reject(new Error("Page closed"));
     pending.clear();
   };
-  return {send, reply, dispose};
+  return {send, reply, dispose, forget: number => pending.delete(number)};
+}
+
+// An abandoned subscribe must let the reader retry even when the host never
+// resolves its promise. Retire its request number before accepting late IPC.
+async function sendUntilAbort(channel, message, signal) {
+  signal.throwIfAborted();
+  let cancel;
+  const cancelled = new Promise((_, reject) => {
+    cancel = () => {
+      channel.forget?.(message.number);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", cancel, {once: true});
+  });
+  try { return await Promise.race([channel.send(message), cancelled]); }
+  finally { signal.removeEventListener("abort", cancel); }
 }
 
 function createWryTransport(scope, view) {
@@ -159,13 +175,14 @@ function dispatchChangeEvent(scope, frame) {
 
 function createEventStream(scope, view, request) {
   let stream = null;
-  let generation = 0;
   const closeStream = notify => {
     if (!stream) return;
     const previous = stream;
     stream = null;
-    try { previous.close(); } catch { /* Already cancelled by the reader. */ }
-    if (notify) void request("unsubscribe").catch(() => {});
+    previous.detach();
+    previous.lifetime.abort();
+    try { previous.controller.close(); } catch { /* Already cancelled by the reader. */ }
+    if (notify) void request("unsubscribe", {}, AbortSignal.timeout(5000)).catch(() => {});
   };
   const event = raw => {
     const frame = parseIncoming(raw);
@@ -173,23 +190,23 @@ function createEventStream(scope, view, request) {
     const payload = frame.type === "change"
       ? (dispatchChangeEvent(scope, frame), `data: ${JSON.stringify(formatChangePayload(frame))}\n`)
       : "";
-    stream.enqueue(encoder.encode(`event: ${frame.type}\nid: view_${frame.sequence}\n${payload}\n`));
+    stream.controller.enqueue(encoder.encode(`event: ${frame.type}\nid: view_${frame.sequence}\n${payload}\n`));
     return true;
   };
   const open = async ({headers, signal} = {}) => {
     signal?.throwIfAborted();
-    closeStream(false);
-    const epoch = ++generation;
-    const stop = () => { if (generation === epoch && stream) closeStream(true); };
-    const body = new ReadableStream({start(controller) { stream = controller; }, cancel: stop});
+    closeStream(true);
+    const lifetime = new AbortController();
+    const stop = () => { if (stream?.lifetime === lifetime) closeStream(true); };
+    const detach = () => signal?.removeEventListener("abort", stop);
+    const body = new ReadableStream({start(controller) { stream = {controller, lifetime, detach}; }, cancel: stop});
     signal?.addEventListener("abort", stop, {once: true});
     const after = new Headers(headers).get("Last-Event-ID") ?? "view_0";
     try {
-      await request("subscribe", {after});
-      if (signal?.aborted) { stop(); signal.throwIfAborted(); }
+      await request("subscribe", {after}, lifetime.signal);
+      lifetime.signal.throwIfAborted();
     } catch (error) {
-      if (generation === epoch) closeStream(false);
-      signal?.removeEventListener?.("abort", stop);
+      if (stream?.lifetime === lifetime) closeStream(false);
       throw error;
     }
     return new Response(body, {headers: {"Content-Type": "text/event-stream"}});
@@ -306,6 +323,12 @@ function createDesktopHost(request, stream, getActions) {
 
   return {
     kind: "desktop",
+    // Frames queued behind a lost subscribe reply can leave a gap. Only
+    // changes increment this view's sequence. Keep server cursors opaque.
+    replayGap(after, frame) {
+      if (!after?.startsWith("view_") || !frame.cursor.startsWith("view_")) return false;
+      return Number(frame.cursor.slice(5)) > Number(after.slice(5)) + (frame.type === "change" ? 1 : 0);
+    },
     openSession: async () => null,
     decodeReceipt: (core, text, scope) => JSON.parse(core.decodeCommandReceipt(text, JSON.stringify({...scope, proof_kind: "owner_device"}))),
     fetch: desktopFetch, write, httpWrite, uploadBytes,
@@ -330,10 +353,11 @@ export async function installDesktopAdapter(options) {
   let stream = null;
   const channel = createHostTransport({...opts, scope, view, onEvent: frame => stream?.event(frame)});
 
-  async function request(operation, fields = {}) {
+  async function request(operation, fields = {}, signal) {
     if (closed) throw new Error("Page closed");
     const id = String(++number);
-    const reply = await channel.send({operation, version: PROTOCOL_VERSION, view, number: id, ...fields});
+    const message = {operation, version: PROTOCOL_VERSION, view, number: id, ...fields};
+    const reply = await (signal ? sendUntilAbort(channel, message, signal) : channel.send(message));
     if (!validProtocolReply(reply, view, id)) throw new Error("Page changed");
     return reply;
   }

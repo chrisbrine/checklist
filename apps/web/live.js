@@ -81,6 +81,12 @@ export class Workspace {
   /** Runs with the session of the browser each time that this page began one. */
   onSession = () => {};
 
+  /** A ready frame alone has no reads. Changes behind a busy reader still count. */
+  get readsPending() {
+    const {pending} = this.frontier;
+    return this.#running || this.#unread.size > 0 || Boolean(pending?.all || pending?.changes.size);
+  }
+
   constructor(app) {
     this.app = app;
     app.onFailed = (error, part = "main") => this.#tryAgain(error, part);
@@ -108,6 +114,7 @@ export class Workspace {
     if (!this.app.session.active || interrupted(error)) return;
     this.#unread.owe(part, error, {isFirst: !this.#unread.has(part)});
     this.#tell();
+    this.#connection?.refreshOwner();
   }
 
   #say(text, isStale = true) { this.#said = text; this.app.status(text, isStale); }
@@ -217,8 +224,15 @@ export class Workspace {
       this.#confirmStartup(isStart, failures);
       return {away};
     } finally {
-      if (epoch === this.#epoch) { this.#running = false; this.#schedule(); }
+      if (epoch === this.#epoch) this.#finishRound(isStart);
     }
+  }
+
+  #finishRound(isStart) {
+    this.#running = false;
+    this.#schedule();
+    // A slow initial list can finish after the first ready frame.
+    if (isStart) this.#connection?.refreshOwner();
   }
 
   // Rail adoption and the early startup timeout can both precede the first render.
@@ -244,7 +258,7 @@ export class Workspace {
     if (this.#said) this.app.unsay?.(this.#said);
     this.#said = null;
     const isOld = this.#unread.size > 0;
-    if (this.disconnected && this.#connection?.isOpen) {
+    if (this.disconnected && this.#connection?.reachable) {
       this.disconnected = false;
       if (isOld) this.app.unsay?.(streamAway); // The stream is back, but not every part is new.
       else this.app.status("Connected", false);
@@ -324,7 +338,10 @@ export class Workspace {
   async #reconcile() {
     if (this.#running || !(this.frontier.pending || this.#unread.isDue) || this.#connection?.suspended) return;
     const batch = this.frontier.take() ?? emptyBatch(this.frontier.generation), {isOver} = await this.#round(() => this.#refreshVisible(batch));
-    if (!isOver) this.frontier.complete(batch);
+    if (!isOver) {
+      this.frontier.complete(batch);
+      this.#connection?.refreshOwner();
+    }
   }
 
   #decodeChange(data) {
@@ -337,6 +354,9 @@ export class Workspace {
       this.app.notify("Live updates restarted. Reloading the current view.");
       void this.bootstrap(true);
       return false;
+    }
+    if (this.disconnected && host().replayGap?.(this.frontier.pending?.cursor ?? this.frontier.applied, frame)) {
+      this.frontier.restore({...emptyBatch(this.frontier.generation), all: true});
     }
     let isProjects = false;
     this.frontier.receive(frame, data, text => {

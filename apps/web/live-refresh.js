@@ -51,8 +51,11 @@ function waitForVisibleNetwork(signal) {
 
 /** One stream per visible workspace. Keep the last applied cursor through pauses and failures. */
 export class LiveConnection {
-  /** Whether the server said something on a stream since the last time that it could not be reached. */
+  // A short gateway replay can reach the server and end before its reads
+  // finish. Only an active stream can light the owner's connection indicator.
+  reachable = false;
   isOpen = false;
+  #reported;
   #stream = null;
   #lifetime = new AbortController();
   #offline = false;
@@ -84,10 +87,18 @@ export class LiveConnection {
 
   get suspended() { return this.#offline || this.#hidden; }
 
+  refreshOwner() {
+    const connected = this.isOpen && !this.workspace.readsPending;
+    if (this.#reported === connected) return;
+    this.#reported = connected;
+    this.workspace.app.owner?.connected(connected);
+  }
+
   #disconnect() {
     this.#stream?.abort();
     this.#stream = null;
-    this.isOpen = false;
+    this.reachable = this.isOpen = false;
+    this.refreshOwner();
   }
 
   stop() {
@@ -107,17 +118,21 @@ export class LiveConnection {
       const started = performance.now();
       try {
         await app.session.protect(signal, () => readEvents(frontier.applied, signal, (frame, data) => {
-          this.isOpen = frame.type !== "reset";
-          app.owner?.connected(this.isOpen);
-          return this.workspace.receive(frame, data);
+          this.reachable = this.isOpen = frame.type !== "reset";
+          const keep = this.workspace.receive(frame, data);
+          // A normal change is not an interruption. Its read result will
+          // update the indicator after reconciliation.
+          if (!signal.aborted && frame.type !== "change") this.refreshOwner();
+          return keep;
         }));
       } catch (error) {
         if (signal.aborted || error instanceof AccessRequired) return;
-        this.isOpen = false;
+        this.reachable = false;
         if (error instanceof TemporaryReadFailure) app.status(streamAway, true);
       }
       if (signal.aborted) return;
-      app.owner?.connected(false);
+      this.isOpen = false;
+      this.refreshOwner();
       this.workspace.disconnected = true;
       // A ready frame followed by immediate EOF must not defeat exponential backoff.
       if (performance.now() - started >= 15000) backoff.reset();
