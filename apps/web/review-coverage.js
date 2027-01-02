@@ -47,13 +47,22 @@ function fixtures(manifest, item) {
   return references(manifest, "attachment").filter(row => row.item === item).map(row => row.ref.sha256).sort().join(",");
 }
 
+function outcome(rows, name) {
+  const matches = rows.filter(row => nameOf(row) === name);
+  if (matches.some(row => row.result === "failed")) return "failed";
+  if (matches.length > 1) return "ambiguous";
+  return matches[0]?.result;
+}
+
 export function coverage(before, current, previous, target, scopeChanged) {
   const needed = requiredChecks(before, current, previous);
   const submitted = checks(current), reviewed = target.checks ?? [];
   const limitations = [];
   if (!current.evidence?.acceptance_evidence?.length) limitations.push("Acceptance proof unavailable.");
   if (scopeChanged) {
-    for (const check of checks(before)) needed.set(nameOf(check), "scope changed");
+    for (const check of [...checks(before), ...(previous?.checks ?? [])]) {
+      needed.set(nameOf(check), "scope changed");
+    }
   }
   for (const {item, limitation} of acceptance(current)) {
     if (limitation) limitations.push("Item " + (Number(item) + 1) + " · " + limitation);
@@ -62,9 +71,10 @@ export function coverage(before, current, previous, target, scopeChanged) {
     if (fixtures(before, item) !== fixtures(current, item)) needed.set(ref.name, "attachment changed");
   }
   const carries = reportedCarries(before, current, needed, [...submitted, ...reviewed], limitations);
-  const reruns = [...needed].map(([name, reason]) => {
-    const result = submitted.filter(check => nameOf(check) === name);
-    return {name, reason, result: result.length === 1 ? result[0].result : undefined};
-  });
+  const reruns = [...needed].map(([name, reason]) => ({
+    name, reason, previousSubmitted: outcome(checks(before), name),
+    previousIndependent: outcome(previous?.checks ?? [], name),
+    submitted: outcome(submitted, name), independent: outcome(reviewed, name),
+  }));
   return {submitted, reviewed, reruns, carries, limitations};
 }

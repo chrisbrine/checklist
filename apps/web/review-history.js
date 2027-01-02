@@ -47,6 +47,14 @@ function changeRow({state, finding, resolution}) {
     line("Decided on", resolution?.manifest_id), line("Resolution proof", resolution?.evidence_refs));
 }
 
+function recheck(row) {
+  const result = (label, prior, current) => label + " · " + (prior || "unavailable") + " → " + (current || "unavailable");
+  return el("section", {},
+    el("b", {text: plainText("Recheck · " + row.name + " · " + row.reason)}),
+    note(plainText(result("Submitted", row.previousSubmitted, row.submitted))),
+    note(plainText(result("Independent", row.previousIndependent, row.independent))));
+}
+
 function comparison(context, target) {
   const delta = compareReview(context, target);
   if (delta.error) return note(delta.error);
@@ -57,9 +65,9 @@ function comparison(context, target) {
     olderPass && note(plainText("Earlier pass · " + olderPass.manifest_id)),
     delta.stale && note("Stale evidence. The current acceptance revision differs from this submission."),
     el("ul", {}, ...inputs.map(bullet), ...limitations.map(bullet)),
-    note("Changed source paths and environment details are unavailable in this history."),
+    note("Other source path changes and environment details are unavailable in this history."),
     ...findings.map(changeRow),
-    ...reruns.map(r => note(plainText("Recheck · " + r.name + " · " + r.reason + " · " + (r.result || "no submitted result")))),
+    ...reruns.map(recheck),
     ...carries.map(c => el("details", {}, el("summary", {text: plainText("Reported carry · " +
       (c.name || c.ref.check_name || "Item " + (Number(c.item) + 1)) + " · " + c.reason)}),
       line("Original producer", c.ref.producer), line("Original submission", c.ref.target), line("Original digest", c.ref.sha256))),

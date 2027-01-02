@@ -36,15 +36,35 @@ function changes(context, target, history, previous) {
   return result;
 }
 
-function instructions(review) {
-  const assessment = review?.review_assessment;
-  if (!Array.isArray(assessment?.instruction_coverage) || assessment.target_manifest_id !== review.manifest_id) return;
+function instructionMap(files) {
+  if (!Array.isArray(files)) return;
   const paths = new Map();
-  for (const file of assessment.instruction_coverage ?? []) {
-    if (!file.path || !file.sha256 || paths.has(file.path)) return;
+  for (const file of files) {
+    if (!file?.path || !file.sha256 || paths.has(file.path)) return;
     paths.set(file.path, file.sha256);
   }
   return paths;
+}
+
+function assessed(review) {
+  const assessment = review.review_assessment;
+  if (assessment?.target_manifest_id === review.manifest_id) return assessment.instruction_coverage;
+}
+
+function comparePaths(rows, label, first, second) {
+  const left = instructionMap(first), right = instructionMap(second);
+  if (!left || !right) {
+    rows.push(label + " unavailable");
+    return false;
+  }
+  let changed = false;
+  for (const path of new Set([...left.keys(), ...right.keys()])) {
+    if (left.get(path) === right.get(path)) continue;
+    const action = !left.has(path) ? "added" : !right.has(path) ? "removed" : "changed";
+    rows.push(label + " " + action + " · " + path);
+    changed = true;
+  }
+  return changed;
 }
 
 function inputChanges(previous, target, before, after) {
@@ -68,15 +88,9 @@ function inputChanges(previous, target, before, after) {
     compare("Build", a.installed_build_id ?? "", b.installed_build_id ?? "", true);
     compare("Artifacts", JSON.stringify(a.artifact_refs ?? []), JSON.stringify(b.artifact_refs ?? []));
   }
-  const left = instructions(previous), right = instructions(target);
-  if (!left || !right) rows.push("Instruction coverage unavailable");
-  else for (const path of new Set([...left.keys(), ...right.keys()])) {
-    if (left.get(path) !== right.get(path)) {
-      scopeChanged = true;
-      rows.push("Instruction changed · " + path);
-    }
-  }
-  return {inputs: rows, scopeChanged};
+  const instructions = comparePaths(rows, "Instruction", a?.source_capture?.instruction_refs, b?.source_capture?.instruction_refs);
+  const coverage = comparePaths(rows, "Instruction coverage", assessed(previous), assessed(target));
+  return {inputs: rows, scopeChanged: scopeChanged || instructions || coverage};
 }
 
 function ambiguous(reviews, target, cutoff, prior) {

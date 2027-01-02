@@ -317,12 +317,13 @@ test("Chromium compares an open request to frozen review proof without sending a
     findings: [{...scope, id: "f", first_review_id: prior.id, manifest_id: "before", gate: "review",
       severity: "blocking", description: "Button clipped"}],
     manifests: ["before", "package"].map(id => ({...scope, id, acceptance_revision: 3, digest: id,
-      evidence: {checks: [{name: "Layout", result: id === "before" ? "failed" : "passed"}]}})),
+      evidence: {checks: [{name: "Layout", result: id === "before" ? "failed" : "passed"}],
+        source_capture: {instruction_refs: [{path: "nested/AGENTS.md", sha256: (id === "before" ? "a" : "b").repeat(64)}]}}})),
   });
   await press(tab, "Review history…");
   const text = await tab.until("open comparison", () => document.querySelector("dialog[open] article")?.innerText);
   for (const phrase of ["Since last review", "reject · before → package", "open · blocking · Button clipped",
-    "Recheck · Layout · failed · passed", "Previous submission", "Current submission"]) assert.ok(text.includes(phrase), text);
+    "Instruction changed · nested/AGENTS.md", "Recheck · Layout · scope changed", "Submitted · failed → passed", "Independent · failed → unavailable", "Previous submission", "Current submission"]) assert.ok(text.includes(phrase), text);
   assert.doesNotMatch(text, /Foreign/);
   assert.equal(sent.length, 0);
 });

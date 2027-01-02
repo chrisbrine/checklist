@@ -48,7 +48,7 @@ test("one failure and one changed fixture, one explicit carry, no change to the 
   const original = structuredClone(ctx);
   const d = compareReview(ctx, reviews[1]);
   assert.equal(d.previous.id, "v2");
-  assert.deepEqual(d.reruns, [{name: "A", reason: "failed", result: "passed"},
+  assert.deepEqual(d.reruns.map(({name, reason, independent}) => ({name, reason, result: independent})), [{name: "A", reason: "failed", result: "passed"},
     {name: "B", reason: "attachment changed", result: "passed"}]);
   assert.deepEqual(d.carries.map(c => c.name), ["C"]);
   assert.match(d.carries[0].reason, /Verify applicability/);
@@ -61,7 +61,7 @@ test("parameter changes, stale proof, changed nested instructions and unavailabl
   const compare = () => compareReview(ctx, reviews[1]);
   assert.equal(compare().carries[0].reason, "parameters changed");
   reviews[1].review_assessment.instruction_coverage[0].sha256 = "edited";
-  assert.ok(compare().inputs.includes("Instruction changed · nested/AGENTS.md"));
+  assert.ok(compare().inputs.includes("Instruction coverage changed · nested/AGENTS.md"));
   assert.equal(compare().carries[0].reason, "scope changed");
   ctx.task.acceptance_revision++;
   assert.equal(compare().stale, true);
@@ -87,4 +87,47 @@ test("open request keeps the intervening rejection distinct from an older pass a
   assert.deepEqual(d.carries, []);
   reviews[0].created_at = reviews[1].created_at;
   assert.match(compareReview(ctx, target).error, /ambiguous/);
+});
+
+test("reject to open request compares frozen instructions without assessments", () => {
+  const ctx = context(), {reviews, manifests} = ctx.collections;
+  reviews.splice(1);
+  delete reviews[0].review_assessment;
+  const pending = {...scope, gate: "review", id: "request", manifest_id: "b", created_at: when(4), state: "queued"};
+  const ref = (path, digest) => ({path, sha256: digest.repeat(64)});
+  const file = "nested/AGENTS.md";
+  manifests[0].evidence.source_capture.instruction_refs = [ref(file, "a"), ref("CLAUDE.md", "a")];
+  manifests[1].evidence.source_capture.instruction_refs = [ref("AGENTS.md", "b"), ref(file, "b")];
+  const d = compareReview(ctx, pending);
+  assert.ok(d.inputs.includes("Instruction changed · " + file));
+  assert.ok(d.inputs.includes("Instruction removed · CLAUDE.md"));
+  assert.ok(d.inputs.includes("Instruction added · AGENTS.md"));
+  assert.ok(d.inputs.includes("Instruction coverage unavailable"));
+  assert.equal(d.carries[0].reason, "scope changed");
+  assert.ok(d.reruns.some(row => row.name === "C"));
+});
+
+test("scope changes include independent-only cases even if they passed", () => {
+  const ctx = context(), {reviews, manifests} = ctx.collections;
+  reviews[0].checks.push(check("review-only"));
+  manifests[1].acceptance_revision++;
+  ctx.task.acceptance_revision++;
+  const d = compareReview(ctx, reviews[1]);
+  const row = d.reruns.find(r => r.name === "review-only");
+  assert.equal(row?.reason, "scope changed");
+  assert.equal(row.previousIndependent, "passed");
+  assert.equal(row.previousSubmitted, undefined);
+  assert.equal(row.independent, undefined);
+});
+
+test("submitted success cannot supply or replace an independent result", () => {
+  const ctx = context(), {reviews, manifests} = ctx.collections;
+  manifests[1].evidence.checks.push(check("D"));
+  const recheck = () => compareReview(ctx, reviews[1]).reruns.find(r => r.name === "D");
+  assert.equal(recheck().submitted, "passed");
+  assert.equal(recheck().independent, "failed");
+  assert.equal(recheck().previousIndependent, "failed");
+  reviews[1].checks.pop();
+  assert.equal(recheck().independent, undefined);
+  assert.equal(recheck().submitted, "passed");
 });
