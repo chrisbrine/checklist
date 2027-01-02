@@ -27,7 +27,7 @@ pub(crate) const TASK_A5_DONE: &str = "p33-task-a5";
 pub(crate) const TASK_B1: &str = "p33-task-b1";
 
 const COORD_CAPS: &[&str] = &[
-    "service_info", "project_list", "project_resolve", "project_edit", "policy_get",
+    "epic_list", "task_find_related", "service_info", "project_list", "project_resolve", "project_edit", "policy_get",
     "policy_preview", "policy_apply", "task_list", "task_get", "task_context", "task_create",
     "task_link", "task_transition", "task_complete", "triage_list", "triage_create",
     "triage_edit", "triage_orchestrate", "triage_overview", "triage_parallel_suggest",

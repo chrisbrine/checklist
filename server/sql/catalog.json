@@ -4367,6 +4367,18 @@
       ]
     },
     {
+      "id": "26092215bb6e",
+      "sql": "SELECT rr.id::text AS response_id, hr.id::text AS request_id, hr.task_id::text, rr.origin, to_char(rr.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, COALESCE(hr.form->>'title', hr.details->>'title', '') AS title, rr.payload AS response_payload FROM checklist.human_requests hr JOIN checklist.request_responses rr ON rr.project_id = hr.project_id AND rr.request_id = hr.id WHERE hr.project_id = $1::text AND hr.task_id = ANY($2::text[]) AND hr.state = 'answered' AND rr.origin IN ('owner_verified', 'legacy_human') AND COALESCE(rr.payload->>'action', 'send') IN ('send', 'answered') ORDER BY rr.created_at DESC, rr.id DESC LIMIT 50",
+      "sites": [
+        {
+          "crate": "checklist-store-project-access",
+          "file": "server/crates/checklist-store-project-access/src/related/db.rs",
+          "function": "hydrate_evidence",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "2623f262ba98",
       "sql": "UPDATE checklist.worker_jobs SET state='complete',lease_owner=NULL,lease_until=NULL WHERE kind='operation' AND target_id=$1 AND state IN ('ready','suspended')",
       "sites": [
@@ -21803,18 +21815,6 @@
       ]
     },
     {
-      "id": "cb758c93363f",
-      "sql": "SELECT storage_order, details || jsonb_strip_nulls(jsonb_build_object('id',id,'project_id',project_id, 'key',key,'revision',revision,'name',name,'archived',archived,'kind','epic', 'created_at',created_at,'updated_at',updated_at)) FROM checklist.epics WHERE project_id=$1 AND storage_order>$3 AND ($2::text IS NULL OR upper(key)=upper($2)) ORDER BY storage_order LIMIT $4",
-      "sites": [
-        {
-          "crate": "checklist-store-projects",
-          "file": "server/crates/checklist-store-projects/src/epics/page.rs",
-          "function": "list",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "cb98eb797ab7",
       "sql": "UPDATE checklist.cleanup_previews SET applied_job_id=$3,revision=revision+1 WHERE project_id=$1 AND id=$2",
       "sites": [
@@ -23629,18 +23629,6 @@
           "file": "server/crates/checklist-store-media-deletion/src/journal/storage.rs",
           "function": "remove_items",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "dad79144c8a4",
-      "sql": "SELECT rr.id::text AS response_id, hr.id::text AS request_id, hr.task_id::text, rr.origin, COALESCE(hr.form->>'title', hr.details->>'title', '') AS title, rr.payload AS response_payload FROM checklist.human_requests hr JOIN checklist.request_responses rr ON rr.project_id = hr.project_id AND rr.request_id = hr.id WHERE hr.project_id = $1::text AND hr.task_id = ANY($2::text[]) AND hr.state = 'answered' AND rr.origin IN ('owner_verified', 'legacy_human') AND COALESCE(rr.payload->>'action', 'send') IN ('send', 'answered') ORDER BY rr.created_at DESC, rr.id DESC LIMIT 50",
-      "sites": [
-        {
-          "crate": "checklist-store-project-access",
-          "file": "server/crates/checklist-store-project-access/src/related/db.rs",
-          "function": "hydrate_evidence",
-          "kind": "query_as"
         }
       ]
     },
@@ -25832,6 +25820,18 @@
           "file": "server/crates/checklist-store-retention/src/retention_records/archive.rs",
           "function": "apply",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "f162b22e0707",
+      "sql": "SELECT e.storage_order, CASE WHEN $7 THEN jsonb_build_object('id',e.id,'key',e.key,'name',e.name,'revision',e.revision,'archived',e.archived, 'member_count',(SELECT count(*) FROM checklist.tickets t WHERE t.project_id=e.project_id AND t.epic_id=e.id AND NOT t.purged)) ELSE details || jsonb_strip_nulls(jsonb_build_object('id',id,'project_id',project_id, 'key',key,'revision',revision,'name',name,'archived',archived,'kind','epic', 'created_at',created_at,'updated_at',updated_at)) END FROM checklist.epics e WHERE project_id=$1 AND storage_order>$3 AND ($2::text IS NULL OR upper(key)=upper($2)) AND ($5 OR NOT archived) AND ($6::text IS NULL OR id=$6) ORDER BY storage_order LIMIT $4",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/epics/page.rs",
+          "function": "page",
+          "kind": "query_as"
         }
       ]
     },

@@ -18,7 +18,11 @@ pub async fn list(
     {
         return Err(Fault::code("INVALID_INPUT"));
     }
-    if let Some(catalog) = super::catalog::Filter::parse(args, state.owner)? {
+    let picker = args["projection"] == "summary_v1";
+    if picker && (args.get("text").is_some() || args.get("archived").is_some()) {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+    if !picker && let Some(catalog) = super::catalog::Filter::parse(args, state.owner)? {
         if key.is_some() || epic_id.is_some() {
             return Err(Fault::code("INVALID_INPUT"));
         }
@@ -30,36 +34,64 @@ pub async fn list(
             .page(db, p, args["cursor"].as_str(), compact_limit, state)
             .await;
     }
-    if let Some(epic_id) = epic_id {
-        return exact(db, p, epic_id).await;
+    let history = !picker || args["include_archived"] == true;
+    page(db, p, args, state, (key, epic_id, limit), (picker, history)).await
+}
+
+async fn page(
+    db: &mut PgConnection,
+    p: &str,
+    args: &Value,
+    state: &ReadState<'_>,
+    (key, epic_id, limit): (Option<&str>, Option<&str>, i64),
+    (picker, history): (bool, bool),
+) -> CommandResult {
+    let binding = if picker {
+        Digest::canonical(&(&state.binding, "epic-picker-v1", p, history, limit))?
+    } else {
+        Digest::canonical(&(&state.binding, "epic_list", p, limit))?
     }
-    let binding = Digest::canonical(&(&state.binding, "epic_list", p, limit))?.to_string();
+    .to_string();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let after = match args["cursor"].as_str() {
-        Some(cursor) => open_page(cursor, &binding, now, state.key)?,
-        None => 0,
-    };
+    let after = args["cursor"]
+        .as_str()
+        .map(|token| open_page(token, &binding, now, state.key))
+        .transpose()?
+        .unwrap_or(0);
     let rows: Vec<(i64, Value)> = sqlx::query_as(
-        "SELECT storage_order, details || jsonb_strip_nulls(jsonb_build_object('id',id,'project_id',project_id,
+        "SELECT e.storage_order, CASE WHEN $7 THEN
+          jsonb_build_object('id',e.id,'key',e.key,'name',e.name,'revision',e.revision,'archived',e.archived,
+            'member_count',(SELECT count(*) FROM checklist.tickets t WHERE t.project_id=e.project_id
+            AND t.epic_id=e.id AND NOT t.purged))
+         ELSE details || jsonb_strip_nulls(jsonb_build_object('id',id,'project_id',project_id,
             'key',key,'revision',revision,'name',name,'archived',archived,'kind','epic',
-            'created_at',created_at,'updated_at',updated_at))
-         FROM checklist.epics WHERE project_id=$1 AND storage_order>$3
-            AND ($2::text IS NULL OR upper(key)=upper($2))
-         ORDER BY storage_order LIMIT $4",
+            'created_at',created_at,'updated_at',updated_at)) END
+         FROM checklist.epics e WHERE project_id=$1 AND storage_order>$3
+            AND ($2::text IS NULL OR upper(key)=upper($2)) AND ($5 OR NOT archived)
+            AND ($6::text IS NULL OR id=$6) ORDER BY storage_order LIMIT $4",
     )
     .bind(p).bind(key).bind(after).bind(if key.is_some() { 201 } else { limit+1 })
-    .fetch_all(&mut *db).await?;
+    .bind(history).bind(epic_id).bind(picker).fetch_all(&mut *db).await?;
     require_unambiguous(&rows, key)?;
-    let mut next = None;
+    let mut data = json!({});
     if rows.len() > limit as usize {
-        let (last, _) = &rows[limit as usize - 1];
-        next = Some(seal_page(*last, &binding, now, state.key)?);
+        data["next_cursor"] = json!(seal_page(
+            rows[limit as usize - 1].0,
+            &binding,
+            now,
+            state.key
+        )?);
     }
-    let groups = project_many(db, p, rows, limit as usize).await?;
-    let mut data = json!({"groups":groups});
-    if let Some(cursor) = next {
-        data["next_cursor"] = json!(cursor);
-    }
+    data["groups"] = Value::Array(if picker {
+        data["project_id"] = json!(p);
+        data["projection"] = json!("summary_v1");
+        rows.into_iter()
+            .take(limit as usize)
+            .map(|(_, row)| row)
+            .collect()
+    } else {
+        project_many(db, p, rows, limit as usize).await?
+    });
     Ok(data)
 }
 
@@ -106,15 +138,6 @@ async fn project_many(
         epic["members"] = json!(members);
     }
     Ok(epics)
-}
-
-async fn exact(db: &mut PgConnection, project: &str, epic_id: &str) -> CommandResult {
-    let groups = match get(db, project, epic_id).await {
-        Ok(epic) => vec![projection(db, project, epic).await?],
-        Err(Error::NotFound) => Vec::new(),
-        Err(error) => return Err(error.into()),
-    };
-    Ok(json!({"groups":groups}))
 }
 
 fn require_unambiguous(rows: &[(i64, Value)], key: Option<&str>) -> Result<(), Fault> {

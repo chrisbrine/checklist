@@ -2,6 +2,7 @@ SELECT rr.id::text AS response_id,
        hr.id::text AS request_id,
        hr.task_id::text,
        rr.origin,
+       to_char(rr.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
        COALESCE(hr.form->>'title', hr.details->>'title', '') AS title,
        rr.payload AS response_payload
 FROM checklist.human_requests hr

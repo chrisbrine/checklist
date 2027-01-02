@@ -40,6 +40,9 @@ fn parse_outcome_query<'a>(
     cursor_seed: &[u8],
 ) -> Result<OutcomeQuery<'a>, ReadError> {
     let key: [u8; 32] = Digest::hash(cursor_seed).as_bytes().try_into().expect("SHA-256 key");
+    if args.get("projection").is_some_and(|v| v != "summary_v1") {
+        return Err(ReadError::Rule("INVALID_INPUT", json!({"field":"projection","expected":"summary_v1"})));
+    }
     let triage_id = require_triage_id(args)?;
     let changed_only = parse_optional_bool(args.get("changed_only"), "changed_only", false)?;
     let since_cursor = optional_cursor_str(args, "since_cursor")?;
@@ -76,5 +79,17 @@ pub async fn read_triage_outcome(
     let handoffs = load_unresolved_handoffs(db, project, &all_ids).await?;
     let (mut result, snap_payload) = assemble_outcome(project, &loaded, q.prior.as_ref(), q.changed_only, (newly_eligible, notices, handoffs))?;
     result["snapshot_cursor"] = json!(seal_json(&q.key, &q.scope, &snap_payload)?);
+    if args["projection"] == "summary_v1" {
+        key_buckets(&mut result);
+    }
     Ok(result)
+}
+
+fn key_buckets(result: &mut Value) {
+    result["projection"] = json!("summary_v1");
+    for bucket in result["buckets"].as_object_mut().expect("outcome buckets").values_mut() {
+        for ticket in bucket.as_array_mut().expect("bucket entries") {
+            *ticket = ticket["task_id"].take();
+        }
+    }
 }

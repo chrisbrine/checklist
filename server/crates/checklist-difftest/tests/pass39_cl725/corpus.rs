@@ -136,23 +136,48 @@ async fn seed_evidence_and_pins(env: &Cl725Env) {
 }
 
 async fn check_ranked_matches_and_evidence(env: &Cl725Env, mcp: &mut Mcp) {
-    let out = env
-        .call_ok(
-            mcp,
-            "task_find_related",
-            json!({
+    let mut args = json!({
                 "project_id": PROJECT,
                 "title": "Fix stale cursor reset losing search filters on task_list",
                 "body": "When CURSOR_RESET triggers during pagination, preserve active filters.",
                 "acceptance": ["Preserve active text and status filters across CURSOR_RESET"],
                 "paths": ["server/crates/checklist-store-project-service/src/projects/ticket_page/query.rs"]
-            }),
-        )
-        .await;
+            });
+    let out = env.call_ok(mcp, "task_find_related", args.clone()).await;
+    args["projection"] = json!("summary_v1");
+    let short = env.call_ok(mcp, "task_find_related", args).await;
+    assert_eq!(short["relevant_decisions"], out["relevant_decisions"]);
+    assert_eq!(short["summary"], out["summary"]);
+    for (index, full) in out["candidates"].as_array().unwrap().iter().enumerate() {
+        let compact = &short["candidates"][index];
+        assert_eq!(compact["task_id"], full["task_id"]);
+        assert_eq!(compact["current_status"], full["current_status"]);
+        assert!(compact.get("brief_excerpt").is_none());
+        assert_compact_evidence(&full["matched_evidence"], &compact["matched_evidence"]);
+    }
     assert_eq!(out["read_only"], true);
     assert_eq!(out["grants_authority"], false);
     assert_eq!(out["include_archived"], false);
     assert_candidate_evidence(&out);
+}
+
+fn assert_compact_evidence(full: &Value, compact: &Value) {
+    for (kind, items) in full.as_object().unwrap() {
+        let expected = items.as_array().unwrap();
+        let actual = compact[kind].as_array().unwrap();
+        assert_eq!(actual.len(), expected.len());
+        for (item,row) in expected.iter().zip(actual) {
+            assert_pointer(item, row);
+        }
+    }
+}
+
+fn assert_pointer(item: &Value, row: &Value) {
+    assert!(row.get("excerpt").is_none());
+    for key in ["item", "finding_id", "severity", "gate", "relation_id", "required", "verdict", "id"] {
+        assert_eq!(row[key], item[key]);
+    }
+    assert_eq!(row["record_id"], item["source_ref"]["record_id"]);
 }
 
 fn assert_candidate_evidence(out: &Value) {

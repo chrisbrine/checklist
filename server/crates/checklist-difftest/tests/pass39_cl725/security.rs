@@ -9,7 +9,9 @@ pub(super) async fn run(env: &Cl725Env, mcp_a: &mut Mcp, mcp_b: &mut Mcp) {
     seed_messages_and_requests(env).await;
     check_project_grants_and_foreign_keys(env).await;
     check_deleted_and_trashed_exclusion(env, mcp_a).await;
-    check_restricted_evidence_and_provenance(env, mcp_a, mcp_b).await;
+    for summary in [false,true] {
+        check_restricted_evidence_and_provenance(env, mcp_a, mcp_b, summary).await;
+    }
     check_cursor_scope_and_revocation(env, mcp_a, mcp_b).await;
 }
 
@@ -208,9 +210,13 @@ async fn check_restricted_evidence_and_provenance(
     env: &Cl725Env,
     mcp_a: &mut Mcp,
     mcp_b: &mut Mcp,
+    summary: bool,
 ) {
-    let args =
+    let mut args =
         json!({"project_id": PROJECT, "title": "Rotate S3 transfer edge signing keys safely"});
+    if summary {
+        args["projection"] = json!("summary_v1");
+    }
     let out_a = env.call_ok(mcp_a, "task_find_related", args.clone()).await;
     let out_b = env.call_ok(mcp_b, "task_find_related", args).await;
     let decs_a = out_a["candidates"]
@@ -238,6 +244,9 @@ async fn check_restricted_evidence_and_provenance(
         "restricted direction leaked"
     );
     for decs in [decs_a, decs_b] {
+        if summary {
+            assert!(decs.iter().all(|d| d["created_at"].is_string() && d.get("excerpt").is_none()));
+        }
         assert!(
             !decs.iter().any(|d| d["id"] == "msg-retracted"),
             "retracted note leaked"
@@ -285,4 +294,8 @@ async fn check_cursor_scope_and_revocation(env: &Cl725Env, mcp_a: &mut Mcp, mcp_
         )
         .await;
     assert_eq!(revoked["error"]["code"], "NOT_AUTHORIZED", "{revoked}");
+    let denied = env.call_err(&mut alpha_mcp, "task_find_related", json!({
+        "project_id": PROJECT, "title": "transfer edge signing keys", "projection":"summary_v1"
+    })).await;
+    assert_eq!(denied["error"]["code"], "NOT_AUTHORIZED");
 }

@@ -16,6 +16,10 @@ pub(crate) async fn run(env: &Pass33Env, mcp_a: &mut Mcp, mcp_b: &mut Mcp) {
     let carried_sha = "b".repeat(64);
     setup_outcome_triage(env, mcp_a, mcp_b, &carried_sha).await;
     let first = verify_full_outcome(env, mcp_a, &carried_sha).await;
+    let compact = env.ok(mcp_a, "triage_outcome", json!({
+        "project_id":PROJECT,"triage_id":TRIAGE_A,"projection":"summary_v1"
+    })).await;
+    super::cl1075::compare_outcome(first.clone(), compact);
     let ret_mf = find_ticket(&first["tickets"], TASK_RET)["target"]["manifest_id"].as_str().unwrap().to_owned();
     verify_recheck_delta_and_cursor_fence(env, mcp_a, mcp_b, first["snapshot_cursor"].as_str().unwrap(), &ret_mf).await;
 }
@@ -183,6 +187,11 @@ async fn verify_recheck_delta_and_cursor_fence(
     let delta = env.ok(mcp_a, "triage_outcome", json!({
         "project_id": PROJECT, "triage_id": TRIAGE_A, "since_cursor": cursor, "changed_only": true
     })).await;
+    let compact = env.ok(mcp_a, "triage_outcome", json!({
+        "project_id":PROJECT, "triage_id":TRIAGE_A, "since_cursor":cursor,
+        "changed_only":true, "projection":"summary_v1"
+    })).await;
+    super::cl1075::compare_outcome(delta.clone(), compact);
     assert_resubmitted_and_delta(&delta, prior_ret_mf, &new_ret_mf);
     let reset = env.err(&mut mcp_b2, "triage_outcome", json!({
         "project_id": PROJECT, "triage_id": TRIAGE_A, "since_cursor": cursor

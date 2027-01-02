@@ -27,9 +27,9 @@ pub(super) fn build_response(c: &ResponseCtx<'_>) -> Value {
     let dup = c.all_ranked.iter().filter(|x| x.classification == "likely_duplicate").count();
     let completed = c.all_ranked.iter().filter(|x| is_completed(&c.rows[x.index].status_category)).count();
     let archived = c.all_ranked.iter().filter(|x| c.rows[x.index].archived).count();
-    let candidates: Vec<Value> = c.page_items.iter().map(|m| format_candidate(c.project, &c.rows[m.index], m, c.evidence)).collect();
+    let candidates: Vec<Value> = c.page_items.iter().map(|m| format_candidate(c.project, &c.rows[m.index], m, c.evidence, c.query.summary)).collect();
     let relevant_decisions: Vec<Value> = c.decisions.iter().map(|d| format_pinned_decision(c.project, c.header.decisions_revision, d)).collect();
-    json!({
+    let mut result = json!({
         "read_only": true, "grants_authority": false,
         "automatic_actions": {"merged": false, "created": false, "assigned": false, "remote_model_called": false},
         "project_id": c.project, "project_key_prefix": c.header.key_prefix, "include_archived": c.query.include_archived,
@@ -49,10 +49,27 @@ pub(super) fn build_response(c: &ResponseCtx<'_>) -> Value {
             "total_matching": c.page.total_matching, "pool_truncated": c.page.pool_truncated,
             "has_more": c.page.has_more, "next_cursor": c.page.next_cursor
         }
-    })
+    });
+    if c.query.summary {
+        result["projection"] = json!("summary_v1");
+    }
+    result
 }
 
-fn format_candidate(project: &str, r: &CandidateRow, item: &RankedMatch, ev: &HydratedEvidence) -> Value {
+// Evidence IDs inherit project and ticket identity from their enclosing result.
+fn summarize(candidate: &mut Value) {
+    let fields = candidate.as_object_mut().expect("candidate");
+    fields.retain(|key, _| !matches!(key.as_str(), "brief_excerpt" | "reasons" | "source_ref"));
+    let evidence = candidate["matched_evidence"].as_object_mut().expect("evidence");
+    for row in evidence.values_mut().flat_map(|rows| rows.as_array_mut().expect("evidence rows")) {
+        let fields = row.as_object_mut().expect("evidence row");
+        let source = fields.remove("source_ref").expect("evidence reference");
+        fields.retain(|k, _| !matches!(k.as_str(), "excerpt" | "truncated" | "matched_terms" | "related_task_title"));
+        if let Some(id) = source.get("record_id") { fields.insert("record_id".into(), id.clone()); }
+    }
+}
+
+fn format_candidate(project: &str, r: &CandidateRow, item: &RankedMatch, ev: &HydratedEvidence, summary: bool) -> Value {
     let (brief_text, brief_trunc) = bound_excerpt(&r.brief, BRIEF_EXCERPT_CHARS);
     let reasons: Vec<Value> = item.reasons.iter().map(|m| json!({"kind": m.kind, "summary": m.summary, "weight": m.weight})).collect();
     let acc: Vec<Value> = item.matched_acceptance.iter().map(|a| {
@@ -60,7 +77,7 @@ fn format_candidate(project: &str, r: &CandidateRow, item: &RankedMatch, ev: &Hy
         json!({ "item": a.item, "excerpt": text, "truncated": trunc, "matched_terms": a.matched_terms,
             "source_ref": task_ref(project, r, "acceptance_item", json!({"item": a.item})) })
     }).collect();
-    json!({
+    let mut candidate = json!({
         "task_id": r.id, "key": r.key, "title": r.title,
         "classification": item.classification, "score": item.score,
         "classification_reason": item.classification_reason, "reasons": reasons,
@@ -71,10 +88,12 @@ fn format_candidate(project: &str, r: &CandidateRow, item: &RankedMatch, ev: &Hy
             "unresolved_findings": format_findings(project, r, ev.findings.get(&r.id).map_or(&[][..], Vec::as_slice)),
             "known_limitations": format_limitations(project, r, ev),
             "relations": format_relations(project, r, ev.relations.get(&r.id).map_or(&[][..], Vec::as_slice)),
-            "decisions": format_ticket_decisions(project, r, ev.directions.get(&r.id).map_or(&[][..], Vec::as_slice), ev.answers.get(&r.id).map_or(&[][..], Vec::as_slice))
+            "decisions": format_ticket_decisions(project, r, ev.directions.get(&r.id).map_or(&[][..], Vec::as_slice), ev.answers.get(&r.id).map_or(&[][..], Vec::as_slice), summary)
         },
         "source_ref": task_ref(project, r, "task", json!({}))
-    })
+    });
+    if summary { summarize(&mut candidate); }
+    candidate
 }
 
 fn format_status(r: &CandidateRow) -> Value {
@@ -149,7 +168,7 @@ fn format_relations(project: &str, r: &CandidateRow, rows: &[TaskRelationRow]) -
     }).collect()
 }
 
-fn format_ticket_decisions(project: &str, r: &CandidateRow, dirs: &[DirectionRow], answers: &[HumanAnswerRow]) -> Vec<Value> {
+fn format_ticket_decisions(project: &str, r: &CandidateRow, dirs: &[DirectionRow], answers: &[HumanAnswerRow], summary: bool) -> Vec<Value> {
     let mut out = Vec::new();
     for d in dirs.iter().take(3) {
         let (text, extra_trunc) = bound_excerpt(&d.body, EVIDENCE_EXCERPT_CHARS);
@@ -162,12 +181,14 @@ fn format_ticket_decisions(project: &str, r: &CandidateRow, dirs: &[DirectionRow
     }
     for a in answers.iter().take(5usize.saturating_sub(out.len())) {
         let (text, trunc) = bound_excerpt(&answer_summary(&a.title, &a.response_payload), EVIDENCE_EXCERPT_CHARS);
-        out.push(json!({
+        let mut answer = json!({
             "kind": "owner_answer", "id": a.response_id, "request_id": a.request_id, "origin": a.origin,
             "owner_verified": a.origin == "owner_verified", "excerpt": text, "truncated": trunc,
             "source_ref": { "kind": "human_request", "project_id": project, "task_id": r.id, "task_key": r.key,
                 "request_id": a.request_id, "read_tool": "human_request_get", "read_args": {"project_id": project, "request_id": a.request_id} }
-        }));
+        });
+        if summary { answer["created_at"] = json!(a.created_at); }
+        out.push(answer);
     }
     out
 }

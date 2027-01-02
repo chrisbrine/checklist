@@ -1639,6 +1639,37 @@ Page cursors bind the ordered member projections, summary inputs and delta to th
 - `triage_parallel_suggest` returns read-only conflict-free `suggested_groups` for one Triage (`triage_id`) using current project policy concurrency (`policy.max_parallel`, optional `1..=20`, accounting for `in_flight_active` / `remaining_policy_capacity`) and `lane_capacities` (clamping requested `max_parallel` to project policy without overriding it), required prerequisites (`blocked_pickup`) vs non-blocking `ordering_preferences`, review-independence contributor and authorized-reviewer checks (`blocked_reviewers`, without leaking foreign-project session existence), live/proposed reservation conflicts via `work_reservations_preview` (`conflicts`, `missing_scope_information`), explicit `excluded` reasons, and `accepted_closed` preservation (passing/completed siblings remain closed when another ticket fails).
 - Optional freshness guards (`expected_triage_revision`, `expected_policy_revision`, `expected_task_revisions`) return `stale_inputs: true` and `refresh_required: true` with current revisions instead of guessing on stale state. The call grants no authority (`grants_authority: false`), creates no claims (`claims_created: 0`), changes no assignments (`assignments_changed: 0`), and launches no sessions (`sessions_launched: 0`).
 
+### Smaller routine reads (CL-1075)
+
+Use `task_list` with `keys` and `fields:["title","status_name"]` for named statuses.
+For counts or changes use the existing count or delta read. Reuse project context versions
+only with the retained blocks for the same caller and scope. Refresh `task_context`
+before a claim or submission. A summary grants no authority.
+
+Three MCP tools accept `projection:"summary_v1"` and echo it on success.
+Omit the option for the original response. For example, call
+`epic_list {"project_id":"p","projection":"summary_v1","limit":16}`.
+
+- `epic_list` returns `project_id` and ordered `groups` with `id`, `key`, `name`,
+  `revision`, `archived` and `member_count` (all non-purged members, as in the full list).
+  Only active Epics qualify unless `include_archived:true` is supplied. Filtering precedes
+  paging and applies to exact key and ID lookups. Keep the projection, project, history
+  choice and limit when following `next_cursor`. Expand one Epic using its `epic_id`
+  without the projection. Equal names do not imply the same Epic.
+- `task_find_related` keeps ranking, classification reason, score, current status,
+  project decisions, caller-visible evidence categories and page metadata. Evidence
+  pointers inherit project and ticket identity. They retain acceptance item numbers,
+  finding IDs and severity, limitation record IDs, relation IDs and dependency state,
+  and decision IDs, provenance and timestamps where available. Brief and evidence
+  excerpts, term lists, detailed scoring reasons and repeated read arguments are omitted.
+  Repeat the same query with the same input cursor and limit without the projection
+  to expand that page. Use `page.next_cursor` to advance. Search runs again against
+  current grants and data. Recheck identity and revision before relying on a match.
+- `triage_outcome` keeps `tickets` and replaces each `buckets` array with its ordered
+  `task_id` values. Join against this response's tickets to recover the original rows.
+  Counts, blockers, held work, notices, handoffs, snapshot scope and `changed_only`
+  behavior are unchanged. Pass `snapshot_cursor` as `since_cursor` for the next delta.
+
 ### Authoritative Triage outcome summary (`triage_outcome` — CL-657)
 
 - `triage_outcome` returns one consistent read-only outcome summary for a Triage (`triage_id`), separating `done`, `passed_but_held`, `returned_for_implementation`, `not_run`, `blocked` (including reviewer-side `blocked` verdicts), and `waiting_for_review` tickets with each ticket's exact reviewed target (`manifest_id`, `source_capture_id`, `source_sha256`, `manifest_digest`, preserved across returned/`not_run` clears), target-scoped `authoritative_verdicts` (never manufactured or leaked from older manifests), `evidence_refs`, `carried_checks` preserving `{producer, target, sha256}`, `limitations`, `accepted_closed`, and narrow `recheck_scope`.

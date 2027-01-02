@@ -25,13 +25,18 @@ pub(super) struct RelatedQuery {
     pub epic_id: Option<String>,
     pub include_archived: bool,
     pub limit: usize,
+    pub summary: bool,
     pub cursor: Option<String>,
 }
 
 pub(super) fn parse_query(args: &Value) -> Result<RelatedQuery, ReadError> {
     let (title, body, acceptance, keywords, paths, keys) = parse_text_fields(args)?;
     let (task_id, epic_id, include_archived, limit, cursor) = parse_option_fields(args)?;
+    if args.get("projection").is_some_and(|v| v != "summary_v1") {
+        return Err(invalid("projection", "summary_v1"));
+    }
     let query = RelatedQuery {
+        summary: args["projection"] == "summary_v1",
         title, body, acceptance, keywords, paths, keys,
         task_id, epic_id, include_archived, limit, cursor,
     };

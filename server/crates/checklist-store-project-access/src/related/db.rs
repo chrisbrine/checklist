@@ -71,7 +71,7 @@ pub(super) struct DirectionRow {
 }
 
 #[derive(sqlx::FromRow)]
-pub(super) struct HumanAnswerRow { pub response_id: String, pub request_id: String, task_id: String, pub origin: String, pub title: String, pub response_payload: Value }
+pub(super) struct HumanAnswerRow { pub created_at: String, pub response_id: String, pub request_id: String, task_id: String, pub origin: String, pub title: String, pub response_payload: Value }
 
 #[derive(sqlx::FromRow)]
 pub(super) struct TaskRelationRow {
