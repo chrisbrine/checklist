@@ -5,33 +5,23 @@ use checklist_store_runtime::production::{BackupSchedule, HealthNotes};
 
 impl Settings {
     pub(in super::super) fn load_recovery() -> Result<Self, &'static str> {
-        let settings = Self::read_config()?;
-        settings.validate_recovery()?;
-        Ok(settings)
+        Self::load_for(Self::validate_recovery)
     }
 
-    // Existing installations supply a complete API profile. A private worker
-    // can instead use only its admission key and no listener credentials.
     fn validate_recovery(&self) -> Result<(), &'static str> {
-        if self.identity_key_file.is_some() || self.cursor_key_file.is_some() {
+        // Keep complete API profiles working on existing installations.
+        if self.identity_key_file.is_some() {
             return self.validate();
         }
-        if self.admission_key_file.is_none()
-            || self.server_id.is_none()
-            || self.store_incarnation.is_none()
-            || self.key_version < 1
+        if self.server_id.is_none()
+            || self.work_dir.is_none()
             || self.migrate_on_start
             || self.migration_database_url_file.is_some()
-            || self.tls_key_file.is_some()
-            || self.tls_certificate_file.is_some()
-            || self
-                .work_dir
-                .as_ref()
-                .is_none_or(|path| !path.is_absolute())
+            || self.profile != super::Profile::LocalHttp
         {
             return Err("incomplete or overprivileged recovery settings");
         }
-        Ok(())
+        self.validate_keys(true)
     }
 
     /// The API server admits a scheduled verified backup at this interval.

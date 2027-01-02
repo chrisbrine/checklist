@@ -96,11 +96,9 @@ impl TryFrom<String> for AuthoritySetting {
 }
 impl Settings {
     pub(super) fn load() -> Result<Self, &'static str> {
-        let settings = Self::read_config()?;
-        settings.validate()?;
-        Ok(settings)
+        Self::load_for(Self::validate)
     }
-    fn read_config() -> Result<Self, &'static str> {
+    fn load_for(validate: fn(&Self) -> Result<(), &'static str>) -> Result<Self, &'static str> {
         let mut config = Figment::new();
         if let Some(path) = env::var_os("CHECKLIST_SERVER_CONFIG") {
             let toml = read_text(Path::new(&path), CONFIG_BYTES, false)
@@ -111,20 +109,21 @@ impl Settings {
             .merge(Env::prefixed("CHECKLIST_SERVER_").ignore(&["CONFIG"]))
             .extract()
             .map_err(|_| "invalid server configuration")?;
+        validate(&settings)?;
         settings.validate_profiling()?;
         settings.validate_browser()?;
         settings.backup_schedule()?;
         Ok(settings)
     }
     pub(super) fn validate(&self) -> Result<(), &'static str> {
+        self.validate_keys(false)
+    }
+    fn validate_keys(&self, admission_only: bool) -> Result<(), &'static str> {
         let req = |ok: bool, msg: &'static str| ok.then_some(()).ok_or(msg);
-        let tls_has_any = self.tls_certificate_file.is_some() || self.tls_key_file.is_some();
-        let tls_has_both = self.tls_certificate_file.is_some() && self.tls_key_file.is_some();
-        let keys = [
-            &self.identity_key_file,
-            &self.admission_key_file,
-            &self.cursor_key_file,
-        ];
+        let cert = self.tls_certificate_file.is_some();
+        let key = self.tls_key_file.is_some();
+        let signing = self.identity_key_file.is_some();
+        let admission = self.admission_key_file.is_some();
         req(
             self.operator_listen_addr.ip().is_loopback(),
             "operator listener must bind to loopback",
@@ -137,16 +136,14 @@ impl Settings {
             self.profile == Profile::LocalHttp || self.authority.is_some(),
             "client authority is required",
         )?;
+        let tls = self.profile == Profile::Tls;
         req(
-            self.profile != Profile::Tls || tls_has_both,
-            "TLS certificate and key files are required",
+            (cert, key) == (tls, tls),
+            "TLS profile and certificate files must match",
         )?;
         req(
-            self.profile == Profile::Tls || !tls_has_any,
-            "TLS files require the TLS listener profile",
-        )?;
-        req(
-            !(keys.iter().any(|f| f.is_some()) && !keys.iter().all(|f| f.is_some())
+            !(self.cursor_key_file.is_some() != signing
+                || admission != (signing || admission_only)
                 || self.server_id.is_some() != self.store_incarnation.is_some()
                 || self.key_version < 1),
             "incomplete application identity settings",
