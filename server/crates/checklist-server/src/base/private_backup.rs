@@ -17,7 +17,7 @@ use std::{error::Error, ffi::OsStr, os::fd::OwnedFd, path::Path, time::Duration}
 const PRIVATE_LOCK: i64 = 0x434c_3349_4230;
 type Res<T> = Result<T, Box<dyn Error>>;
 pub async fn run(root: Option<OwnedFd>) -> Res<()> {
-    let settings = Settings::load()?;
+    let settings = Settings::load_recovery()?;
     let (pool, id, store, recovery, descriptor_mode) = open_verified(&settings, root).await?;
     let mut guard = private_guard(&pool).await?;
     let listener = pool_lane(&pool, 1);
@@ -59,7 +59,7 @@ fn build_worker(
 }
 pub async fn seal_object_delta(request: &OsStr, root: Option<OwnedFd>) -> Res<()> {
     let request = checklist_object_delta::parse_request(request)?;
-    let settings = Settings::load()?;
+    let settings = Settings::load_recovery()?;
     let (pool, _, _, recovery, _) = open_verified(&settings, root).await?;
     let storage = worker_storage(&settings, recovery)?;
     checklist_object_delta::run(&request, &pool, &storage.managed, &storage.recovery).await

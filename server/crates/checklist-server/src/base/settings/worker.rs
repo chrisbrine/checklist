@@ -4,6 +4,36 @@ use super::Settings;
 use checklist_store_runtime::production::{BackupSchedule, HealthNotes};
 
 impl Settings {
+    pub(in super::super) fn load_recovery() -> Result<Self, &'static str> {
+        let settings = Self::read_config()?;
+        settings.validate_recovery()?;
+        Ok(settings)
+    }
+
+    // Existing installations supply a complete API profile. A private worker
+    // can instead use only its admission key and no listener credentials.
+    fn validate_recovery(&self) -> Result<(), &'static str> {
+        if self.identity_key_file.is_some() || self.cursor_key_file.is_some() {
+            return self.validate();
+        }
+        if self.admission_key_file.is_none()
+            || self.server_id.is_none()
+            || self.store_incarnation.is_none()
+            || self.key_version < 1
+            || self.migrate_on_start
+            || self.migration_database_url_file.is_some()
+            || self.tls_key_file.is_some()
+            || self.tls_certificate_file.is_some()
+            || self
+                .work_dir
+                .as_ref()
+                .is_none_or(|path| !path.is_absolute())
+        {
+            return Err("incomplete or overprivileged recovery settings");
+        }
+        Ok(())
+    }
+
     /// The API server admits a scheduled verified backup at this interval.
     pub(in super::super) fn backup_schedule(&self) -> Result<Option<BackupSchedule>, &'static str> {
         self.backup_interval_hours
@@ -29,6 +59,28 @@ mod tests {
         Figment,
         providers::{Format, Toml},
     };
+
+    #[test]
+    fn isolated_recovery_never_enables_api_or_migration() {
+        let mut settings = Settings {
+            server_id: Some(uuid::Uuid::new_v4()),
+            store_incarnation: Some(uuid::Uuid::new_v4()),
+            work_dir: Some("/scratch".into()),
+            admission_key_file: Some("/private/admission".into()),
+            profile: super::super::Profile::LocalHttp,
+            ..Settings::default()
+        };
+        assert!(settings.validate_recovery().is_ok());
+        assert!(settings.validate().is_err());
+        settings.migrate_on_start = true;
+        assert!(settings.validate_recovery().is_err());
+        settings.migrate_on_start = false;
+        settings.identity_key_file = Some("/private/identity".into());
+        assert!(settings.validate_recovery().is_err());
+        settings.cursor_key_file = Some("/private/cursor".into());
+        assert!(settings.validate_recovery().is_ok());
+        assert!(settings.validate().is_ok());
+    }
 
     #[test]
     fn work_health_notes_are_off_unless_set() {

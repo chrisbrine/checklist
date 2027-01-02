@@ -96,6 +96,11 @@ impl TryFrom<String> for AuthoritySetting {
 }
 impl Settings {
     pub(super) fn load() -> Result<Self, &'static str> {
+        let settings = Self::read_config()?;
+        settings.validate()?;
+        Ok(settings)
+    }
+    fn read_config() -> Result<Self, &'static str> {
         let mut config = Figment::new();
         if let Some(path) = env::var_os("CHECKLIST_SERVER_CONFIG") {
             let toml = read_text(Path::new(&path), CONFIG_BYTES, false)
@@ -106,7 +111,6 @@ impl Settings {
             .merge(Env::prefixed("CHECKLIST_SERVER_").ignore(&["CONFIG"]))
             .extract()
             .map_err(|_| "invalid server configuration")?;
-        settings.validate()?;
         settings.validate_profiling()?;
         settings.validate_browser()?;
         settings.backup_schedule()?;
