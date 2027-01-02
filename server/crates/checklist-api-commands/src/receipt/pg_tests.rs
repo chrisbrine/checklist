@@ -253,3 +253,46 @@ async fn read_command_in_one_tx(
         .unwrap();
     (read.receipt, read.raw_message)
 }
+
+#[tokio::test]
+async fn pg_native_capture_receipt_uses_registration_authority() {
+    use checklist_api::source_capture;
+    use checklist_store_admission::{CommandOutcome, TransactionWork};
+
+    let Some(fx) = PgFixture::open().await else {
+        return;
+    };
+    let token = fx.seed_agent("capture-holder", &["work_submit"]).await;
+    let other = fx.seed_agent("other-worker", &["work_submit"]).await;
+    let id = Uuid::new_v4();
+    let body = json!({
+        "capture_id": id, "sha256": "ab".repeat(32), "archive_attachment_id": id,
+        "archive_object_version": 1, "archive_sha256": "cd".repeat(32)
+    });
+    let data = body.clone();
+    let (cmd, _) = fx
+        .submit_action(&token, source_capture::ACTION, async move |_| {
+            let result = Terminal::Success(ReceiptBody::Inline(data.clone()));
+            Ok(TransactionWork::new(CommandOutcome::Complete(result)))
+        })
+        .await;
+    let locator = ReceiptLocator::Command(cmd.to_string().parse().unwrap());
+    let read = async |who: &str, project: &str| {
+        fx.registry
+            .await_receipt(who, locator, Some(project), None, None)
+            .await
+    };
+    let (result, authority) = read(&token, PROJECT).await;
+    let (receipt, _, _, _) = result.unwrap();
+    assert!(authority.is_some());
+    assert!(matches!(
+        receipt.outcome,
+        ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(v))) if v == body
+    ));
+    for (who, project) in [(&other, PROJECT), (&token, "other-project")] {
+        assert!(matches!(
+            read(who, project).await.0,
+            Err(AuthError::Store(Error::NotFound | Error::Unauthorized))
+        ));
+    }
+}

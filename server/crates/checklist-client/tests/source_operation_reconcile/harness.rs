@@ -214,7 +214,11 @@ pub(crate) fn admit_reply(command: Uuid) -> MockReply {
 pub(crate) fn applied_receipt(command: Uuid, capture_id: &str, with_method: bool) -> MockReply {
     let mut body = json!({
         "command_id": command, "command_outcome": "succeeded",
-        "data": {"capture_id": capture_id, "sha256": "ab".repeat(32)},
+        "data": {
+            "capture_id": capture_id, "sha256": "ab".repeat(32),
+            "archive_attachment_id": capture_id, "archive_object_version": 1,
+            "archive_sha256": "cd".repeat(32),
+        },
     });
     if with_method {
         body["reconciliation"] = json!({"method": "source_capture_register", "outcome": "applied"});

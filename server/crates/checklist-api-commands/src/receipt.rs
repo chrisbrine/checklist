@@ -2,7 +2,7 @@ use super::Commands;
 #[cfg(test)]
 use axum::http::StatusCode;
 use checklist_api::activity::StreamAuthority;
-use checklist_api_catalog::agent_actions;
+use checklist_api::source_capture;
 #[cfg(test)]
 use checklist_api_registry_core::wire_receipt;
 use checklist_api_registry_core::{
@@ -24,6 +24,15 @@ use std::{
     time::Duration,
 };
 use wait::wait_for_receipt;
+
+// The journal records the native registration method, not the broker tool name.
+// Both the bound read and its response fence must use the action that admitted it.
+fn agent_actions(method: &str) -> Vec<AgentAction> {
+    if method == source_capture::METHOD {
+        return vec![source_capture::ACTION];
+    }
+    checklist_api_catalog::agent_actions(method)
+}
 
 async fn build_receipt_authority(
     commands: &Commands,

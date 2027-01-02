@@ -180,15 +180,29 @@ impl PgFixture {
             &'db mut PgConnection,
         ) -> Result<TransactionWork<CommandOutcome>, Error>,
     {
-        let adm = self.service.mint(tok, Audience::Agent).await.unwrap();
-        let cid = adm.command_id.to_string();
-        let args = json!({"project_id": PROJECT, "command_id": cid});
         let action = AgentAction {
             method: m,
             capability: m,
             role: "worker",
             permission: Permission::Write,
         };
+        self.submit_action(tok, action, apply).await
+    }
+
+    pub(super) async fn submit_action<F>(
+        &self,
+        tok: &str,
+        action: AgentAction,
+        apply: F,
+    ) -> (Uuid, Receipt)
+    where
+        F: for<'db> AsyncFnMut(
+            &'db mut PgConnection,
+        ) -> Result<TransactionWork<CommandOutcome>, Error>,
+    {
+        let adm = self.service.mint(tok, Audience::Agent).await.unwrap();
+        let cid = adm.command_id.to_string();
+        let args = json!({"project_id": PROJECT, "command_id": cid});
         let mutation = Mutation {
             command_id: &cid,
             admission: Some(adm.proof()),

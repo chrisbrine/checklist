@@ -61,10 +61,6 @@ async fn source_capture_with_warnings_succeeds_sync_and_async_in_memory() {
     let sdata = &sync["result"]["structuredContent"];
     assert_eq!(sdata["command_outcome"], "succeeded");
     assert_eq!(sdata["data"]["capture_id"], "cap-sync");
-    assert_eq!(
-        sdata["data"]["warnings"][0]["code"],
-        "ACCIDENTAL_TICKET_OUTPUT"
-    );
 
     let accepted = call_shared(
         &mut machine,
@@ -86,11 +82,71 @@ async fn source_capture_with_warnings_succeeds_sync_and_async_in_memory() {
     assert_eq!(wdata["command_outcome"], "succeeded");
     assert_eq!(wdata["wait"]["finished"], true);
     assert_eq!(wdata["data"]["capture_id"], "cap-async");
+    let requests = reqs.await.unwrap();
+    assert_capture_receipts(&requests, [(sdata, sync_ids.reg), (wdata, async_ids.reg)]);
+}
+
+fn assert_capture_receipts(requests: &[harness::HttpReq], results: [(&Value, Uuid); 2]) {
+    assert_eq!(requests.len(), 19);
+    let registrations = requests
+        .iter()
+        .filter(|req| req.path == "/v1/commands/source_capture_register");
+    assert_eq!(registrations.count(), 2);
+    for (result, id) in results {
+        assert_eq!(
+            result["data"]["warnings"][0]["code"],
+            "ACCIDENTAL_TICKET_OUTPUT"
+        );
+        assert_eq!(result["command_id"], id.to_string());
+        assert_eq!(
+            result["reconciliation"]["method"],
+            "source_capture_register"
+        );
+        assert_eq!(
+            result["data"]["archive_attachment_id"],
+            result["data"]["capture_id"]
+        );
+        assert_eq!(result["data"]["archive_sha256"], "cd".repeat(32));
+        let path = format!("/v1/commands/{id}?project_id=project");
+        assert_eq!(requests.iter().filter(|req| req.path == path).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn denied_receipt_withholds_completed_capture_without_registering_again() {
+    let ids = FixtureIds::new();
+    let (origin, requests) = start_mock(|o| {
+        ids.enroll_replies(o, 600, 3)
+            .into_iter()
+            .chain(ids.capture_start())
+            .chain([
+                ids.published(),
+                applied_receipt(ids.reg, "private-capture", true),
+                MockReply::Json("403 Forbidden", json!({"error":{"code":"NOT_AUTHORIZED"}})),
+            ])
+            .collect()
+    })
+    .await;
+    let (mut machine, mut session) = enroll_session(&origin, &ids, false, vec![]).await;
+    let reply = call_shared(
+        &mut machine,
+        &mut session,
+        capture_call(),
+        Duration::from_secs(3),
+    )
+    .await;
+    let result = &reply["result"];
+    assert_eq!(result["isError"], true);
     assert_eq!(
-        wdata["data"]["warnings"][0]["code"],
-        "ACCIDENTAL_TICKET_OUTPUT"
+        result["structuredContent"]["error"]["code"],
+        "NOT_AUTHORIZED"
     );
-    assert_eq!(reqs.await.unwrap().len(), 19);
+    assert!(!result.to_string().contains("private-capture"));
+    let seen = requests.await.unwrap();
+    assert_eq!(
+        seen.last().unwrap().path,
+        format!("/v1/commands/{}?project_id=project", ids.reg)
+    );
 }
 
 fn reconnect_replies(ids: &FixtureIds, origin: &str, other_cmd: Uuid) -> Vec<MockReply> {
