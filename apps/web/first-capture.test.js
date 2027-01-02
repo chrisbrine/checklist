@@ -136,7 +136,8 @@ test("selected project takes a title alone, or five presses with an explicit Epi
   assert.equal(j.sent[1].args.kind, "bug");
 });
 
-test("lost project, Epic and ticket receipts reconcile the same commands without duplicate effects", {skip}, async t => {
+for (const reopen of [false, true]) test("lost project, Epic and ticket receipts reconcile once " +
+  (reopen ? "after dismissal" : "in the open form"), {skip}, async t => {
   const j = await journey(t);
   setup(j);
   await j.tab.run(() => {
@@ -158,14 +159,29 @@ test("lost project, Epic and ticket receipts reconcile the same commands without
   await j.press("New project");
   await j.type("name", "Studio");
   await j.press("New project");
+  if (reopen) {
+    await j.tab.until("project retry", () => document.querySelector("dialog").innerText.includes("Retry exact request"));
+    await escape(j.tab);
+    await j.press("New project");
+  }
   await j.press("Retry exact request");
   await j.press("Add first ticket");
   await j.type("title", "Retain this");
   await j.press("Create General Epic");
+  if (reopen) {
+    await j.tab.until("Epic retry", () => document.querySelector("dialog").innerText.includes("Retry creating Epic"));
+    await escape(j.tab);
+    await j.press("New ticket");
+    assert.equal(await title(j.tab), "Retain this");
+  }
   await j.press("Retry creating Epic");
   await j.press("New ticket");
   await j.tab.until("locked draft", () => document.querySelector("dialog form fieldset")?.disabled);
   assert.equal(await j.tab.run(() => document.querySelector("dialog form").elements.title.value), "Retain this");
+  if (reopen) {
+    await j.press("Finish later");
+    await j.press("New ticket");
+  }
   await j.press("Retry exact request");
   await j.saved();
   assert.deepEqual(await j.tab.run(() => replays), [true, true, true]);
@@ -194,4 +210,107 @@ test("slow defaults cannot submit a disabled Bug or lose the title", {skip}, asy
     return [form.elements.title.value, form.querySelector(".capture-bug").hidden, form.elements.kind.value];
   }), ["Reopen a file", true, ""]);
   assert.equal(j.sent.length, 0);
+});
+
+async function escape(tab) {
+  for (const type of ["keyDown", "keyUp"]) {
+    await tab.send("Input.dispatchKeyEvent", {type, key: "Escape", windowsVirtualKeyCode: 27});
+  }
+  await tab.until("dialog dismissed", () => !document.querySelector("dialog[open]"));
+}
+
+const title = tab => tab.run(() => document.querySelector("dialog[open] form").elements.title.value);
+
+test("a lost ticket reply survives Escape and reopen without a second create", {skip}, async t => {
+  const j = await journey(t);
+  await selected(j);
+  await j.tab.run(() => {
+    const send = window.fetch.bind(window);
+    window.fetch = async (path, init) => {
+      if (!String(path).endsWith("/task_create")) return send(path, init);
+      if (window.original) {
+        window.exact = original === init.body;
+        if (exact) return window.receipt;
+        return send(path, init);
+      }
+      window.original = init.body;
+      window.receipt = await send(path, init);
+      throw new TypeError("Lost reply");
+    };
+  });
+  await j.press("New ticket");
+  await j.tab.until("unconfirmed ticket", () => document.querySelector("dialog").innerText.includes("Retry exact request"));
+  await escape(j.tab);
+  await j.press("New ticket");
+  assert.equal(await title(j.tab), "Reopen a file");
+  await j.tab.run(() => document.querySelector("dialog[open] form").requestSubmit());
+  await j.saved();
+  assert.equal(j.sent.length, 1);
+  assert.equal(await j.tab.run(() => window.exact), true);
+});
+
+test("project creation refresh keeps the original project draft separate", {skip}, async t => {
+  const j = await journey(t);
+  await selected(j);
+  await escape(j.tab);
+  await j.press("New ticket");
+  assert.equal(await title(j.tab), "Reopen a file");
+  await escape(j.tab);
+  setup(j);
+  await j.press("New project");
+  await j.type("name", "Studio");
+  await j.press("New project");
+  await j.tab.until("access", () => document.activeElement?.textContent === "Add first ticket");
+  await escape(j.tab);
+  await j.press("New ticket");
+  assert.equal(await j.tab.run(() => document.querySelector("dialog[open] form").elements.project.value), project);
+  assert.equal(await title(j.tab), "Reopen a file");
+  assert.equal(j.sent.length, 1);
+});
+
+test("a saved draft in the new project does not replace the first project's draft", {skip}, async t => {
+  const j = await journey(t);
+  await selected(j);
+  await escape(j.tab);
+  setup(j);
+  await j.press("New project");
+  await j.type("name", "Studio");
+  await j.press("New project");
+  await j.press("Add first ticket");
+  assert.equal(await title(j.tab), "");
+  await j.type("title", "Only for Studio");
+  await escape(j.tab);
+  await j.press("New ticket");
+  assert.equal(await title(j.tab), "Reopen a file");
+  await escape(j.tab);
+  await j.tab.run(id => {
+    const picker = document.querySelector(".workspace-overview select");
+    picker.value = id;
+    picker.dispatchEvent(new Event("change"));
+  }, fresh);
+  await j.press("New ticket");
+  assert.equal(await title(j.tab), "Only for Studio");
+  assert.equal(j.sent.length, 1);
+});
+
+test("revoking and restoring project access does not restore private drafts", {skip}, async t => {
+  const j = await journey(t);
+  await selected(j);
+  await escape(j.tab);
+  setup(j);
+  const original = j.server.projects.find(row => row.id === project);
+  original.writable_actions = [];
+  await j.press("New project");
+  await j.type("name", "Studio");
+  await j.press("New project");
+  await j.tab.until("access changed", () => !document.querySelector("dialog[open]"));
+  original.writable_actions = ["*"];
+  j.media.command = () => ({id: fresh, name: "Studio", revision: 2});
+  await j.press("New project");
+  await j.type("name", "Other");
+  await j.press("New project");
+  await j.tab.until("access restored", () => !document.querySelector("dialog[open]"));
+  await j.press("New ticket");
+  assert.equal(await j.tab.run(() => document.querySelector("dialog[open] form").elements.project.value), project);
+  assert.equal(await title(j.tab), "");
 });

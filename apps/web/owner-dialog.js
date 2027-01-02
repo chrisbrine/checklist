@@ -1,3 +1,4 @@
+import {retainCreation, resumeCreation} from "./capture-session.js";
 import {bindEditDraft} from "./desktop-restored.js";
 /* One accessible dialog for short forms, related actions, and read-only receipts. */
 import {button, el, note} from "./dom.js";
@@ -65,7 +66,7 @@ export function modal(app, title) {
   const body = el("div", {className: "owner-body"});
   dialog.append(el("header", {}, el("h2", {text: title}), close), body);
   document.body.append(dialog);
-  dialog.addEventListener("close", () => dialog.remove(), {once: true});
+  dialog.addEventListener("close", () => { if (!dialog.open) dialog.remove(); });
   dialog.addEventListener("cancel", event => { if (close.disabled) event.preventDefault(); });
   dialog.showModal();
   return {dialog, body, close, app};
@@ -95,6 +96,7 @@ async function execute(view, spec, work, input, project) {
   }
   const result = spec.run ? await spec.run(work, args, project)
     : await work.send(spec.method, spec.global ? null : project, args, spec.http);
+  work.keepRetry?.(false);
   if (dialog.open) finishForm(view, spec, result);
 }
 
@@ -116,6 +118,7 @@ async function runForm(view, spec, controls, work, input) {
     fieldset.disabled = work.locked;
     submit.textContent = work.locked ? "Retry exact request" : "Try again";
     view.close.textContent = work.locked ? "Discard and close" : "Close";
+    work.keepRetry?.(work.locked, submit);
     status.focus();
   } finally {
     work.inFlight = false;
@@ -130,7 +133,9 @@ function showForm(view, spec) {
   const form = el("form", {attrs: {"aria-label": spec.label}, data: {owner: spec.method}},
     spec.hint ? note(spec.hint, "hint") : null, fieldset, status, submit);
   const work = new OwnerActions(view.app, "owner:" + crypto.randomUUID());
-  view.dialog.addEventListener("close", () => work.close(), {once: true});
+  if (!retainCreation(view, form, work, spec.method)) {
+    view.dialog.addEventListener("close", () => work.close(), {once: true});
+  }
   const snapshot = spec.editRow ? bindEditDraft(form, spec.editRow) : bindNoteDraft(form, view.project, spec.draftScope, view.app.writes);
   let input, confirmDraft;
   form.addEventListener("submit", event => {
@@ -152,9 +157,13 @@ function showForm(view, spec) {
 
 export function openActions(app, project, title, actions, sections = {}) {
   if (!ownerAllowed(app, project)) return;
+  if (actions.length === 1 && resumeCreation(app, actions[0].method)) return;
   const view = {...modal(app, title), project};
   if (actions.length === 1) return showForm(view, actions[0]);
-  const buttons = actions.map(spec => button(spec.label, () => showForm(view, spec),
+  const buttons = actions.map(spec => button(spec.label, () => {
+    if (resumeCreation(app, spec.method)) view.dialog.close();
+    else showForm(view, spec);
+  },
     {className: "owner-option", data: {action: spec.method}}));
   for (const [index, node] of buttons.entries()) {
     const heading = sections[actions[index].method];

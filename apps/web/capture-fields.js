@@ -39,14 +39,17 @@ function projectPages(app, project) {
   const seen = new Set([...project.options].map(option => option.value));
   const remaining = writable(app).filter(row => !seen.has(row.id));
   function appendPage() {
-    for (const {name, id} of remaining.splice(0, pageSize)) project.add(new Option(name, id));
+    const allowed = new Set(writable(app).map(row => row.id));
+    for (const {name, id} of remaining.splice(0, pageSize)) {
+      if (allowed.has(id)) project.add(new Option(name, id));
+    }
     more.hidden = !remaining.length;
   }
   const more = button("Load more projects", () => { appendPage(); project.focus(); });
   if (remaining.length) project.closest("label").after(more);
   return id => {
     if (!remaining.some(row => row.id === id)) return;
-    while (![...project.options].some(option => option.value === id)) appendPage();
+    while (remaining.length && ![...project.options].some(option => option.value === id)) appendPage();
   };
 }
 
@@ -187,7 +190,8 @@ function inlineEpic(form, work, pages) {
     const title = name.value.trim(), id = project.value;
     if (!title) { feedback.textContent = "Enter an Epic name."; return name.focus(); }
     const writer = work.part("epic-" + index);
-    submit.disabled = create.disabled = project.disabled = name.disabled = true;
+    const close = form.closest("dialog").querySelector("header button");
+    close.disabled = submit.disabled = create.disabled = project.disabled = name.disabled = true;
     try {
       const {result} = await writer.send("epic_create", id, {name: title});
       if (!result.id || result.archived || result.project_id !== id || id !== project.value) throw new Error("Check the new Epic before continuing.");
@@ -201,7 +205,8 @@ function inlineEpic(form, work, pages) {
       const retry = writer.locked && !writer.completed.size;
       create.textContent = retry ? "Retry creating Epic" : "Create Epic";
       submit.disabled = project.disabled = name.disabled = retry;
-      create.disabled = false;
+      close.disabled = create.disabled = false;
+      work.keepRetry?.(retry, create);
     }
   }
   name.addEventListener("input", () => { pages.general.hidden = true; });

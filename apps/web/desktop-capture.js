@@ -1,3 +1,4 @@
+import {browserDrafts} from "./capture-session.js";
 import {referenceFiles} from "./capture-handoff.js";
 import {openTicket} from "./workspace-browser.js";
 import {button, note} from "./dom.js";
@@ -29,15 +30,15 @@ export function restoreFields(form, saved, choices, files = []) {
   return true;
 }
 
-const inlineDrafts = new WeakMap();
-
 function inlineDraft(form, dialog, files, work, choices) {
   const {app} = work;
   const scope = JSON.stringify([form.elements.project.value, form.elements.epic_id.value]);
-  const drafts = inlineDrafts.get(app.state.projects) ?? new Map();
-  inlineDrafts.set(app.state.projects, drafts);
-  if (drafts.has(scope)) restoreFields(form, drafts.get(scope), choices, files);
-  const save = () => { if (!work.locked) drafts.set(scope, captureFields(form, files)); };
+  const origin = form.elements.project.value;
+  const drafts = browserDrafts(app.state);
+  if (drafts.has(scope)) restoreFields(form, drafts.get(scope).text, choices, files);
+  const save = () => {
+    if (!work.locked && dialog.open) drafts.set(scope, {origin, project: form.elements.project.value, text: captureFields(form, files)});
+  };
   form.addEventListener("input", save);
   form.addEventListener("change", save);
   dialog.addEventListener("checklist:sent", () => drafts.delete(scope));

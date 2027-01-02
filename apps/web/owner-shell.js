@@ -1,3 +1,4 @@
+import {clearCaptures, pruneCaptures} from "./capture-session.js";
 import {openNeedsYouTicket} from "./list-page.js";
 import {floating, installWindows, supported, windowAction} from "./desktop-workspace.js";
 import {button, el, note} from "./dom.js";
@@ -154,6 +155,7 @@ class OwnerShell {
   }
 
   clear() {
+    clearCaptures(this.app.state);
     this.tools.hidden = this.controls.hidden = this.switch.hidden = this.compact.hidden = true;
     this.search.input.value = "";
     this.projects = null;
@@ -192,6 +194,7 @@ class OwnerShell {
       this.capture();
     }
     if (this.projects === projects) return;
+    pruneCaptures(this.app.state, id => this.available(id));
     if (this.projects?.some(p => !projects.some(other => p.id === other.id && other.writable_actions?.join() === p.writable_actions?.join()))) {
       this.dismiss();
       this.bulk.clear();
