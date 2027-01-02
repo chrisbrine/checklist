@@ -8,10 +8,12 @@ use axum::{
 use checklist_api::base::limits::{DOCUMENT_FRAME_BYTES, KIB};
 use futures_util::{StreamExt, stream};
 use std::{convert::Infallible, net::SocketAddr, process, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 
 #[path = "server_base/memory.rs"]
 mod memory;
+#[path = "server_base/operator.rs"]
+mod operator;
 #[path = "server_base/plaintext_output.rs"]
 mod plaintext_output;
 #[path = "server_base/process_files.rs"]
@@ -196,73 +198,6 @@ async fn check_readiness_and_metrics(
 }
 
 #[tokio::test]
-async fn stalled_operator_connections_release_capacity() {
-    let client_socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let operator_socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let unavailable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let client_addr = client_socket.local_addr().unwrap();
-    let operator_addr = operator_socket.local_addr().unwrap();
-    drop((client_socket, operator_socket));
-    let dep = unavailable.local_addr().unwrap();
-    let mut server = ServerTestChild::start(client_addr, operator_addr, dep, dep);
-    let client_url = format!("http://{client_addr}");
-    server.wait_live(&client_url).await;
-
-    let mut kept = tokio::net::TcpStream::connect(operator_addr).await.unwrap();
-    kept.write_all(format!("HEAD /metrics HTTP/1.1\r\nHost: {operator_addr}\r\n\r\n").as_bytes())
-        .await
-        .unwrap();
-    let response_header = tokio::time::timeout(Duration::from_secs(2), read_http_head(&mut kept)).await.unwrap();
-    assert!(response_header.starts_with(b"HTTP/1.1 405"));
-    kept.write_all(b"GET /metrics HTTP/1.1\r\nHost:")
-        .await
-        .unwrap();
-    let mut stalled = vec![kept];
-    for _ in 1..8 {
-        let mut peer = tokio::net::TcpStream::connect(operator_addr).await.unwrap();
-        peer.write_all(b"GET /metrics HTTP/1.1\r\nHost:")
-            .await
-            .unwrap();
-        stalled.push(peer);
-    }
-    check_stalled_operator_peers(stalled, &client_url, operator_addr).await;
-    server.stop().await;
-}
-
-async fn check_stalled_operator_peers(
-    stalled: Vec<tokio::net::TcpStream>,
-    client_url: &str,
-    operator_addr: SocketAddr,
-) {
-    let client = process_files::http_client_builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap();
-    let liveness = tokio::time::timeout(
-        Duration::from_secs(2),
-        client.get(format!("{client_url}/healthz")).send(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(liveness.status(), StatusCode::OK);
-    let metrics = client
-        .get(format!("http://{operator_addr}/metrics"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(metrics.status(), StatusCode::OK);
-    for mut peer in stalled {
-        let mut result = Vec::new();
-        let read = tokio::time::timeout(Duration::from_secs(1), peer.read_to_end(&mut result))
-            .await
-            .expect("stalled socket closed");
-        assert!(read.is_err() || result.is_empty() || result.starts_with(b"HTTP/1.1 408"));
-    }
-}
-
-#[tokio::test]
 async fn measures_ingress_memory_with_four_stalled_network_peers() {
     tokio::time::timeout(Duration::from_secs(12), measure_ingress_memory())
         .await
@@ -388,6 +323,19 @@ async fn read_http_head(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
 struct ServerTestChild(process::Child);
 
 impl ServerTestChild {
+    async fn isolated() -> (Self, String, SocketAddr, std::net::TcpListener) {
+        let [client_socket, operator_socket, unavailable] =
+            std::array::from_fn(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let client_addr = client_socket.local_addr().unwrap();
+        let operator_addr = operator_socket.local_addr().unwrap();
+        drop((client_socket, operator_socket));
+        let dep = unavailable.local_addr().unwrap();
+        let mut server = ServerTestChild::start(client_addr, operator_addr, dep, dep);
+        let client_url = format!("http://{client_addr}");
+        server.wait_live(&client_url).await;
+        (server, client_url, operator_addr, unavailable)
+    }
+
     fn command(production: bool) -> process::Command {
         if production && let Some(binary) = std::env::var_os("CHECKLIST_SERVER_BASE_BINARY") {
             return process::Command::new(binary);

@@ -257,16 +257,7 @@ fn parse_hash(hex: &str) -> [u8; 32] {
 }
 
 pub(super) async fn production_router_bounds_projection_and_retains_queued_bytes() {
-    let client_socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let operator_socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let unavailable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let client_addr = client_socket.local_addr().unwrap();
-    let operator_addr = operator_socket.local_addr().unwrap();
-    drop((client_socket, operator_socket));
-    let dep = unavailable.local_addr().unwrap();
-    let mut server = ServerTestChild::start(client_addr, operator_addr, dep, dep);
-    let url = format!("http://{client_addr}");
-    server.wait_live(&url).await;
+    let (mut server, url, _, _dependency) = ServerTestChild::isolated().await;
     let client = super::process_files::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
