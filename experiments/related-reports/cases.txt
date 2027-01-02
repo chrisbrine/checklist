@@ -1,0 +1,121 @@
+pair|truth|new release|prior release|prior fixed in|incoming title|existing title
+MG|duplicate|2|2|-|canvas zoom resets on rotate|rotate resets canvas zoom
+MG|duplicate|2|1|-|archive export drops comments|export archive drops comments
+MG|duplicate|3|3|-|invoice PDF clips footer|invoice pdf clips footer again
+MG|duplicate|1|1|-|sidebar flickers during resize|sidebar flickers on resize
+MG|duplicate|3|2|-|sync hangs after resume|resume hangs sync
+MG|duplicate|2|2|-|Bug report: badge count stale|stale badge count
+MG|duplicate|1|1|-|preview crashes opening SVG|opening svg crashes preview
+MG|duplicate|2|2|-|search loses quoted terms|quoted terms lost from search
+MG|duplicate|3|3|-|rename breaks file links|file rename breaks links
+MG|duplicate|3|3|-|empty cart shows tax|tax shows on empty cart
+MG|duplicate|2|1|-|paste duplicates blank lines|blank lines paste duplicates
+MG|duplicate|1|1|-|calendar skips leap day|leap day calendar skips
+MG|duplicate|1|1|-|app freezes printing receipt|printing receipt freezes app
+MG|duplicate|3|3|-|upload retries forever offline|offline upload retries forever
+MG|duplicate|3|2|-|pinch zoom jitters|zoom jitters with pinch
+MG|duplicate|2|2|-|board rename clears filters|rename clears board filters
+MG|duplicate|2|2|-|editor corrupts accented text|accented text editor corrupts
+MG|duplicate|2|2|-|checkout rounds price twice|checkout price rounds twice
+MG|duplicate|2|2|-|workspace tabs vanish|project tabs disappear
+MG|duplicate|3|3|-|cannot save avatar|profile image write fails
+MG|related|2|2|-|invoice PDF clips header|invoice PDF clips footer
+MG|related|2|2|-|archive export drops tags|archive export drops dates
+MG|related|1|1|-|Bug report: sidebar flickers|Bug report: sidebar freezes
+MG|related|3|3|-|calendar skips weekends|calendar skips holidays
+MG|related|2|2|-|paste duplicates blank columns|paste duplicates blank rows
+MG|related|1|1|-|pinch zoom crashes|pinch zoom slow
+MG|related|2|2|-|empty cart shows discount|empty cart shows shipping
+MG|related|3|2|-|canvas resize loses focus|canvas rotate loses focus
+MG|related|1|1|-|search loses quoted paths|search loses quoted keys
+MG|related|2|2|-|upload retries forever online|upload retries forever metered
+MG|regression|3|1|2|toolbar icons overlap|toolbar icons overlap
+MG|regression|4|2|3|dragging cards crashes|dragging cards crashes
+MG|regression|3|1|2|file picker blank|blank file picker
+MG|regression|5|2|4|timeline loses markers|timeline loses markers
+MG|regression|4|1|2|print margins inverted|print margins inverted
+MG|regression|3|1|2|project rename fails|project rename fails
+MG|regression|3|1|2|autosave stalls offline|offline autosave stalls
+MG|regression|4|2|3|font menu freezes|font menu freezes
+MG|regression|4|2|3|video playback stutters|video playback stutters
+MG|regression|3|1|2|resize hides toolbar|resize hides toolbar
+MS|duplicate|3|2|-|decoder crashes reading jpeg|jpeg decoder crashes
+MS|duplicate|3|3|-|startup cache checksum mismatch|cache checksum mismatch startup
+MS|duplicate|2|2|-|audio mixer buffer overflow|audio mixer buffer overflow
+MS|duplicate|2|1|-|resume crashes renderer|renderer crashes on resume
+MS|duplicate|3|3|-|dialog focus loop|focus loop dialog
+MS|duplicate|3|3|-|thumbnail worker timeout|worker timeout thumbnail
+MS|duplicate|3|3|-|session restore missing pane|missing pane session restore
+MS|duplicate|2|2|-|parser rejects empty array|empty array parser rejects
+MS|duplicate|1|1|-|missing texture exception|exception missing texture
+MS|duplicate|1|1|-|Bug report: login timeout mobile|mobile login timeout
+MS|duplicate|1|1|-|clipboard decode error|decode error clipboard
+MS|duplicate|1|1|-|scroll triggers layout assertion|layout assertion on scroll
+MS|duplicate|3|2|-|invalid cursor after reconnect|reconnect invalid cursor
+MS|duplicate|3|3|-|null widget during redraw|null widget redraw
+MS|duplicate|2|2|-|shutdown hangs flushing queue|flushing queue hangs shutdown
+MS|duplicate|3|3|-|save fails disk full|disk full save fails
+MS|duplicate|3|3|-|sprite atlas index overflow|index overflow sprite atlas
+MS|duplicate|3|2|-|profile migration deadlock|deadlock profile migration
+MS|duplicate|2|2|-|gallery closes unexpectedly|album view fatal exception
+MS|duplicate|1|1|-|map tiles turn black|tile shader invalid colour
+MS|related|2|2|-|decoder crashes reading png|decoder crashes writing png
+MS|related|3|3|-|audio mixer buffer underflow|audio mixer buffer leak
+MS|related|2|1|-|parser rejects empty string|parser rejects empty object
+MS|related|3|3|-|null widget startup|null widget shutdown
+MS|related|3|3|-|Bug report: login timeout desktop|Bug report: login failure desktop
+MS|related|2|2|-|save fails permission denied|save fails path missing
+MS|related|2|2|-|clipboard encode error|clipboard copy error
+MS|related|2|2|-|invalid cursor after paste|invalid cursor after delete
+MS|related|1|1|-|cache checksum mismatch download|cache checksum mismatch upload
+MS|related|1|1|-|profile migration slow|profile migration corrupt
+MS|regression|3|1|2|timeline render timeout|timeline render timeout
+MS|regression|4|1|3|undo stack overflow|undo stack overflow
+MS|regression|4|2|3|audio output deadlock|audio output deadlock
+MS|regression|3|1|2|broken image assertion|broken image assertion
+MS|regression|4|2|3|locale parser exception|locale parser exception
+MS|regression|4|1|2|empty layer crash|empty layer crash
+MS|regression|3|1|2|device lost error|device lost error
+MS|regression|3|1|2|null model loading|loading null model
+MS|regression|5|2|3|settings serializer panic|settings serializer panic
+MS|regression|4|1|2|missing default brush|missing default brush
+GS|duplicate|1|1|-|queue drain deadlock|deadlock queue drain
+GS|duplicate|2|2|-|asset loader null pointer|null pointer asset loader
+GS|duplicate|3|2|-|backup worker out of memory|out of memory backup worker
+GS|duplicate|2|2|-|export invalid colour space|invalid colour space export
+GS|duplicate|2|2|-|frame cache eviction panic|panic frame cache eviction
+GS|duplicate|1|1|-|network response truncated|truncated network response
+GS|duplicate|2|1|-|Bug report: sync worker panic|panic sync worker
+GS|duplicate|1|1|-|file watcher handles exhausted|handles exhausted file watcher
+GS|duplicate|1|1|-|invalid scene graph|scene graph invalid
+GS|duplicate|3|3|-|cold start timeout|timeout cold start
+GS|duplicate|2|2|-|database busy saving draft|saving draft database busy
+GS|duplicate|3|3|-|unexpected end of stream import|import unexpected end of stream
+GS|duplicate|3|2|-|token refresh loop|refresh token loop
+GS|duplicate|2|2|-|mesh vertex index invalid|invalid mesh vertex index
+GS|duplicate|2|2|-|socket closed during handshake|handshake socket closed
+GS|duplicate|2|2|-|report generator stack overflow|stack overflow report generator
+GS|duplicate|3|2|-|thumbnail invalid dimensions|invalid thumbnail dimensions
+GS|duplicate|3|3|-|date parser range error|range error date parser
+GS|duplicate|2|2|-|dashboard fails to load|overview hydration exception
+GS|duplicate|3|3|-|sound cuts out|mixer stream underrun
+GS|related|2|2|-|queue drain timeout|queue drain panic
+GS|related|1|1|-|asset loader null handle|asset loader null path
+GS|related|3|2|-|frame cache eviction slow|frame cache eviction hangs
+GS|related|2|2|-|Bug report: sync worker timeout|Bug report: sync worker leak
+GS|related|1|1|-|database busy saving image|database busy saving video
+GS|related|2|2|-|mesh vertex count invalid|mesh vertex stride invalid
+GS|related|1|1|-|date parser format error|date parser encoding error
+GS|related|1|1|-|unexpected end of stream playback|unexpected end of stream capture
+GS|related|2|2|-|report generator disk full|report generator access denied
+GS|related|2|1|-|socket closed during upload|socket closed during download
+GS|regression|3|1|2|worker thread leak|worker thread leak
+GS|regression|4|1|3|queue lock contention|queue lock contention
+GS|regression|3|1|2|orphaned scene crash|orphaned scene crash
+GS|regression|4|2|3|model import assertion|model import assertion
+GS|regression|3|1|2|storage quota error|storage quota error
+GS|regression|3|1|2|snapshot read timeout|snapshot read timeout
+GS|regression|4|1|3|missing font fallback|missing font fallback
+GS|regression|4|1|3|bad checksum exception|bad checksum exception
+GS|regression|5|2|4|report upload panic|report upload panic
+GS|regression|4|1|2|cache write deadlock|deadlock cache write
