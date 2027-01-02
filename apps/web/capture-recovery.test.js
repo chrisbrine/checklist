@@ -2,26 +2,28 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {fill, openPage, press, skip} from "./testing/owner-browser.js";
 
+// Install the floating host before the first rail paint. Later icon loads also repaint the rail.
+function floatingHost() {
+  window.actions = [];
+  window.checklistDesktop = {capabilities: {capabilities: ["workspaces"], place: "capture"},
+    request: async (_, {place}) => place === "settings:get" ? {settings: {zoom: 100}} : actions.push(place)};
+  window.saved = new Map();
+  window.checklistDrafts = {
+    get: async key => saved.get(String(key)) ?? "",
+    set: async (key, text) => saved.set(String(key), text),
+    clear: async (key, text) => { if (saved.get(String(key)) === text) saved.delete(String(key)); },
+  };
+  window.confirm = () => false;
+  const fetch = window.fetch.bind(window);
+  window.fetch = (input, init) => init?.method === "PUT"
+    ? new Promise(resolve => { window.rejectUpload = () => resolve(new Response("offline", {status: 503})); })
+    : fetch(input, init);
+}
+
 async function failedUpload(t) {
-  const {tab, sent} = await openPage(t, "tickets");
-  await tab.run(() => {
-    window.actions = [];
-    window.checklistDesktop = {capabilities: {capabilities: ["workspaces"], place: "capture"},
-      request: async (_, {place}) => actions.push(place)};
-    window.saved = new Map();
-    window.checklistDrafts = {
-      get: async key => saved.get(String(key)) ?? "",
-      set: async (key, text) => saved.set(String(key), text),
-      clear: async (key, text) => { if (saved.get(String(key)) === text) saved.delete(String(key)); },
-    };
-    window.confirm = () => false;
-    const fetch = window.fetch.bind(window);
-    window.fetch = (input, init) => init?.method === "PUT"
-      ? new Promise(resolve => { window.rejectUpload = () => resolve(new Response("offline", {status: 503})); })
-      : fetch(input, init);
-  });
-  await press(tab, "Settings");
-  await press(tab, "New ticket");
+  const {tab, sent} = await openPage(t, "tickets", null, {beforeBoot: floatingHost});
+  await tab.until("focused floating capture", () => document.activeElement?.matches('dialog[open] input[name="title"]'));
+  assert.equal(await tab.run(() => document.querySelectorAll("dialog[open]").length), 1);
   await tab.run(() => {
     const form = document.querySelector("dialog form");
     const data = new DataTransfer();
@@ -56,6 +58,7 @@ for (const path of ["button", "Escape", "native close", "Quit"]) {
     assert.equal(receipt.files[0].name, "one.txt");
     assert.ok(receipt.files[0].upload);
     assert.doesNotMatch(JSON.stringify(receipt), /upload_token|single-use/);
+    assert.equal(await tab.run(() => document.querySelectorAll("dialog[open]").length), 0);
     await press(tab, "Settings");
     await press(tab, "New ticket");
     await tab.until("receipt shown", () => document.querySelector("dialog")?.innerText.includes("Start a different ticket"));

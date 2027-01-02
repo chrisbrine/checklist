@@ -194,6 +194,7 @@ class OwnerShell {
       this.capture();
     }
     if (this.projects === projects) return;
+    this.settings.disabled = !this.app.session.active;
     pruneCaptures(this.app.state, id => this.available(id));
     if (this.projects?.some(p => !projects.some(other => p.id === other.id && other.writable_actions?.join() === p.writable_actions?.join()))) {
       this.dismiss();
@@ -227,7 +228,11 @@ class OwnerShell {
   refresh(method) {
     this.app.notify("Change saved.");
     syncAdmission(this.app, true);
-    if (method.startsWith("project_")) return this.workspace.bootstrap(true);
+    if (method.startsWith("project_")) {
+      // Bootstrap clears the session. Wait for sync to adopt fresh grants before offering Settings.
+      this.settings.disabled = true;
+      return this.workspace.bootstrap(true);
+    }
     void this.badge();
     const parts = [this.app.main.load("passive")];
     if (this.app.detail.view) parts.push(this.app.detail.load("passive"));

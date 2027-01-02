@@ -56,6 +56,34 @@ test("Chromium creates tickets and groups, changes settings, syncs and backs up 
   assert.deepEqual(tab.problems, []);
 });
 
+test("Settings waits for a delayed project refresh before opening Integrations", {skip}, async t => {
+  const {tab, sent} = await openPage(t, "tickets");
+  await settings(tab, "Epics and Triages", "New Triage", {name: "Monday"});
+  await tab.run(() => {
+    const original = window.fetch;
+    window.fetch = async (path, init) => {
+      const result = await original(path, init);
+      if (new URL(path, location.href).pathname === "/v1/workspace/bootstrap") {
+        window.fetch = original;
+        await new Promise(resolve => { window.releaseSettings = resolve; });
+      }
+      return result;
+    };
+  });
+  await settings(tab, "Project settings", "Save settings", {rule: "owner_only"});
+  await tab.until("held workspace response", () => Boolean(window.releaseSettings));
+  const blocked = await tab.run(() => {
+    const button = [...document.querySelectorAll(".owner-tools button")].find(node => node.textContent === "Settings");
+    button.click();
+    return button.disabled && !document.querySelector("dialog[open]");
+  });
+  await tab.run(() => window.releaseSettings());
+  assert.ok(blocked, "Settings must not accept a click while the session is inactive");
+  await settings(tab, "Integrations", "Check project now", {});
+  assert.deepEqual(sent.map(row => row.url.split("/").at(-1)), ["triage_create", "project_settings_save", "integration_check_start"]);
+  assert.deepEqual(tab.problems, []);
+});
+
 test("Chromium can undo a bulk edit using the exact applied revisions", {skip}, async t => {
   const {tab, sent} = await openPage(t, "tickets");
   await tab.until("ticket rows", () => Boolean(document.querySelector("button.ticket")));

@@ -88,7 +88,7 @@ function serve(server, commands, desktop, media) {
   });
 }
 
-export async function openPage(t, page, chrome, {readOnly = false, actions = ["*"], route = places[page]} = {}) {
+export async function openPage(t, page, chrome, {readOnly = false, actions = ["*"], route = places[page], beforeBoot} = {}) {
   const server = new AnswerServer(page);
   const sent = [];
   server.projects = projects.map(row => ({...row, writable_actions: ["*"]}));
@@ -98,6 +98,7 @@ export async function openPage(t, page, chrome, {readOnly = false, actions = ["*
   t.after(() => server.close());
   const tab = await Tab.open(browser);
   t.after(() => tab.close());
+  if (beforeBoot) await tab.send("Page.addScriptToEvaluateOnNewDocument", {source: `(${beforeBoot})();`});
   await tab.send("Page.navigate", {url: server.address + "#" + route});
   await tab.until("workspace", () => document.documentElement?.dataset.workspace === "embedded" ||
     Boolean(document.querySelector(".owner-controls:not([hidden])")));
