@@ -20,6 +20,8 @@ use tokio::task::JoinHandle;
 
 #[path = "batch.rs"]
 mod batch;
+#[path = "wave.rs"]
+mod wave;
 
 pub(crate) async fn exercise(root: &Path) {
     let archive =
@@ -67,6 +69,7 @@ pub(crate) async fn exercise(root: &Path) {
     assert_eq!(registration["capture_id"], json!(upload.object_id));
 
     Box::pin(case.submit_review_and_release(&task, &claim, &registration, upload.object_id)).await;
+    Box::pin(wave::measure(&case, &origin)).await;
     Box::pin(case.complete_healthy_sibling(&origin)).await;
     Box::pin(case.assert_claim_replacement_refuses_registration(&origin)).await;
     println!(
@@ -417,21 +420,7 @@ impl SourceCase<'_> {
     async fn complete_healthy_sibling(&self, origin: &Origin) {
         let healthy = insert_task(&mut self.fixture.pool.acquire().await.unwrap()).await;
         let healthy_claim = claim_task(&self.fixture, &self.worker, &healthy).await;
-        let healthy_upload = self
-            .gateway
-            .put(
-                &self.fixture,
-                &self.worker.issuer_id,
-                &healthy,
-                self.archive,
-                true,
-            )
-            .await;
-        let context = self.registration();
-        let admission = context.admission().await;
-        let healthy_args = context.attest(&admission, &healthy, &healthy_claim, &healthy_upload);
-        let healthy_registration =
-            success(context.register(origin, &admission, &healthy_args).await);
+        let healthy_registration = wave::register(self, origin, &healthy, &healthy_claim).await;
         let healthy_attempt = healthy_claim["id"].as_str().unwrap();
         let healthy_capture = healthy_registration["capture_id"].as_str().unwrap();
         let healthy_hold =

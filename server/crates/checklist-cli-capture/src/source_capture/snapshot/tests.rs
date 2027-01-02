@@ -166,6 +166,7 @@ fn linux_native_git_fixture() {
     let binding = fixture.binding();
     let workspace = BoundWorkspace::from_observed_root(&fixture.repo, &binding).unwrap();
     let verifications = std::cell::Cell::new(0);
+    let start = std::time::Instant::now();
     let (mut stage, captured) = stage(&workspace, CaptureSelection::default(), || {
         verifications.set(verifications.get() + 1);
         Ok(())
@@ -182,6 +183,7 @@ fn linux_native_git_fixture() {
     checklist_client::transport::win32::dacl::verify_user_only_dacl(&stage).unwrap();
     let mut archive = Vec::new();
     stage.read_to_end(&mut archive).unwrap();
+    measure_packages(&workspace, &archive, start);
     let checks = std::cell::Cell::new(0);
     let changed = super::stage(&workspace, CaptureSelection::default(), || {
         checks.set(checks.get() + 1);
@@ -193,6 +195,22 @@ fn linux_native_git_fixture() {
     assert_eq!(changed.err().unwrap().to_string(), "LAUNCH_CHANGED");
     assert_native_manifest(&fixture, &archive, &captured);
     save_native_capture(&archive, captured, binding);
+}
+
+fn measure_packages(workspace: &BoundWorkspace, archive: &[u8], start: std::time::Instant) {
+    let first = start.elapsed();
+    for _ in 1..7 {
+        let (mut repeat, _) =
+            super::stage(workspace, CaptureSelection::default(), || Ok(())).unwrap();
+        let mut bytes = Vec::new();
+        repeat.read_to_end(&mut bytes).unwrap();
+        assert_eq!(archive, bytes);
+    }
+    println!(
+        "CL-1086 seven packages of {} bytes, first={first:?} total={:?}",
+        archive.len(),
+        start.elapsed()
+    );
 }
 
 fn assert_native_manifest(fixture: &Fixture, archive: &[u8], captured: &CapturedSource) {
