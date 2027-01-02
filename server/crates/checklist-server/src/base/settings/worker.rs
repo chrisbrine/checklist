@@ -9,8 +9,8 @@ impl Settings {
     }
 
     fn validate_recovery(&self) -> Result<(), &'static str> {
-        // Keep complete API profiles working on existing installations.
-        if self.identity_key_file.is_some() {
+        // Only the admission-only profile differs from existing installations.
+        if self.admission_key_file.is_none() || self.identity_key_file.is_some() {
             return self.validate();
         }
         if self.server_id.is_none()
