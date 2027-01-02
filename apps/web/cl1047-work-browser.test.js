@@ -306,3 +306,23 @@ test("Chromium accepts structured requested evidence, rejects invalid refs and o
   await submit(tab, {reason, supplemental_evidence_refs: " "});
   assert.equal(Object.hasOwn(sent[1].args, "supplemental_evidence_refs"), false);
 });
+
+test("Chromium compares an open request to frozen review proof without sending a verdict", {skip}, async t => {
+  const {tab, context, sent} = await setup(t);
+  const prior = {...scope, gate: "review", id: "old", manifest_id: "before", verdict: "reject",
+    created_at: "2026-10-03T11:00:00Z", checks: [{name: "Layout", result: "failed"}]};
+  Object.assign(context.collections, {
+    reviews: [prior, {...prior, id: "other", task_id: "sibling", checks: [{name: "Foreign"}]}],
+    review_requests: [{...scope, ...gate, created_at: "2026-10-04T11:00:00Z"}],
+    findings: [{...scope, id: "f", first_review_id: prior.id, manifest_id: "before", gate: "review",
+      severity: "blocking", description: "Button clipped"}],
+    manifests: ["before", "package"].map(id => ({...scope, id, acceptance_revision: 3, digest: id,
+      evidence: {checks: [{name: "Layout", result: id === "before" ? "failed" : "passed"}]}})),
+  });
+  await press(tab, "Review history…");
+  const text = await tab.until("open comparison", () => document.querySelector("dialog[open] article")?.innerText);
+  for (const phrase of ["Since last review", "reject · before → package", "open · blocking · Button clipped",
+    "Recheck · Layout · failed · passed", "Previous submission", "Current submission"]) assert.ok(text.includes(phrase), text);
+  assert.doesNotMatch(text, /Foreign/);
+  assert.equal(sent.length, 0);
+});

@@ -638,3 +638,9 @@ The edge gives each file a tag that is new with every web package, also when the
 - after a 401 or 403 that ended its session. Every web release restarts the gateway and so ends all sessions. The notice then takes the place of “Checklist access is required”. When nobody can tell, or the notice stood there before, the old words stay.
 
 A refusal of access still clears the page at once, with any text that is not sent. The Mac app brings its own page and asks nothing.
+
+### Review history comparisons (CL-1077)
+
+Review history compares each open request or recorded verdict with the immediately preceding verdict for the same project, ticket and gate. An older pass is labelled separately. The shared client reads up to 40 revision-checked history pages and refuses partial comparisons at that limit. It reconstructs findings at each verdict from their opening reviews and dated resolutions. The latest status stays separate. Expand the submissions, findings and previous review for original proof.
+
+Rechecks include previous failures and inconclusive checks, changed check labels and changed attachment digests linked to the same acceptance item. Changed acceptance, policy, requirements, build or covered instructions flag the previous submitted checks for rechecking. A reported carry can match only an explicit reference to the previous producer, target and digest with a unique passed check for that item. The comparison cannot establish applicability or grant approval. Unavailable source paths, environment details and missing evidence are disclosed. The independent reviewer still decides through the existing claim and verdict flow.
