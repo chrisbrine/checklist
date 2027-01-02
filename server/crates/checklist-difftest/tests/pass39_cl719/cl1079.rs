@@ -26,7 +26,11 @@ async fn seed(env: &Cl719Env) {
              '{"review_requirement_snapshot":{"rule":"Original assessment"}}')"#,
         r#"INSERT INTO checklist.findings(project_id,id,revision,task_id,gate,severity,state,first_review_id,created_at,details)
            VALUES($1,'failure',1,'cl719-task-tagged','review','blocking','open','failed',now(),
-             '{"description":"Stale cache.\nRetry when: the build changes.","evidence_refs":[{"artifact_id":"HIDDEN_ATTACHMENT"}]}')"#,
+             '{"description":"Stale cache.\nRetry when: the build changes.","evidence_refs":[{"artifact_id":"HIDDEN_ATTACHMENT"}]}'),
+             ($1,'nonfinal',1,'cl719-task-tagged','review','blocking','open','failed',now(),
+             '{"description":"Build failed.\nRetry when: obsolete.\nWithdrawn."}'),
+             ($1,'repeated',1,'cl719-task-tagged','review','blocking','open','failed',now(),
+             '{"description":"Build failed.\nRetry when: the cache is warm.\nCorrection follows.\nRetry when: the cache has been cleared."}')"#,
     ] {
         sqlx::query(statement).bind(PROJECT).execute(&env.fixture.pool).await.unwrap();
     }
@@ -112,13 +116,23 @@ fn assert_failure(view: &Value) {
     assert_eq!(failed["attempt_id"], "first");
     assert_eq!(failed["status"], "open_on_last_submission");
     assert_eq!(failed["approach"], "Reuse cached result.");
-    assert_eq!(
-        failed["reason"],
-        "Stale cache.\nRetry when: the build changes."
-    );
+    assert_eq!(failed["reason"], "Stale cache.");
     assert_eq!(failed["evidence_sha256"], "ef".repeat(32));
     assert_eq!(failed["retry_when"], "the build changes.");
     assert!(view["reconsider_when"].is_string());
+}
+
+fn assert_retry_conditions(view: &Value) {
+    let failures = &view["failed_attempts"];
+    let withdrawn = &failures[1];
+    assert_eq!(withdrawn["finding_id"], "nonfinal");
+    assert_eq!(withdrawn["retry_when"], Value::Null);
+    assert_eq!(withdrawn["reason"], "Build failed.\nWithdrawn.");
+    let corrected = &failures[2];
+    assert_eq!(corrected["finding_id"], "repeated");
+    assert_eq!(corrected["retry_when"], "the cache has been cleared.");
+    assert_eq!(corrected["reason"], "Build failed.\nCorrection follows.");
+    assert!(!view.to_string().contains("the cache is warm."));
 }
 
 async fn handoffs(env: &Cl719Env, mcp: &mut Mcp) {
@@ -148,6 +162,7 @@ async fn handoffs(env: &Cl719Env, mcp: &mut Mcp) {
             )
             .await;
         assert_preview(&preview);
+        assert_retry_conditions(&preview["current_context"]);
         assert_eq!(preview["current_claim"]["attempt_id"], claim["data"]["id"]);
         let mut offer_args = preview["recommended_action"]["arguments"].clone();
         offer_args["claim_token"] = claim["data"]["claim_token"].clone();
@@ -162,6 +177,7 @@ async fn handoffs(env: &Cl719Env, mcp: &mut Mcp) {
         assert_eq!(next["data"]["handoff_from_attempt_id"], claim["data"]["id"]);
         assert_eq!(next["data"]["session_id"], *target);
         let resume = env.ok(to, "work_resume", args.clone()).await;
+        assert_retry_conditions(&resume["current_context"]);
         assert_eq!(resume["current_context"], preview["current_context"]);
         claim = next;
     }
@@ -235,7 +251,7 @@ async fn corrected(env: &Cl719Env, mcp: &mut Mcp) {
     assert_eq!(view["failed_attempts"][0]["status"], "prior_inputs");
     assert!(!view.to_string().contains("HIDDEN_ATTACHMENT"));
     sqlx::query(
-        "UPDATE checklist.findings SET state='resolved' WHERE project_id=$1 AND id='failure'",
+        "UPDATE checklist.findings SET state='resolved' WHERE project_id=$1 AND first_review_id='failed'",
     )
     .bind(PROJECT)
     .execute(&env.fixture.pool)
@@ -245,7 +261,9 @@ async fn corrected(env: &Cl719Env, mcp: &mut Mcp) {
 
 async fn snapshot(env: &Cl719Env) -> Value {
     sqlx::query_scalar(
-        "SELECT jsonb_build_array(to_jsonb(r),to_jsonb(m)) FROM checklist.reviews r
+        "SELECT jsonb_build_array(to_jsonb(r),to_jsonb(m),
+        (SELECT jsonb_agg(f.details ORDER BY f.id) FROM checklist.findings f
+         WHERE f.project_id=r.project_id AND f.task_id=r.task_id AND f.first_review_id=r.id)) FROM checklist.reviews r
       JOIN checklist.manifests m ON m.project_id=r.project_id AND m.id=r.manifest_id
       WHERE r.project_id=$1 AND r.id='failed'",
     )

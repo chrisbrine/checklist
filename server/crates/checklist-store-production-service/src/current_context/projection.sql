@@ -24,8 +24,7 @@ SELECT COALESCE(t.kind, 'work'), p.details->'pinned_decisions',
            SELECT jsonb_build_object(
                'finding_id',f.id,'gate',f.gate,'review_id',r.id,'manifest_id',m.id,
                'attempt_id',m.attempt_id,'verdict',r.verdict,'observed_at',r.created_at,
-               'reason',left(f.details->>'description',400),
-               'retry_when',NULLIF(left(split_part(f.details->>'description', E'\nRetry when: ',2),240),''),
+               'reason',f.details->>'description',
                'approach',left(a.details->>'final_report',240),
                'evidence_sha256',encode(m.digest,'hex'),
                'status',CASE WHEN m.id=latest.id AND
