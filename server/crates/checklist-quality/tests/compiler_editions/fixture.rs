@@ -24,10 +24,18 @@ pub(super) fn fixture(name: &str, edition: &str, targets: &str) -> PathBuf {
     );
     write(&root, "quality/exceptions.toml", "entries = []\n");
     crate_map(&root, "", "");
+    workspace(&root, "", "");
     write(
         &root,
-        "server/Cargo.toml",
-        "[workspace]\nmembers = ['crates/checklist-difftest']\nresolver = '2'\n",
+        "server/crates/checklist-dev-features/Cargo.toml",
+        "[package]\nname = 'checklist-dev-features'\nversion = '0.0.0'\nedition = '2024'\n\
+         [[example]]\nname = 'unify'\nrequired-features = ['unify-example']\n\
+         [features]\nunify-example = []\ndifftest-fixture = []\n",
+    );
+    write(
+        &root,
+        "server/crates/checklist-dev-features/examples/unify.rs",
+        "fn main() {}\n",
     );
     write(
         &root,
@@ -50,12 +58,24 @@ pub(super) fn fixture(name: &str, edition: &str, targets: &str) -> PathBuf {
     root
 }
 
+pub(super) fn workspace(root: &Path, extra_members: &str, exclusions: &str) {
+    write(
+        root,
+        "server/Cargo.toml",
+        &format!(
+            "[workspace]\nmembers = ['crates/checklist-difftest', 'crates/checklist-dev-features'{extra_members}]\n\
+             {exclusions}resolver = '2'\n"
+        ),
+    );
+}
+
 pub(super) fn crate_map(root: &Path, additional_rows: &str, edges: &str) {
     write(
         root,
         "docs/server/architecture.md",
         &format!(
             "<!-- quality-crate-map -->\n| Crate | Area | Edges |\n|---|---|---|\n\
+             | checklist-dev-features | Fixture | |\n\
              | checklist-difftest | Fixture | {edges} |\n{additional_rows}<!-- /quality-crate-map -->\n"
         ),
     );

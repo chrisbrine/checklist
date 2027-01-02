@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 #[path = "compiler_editions/fixture.rs"]
 mod fixture;
-use fixture::{crate_map, fixture, write};
+use fixture::{crate_map, fixture, workspace, write};
 
 const CHECKER: &str = env!("CARGO_BIN_EXE_checklist-quality");
 const CRATE: &str = "server/crates/checklist-difftest";
@@ -53,11 +53,7 @@ fn mixed_editions_keep_their_own_compiler_defaults() {
         "2024",
         "\n[dependencies]\nlegacy = { path = '../legacy' }\n",
     );
-    write(
-        &root,
-        "server/Cargo.toml",
-        "[workspace]\nmembers = ['crates/checklist-difftest', 'crates/legacy']\nresolver = '2'\n",
-    );
+    workspace(&root, ", 'crates/legacy'", "");
     crate_map(&root, "| legacy | Fixture | |\n", "legacy");
     write(
         &root,
@@ -176,11 +172,7 @@ fn refuses_excluded_package_that_compiles_member_source() {
         "2024",
         "\nstandalone = []\n[dependencies]\nexcluded = { path = '../excluded' }\n",
     );
-    write(
-        &root,
-        "server/Cargo.toml",
-        "[workspace]\nmembers = ['crates/checklist-difftest']\nexclude = ['crates/excluded']\nresolver = '2'\n",
-    );
+    workspace(&root, "", "exclude = ['crates/excluded']\n");
     write(
         &root,
         "server/crates/excluded/Cargo.toml",
@@ -212,11 +204,7 @@ fn refuses_path_packages_for_configured_targets() {
             "2024",
             &format!("\n[target.{target}.dependencies]\nforeign = {{ path = '../foreign' }}\n"),
         );
-        write(
-            &root,
-            "server/Cargo.toml",
-            "[workspace]\nmembers = ['crates/checklist-difftest']\nexclude = ['crates/foreign']\nresolver = '2'\n",
-        );
+        workspace(&root, "", "exclude = ['crates/foreign']\n");
         write(
             &root,
             "server/.cargo/config.toml",
