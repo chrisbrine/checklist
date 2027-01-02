@@ -1648,7 +1648,10 @@ Page cursors bind the ordered member projections, summary inputs and delta to th
 #### Forecast the effect of completion (CL-1078)
 
 Pass `impact_task_ids` to `triage_parallel_suggest` with one to ten distinct current member IDs.
-Omission preserves the existing response and query path. Supply observed revisions to detect
+Omission preserves the existing response. When more than 200 members are present, an impact
+request returns `complete: false` with reason `member_limit`, no counts and no suggested groups.
+The partial list cannot establish remaining capacity or disprove membership. This limit applies
+before comparing individual ticket revisions. Supply observed revisions to detect
 stale inputs. A stale response asks for a refresh and omits the forecast.
 
 ```json

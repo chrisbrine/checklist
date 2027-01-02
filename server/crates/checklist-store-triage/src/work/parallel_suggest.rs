@@ -36,13 +36,17 @@ pub(crate) async fn read_parallel_suggest(
 ) -> Result<Value, ReadError> {
     let parsed = parse_args(args)?;
     let loaded = load_suggest_db(db, project, parsed.triage_id, parsed.candidate_reviewers.as_deref()).await?;
+    let wants_impact = args.get("impact_task_ids").is_some();
+    if loaded.truncated && wants_impact {
+        return Ok(member_limit_response(project, &loaded));
+    }
     let stale_fields = collect_stale_fields(&parsed, &loaded);
     if !stale_fields.is_empty() {
         return Ok(stale_response(project, &loaded, stale_fields));
     }
     let task_ids: Vec<&str> = loaded.members.iter().map(|m| m.task_id.as_str()).collect();
     let prereqs = checklist_store_tickets::prerequisites_many(db, project, &task_ids).await?;
-    let in_flight = loaded.members.iter().filter(|m| m.active_attempt_id.is_some() || m.status_category == "active").count();
+    let in_flight = in_flight_count(&loaded);
     let budget = compute_budget(&loaded.policy, parsed.max_parallel, in_flight);
     let mut classified = classify_members(&loaded, &prereqs, parsed.candidate_reviewers.as_deref());
     let mut impl_proposals = build_impl_proposals(&classified, &parsed.proposed_scopes);
@@ -54,7 +58,7 @@ pub(crate) async fn read_parallel_suggest(
     let (groups, conflicts, missing_scopes, digest) =
         build_parallel_groups(&mut classified, &impl_proposals, eval.as_ref(), &budget);
     let mut response = final_response(project, &loaded, &budget, &classified, (groups, conflicts, missing_scopes, digest));
-    if args.get("impact_task_ids").is_some() {
+    if wants_impact {
         let input = checklist_store_impact::Snapshot {
             caller, project, policy: &loaded.policy, members: task_ids,
             capacity: budget.effective_limit > 0 && !loaded.triage.archived,
@@ -62,6 +66,22 @@ pub(crate) async fn read_parallel_suggest(
         response["impact"] = checklist_store_impact::preview(db, input, args).await?;
     }
     Ok(response)
+}
+
+fn in_flight_count(loaded: &SuggestDb) -> usize {
+    loaded.members.iter().filter(|m| m.active_attempt_id.is_some() || m.status_category == "active").count()
+}
+
+fn member_limit_response(project: &str, loaded: &SuggestDb) -> Value {
+    json!({
+        "read_only": true, "grants_authority": false, "claims_created": 0,
+        "assignments_changed": 0, "sessions_launched": 0, "overrides_project_policy": false,
+        "project_id": project, "triage_id": loaded.triage.id, "triage_key": loaded.triage.key,
+        "suggested_groups": [], "excluded": [], "blocked_pickup": [],
+        "ordering_preferences": [], "missing_scope_information": [],
+        "blocked_reviewers": [], "accepted_closed": [], "conflicts": [],
+        "impact": {"complete": false, "reason": "member_limit", "direct": [], "grants_authority": false}
+    })
 }
 
 fn parse_args(args: &Value) -> Result<SuggestArgs<'_>, Fault> {

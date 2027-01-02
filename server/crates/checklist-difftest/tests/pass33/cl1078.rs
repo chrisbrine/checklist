@@ -27,14 +27,7 @@ fn request(ids: Value) -> Value {
 
 #[checklist_test_pg::pg_test]
 async fn cl1078_named_completions_predict_real_pickup() {
-    let (env, mut a, mut b) = Pass33Env::new_pair().await;
-    env.ok(
-        &mut a,
-        "triage_orchestrate",
-        json!({"project_id":PROJECT,"action":"start",
-        "triage_id":TRIAGE_A,"expected_revision":1}),
-    )
-    .await;
+    let (env, mut a, mut b) = started_pair().await;
     for id in [TASK_A1, TASK_A2] {
         env.add_to_triage(&mut a, PROJECT, TRIAGE_A, id).await;
         env.link_prereq(&mut a, PROJECT, TASK_A3, id, true).await;
@@ -102,4 +95,52 @@ async fn verify_unbound_client(env: &Pass33Env, a: &mut Mcp) {
     assert_eq!(refused["error"]["code"], "FILE_ACCESS_REQUIRED");
     env.claim_ticket(a, PROJECT, TASK_A3, json!([]), json!([]))
         .await;
+}
+
+#[checklist_test_pg::pg_test]
+async fn cl1078_capacity_requires_complete_membership() {
+    let (env, mut a, mut b) = started_pair().await;
+    env.add_to_triage(&mut a, PROJECT, TRIAGE_A, TASK_A1).await;
+    env.link_prereq(&mut a, PROJECT, TASK_A3, TASK_A1, true)
+        .await;
+    sqlx::query(
+        "WITH added AS (
+            INSERT INTO checklist.tickets
+                (project_id,id,key,revision,epic_id,status_id,title,brief,kind,priority,readiness,details)
+            SELECT $1,'extra-'||n,'EX-'||n,1,$2,'queued','Extra','Fixture','work','normal','ready',details
+            FROM checklist.tickets CROSS JOIN generate_series(1,199) AS n
+            WHERE project_id=$1 AND id=$3 RETURNING id)
+         INSERT INTO checklist.triage_memberships(project_id,id,revision,triage_id,task_id,joined_at)
+         SELECT $1,id,1,$4,id,now() FROM added",
+    ).bind(PROJECT).bind(super::harness::EPIC_A).bind(TASK_A1).bind(TRIAGE_A)
+        .execute(&env.fixture.pool).await.unwrap();
+    let mut input = request(json!([TASK_A1]));
+    input["max_parallel"] = json!(1);
+    let full = env.ok(&mut a, METHOD, input.clone()).await;
+    assert_eq!(full["impact"]["pickup_candidate_count"], 1);
+    env.add_to_triage(&mut a, PROJECT, TRIAGE_A, TASK_A2).await;
+    env.claim_ticket(&mut b, PROJECT, TASK_A2, json!([]), json!([]))
+        .await;
+    for selected in [TASK_A1, TASK_A2] {
+        input["impact_task_ids"] = json!([selected]);
+        let result = env.ok(&mut a, METHOD, input.clone()).await;
+        assert_eq!(result["impact"]["complete"], false);
+        assert_eq!(result["impact"]["reason"], "member_limit");
+        assert!(result["impact"].get("pickup_candidate_count").is_none());
+        assert_eq!(result["suggested_groups"], json!([]));
+    }
+    input.as_object_mut().unwrap().remove("impact_task_ids");
+    assert!(env.ok(&mut a, METHOD, input).await.get("impact").is_none());
+}
+
+async fn started_pair() -> (Pass33Env, Mcp, Mcp) {
+    let (env, mut a, b) = Pass33Env::new_pair().await;
+    env.ok(
+        &mut a,
+        "triage_orchestrate",
+        json!({"project_id":PROJECT,"action":"start",
+        "triage_id":TRIAGE_A,"expected_revision":1}),
+    )
+    .await;
+    (env, a, b)
 }

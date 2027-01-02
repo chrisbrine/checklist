@@ -80,6 +80,7 @@ pub(super) struct SuggestDb {
     pub triage: TriageInfo,
     pub policy: Value,
     pub members: Vec<SuggestMemberRow>,
+    pub truncated: bool,
     pub open_reviews: BTreeMap<String, Vec<OpenReviewInfo>>,
     pub latest_verdicts: BTreeMap<String, VerdictInfo>,
     pub contributors: BTreeMap<String, Vec<ContributorRow>>,
@@ -94,7 +95,9 @@ pub(super) async fn load_suggest_db(
 ) -> Result<SuggestDb, ReadError> {
     let settings = checklist_store_projects::project(db, project).await?;
     let triage = load_triage_summary_header(db, project, triage_id).await?;
-    let members = load_members(db, project, &triage.id).await?;
+    let mut members = load_members(db, project, &triage.id).await?;
+    let truncated = members.len() > 200;
+    members.truncate(200);
     let task_ids: Vec<String> = members.iter().map(|m| m.task_id.clone()).collect();
     let open_reviews = load_open_reviews(db, project, &task_ids).await?;
     let latest_verdicts = load_latest_verdicts(db, project, &task_ids).await?;
@@ -109,6 +112,7 @@ pub(super) async fn load_suggest_db(
         triage,
         policy: settings["policy"].clone(),
         members,
+        truncated,
         open_reviews,
         latest_verdicts,
         contributors,
@@ -135,7 +139,7 @@ async fn load_members(
          JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
          WHERE m.project_id=$1 AND m.triage_id=$2 AND m.exited_at IS NULL
            AND NOT t.purged AND NOT t.trashed
-         ORDER BY m.joined_at ASC, t.key ASC LIMIT 200",
+         ORDER BY m.joined_at ASC, t.key ASC LIMIT 201",
     )
     .bind(project)
     .bind(triage_id)
