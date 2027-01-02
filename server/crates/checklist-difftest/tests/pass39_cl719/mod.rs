@@ -7,6 +7,7 @@
 pub(crate) use checklist_difftest_support::identity as identity_fixture;
 #[path = "server.rs"]
 mod server;
+mod cl1079;
 
 #[path = "context_reuse.rs"]
 mod context_reuse;

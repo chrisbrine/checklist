@@ -30,7 +30,7 @@ pub(crate) const FOLDER_WS_ID: &str = "cl719-folder-ws";
 
 const CAPS: &str = "service_info project_list project_resolve task_list task_get task_context \
     task_create task_edit epic_list triage_list triage_orchestrate work_claim work_checkpoint \
-    work_resume my_work policy_get policy_apply message_send message_ack session_inbox \
+    project_edit work_handoff_prepare work_handoff_offer work_handoff_accept work_release review_context work_resume my_work policy_get policy_apply message_send message_ack session_inbox \
     command_status operation_get operation_wait";
 
 pub(crate) struct Cl719Env {

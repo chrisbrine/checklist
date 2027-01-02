@@ -60,6 +60,13 @@ impl IdentityService {
         Ok(data)
     }
     async fn workflow_projection(
+        &self, db: &mut PgConnection, input: &WorkflowRead<'_>,
+    ) -> Result<Value, ReadError> {
+        let mut data = self.workflow_reply(db, input).await?;
+        attach_current_context(db, input, &mut data).await?;
+        Ok(data)
+    }
+    async fn workflow_reply(
         &self,
         db: &mut PgConnection,
         input: &WorkflowRead<'_>,
@@ -215,6 +222,24 @@ impl IdentityService {
             crate::review::batches::read_with_archives(db, i.project, i.method, i.args, i.agent(), i.archives).await
         }
     }
+}
+
+async fn attach_current_context(
+    db: &mut PgConnection, input: &WorkflowRead<'_>, data: &mut Value,
+) -> Result<(), ReadError> {
+    use checklist_store_production_service::current_context;
+    let Some(task) = current_context::ticket(input.method, data).map(str::to_owned) else {
+        return Ok(());
+    };
+    if !input.owner && input.method != "task_context" {
+        let credential = credential_identity(input.subject);
+        match workflow_grant(db, &credential, input.project, "task_context").await {
+            Ok(_) => {}
+            Err(Error::Unauthorized) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    current_context::attach(db, input.project, &task, input.method, data).await
 }
 
 fn resume_changes_target<'a>(project: &'a str, mode: &Value, id: &'a str) -> ChangesScopeTarget<'a> {

@@ -38,7 +38,7 @@ impl ContextChange {
             // requires-action directions. This worker operation cannot mint them.
             return Err(Fault::code("CONTEXT_CHANGE_UNAVAILABLE"));
         }
-        let next_pins = match selected.filter(|input| *input != previous_pins) {
+        let mut next_pins = match selected.filter(|input| *input != previous_pins) {
             Some(input) => normalize_pins(db, project, previous_pins, input, actor).await?,
             None => previous_pins.to_vec(),
         };
@@ -46,6 +46,7 @@ impl ContextChange {
             return Ok(None);
         }
         let mut change = Self::new(current, project, actor, (old_brief, previous_pins))?;
+        change.bind_amendments(&mut next_pins);
         change.patch["brief"] = json!(brief);
         change.patch["pinned_decisions"] = json!(next_pins);
         change.patch["brief_revision"] =
@@ -53,6 +54,15 @@ impl ContextChange {
         change.patch["decisions_revision"] =
             json!(number(current, "decisions_revision") + i64::from(next_pins != previous_pins));
         Ok(Some(change))
+    }
+
+    fn bind_amendments(&self, pins: &mut [Value]) {
+        let sources = pins
+            .iter_mut()
+            .filter_map(|pin| pin.get_mut("supersedes_clause"));
+        for source in sources.filter(|v| v.is_object() && v.get("context_revision_id").is_none()) {
+            source["context_revision_id"] = self.previous["id"].clone();
+        }
     }
 
     fn new(
@@ -166,6 +176,23 @@ async fn normalize_pins(
     Ok(decisions)
 }
 
+fn pin_body(input: &Value, key: String) -> Result<Value, Fault> {
+    const KINDS: &[&str] = &["work", "bug", "asset", "playtest", "question"];
+    let kinds = array(input, "task_kinds")?;
+    if kinds
+        .iter()
+        .any(|kind| !kind.as_str().is_some_and(|kind| KINDS.contains(&kind)))
+    {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+    let mut pin = json!({"id":key,"body":string(&input["body"], 4_000, false)?,
+        "task_kinds":kinds,"tag_ids":array(input, "tag_ids")?});
+    if let Some(title) = input.get("title") {
+        pin["title"] = json!(string(title, 200, false)?);
+    }
+    Ok(pin)
+}
+
 fn normalize_pin(
     input: &Value,
     previous: &[Value],
@@ -173,8 +200,13 @@ fn normalize_pin(
     now: &Value,
 ) -> Result<Value, Fault> {
     const CORE: &[&str] = &["id", "body", "title", "task_kinds", "tag_ids"];
-    const ATTRIBUTION: &[&str] = &["revision", "origin", "approved_by", "approved_at"];
-    const KINDS: &[&str] = &["work", "bug", "asset", "playtest", "question"];
+    const ATTRIBUTION: &[&str] = &[
+        "revision",
+        "origin",
+        "approved_by",
+        "approved_at",
+        "supersedes_clause",
+    ];
     let fields = input.as_object().ok_or(Error::InvalidInput)?;
     if !fields
         .keys()
@@ -189,18 +221,8 @@ fn normalize_pin(
     let key = prior.map_or_else(new_id, |record| {
         record["id"].as_str().unwrap_or_default().to_owned()
     });
-    let kinds = array(input, "task_kinds")?;
-    if kinds
-        .iter()
-        .any(|kind| !kind.as_str().is_some_and(|kind| KINDS.contains(&kind)))
-    {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    let mut pin = json!({"id":key,"body":string(&input["body"], 4_000, false)?,
-        "task_kinds":kinds,"tag_ids":array(input, "tag_ids")?});
-    if let Some(title) = input.get("title") {
-        pin["title"] = json!(string(title, 200, false)?);
-    }
+    let mut pin = pin_body(input, key)?;
+    amendment(input, prior, &mut pin)?;
     if let Some(prior) = prior
         && CORE.iter().all(|field| pin.get(field) == prior.get(field))
     {
@@ -211,6 +233,56 @@ fn normalize_pin(
     pin["approved_by"] = json!(actor.principal);
     pin["approved_at"] = now.clone();
     Ok(pin)
+}
+
+// A clause is one non-empty line of a specific pin revision. Only the current
+// body is published. Retained contexts own the old text and attribution.
+fn amendment(input: &Value, prior: Option<&Value>, pin: &mut Value) -> Result<(), Fault> {
+    let Some(change) = input.get("supersedes_clause") else {
+        return Ok(());
+    };
+    let invalid = || Fault::code("INVALID_INPUT");
+    let before = prior.ok_or_else(invalid)?;
+    if before.get("supersedes_clause") == Some(change) {
+        if before["body"] != pin["body"] {
+            return Err(invalid());
+        }
+        pin["supersedes_clause"] = change.clone();
+        return Ok(());
+    }
+    let line = change["line"]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|v| *v > 0)
+        .ok_or_else(invalid)?;
+    let revision = before["revision"].as_u64().ok_or_else(invalid)?;
+    if *change != json!({"line":line,"revision":revision})
+        || before["task_kinds"] != pin["task_kinds"]
+        || before["tag_ids"] != pin["tag_ids"]
+    {
+        return Err(invalid());
+    }
+    check_line(before, pin, line)?;
+    pin["supersedes_clause"] = change.clone();
+    Ok(())
+}
+
+fn check_line(before: &Value, pin: &Value, line: usize) -> Result<(), Fault> {
+    let invalid = || Fault::code("INVALID_INPUT");
+    let mut lines: Vec<_> = string(&before["body"], 4000, false)?.split('\n').collect();
+    let replacement = string(&pin["body"], 4000, false)?
+        .split('\n')
+        .nth(line - 1)
+        .ok_or_else(invalid)?;
+    let old = lines.get_mut(line - 1).ok_or_else(invalid)?;
+    if old.trim().is_empty() || replacement.trim().is_empty() || old.trim() == replacement.trim() {
+        return Err(invalid());
+    }
+    *old = replacement;
+    if lines.join("\n") != pin["body"] {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn known_pin<'a>(previous: &'a [Value], value: &Value) -> Result<&'a Value, Fault> {
@@ -299,5 +371,33 @@ mod tests {
             .unwrap();
             assert_eq!(!selected.is_empty(), affected);
         }
+    }
+    #[test]
+    fn clause_replacement_checks_revision_line_scope_and_unaffected_text() {
+        let prior = json!({"id":"pin-1","body":"Old\nKeep","task_kinds":[],"tag_ids":[],
+            "revision":2,"origin":"human_ui"});
+        let replace = |line: u64, revision: u64, body: &str, kinds: Value| {
+            let mut input = prior.clone();
+            input["body"] = json!(body);
+            input["task_kinds"] = kinds;
+            input["supersedes_clause"] = json!({"line":line,"revision":revision});
+            normalize_pin(
+                &input,
+                std::slice::from_ref(&prior),
+                &agent(),
+                &json!("now"),
+            )
+        };
+        let updated = replace(1, 2, "New\nKeep", json!([])).unwrap();
+        assert_eq!(updated["origin"], "agent");
+        assert_eq!(updated["revision"], 3);
+        assert_eq!(updated["supersedes_clause"], json!({"line":1,"revision":2}));
+        assert!(!updated.to_string().contains("Old"));
+        assert_eq!(prior["body"], "Old\nKeep");
+        assert!(replace(1, 1, "New\nKeep", json!([])).is_err());
+        assert!(replace(0, 2, "New\nKeep", json!([])).is_err());
+        assert!(replace(3, 2, "New\nKeep", json!([])).is_err());
+        assert!(replace(1, 2, "New\nDifferent", json!([])).is_err());
+        assert!(replace(1, 2, "New\nKeep", json!(["bug"])).is_err());
     }
 }
