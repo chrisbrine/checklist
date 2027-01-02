@@ -85,7 +85,12 @@ pub(super) const GATES: [Gate; 18] = [
     gate(
         "checklist-store-identity-service/src/assembly/compatibility/policy_apply.rs",
         &["apply"],
-        &[("checklist-store-identity-service/", ".apply(", 1)],
+        &[
+            // Owner and agent CompatibilityWrite dispatch, then ProjectPolicy.
+            ("checklist-store-identity-service/", ".apply(", 3),
+            ("checklist-store-identity-service/", "input.apply(", 2),
+            ("", "apply_project_policy(", 2),
+        ],
         &["policy_apply"],
     ),
     gate(
@@ -131,8 +136,13 @@ pub(super) const GATES: [Gate; 18] = [
     ),
     gate(
         "checklist-store-project-access/src/transfer/access.rs",
-        &["agent_receipt"],
-        &[("checklist-store-project-access/", "agent_receipt(", 1)],
+        &["read_agent_receipt"],
+        &[
+            // The broad match also counts the helper declaration and call.
+            ("checklist-store-project-access/", "agent_receipt(", 3),
+            ("checklist-store-project-access/", ".agent_receipt(", 1),
+            ("checklist-store-project-access/", "read_agent_receipt(", 1),
+        ],
         &["import_receipt_get"],
     ),
     gate(
@@ -214,7 +224,7 @@ pub(super) const OTHER_FILES: [&str; 22] = [
     "checklist-store-core/migrations/020000_baseline.sql",
     "checklist-store-core/src/next_actions/cleanup.rs",
     // CL-938 filters coverage of global receipt reads, without gating a project command.
-    "checklist-store-identity-service/src/assembly/authorization.rs",
+    "checklist-store-identity-access/src/assembly/authorization.rs",
     "checklist-store-owner-service/src/owner_inbox/ticket_context/decision.rs",
     "checklist-store-owner-service/src/owner_inbox/ticket_context/eligibility.rs",
     "checklist-store-owner-service/src/owner_inbox/ticket_context/rules.rs",
