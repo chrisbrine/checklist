@@ -285,3 +285,20 @@ test("archive and restore preserve the displayed revision and do not authorize a
     assert.deepEqual(archive.fields.map(field => field.name), ["reason"]);
   }
 });
+
+test("Start my work goes straight to explicit claim only for the displayed eligible snapshot", () => {
+  const step = {known: ["owner_requests", "life", "canonical", "closed_as", "readiness", "waits_for", "holder", "owner_can_start"],
+    owner_requests: 0, life: "open", canonical: null, closed_as: null, readiness: "ready", waits_for: null, holder: null, owner_can_start: true};
+  const data = {summary: {...summary, active_attempt_id: null}, step};
+  const args = {form: "start", revision: "5"};
+  const forms = workActions(data, args);
+  assert.equal(forms.length, 1);
+  assert.equal(forms[0].method, "work_claim");
+  assert.deepEqual(forms[0].fields, []);
+  assert.deepEqual(forms[0].build({}), {...bound, phase: "implementation"});
+  assert.ok(workActions(data, {form: "start"}).length > 1);
+  assert.throws(() => workActions(data, {...args, revision: "4"}), /Refresh/);
+  for (const change of [{known: []}, {owner_can_start: false}, {owner_requests: 1}, {waits_for: {key: "EX-2"}}]) {
+    assert.throws(() => workActions({...data, step: {...step, ...change}}, args), /Refresh/);
+  }
+});

@@ -1,4 +1,5 @@
 import {action, field, required} from "./owner-dialog.js";
+import {selectNextStep} from "./next-step.js";
 import {workForms} from "./owner-work.js";
 import {exactRevision, offered, ticketStep, ticketTarget} from "./work-context.js";
 import {evidenceStep} from "./work-evidence.js";
@@ -62,6 +63,15 @@ function recoveryStep(row, spec) {
 
 export function workActions(data, args) {
   const row = data.summary, original = workForms(row);
+  // The work menu omits the revision. The next-step button carries the displayed one.
+  if (args.form === "start" && args.revision != null) {
+    if (exactRevision(args.revision) !== exactRevision(row.revision) ||
+        selectNextStep(data.step)?.kind !== "owner_can_start" || row.trashed || row.archived || row.active_attempt_id) {
+      throw new Error("Refresh the ticket to check who can start.");
+    }
+    const claim = original.find(item => item.method === "work_claim");
+    return [{...claim, fields: [], build: () => claim.build({phase: "implementation"})}];
+  }
   const recovery = original.find(item => item.method === "work_recover");
   const actions = {acknowledge: ticketStep(row, "Acknowledge workflow change", "policy_acknowledge", acknowledge),
     submit: evidenceStep(row, false), decision: evidenceStep(row, true), check_stopped: recoveryStep(row, recovery),

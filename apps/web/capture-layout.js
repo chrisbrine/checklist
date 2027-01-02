@@ -11,7 +11,7 @@ export function arrangeCapture(form) {
   input("title").setAttribute("data-initial-focus", "");
   input("brief").rows = 3;
   const choices = area.querySelector(".capture-choices");
-  label("title").after(el("div", {className: "capture-pair"}, choices, label("kind")));
+  label("title").after(el("div", {className: "capture-pair"}, choices, el("div", {}, label("kind"), area.querySelector(".capture-bug"))));
   const fields = ["priority", "readiness", "status", "triage_id", "tag_ids", "acceptance"];
   const options = disclosure("Ticket options", el("div", {className: "capture-options"}, ...fields.map(label)));
   const drop = area.querySelector(".owner-drop");

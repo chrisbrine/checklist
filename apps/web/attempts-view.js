@@ -1,5 +1,6 @@
 /* Work health warnings, owner work actions, completion trigger and attempts list (CL-864 T7, rows 139-143, 154).
  * Evaluates quiet_after and wait_due_at against the page clock; silence never marks a holder stopped; never renders claim credentials. */
+import {selectNextStep} from "./next-step.js";
 import {button, disclosure, el, note} from "./dom.js";
 import {formatWhen, plainText, providerLabel, scrubWorkPayload, workStateMark} from "./conversations-view.js";
 
@@ -96,7 +97,7 @@ function ownerButtons({detail, currentAttempt, host, onWorkAction}) {
   const step = detail.step ?? {};
   const isOwnerActive = Boolean(step.holder?.is_owner) || (Boolean(currentAttempt?.is_owner) && currentAttempt?.state === "active");
   const btns = [];
-  if (step.owner_can_start) {
+  if (step.owner_can_start && (!host.owner || selectNextStep(step)?.kind === "owner_can_start")) {
     btns.push(button("Start my work", () => onWorkAction("start"), {className: "work-btn work-primary", data: {key: "work:start"}}));
   }
   if (isOwnerActive) btns.push(...ownerActiveButtons(onWorkAction));

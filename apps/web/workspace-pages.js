@@ -182,6 +182,7 @@ export class WorkspacePages {
     };
     this.#overview = workspaceOverview(ui.list, {
       read, openTicket: ports.openTicket, openProject: ports.openProject, openInbox: ports.openInbox,
+      creation: project => app.owner?.creation?.(project) ?? [],
       project: app.state.overviewProject,
       onProject: project => { app.state.overviewProject = project; },
       openAgents: app.owner ? agentProject => app.go({surface: "agents", agentProject}) : null,

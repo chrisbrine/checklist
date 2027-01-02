@@ -77,7 +77,10 @@ function serve(server, commands, desktop, media) {
     }
     if (url.pathname === "/v1/backups/" + backup.backup_id) return reply({data: backup});
     if (url.pathname.endsWith("/epics")) return reply({data: media.page()});
-    if (url.pathname.endsWith("/settings")) return reply({data: {id: project, revision: 3, policy: {agent_rule_changes: "allowed"}}});
+    if (url.pathname.endsWith("/settings")) {
+      const row = server.projects.find(item => url.pathname === "/v1/projects/" + item.selector + "/settings");
+      return reply({data: {id: row?.id ?? project, revision: 3, policy: {agent_rule_changes: "allowed"}}});
+    }
     if (url.pathname.startsWith("/v1/queries/")) return reply({data: media.readOwner(url.pathname.split("/").at(-1), url.searchParams)});
     if (["POST", "PUT"].includes(req.method)) return owner(req, reply);
     if (url.pathname === "/" || /^\/[\w-]+\.(js|css)$/.test(url.pathname)) return staticAsset(req, res, url, fallback);
@@ -98,7 +101,7 @@ export async function openPage(t, page, chrome, {readOnly = false, actions = ["*
   await tab.send("Page.navigate", {url: server.address + "#" + route});
   await tab.until("workspace", () => document.documentElement?.dataset.workspace === "embedded" ||
     Boolean(document.querySelector(".owner-controls:not([hidden])")));
-  return {tab, sent, media};
+  return {tab, sent, media, server};
 }
 
 export async function press(tab, label) {

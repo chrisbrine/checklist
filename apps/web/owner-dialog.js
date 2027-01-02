@@ -78,7 +78,7 @@ function receipt(view, result) {
 }
 
 function finishForm(view, spec, result) {
-  if (!spec.inspect && !spec.local) view.app.owner?.refresh(spec.method);
+  if (!spec.inspect && !spec.local) view.refresh = view.app.owner?.refresh(spec.method);
   if (spec.method === "task_create") view.dialog.dispatchEvent(new Event("checklist:sent"));
   if (spec.present) return spec.present(view, result);
   if (spec.inspect || spec.show) receipt(view, spec.show?.(result) ?? result.result);

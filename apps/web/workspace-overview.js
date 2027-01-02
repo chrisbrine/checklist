@@ -33,6 +33,7 @@ export function workspaceOverview(root, options) {
   const search = el("input", {attrs: {type: "search", "aria-label": "Search Overview", placeholder: "Search requests and tickets"},
     on: {input: () => find(search.value)}});
   const header = el("header", {}, title);
+  const creation = options.creation ? el("div", {className: "ov-create owner-strip"}) : null;
   const body = el("div", {className: "ov-body"}, summary, detail);
   const page = el("div", {className: "workspace-overview", on: {keydown}}, header, status, body);
   const stopClock = everyMinute(() => updateRelativeTimes([content], value => "Last update " + ago(value)));
@@ -85,9 +86,10 @@ export function workspaceOverview(root, options) {
     allowed = project ? new Map([[project, projects.get(project)]]) : projects;
     visit = digest.begin(project);
     advanced = false;
+    creation?.replaceChildren(...options.creation(project));
     if (selecting) return load();
     const select = chrome === "host" ? [] : [projectSelect(projects, project, id => scope(id, null, {}, true))];
-    header.replaceChildren(title, ...select, search,
+    header.replaceChildren(title, ...select, search, ...(creation ? [creation] : []),
       button("Refresh", () => load(), {className: "link"}));
     title.focus();
     return load(null, counts);

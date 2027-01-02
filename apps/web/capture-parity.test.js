@@ -211,6 +211,9 @@ test("Quick capture focuses the title, reveals validation and restores optional 
     const title = document.activeElement;
     const closed = [...form.querySelectorAll("details")].every(item => !item.open);
     form.elements.title.value = "Preserve context";
+    const picker = form.querySelector('[aria-label="Choose an Epic"]');
+    picker.value = "";
+    picker.dispatchEvent(new Event("change", {bubbles: true}));
     form.requestSubmit();
     return [title.name, closed, form.querySelector(".capture-epic").open, document.activeElement.name];
   }), ["title", true, true, "epic_id"]);

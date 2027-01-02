@@ -31,8 +31,11 @@ test("full owner checks apply to both transports and exclude a different project
   const {app} = fixture();
   assert.equal(ownerAllowed(app, project), true);
   assert.equal(ownerAllowed(app, "beta"), false);
+  const empty = {...app, state: {projects: []}};
+  assert.equal(ownerAllowed(empty), false);
   for (const chrome of ["host", "app"]) {
     useHost({capabilities: {chrome, actions: ["*"]}});
+    assert.equal(ownerAllowed(empty), false);
     assert.equal(ownerAllowed(app, project), chrome === "app");
   }
   useHost({capabilities: {chrome: "app", actions: []}});

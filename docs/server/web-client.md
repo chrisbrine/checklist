@@ -383,6 +383,14 @@ M3 exit evidence includes exact object/version and range digest mismatches, earl
 
 The owner’s 2026-12-11 decision authorized basic writes through the regular Nalgrove Authelia login plus CSRF; on 29 December 2026 (CL-1034), the owner removed the 4-command Web write cap so authenticated owner Web sessions expose the same owner reads, mutations, and staged file/icon uploads as Desktop without separate per-project Web grant differences (CL-1032). Checklist uses no WebAuthn, passkey enrollment, Touch ID, Face ID or fingerprint prompt. Keep `Permissions-Policy: publickey-credentials-create=(), publickey-credentials-get=()` on the browser site.
 
+### First capture in an admitted workspace (CL-1076)
+
+Overview offers New ticket for a writable active project and New project for an admitted owner. Empty project scope grants neither action, even with a session token or desktop capabilities. First-owner setup before workspace admission remains separate. Settings and the capture shortcut remain available.
+
+From Overview, choose New project, enter a name and submit. After a fresh bootstrap confirms access to the exact saved project, choose Add first ticket. Enter the title, choose Create General Epic and submit New ticket. These five activations produce three separate owner commands. The Epic is created only on request. Refresh access repeats the read if the grant is late. Folder binding and project options are optional. No policy, grant, assignment or approval is changed by capture beyond the ordinary project creation contract.
+
+In an existing project the picker keeps a selected or restored Epic, otherwise it suggests the first active Epic returned for that project. A title alone saves a queued Draft with the project kind. Report a bug appears only when Bug is available and another kind is selected. Picking an Epic explicitly costs two additional pointer presses. A failed read offers retry or manual entry. A lost write reply keeps the exact request for retry in the open form. Desktop draft recovery retains its existing journal checks. The ticket’s Start my work action uses the current eligible detail snapshot and revision to open the explicit implementation claim form. The general work menu remains available separately.
+
 ### Routes and grants
 
 Enable `CHECKLIST_SERVER_BROWSER_M4_ENABLED=true` on the server and `allow_owner_writes = true` in the gateway TOML (or `CHECKLIST_WEB_GATEWAY_ALLOW_OWNER_WRITES=true`). Both default off. The browser submits JSON with optional `project_id` (required for project-scoped commands, omitted for installation-scoped commands such as `project_create`), `args`, and an optional canonical, non-nil UUID `command_id`. Keep the command ID in page memory if the UI needs to retry after an ambiguous result.

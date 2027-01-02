@@ -11,7 +11,7 @@ import {ownerAllowed} from "./owner-actions.js";
 import {adminMenu, openAdmin, syncAdmission} from "./owner-admin.js";
 import {modal, openActions} from "./owner-dialog.js";
 import {bindIntents} from "./owner-intents.js";
-import {projectForms} from "./owner-project-forms.js";
+import {createProject, projectForms} from "./owner-project-forms.js";
 import {capture} from "./owner-ticket-forms.js";
 import {Updates} from "./owner-updates.js";
 
@@ -108,11 +108,29 @@ class OwnerShell {
     this.connection.dataset.connected = String(value);
   }
 
-  capture(inline = false) {
+  creation(project) {
+    if (!this.canWrite) return [];
+    const actions = [button("New project", () => openActions(this.app, null, "New project", [createProject()]))];
+    if (this.canCapture && (!project || this.available(project))) {
+      actions.unshift(button("New ticket", () => this.capture(true, project), {className: "primary"}));
+    }
+    return actions;
+  }
+
+  available(id) {
+    return this.app.state.projects.some(row => row.id === id && !row.archived && this.writable(id));
+  }
+
+  captureEpic(project) {
+    const state = this.app.state;
+    if (!project || state.surface !== "project" || state.project !== project || state.tab !== "tickets") return;
+    return selectedEpic(state.filters);
+  }
+
+  capture(inline = false, selected = this.app.state.project) {
+    if (!this.canCapture || (selected && !this.available(selected))) return;
     if (supported("workspaces") && !floating() && !inline) return windowAction("capture");
-    const {project, tab, filters} = this.app.state;
-    const epic = project && tab === "tickets" && this.writable(project) ? selectedEpic(filters) : undefined;
-    openActions(this.app, null, "Quick capture", [capture(this.app, project, epic)]);
+    openActions(this.app, null, "Quick capture", [capture(this.app, selected, this.captureEpic(selected))]);
   }
   admin(area, project) { openAdmin(this.app, area, project); }
 
@@ -206,7 +224,7 @@ class OwnerShell {
   refresh(method) {
     this.app.notify("Change saved.");
     syncAdmission(this.app, true);
-    if (method.startsWith("project_")) return void this.workspace.bootstrap(true);
+    if (method.startsWith("project_")) return this.workspace.bootstrap(true);
     void this.badge();
     const parts = [this.app.main.load("passive")];
     if (this.app.detail.view) parts.push(this.app.detail.load("passive"));

@@ -120,7 +120,7 @@ export async function verifyWorkspace(project) {
 export function offerWorkspace(view, receipt) {
   const project = receipt.result.project_id ?? receipt.result.id;
   const status = note("Project created. Verify its folder after the machine has enrolled it.", "hint");
-  view.body.replaceChildren(status);
+  view.body.append(status);
   if (project) guidance(view.body, project);
   if (project) view.body.append(button("Choose workspace folder…", async () => {
     status.textContent = await verifyWorkspace(project);

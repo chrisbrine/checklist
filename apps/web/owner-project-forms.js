@@ -1,3 +1,4 @@
+import {button, el} from "./dom.js";
 import {guidance} from "./project-guidance.js";
 import {ticketPreferences} from "./ticket-preferences.js";
 import {offerWorkspace, supported, verifyWorkspace} from "./desktop-workspace.js";
@@ -9,8 +10,51 @@ const identity = project => [required("name", "Name", "text", project?.name),
   field("icon", "Icon name"), field("accent", "Accent color")];
 
 export const createProject = () => action("New project", "project_create", identity(), undefined, {
-  global: true, prepare: form => guidance(form), present: supported("verify_workspace") ? offerWorkspace : undefined,
+  global: true, prepare(form) {
+    const options = el("details", {}, el("summary", {text: "Project options"}),
+      ...[...form.querySelectorAll("fieldset label")].slice(1));
+    form.querySelector("fieldset").append(options);
+    guidance(form);
+    options.append(...[...form.querySelectorAll(":scope > button[type=button], :scope > .hint, :scope > textarea")]);
+  },
+  present: projectCreated,
 });
+
+function projectCreated(view, receipt) {
+  const {app, body, dialog} = view;
+  const {id, project_id} = receipt.result;
+  const project = project_id ?? id;
+  const status = el("p", {text: "Project created. Checking ticket access…", attrs: {role: "status"}});
+  body.replaceChildren(status);
+  view.close.focus();
+  async function check(refresh) {
+    retry.disabled = true;
+    try { await refresh; } catch { return pending(); }
+    if (!dialog.open) return;
+    if (!project || (id && id !== project) || !app.owner.available(project)) {
+      return pending();
+    }
+    const next = button("Add first ticket", () => {
+      if (!app.owner.available(project)) return pending();
+      dialog.close();
+      app.owner.capture(true, project);
+    }, {className: "primary"});
+    status.textContent = "Project created. Add a ticket or close to finish.";
+    const options = el("details", {}, el("summary", {text: "Connect a workspace folder"}));
+    if (supported("verify_workspace")) offerWorkspace({...view, body: options}, receipt);
+    else guidance(options, project);
+    body.replaceChildren(status, next, options);
+    next.focus();
+  }
+  function pending() {
+    status.textContent = "Project saved. Ticket access is unavailable. Refresh access before continuing.";
+    retry.disabled = false;
+    body.replaceChildren(status, retry);
+    retry.focus();
+  }
+  const retry = button("Refresh access", () => void check(app.owner.workspace.bootstrap(true)));
+  void check(view.refresh);
+}
 
 function taxonomy(kind) {
   const status = kind === "status";

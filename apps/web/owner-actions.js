@@ -16,7 +16,7 @@ export function ownerAllowed(app, project) {
     const row = projects.find(p => p.id === project);
     return Boolean(row && fullGrant(row, caps));
   }
-  return projects.some(row => fullGrant(row, caps)) || Boolean(!projects.length && (caps?.actions?.includes("*") || app.session?.csrfToken));
+  return projects.some(row => fullGrant(row, caps));
 }
 
 const endpoints = {
