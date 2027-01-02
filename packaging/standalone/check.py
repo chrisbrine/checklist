@@ -40,6 +40,8 @@ def listeners():
 
 
 def check_roles():
+    if any(name.startswith("system.posix_acl") for name in os.listxattr(ROOT / "handoff")):
+        raise AssertionError("handoff inherits additional permissions")
     from database import as_role
     from provision import run
     for role, other in (("api", "recovery/age"), ("edge", "api/identity"),

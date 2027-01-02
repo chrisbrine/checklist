@@ -34,7 +34,12 @@ def save(file, data, uid=0):
 
 
 def folder(path, uid=0, mode=0o700, group=None):
-    path.mkdir()
+    path.mkdir(mode=0o700)
+    # A default ACL can make the socket group read-only even after chmod
+    # 0660, or give named users access. Only normalize this new directory.
+    for attr in os.listxattr(path):
+        if attr in ("system.posix_acl_access", "system.posix_acl_default"):
+            os.removexattr(path, attr)
     os.chown(path, uid, group if group is not None else uid)
     path.chmod(mode)
 
