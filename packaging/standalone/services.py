@@ -139,12 +139,14 @@ class Stack:
     def start(self):
         self.spawn("api", [BIN / "checklist-server"], server_env(self.doc, "api", self.address))
         wait(lambda: self.check() and request(8081, "/readyz"))
-        self.spawn("recovery", [BIN / "checklist-server", "--private-backup-worker"],
-                   server_env(self.doc, "recovery", self.address))
         self.spawn("edge", [BIN / "checklist-transfer-edge"], edge_env(self.doc))
         wait(lambda: self.check() and (ROOT / "handoff/socket").is_socket())
         self.spawn("guard", [BIN / "checklist-guard", f"{self.address}:{EDGE_PORT}",
                              ROOT / "handoff/socket"])
+
+    def start_recovery(self):
+        self.spawn("recovery", [BIN / "checklist-server", "--private-backup-worker"],
+                   server_env(self.doc, "recovery", self.address))
 
     def close(self):
         for child in reversed(self.children.values()):

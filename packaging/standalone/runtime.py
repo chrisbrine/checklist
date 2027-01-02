@@ -67,6 +67,8 @@ def running(public, address, new):
         stack.start()
         connect(doc, "api", address)
         wait(lambda: stack.check() and connect(doc, "edge", address))
+        # Finish the bounded edge database handshake before starting another pool.
+        stack.start_recovery()
         wait(lambda: stack.check() and sql(
             "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted "
             "AND classid=0x434c AND objid IN (0x33494130,0x33494230) AND objsubid=1;") == b"2", 10)
