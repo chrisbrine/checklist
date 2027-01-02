@@ -37,6 +37,31 @@ async fn check_stalled_operator_peers(
     operator_addr: SocketAddr,
 ) {
     let start = tokio::time::Instant::now();
+    // CL-1002 permits 3 s for initial headers and 15 s for reused peers.
+    // Measure each closure alongside the probes with 1 s of scheduling slack.
+    let first = stalled.into_iter().map(|peer| (peer, 4));
+    let closes = first
+        .chain([(kept, 16)])
+        .map(|(mut peer, seconds)| async move {
+            let deadline = start + Duration::from_secs(seconds);
+            let mut result = Vec::new();
+            let read = tokio::time::timeout_at(deadline, peer.read_to_end(&mut result))
+                .await
+                .expect("stalled socket closed");
+            // Tokio may return a ready read even when the timer has expired.
+            assert!(
+                tokio::time::Instant::now() <= deadline,
+                "late closure at {seconds}s limit"
+            );
+            assert!(read.is_err() || result.is_empty() || result.starts_with(b"HTTP/1.1 408"));
+        });
+    tokio::join!(
+        futures_util::future::join_all(closes),
+        check_probes(client_url, operator_addr)
+    );
+}
+
+async fn check_probes(client_url: &str, operator_addr: SocketAddr) {
     let client = process_files::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -56,15 +81,4 @@ async fn check_stalled_operator_peers(
         .await
         .unwrap();
     assert_eq!(metrics.status(), StatusCode::OK);
-    // CL-1002 gives initial requests 3 s and reused connections 15 s.
-    // Check all initial peers first, sharing one second of scheduling slack.
-    let first = stalled.into_iter().map(|peer| (peer, 4));
-    for (mut peer, seconds) in first.chain([(kept, 16)]) {
-        let mut result = Vec::new();
-        let deadline = start + Duration::from_secs(seconds);
-        let read = tokio::time::timeout_at(deadline, peer.read_to_end(&mut result))
-            .await
-            .expect("stalled socket closed");
-        assert!(read.is_err() || result.is_empty() || result.starts_with(b"HTTP/1.1 408"));
-    }
 }
