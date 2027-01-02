@@ -1,0 +1,57 @@
+name: checklist-local
+services:
+  installation:
+    image: postgres@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    platform: linux/amd64
+    pull_policy: never
+    entrypoint: ["/python/usr/local/bin/python3", "-B", "/bundle/source/runtime.py"]
+    environment:
+      LD_LIBRARY_PATH: /python/usr/local/lib
+      LOCAL_ADDRESS: 172.29.253.2
+      LOCAL_ACTION: ${LOCAL_ACTION:?Choose new or start explicitly}
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID, FOWNER, FSETID, KILL]
+    stop_grace_period: 100s
+    logging:
+      driver: none
+    tmpfs: ["/tmp:mode=1777,size=512m", "/var/lib/postgresql:size=1m"]
+    networks:
+      private:
+        ipv4_address: 172.29.253.2
+    ports:
+      - "127.0.0.1:18443:18443"
+      - "127.0.0.1:18444:18444"
+    volumes:
+      - type: image
+        source: dxflrs/garage@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013
+        target: /objects
+        read_only: true
+      - type: image
+        source: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+        target: /python
+        read_only: true
+      - type: bind
+        source: .
+        target: /bundle
+        read_only: true
+      - type: bind
+        source: /var/lib/checklist-local/private/state
+        target: /state
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/checklist-local/public
+        target: /public
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "/usr/bin/test", "-f", "/tmp/ready"]
+      interval: 2s
+      timeout: 1s
+      retries: 90
+networks:
+  private:
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config: [{subnet: 172.29.253.0/29}]
