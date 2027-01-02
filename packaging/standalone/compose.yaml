@@ -7,7 +7,7 @@ services:
     entrypoint: ["/python/usr/local/bin/python3", "-B", "/bundle/source/runtime.py"]
     environment:
       LD_LIBRARY_PATH: /python/usr/local/lib
-      LOCAL_ADDRESS: 172.29.253.2
+      LOCAL_ADDRESS: 127.0.0.1
       LOCAL_ACTION: ${LOCAL_ACTION:?Choose new or start explicitly}
     read_only: true
     security_opt: [no-new-privileges:true]
@@ -17,12 +17,7 @@ services:
     logging:
       driver: none
     tmpfs: ["/tmp:mode=1777,size=512m", "/var/lib/postgresql:size=1m"]
-    networks:
-      private:
-        ipv4_address: 172.29.253.2
-    ports:
-      - "127.0.0.1:18443:18443"
-      - "127.0.0.1:18444:18444"
+    network_mode: none
     volumes:
       - type: image
         source: dxflrs/garage@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013
@@ -49,9 +44,3 @@ services:
       interval: 2s
       timeout: 1s
       retries: 90
-networks:
-  private:
-    internal: true
-    enable_ipv6: false
-    ipam:
-      config: [{subnet: 172.29.253.0/29}]
