@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {R, skip, useRounds, wait} from "./testing/round-page.js";
+import {R, receiptClock, skip, useRounds, wait} from "./testing/round-page.js";
 import {makeStills} from "./testing/take-server.js";
 
 /* CL-860: the page at the sizes of the design, in both themes, with large text, in a browser and inside a desktop app. */
@@ -110,6 +110,7 @@ test("a single take is at least 350 px wide at normal desktop height and stays u
   const saved = JSON.stringify({round: "solo", item: "t1", view: "cards", options: {}, anchors: [{item: "t1", top: 120}]});
   await page.openRounds([solo(20)], {width: 600, height: 301, host: {...host, place: saved}});
   await page.drawing(1);
+  assert.ok(Math.abs((await inspect()).cardTop - 120) <= 2, "saved card position before shrinking");
   await tab.send("Emulation.setDeviceMetricsOverride", {width: 600, height: 289, deviceScaleFactor: 1, mobile: false});
   await tab.until("restored shrink", () => innerHeight === 289);
   const restored = await inspect();
@@ -243,12 +244,14 @@ test("an only candidate is a take, and its number stands nowhere", {skip}, async
 test("a closed round shows its receipt instead of Send, and a retired type offers no change at all", {skip}, async () => {
   const host = {capabilities: ["round_sheets", "strip"]}, menu = async () => { await page.key("o"); await tab.until("the options", () => document.querySelector(".pop.options:popover-open")); return page.texts(".menu-column:last-child .menu-row"); };
   const sent = {sent_at: R.time(), tickets: [R.ticket(1)], unsent: "0", without_ticket: "0"};
-  await page.openRounds([stills({state: "closed", result: sent})], {hash: "&round=stills", host});
+  await page.openRounds([stills({state: "closed", result: sent})], {hash: "&round=stills", host, script: receiptClock(false)});
   assert.deepEqual(await menu(), ["Result sent24 December · LAN-1", "Create follow-up round…", "Archive…", "Delete…", "New round…", "Review types…"]);
   await page.openRounds([stills({state: "closed"})], {hash: "&round=stills", host});
   assert.equal((await menu())[0], "The result was not sent before this round closed");
-  await page.openRounds([stills({state: "closed", result: sent})], {hash: "&round=stills"});
+  await page.openRounds([stills({state: "closed", result: sent})], {hash: "&round=stills", script: receiptClock(false)});
   assert.deepEqual(await menu(), ["Result sent24 December · LAN-1"], "a browser can read the receipt");
+  await page.openRounds([stills({state: "closed", result: sent})], {hash: "&round=stills", script: receiptClock(true)});
+  assert.deepEqual(await menu(), ["Result sent24 December 2026 · LAN-1"]);
   await page.openRounds([stills({type: {...R.stillType, retired: true}})], {hash: "&round=stills", host});
   assert.deepEqual(await menu(), ["New round…", "Review types…"]);
 });

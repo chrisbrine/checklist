@@ -77,9 +77,15 @@ export class PlaceKeeper {
   #pin(anchors) {
     if (!ui.list.getClientRects().length) return; // The details cover the list.
     for (const anchor of anchors) {
-      const now = find(anchor)?.getBoundingClientRect().top;
-      if (now === undefined) continue;
-      this.scroller.scrollTop += now - anchor.top;
+      const node = find(anchor);
+      if (!node) continue;
+      const target = this.scroller.scrollTop + node.getBoundingClientRect().top - anchor.top;
+      // A shorter heading can put the first card above its saved position even at scroll zero.
+      if (this.#held && target < -1 && anchor.top < window.innerHeight && node.matches(".cards > .card:first-child")) {
+        const margin = parseFloat(getComputedStyle(node).marginTop);
+        node.style.marginTop = (margin - target) + "px";
+      }
+      this.scroller.scrollTop = Math.max(0, target);
       break;
     }
     this.#pinned = this.#measures();

@@ -39,8 +39,9 @@ export function request(id, title, fields, {summary = {}, ...more} = {}) {
 }
 
 /** What runs in the page: the frame of the app with the page in it, and ports that write down what they are asked. */
-async function startPage() {
-  const load = names => Promise.all(names.map(name => import(`/${name}.js`)));
+async function startPage(bundled) {
+  const modules = bundled ? (await import("/workspace-boot.js")).$m : {};
+  const load = names => Promise.all(names.map(name => modules[name + ".js"] ?? import(`/${name}.js`)));
   const [{NeedsYouPage}, {ProjectionCache}, {Reader}, layout, {glyph}, {OwnerWrites}, core] = await load(["needs-you", "cache", "loader", "layout", "glyphs", "write-view", "checklist_web_core"]);
   const {scale, projects, start, hostCan, place, isSlow} = JSON.parse(decodeURIComponent(location.hash.slice(1))), {ui} = layout;
   await core.default({module_or_path: "/checklist_web_core_bg.wasm"});
@@ -173,16 +174,21 @@ function reply(asked, response, state, body) {
   return data ? send(200, JSON.stringify({data})) : send(409, '{"error":{"code":"CURSOR_RESET"}}');
 }
 
-/** Serves the pages from here and the Wasm core from the package. */
-export function serve(state) {
+/** Use source with packaged Wasm by default, or serve only verified release assets. */
+export function serve(state, release = null) {
   const types = {js: "text/javascript", css: "text/css", wasm: "application/wasm"}, names = readdirSync(app).filter(name => /^[a-z0-9_-]+\.(js|css)$/.test(name));
   const files = new Map([...names.map(name => [`/${name}`, join(app, name)]), ...["checklist_web_core.js", "checklist_web_core_bg.wasm"].map(name => [`/${name}`, join(packed, name)])]);
-  const index = readFileSync(`${app}index.html`, "utf8").replace('<script type="module" src="main.js"></script>', '<link rel="stylesheet" href="workspace-agents.css"><link rel="stylesheet" href="workspace-activity.css"><link rel="stylesheet" href="needs-you.css"><script type="module" src="bench.js"></script>');
+  const lookup = release ? url => release.get(url.slice(1)) : url => files.has(url)
+    ? {type: types[url.split(".").at(-1)], bytes: readFileSync(files.get(url))} : null;
+  const html = release ? release.get("index.html").bytes.toString() : readFileSync(join(app, "index.html"), "utf8");
+  const styles = release ? "" : '<link rel="stylesheet" href="workspace-agents.css"><link rel="stylesheet" href="workspace-activity.css"><link rel="stylesheet" href="needs-you.css">';
+  const index = html.replace('<script type="module" src="main.js"></script>', styles + '<script type="module" src="bench.js"></script>');
   const server = http.createServer(async (asked, response) => {
     const {url, method} = asked, start = (type, body) => response.writeHead(200, {"content-type": type, "content-security-policy": policy, "cache-control": "no-store"}).end(body);
     if (url === "/") return start("text/html", index);
-    if (url === "/bench.js") return start("text/javascript", `(${startPage})();`);
-    if (files.has(url)) return start(types[url.split(".").at(-1)], readFileSync(files.get(url)));
+    if (url === "/bench.js") return start("text/javascript", `(${startPage})(${Boolean(release)});`);
+    const asset = lookup(url);
+    if (asset) return start(asset.type, asset.bytes);
     if (!url.startsWith("/v1/") && url !== "/host") return response.writeHead(404).end();
     const parts = [];
     for await (const part of asked) parts.push(part);
@@ -211,9 +217,9 @@ export class Bench extends FrameBench {
   constructor(state, server, tab) { super(); Object.assign(this, {state, server, tab}); }
 
   /** `open` starts a browser and gives a tab that can do what `Tab` can. */
-  static async start(open = () => Tab.open(browser)) {
+  static async start(open = () => Tab.open(browser), release = null) {
     const state = calm();
-    return new Bench(state, await serve(state), await open());
+    return new Bench(state, await serve(state, release), await open());
   }
 
   async stop() {

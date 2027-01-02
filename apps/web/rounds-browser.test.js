@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {R, skip, useRounds, wait} from "./testing/round-page.js";
+import {R, receiptClock, skip, useRounds, wait} from "./testing/round-page.js";
 
 /* CL-860: a whole review round in a real browser: its rounds, filters, views, suggestions, examples, details and menus. */
 let page, tab, state, bytes;
@@ -216,8 +216,10 @@ test("a round names 51 tickets of its receipt and 51 directions, in two parts, a
   const many = (count, make) => Array.from({length: count}, (_, at) => make(at));
   const closed = R.round("done", {title: "Done", type: R.stillType, state: "closed", rubric: "Hands and light", directions: many(51, R.direction), items: [still(1, {disposition: "accepted"})],
     result: {sent_at: R.time(), tickets: many(51, R.ticket), unsent: "0", without_ticket: "0"}});
-  await page.openRounds([closed], {hash: "&round=done"});
+  await page.openRounds([closed], {hash: "&round=done", script: receiptClock(false)});
   assert.match((await page.texts(".round-facts"))[0], /^Closed1 of 1 decidedResult sent 24 December · 51 ticketsAbout$/);
+  await page.openRounds([closed], {hash: "&round=done", script: receiptClock(true)});
+  assert.match((await page.texts(".round-facts"))[0], /^Closed1 of 1 decidedResult sent 24 December 2026 · 51 ticketsAbout$/);
   await page.press(".round-facts button", "About");
   for (const [words, list] of [["More tickets", ".receipt li"], ["More directions", ".detail-section .records li"]]) {
     await tab.until("the first part", wanted => document.querySelectorAll(wanted).length === 50, list);

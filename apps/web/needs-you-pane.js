@@ -236,8 +236,18 @@ export class RequestPane {
   toggle(part) {
     if (this.opened.has(part)) this.opened.delete(part);
     else this.opened.add(part);
-    if (part.startsWith("file:") && this.opened.has(part)) return this.readList(part);
+    if (part.startsWith("file:") && this.opened.has(part)) return this.#openFiles(part);
     return this.draw();
+  }
+
+  async #openFiles(part) {
+    const row = this.row, pane = ui.detailBody.closest(".pane");
+    const top = pane.scrollTop, pageTop = window.scrollY;
+    await this.readList(part);
+    // A late reply must not follow the reader to a different request or undo their scroll.
+    if (this.row !== row || !this.opened.has(part) || pane.scrollTop !== top || window.scrollY !== pageTop) return;
+    const first = ui.detailBody.querySelector(`[data-key="${CSS.escape(part)}"]`)?.closest(".fold")?.querySelector(".ask-files li");
+    first?.scrollIntoView({block: "nearest"});
   }
 
   #newList(name) {

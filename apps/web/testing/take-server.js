@@ -76,7 +76,7 @@ export function row(id, files, clips, fields = {}) {
 }
 
 /** Pin the verified package before opening the test server. No request path reaches the filesystem. */
-function releaseAssets(folder, source) {
+export function releaseAssets(folder, source) {
   execFileSync("python3", ["-B", join(app, "asset_manifest.py"), "--verify", folder, "--source", source]);
   const manifest = JSON.parse(readFileSync(join(folder, "asset-manifest.json")));
   return new Map(manifest.files.map(({path, media_type, sha256}) => {

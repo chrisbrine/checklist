@@ -2,6 +2,11 @@
 import {after, before, beforeEach} from "node:test";
 import {TakePage, skip} from "./take-page.js";
 
+// Set only the test page's local calendar. Explicit receipt dates still parse normally.
+export const receiptClock = nextYear => `window.Date = class extends Date {
+  constructor(...args) { super(...(args.length ? args : [${nextYear ? "2027, 0, 1" : "2026, 11, 31"}, 12])); }
+};`;
+
 const usual = {hash: "", width: 1280, height: 860, isPhone: false, state: {}, ready: ".card, .compass, .table-frame, .empty, #list .warning"};
 
 /** The desktop app around the page. It writes down what the page asks. `place` is what a page before this one told it. */
