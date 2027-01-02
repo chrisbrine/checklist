@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-store-impact = { path = "../checklist-store-impact" }
 checklist-domain = { path = "../checklist-domain" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-events = { path = "../checklist-store-events" }

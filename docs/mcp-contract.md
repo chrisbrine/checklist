@@ -1639,6 +1639,37 @@ Page cursors bind the ordered member projections, summary inputs and delta to th
 - `triage_parallel_suggest` returns read-only conflict-free `suggested_groups` for one Triage (`triage_id`) using current project policy concurrency (`policy.max_parallel`, optional `1..=20`, accounting for `in_flight_active` / `remaining_policy_capacity`) and `lane_capacities` (clamping requested `max_parallel` to project policy without overriding it), required prerequisites (`blocked_pickup`) vs non-blocking `ordering_preferences`, review-independence contributor and authorized-reviewer checks (`blocked_reviewers`, without leaking foreign-project session existence), live/proposed reservation conflicts via `work_reservations_preview` (`conflicts`, `missing_scope_information`), explicit `excluded` reasons, and `accepted_closed` preservation (passing/completed siblings remain closed when another ticket fails).
 - Optional freshness guards (`expected_triage_revision`, `expected_policy_revision`, `expected_task_revisions`) return `stale_inputs: true` and `refresh_required: true` with current revisions instead of guessing on stale state. The call grants no authority (`grants_authority: false`), creates no claims (`claims_created: 0`), changes no assignments (`assignments_changed: 0`), and launches no sessions (`sessions_launched: 0`).
 
+#### Forecast the effect of completion (CL-1078)
+
+Pass `impact_task_ids` to `triage_parallel_suggest` with one to ten distinct current member IDs.
+Omission preserves the existing response and query path. Supply observed revisions to detect
+stale inputs. A stale response asks for a refresh and omits the forecast.
+
+```json
+{"project_id":"demo","triage_id":"planning","impact_task_ids":["first","second"],"proposed_scopes":[{"task_id":"dependent","file_scopes":[{"path":"src/editor.rs","access":"write"}]}]}
+```
+
+The optional `impact` object describes a hypothetical valid completion of the named inputs.
+It keeps current assignments, review gates, caller permissions, reservations and capacity.
+Each input lists its pending blocking decisions by ID and revision, how many other holds
+would remain and whether a review is open. Answering one question never completes a ticket.
+An unresolved prerequisite, a cycle or a prerequisite outside the selection that still
+needs work prevents that input from contributing to the forecast.
+
+`direct` includes each affected open dependent once, including work in another Epic or
+outside this Triage in the same project. It preserves priority and reports remaining required
+edges. `dependency_clear_count` counts newly clear dependencies. `pickup_candidate_count`
+counts the narrower set of potential implementation claims with known compatible scopes
+and caller access. Missing file scopes remain unknown. The preview evaluates proposed
+paths for conflicts only. It reports `file_access_verified: false` because the client
+must independently prove its workspace when claiming files. Coordination waits are advisory.
+If A and B are both required for C, completing A alone leaves B on the list. Completing
+both clears C once. Work requiring C remains outside this one-step result.
+
+An unavailable input or more than 500 direct dependents or 2,000 prerequisite edges
+returns `complete: false` with a reason and no counts. Never interpret incomplete coverage
+as zero. A projection does not reserve work. Refresh context and use the normal atomic claim.
+
 ### Smaller routine reads (CL-1075)
 
 Use `task_list` with `keys` and `fields:["title","status_name"]` for named statuses.

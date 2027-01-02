@@ -46,7 +46,7 @@ pub async fn read_coordination(
             )
             .await?,
         ),
-        "triage_parallel_suggest" => parallel_suggest::read_parallel_suggest(db, project, args).await,
+        "triage_parallel_suggest" => parallel_suggest::read_parallel_suggest(db, project, args, caller).await,
         _ => Err(Error::NotFound.into()),
     }
 }

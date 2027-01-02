@@ -2167,6 +2167,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-store-impact"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-native",
+ "checklist-store-projects",
+ "checklist-store-tickets",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
 name = "checklist-store-integrations"
 version = "0.1.0"
 dependencies = [
@@ -2774,6 +2787,7 @@ dependencies = [
  "checklist-domain",
  "checklist-store-core",
  "checklist-store-events",
+ "checklist-store-impact",
  "checklist-store-projects",
  "checklist-store-tickets",
  "serde_json",

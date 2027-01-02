@@ -32,6 +32,7 @@ pub(crate) async fn read_parallel_suggest(
     db: &mut PgConnection,
     project: &str,
     args: &Value,
+    caller: super::overview::OverviewCaller<'_>,
 ) -> Result<Value, ReadError> {
     let parsed = parse_args(args)?;
     let loaded = load_suggest_db(db, project, parsed.triage_id, parsed.candidate_reviewers.as_deref()).await?;
@@ -52,7 +53,15 @@ pub(crate) async fn read_parallel_suggest(
     };
     let (groups, conflicts, missing_scopes, digest) =
         build_parallel_groups(&mut classified, &impl_proposals, eval.as_ref(), &budget);
-    Ok(final_response(project, &loaded, &budget, &classified, (groups, conflicts, missing_scopes, digest)))
+    let mut response = final_response(project, &loaded, &budget, &classified, (groups, conflicts, missing_scopes, digest));
+    if args.get("impact_task_ids").is_some() {
+        let input = checklist_store_impact::Snapshot {
+            caller, project, policy: &loaded.policy, members: task_ids,
+            capacity: budget.effective_limit > 0 && !loaded.triage.archived,
+        };
+        response["impact"] = checklist_store_impact::preview(db, input, args).await?;
+    }
+    Ok(response)
 }
 
 fn parse_args(args: &Value) -> Result<SuggestArgs<'_>, Fault> {

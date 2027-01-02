@@ -2265,6 +2265,18 @@
       ]
     },
     {
+      "id": "13ed98e67744",
+      "sql": "SELECT provider FROM checklist.sessions WHERE id=$1 AND ended_at IS NULL AND state IN ('active','connected')",
+      "sites": [
+        {
+          "crate": "checklist-store-impact",
+          "file": "server/crates/checklist-store-impact/src/db.rs",
+          "function": "worker",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "142800c924a1",
       "sql": "UPDATE checklist.auth_tokens SET used_at=clock_timestamp() WHERE id=$1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()",
       "sites": [
@@ -9837,6 +9849,18 @@
       ]
     },
     {
+      "id": "5e35d246f1a9",
+      "sql": "SELECT t.id::text, t.key, t.revision::bigint, t.epic_id::text, COALESCE(t.priority,'normal') AS priority, COALESCE(t.kind,'work') AS kind, s.category AS status, t.readiness, t.active_attempt_id IS NOT NULL AS held, t.assigned_owner OR COALESCE(t.details->'planned_assignee' = '\"human\"'::jsonb,false) OR COALESCE(t.details->'planned_assignee'->>'kind'='human',false) AS human, EXISTS(SELECT 1 FROM checklist.review_requests rr WHERE rr.project_id=t.project_id AND rr.task_id=t.id AND rr.closed_at IS NULL) AS reviewing, COALESCE((SELECT jsonb_agg(jsonb_build_object( 'id',r.id,'revision',r.revision,'blocking',r.blocking,'snoozed',r.owner_snoozed) ORDER BY r.id) FROM checklist.human_requests r WHERE r.project_id=t.project_id AND r.task_id=t.id AND r.state='pending'),'[]') AS requests FROM checklist.tickets t JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE t.project_id=$1 AND t.id=ANY($2::text[]) AND NOT t.purged AND NOT t.archived AND NOT t.trashed AND COALESCE(t.details->>'disposition','open') <> 'superseded' ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, t.key",
+      "sites": [
+        {
+          "crate": "checklist-store-impact",
+          "file": "server/crates/checklist-store-impact/src/db.rs",
+          "function": "load",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "5e517aa42315",
       "sql": "SELECT DISTINCT task_id::text FROM checklist.attempts WHERE project_id=$1 AND session_id=$2 AND authorization_generation=$3 AND state='active'",
       "sites": [
@@ -10571,6 +10595,18 @@
           "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
           "function": "record_parent_deltas",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "643a185f7b84",
+      "sql": "SELECT DISTINCT r.source_task_id::text FROM checklist.relations r WHERE r.project_id=$1 AND r.target_task_id=ANY($2::text[]) AND r.relation='depends_on' AND r.state='active' AND COALESCE(r.required,true) LIMIT 501",
+      "sites": [
+        {
+          "crate": "checklist-store-impact",
+          "file": "server/crates/checklist-store-impact/src/db.rs",
+          "function": "load",
+          "kind": "query_scalar"
         }
       ]
     },

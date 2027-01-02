@@ -1,0 +1,17 @@
+[package]
+name = "checklist-store-impact"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-native = { path = "../checklist-store-native" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-tickets = { path = "../checklist-store-tickets" }
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json"] }
+
+[lints]
+workspace = true
